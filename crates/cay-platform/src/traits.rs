@@ -242,8 +242,17 @@ pub trait Shell: Send + Sync {
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.
 pub trait Crash: Send + Sync {
-    /// Installs the handlers, keeping the newest `keep` dumps in `dump_dir`.
-    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy);
+    /// Installs the handlers for the rest of the process. Each crash writes a dump into
+    /// `dump_dir`, which keeps the newest `keep` (at least 1), and `history`'s output beside it.
+    /// `Ok` means everything is in place; on an error nothing is installed. A second call is
+    /// `Busy`.
+    fn install(
+        &self,
+        dump_dir: &Path,
+        keep: usize,
+        relaunch: RelaunchPolicy,
+        history: CrashHistory,
+    ) -> Result<()>;
 }
 
 /// Lock screen, log-off and Remote Desktop.
