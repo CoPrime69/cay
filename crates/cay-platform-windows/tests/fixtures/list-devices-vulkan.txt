@@ -1,0 +1,3 @@
+Available devices:
+  Vulkan0: NVIDIA GeForce RTX 3060 Laptop GPU (5994 MiB, 5226 MiB free)
+  Vulkan1: AMD Radeon(TM) Graphics (8886 MiB, 8441 MiB free)
