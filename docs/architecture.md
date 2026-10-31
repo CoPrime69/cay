@@ -126,4 +126,5 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   content: names are `Label`s, which only a `&'static str` makes, so no transcript, text, file
   path or recipient can reach the log. `Memory::latency_stats` gives p50 and p95 of time to action
   per path over a window by nearest rank, counting held and aborted commands, since the user
-  waited for them too.
+  waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
+  that reports a p50 or p95 calls it, so every report computes the same number.

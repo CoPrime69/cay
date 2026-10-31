@@ -11,6 +11,15 @@ use super::{DbError, Memory};
 
 /// A fixed name chosen in code, such as a path, state, tier or backend name. Only a
 /// `&'static str` makes one, so a label cannot carry a transcript, a recipient or a file path.
+///
+/// ```compile_fail
+/// let said = String::from("message Mom");
+/// let _ = cay_core::memory::Label::new(&said);
+/// ```
+///
+/// ```compile_fail
+/// let _ = cay_core::memory::Label::from(String::from("message Mom"));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label(Cow<'static, str>);
 
@@ -189,11 +198,14 @@ fn path_stats(path: Label, sorted: &[u32]) -> PathStats {
 }
 
 /// The `pct`-th percentile of `sorted` (ascending) by nearest rank: the smallest value with at
-/// least `pct` percent of the values at or below it.
-fn percentile(sorted: &[u32], pct: u32) -> Option<u32> {
-    let n = sorted.len();
-    let rank = (n * pct as usize).div_ceil(100).max(1);
-    sorted.get(rank.min(n).checked_sub(1)?).copied()
+/// least `pct` percent of the values at or below it, so the result is always one of the values
+/// and nothing is interpolated. `None` when `sorted` is empty or `pct` is not in 1..=100.
+pub fn percentile<T: Copy>(sorted: &[T], pct: u8) -> Option<T> {
+    if !(1..=100).contains(&pct) {
+        return None;
+    }
+    let rank = (sorted.len() * usize::from(pct)).div_ceil(100);
+    sorted.get(rank.checked_sub(1)?).copied()
 }
 
 #[cfg(test)]
@@ -296,12 +308,27 @@ mod tests {
         let mem = Memory::open_in_memory().unwrap();
         // Outside the window: would drag both percentiles up if counted.
         mem.latency_add(&row(99, TYPED_RULES, 10_000)).unwrap();
+        // The first row sits exactly at the window's start.
         for ms in 1..=100 {
-            mem.latency_add(&row(100 + i64::from(ms), TYPED_RULES, ms))
+            mem.latency_add(&row(99 + i64::from(ms), TYPED_RULES, ms))
                 .unwrap();
         }
-        for ms in [800, 900, 700, 1_000] {
-            mem.latency_add(&row(500, PTT_MODEL, ms)).unwrap();
+        // Held and aborted commands count.
+        let held = LatencyRow {
+            held: true,
+            ..row(500, PTT_MODEL, 800)
+        };
+        let aborted = LatencyRow {
+            aborted: true,
+            ..row(500, PTT_MODEL, 1_000)
+        };
+        for r in [
+            held,
+            aborted,
+            row(500, PTT_MODEL, 900),
+            row(500, PTT_MODEL, 700),
+        ] {
+            mem.latency_add(&r).unwrap();
         }
         assert_eq!(
             mem.latency_stats(100).unwrap(),
@@ -333,7 +360,10 @@ mod tests {
         assert_eq!(percentile(&[10, 20, 30, 40], 95), Some(40));
         assert_eq!(percentile(&[7], 50), Some(7));
         assert_eq!(percentile(&[7], 95), Some(7));
-        assert_eq!(percentile(&[1, 2, 3], 0), Some(1));
-        assert_eq!(percentile(&[], 50), None);
+        assert_eq!(percentile(&[1, 2, 3], 1), Some(1));
+        assert_eq!(percentile(&[0.5, 1.5], 50), Some(0.5));
+        assert_eq!(percentile(&[1, 2, 3], 0), None);
+        assert_eq!(percentile(&[1, 2, 3], 101), None);
+        assert_eq!(percentile::<u32>(&[], 50), None);
     }
 }

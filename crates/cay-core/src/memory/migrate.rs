@@ -51,7 +51,8 @@ CREATE INDEX triggers_armed ON triggers (armed) WHERE armed = 1;
 pub(crate) const LATEST: u32 = MIGRATIONS.len() as u32;
 
 /// Runs the missing migrations in one write transaction and bumps `user_version` with them, so a
-/// failure leaves the file as it was. Refuses a file from a newer build.
+/// failure leaves the file as it was. Refuses a file from a newer build. The version is written
+/// even when nothing ran, so a file that cannot be written is found here, at open.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;

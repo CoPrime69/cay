@@ -4,7 +4,7 @@
 mod latency;
 mod migrate;
 
-pub use latency::{InputMode, Label, LatencyRow, PathStats};
+pub use latency::{InputMode, Label, LatencyRow, PathStats, percentile};
 
 use std::fmt;
 use std::path::Path;
@@ -102,9 +102,10 @@ impl Memory {
     fn open_file(path: &Path) -> Result<Self, DbError> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(LOCK_WAIT)?;
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Migrate first, so a file this build refuses is not switched to WAL.
         migrate::migrate(&mut conn)?;
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         Ok(Memory { conn })
     }
 }
@@ -295,6 +296,43 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         assert_eq!(user_version(&conn), migrate::LATEST + 1);
         assert!(names(&conn, "table").is_empty());
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete", "the journal mode was changed");
+    }
+
+    #[test]
+    fn corrupt_file_is_an_error_and_left_as_it_was() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        let garbage = vec![7u8; 8192];
+        std::fs::write(&path, &garbage).unwrap();
+
+        match Memory::open(&path) {
+            Err(DbError::Sqlite(e)) => {
+                assert_eq!(e.sqlite_error_code(), Some(ErrorCode::NotADatabase))
+            }
+            Err(e) => panic!("unexpected error: {e}"),
+            Ok((_, opened)) => panic!("a corrupt file was opened as {opened:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), garbage);
+    }
+
+    #[test]
+    fn failed_migration_leaves_the_file_as_it_was() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        {
+            // The last statement of migration 2 will fail, after migration 1 and most of 2 ran.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE x (a); CREATE INDEX triggers_armed ON x (a);")
+                .unwrap();
+        }
+        assert!(matches!(Memory::open(&path), Err(DbError::Sqlite(_))));
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&conn), 0);
+        assert_eq!(names(&conn, "table"), ["x"]);
     }
 
     #[test]
@@ -324,16 +362,57 @@ mod tests {
     }
 
     #[test]
+    fn read_only_file_falls_back_to_memory() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        drop(Memory::open(&path).unwrap());
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+
+        let (mem, opened) = Memory::open(&path).unwrap();
+        assert_eq!(opened, Opened::InMemory(Fallback::Unwritable));
+        assert_eq!(names(&mem.conn, "table"), TABLES);
+    }
+
+    #[test]
     fn in_memory_store_has_the_full_schema() {
         let mem = Memory::open_in_memory().unwrap();
         assert_eq!(names(&mem.conn, "table"), TABLES);
         assert_eq!(user_version(&mem.conn), migrate::LATEST);
     }
 
+    /// Every TEXT column, each holding a fixed name, an id list or a key chosen in code. A new
+    /// TEXT column has to be added here on purpose; one that can hold user text is `_enc` instead.
+    const TEXT_COLUMNS: &[&str] = &[
+        "aliases.kind",
+        "episodes.alias_ids",
+        "episodes.outcome",
+        "episodes.skill",
+        "facts.key",
+        "facts.source",
+        "latency_log.backend",
+        "latency_log.input",
+        "latency_log.path",
+        "latency_log.state",
+        "latency_log.tier",
+        "places.app",
+        "state_history.from_state",
+        "state_history.reason",
+        "state_history.to_state",
+        "tasks.locks",
+        "tasks.state",
+        "triggers.kind",
+        "undo_log.skill",
+        "update_state.k",
+        "update_state.v",
+    ];
+
     #[test]
-    fn encrypted_columns_are_blobs() {
+    fn encrypted_columns_are_blobs_and_text_columns_are_known() {
         let mem = Memory::open_in_memory().unwrap();
         let mut enc = 0;
+        let mut text = Vec::new();
         for table in TABLES {
             let mut stmt = mem
                 .conn
@@ -349,8 +428,13 @@ mod tests {
                     enc += 1;
                     assert_eq!(ty, "BLOB", "{table}.{name}");
                 }
+                if ty == "TEXT" {
+                    text.push(format!("{table}.{name}"));
+                }
             }
         }
         assert_eq!(enc, 10);
+        text.sort();
+        assert_eq!(text, TEXT_COLUMNS);
     }
 }
