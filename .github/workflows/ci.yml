@@ -1,0 +1,149 @@
+# Required checks on every PR (docs/ci.md). Job ids are the check names the main ruleset matches;
+# renaming one is a Tier A change. Actions are pinned to full commit SHAs.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: re-check a changed PR title or body
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR; every other run gets its own group, so no push to main is cancelled while pending.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # rustfmt for the whole workspace, clippy for the platform-free crates on the Linux target.
+  # --all-features everywhere: the fakes feature gates tests (required-features) that are otherwise skipped.
+  lint-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p cay-core -p cay-skill-api -p cay-platform --all-targets --all-features -- -D warnings
+
+  # Proves the OS-free crates build and pass their tests without Windows (not Linux support);
+  # lint-linux lints the same crates.
+  test-portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform --all-features
+
+  clippy-windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  test-windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - run: cargo nextest run --locked --workspace --all-features
+      - run: cargo test --locked --workspace --all-features --doc # nextest does not run doctests
+
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # changelog.py reads VERSION at the base; forbidden_words.py reads the range's messages
+          persist-credentials: false
+      - name: Resolve the commit range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base=$PR_BASE head=$PR_HEAD
+          else
+            head=$GITHUB_SHA
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+              base=$(git rev-parse "origin/$DEFAULT_BRANCH")
+            else
+              base=$BEFORE
+            fi
+          fi
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
+          echo "range: $base...$head"
+      - name: Unit tests for tools/ci
+        if: ${{ !cancelled() }} # run every gate, so one run reports every failure
+        run: python3 -m unittest discover -s tools/ci -p 'test_*.py'
+      - name: versioncheck
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/versioncheck.py
+      - name: changelog
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/changelog.py "$BASE_SHA"
+      - name: forbidden words
+        if: ${{ !cancelled() }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          FORBIDDEN_WORDS: ${{ secrets.FORBIDDEN_WORDS }}
+        run: python3 tools/ci/forbidden_words.py "$BASE_SHA" "$HEAD_SHA"
+      - name: signed commits
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/signed_commits.py "$BASE_SHA" "$HEAD_SHA"
+      - run: rustup toolchain install --no-self-update
+        if: ${{ !cancelled() }}
+      - name: depcheck (windows-rs only in cay-platform-windows)
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/depcheck.py
+      - name: one version of the windows crate
+        if: ${{ !cancelled() }}
+        run: |
+          dups=$(cargo tree --locked -d --depth 0 --target all --prefix none)
+          if grep -E '^windows v' <<< "$dups"; then
+            echo "::error::more than one version of the windows crate is in the tree (cargo tree -d)"
+            exit 1
+          fi
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: ${{ !cancelled() }}
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny --locked check
+        if: ${{ !cancelled() }}
