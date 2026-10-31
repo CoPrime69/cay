@@ -1,13 +1,15 @@
-//! Per-process GPU memory from the `GPU Process Memory` performance counters. Their instances are
-//! named `pid_<pid>_luid_<adapter>_phys_<n>`, one per adapter and physical GPU a process uses.
+//! PDH performance counters: per-process GPU memory from `GPU Process Memory`, and an open
+//! [`Sampler`] for rate counters such as `GPU Engine`. The GPU counters' instances start with
+//! `pid_<pid>_luid_<adapter>_phys_<n>`, one per adapter and physical GPU a process uses.
 
 use std::marker::PhantomData;
 use std::{iter, ptr, slice};
 
 use windows_sys::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE,
-    PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
-    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT, PDH_FMT_COUNTERVALUE,
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
+    PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhOpenQueryW,
 };
 
 const DEDICATED: &str = r"\GPU Process Memory(*)\Dedicated Usage";
@@ -16,7 +18,7 @@ const SHARED: &str = r"\GPU Process Memory(*)\Shared Usage";
 /// Dedicated and shared GPU memory of `pid` in bytes, each summed over its instances. Either is 0
 /// when it cannot be read (no GPU counters on this machine), so a RAM figure that subtracts them
 /// errs high, never low.
-pub(super) fn gpu_memory(pid: u32) -> (u64, u64) {
+pub(crate) fn gpu_memory(pid: u32) -> (u64, u64) {
     let Some(query) = Query::open() else {
         return (0, 0);
     };
@@ -31,6 +33,38 @@ pub(super) fn gpu_memory(pid: u32) -> (u64, u64) {
         dedicated.sum(&prefix).unwrap_or(0),
         shared.sum(&prefix).unwrap_or(0),
     )
+}
+
+/// A query with one counter that stays open between reads, for rate counters: PDH computes a
+/// rate from the query's last two collections, so a value needs two [`collect`](Self::collect)
+/// calls some time apart.
+pub(crate) struct Sampler {
+    query: Query,
+    /// Closed with the query.
+    counter: PDH_HCOUNTER,
+}
+
+// SAFETY: PDH query and counter handles belong to the process, not to the thread that opened
+// them, and every use goes through `&self` or `&mut self` of one owner at a time.
+unsafe impl Send for Sampler {}
+
+impl Sampler {
+    /// Opens a query on the English counter `path`; `None` when the machine has no such counter.
+    pub(crate) fn open(path: &str) -> Option<Self> {
+        let query = Query::open()?;
+        let counter = query.add(path)?.0;
+        Some(Self { query, counter })
+    }
+
+    /// Takes a reading.
+    pub(crate) fn collect(&self) -> bool {
+        self.query.collect()
+    }
+
+    /// The counter, to read its values.
+    pub(crate) fn counter(&self) -> Counter<'_> {
+        Counter(self.counter, PhantomData)
+    }
 }
 
 /// A real-time PDH query, closed on drop with its counters.
@@ -65,24 +99,44 @@ impl Drop for Query {
 }
 
 /// A counter of a [`Query`], valid while the query is open.
-struct Counter<'q>(PDH_HCOUNTER, PhantomData<&'q Query>);
+pub(crate) struct Counter<'q>(PDH_HCOUNTER, PhantomData<&'q Query>);
 
 impl Counter<'_> {
     /// The sum of the collected values whose instance name starts with `prefix`.
     fn sum(&self, prefix: &[u16]) -> Option<u64> {
+        let mut total = 0u64;
+        let ok = self.each(PDH_FMT_LARGE, |name, value| {
+            if name.starts_with(prefix) {
+                // SAFETY: PDH_FMT_LARGE was asked for, so `largeValue` is the member written.
+                let value = unsafe { value.Anonymous.largeValue };
+                total = total.saturating_add(u64::try_from(value).unwrap_or(0));
+            }
+        });
+        ok.then_some(total)
+    }
+
+    /// The sum of the collected values, as floating point, whose instance name `keep` accepts.
+    pub(crate) fn sum_f64(&self, keep: impl Fn(&[u16]) -> bool) -> Option<f64> {
+        let mut total = 0.0;
+        let ok = self.each(PDH_FMT_DOUBLE, |name, value| {
+            if keep(name) {
+                // SAFETY: PDH_FMT_DOUBLE was asked for, so `doubleValue` is the member written.
+                total += unsafe { value.Anonymous.doubleValue };
+            }
+        });
+        ok.then_some(total)
+    }
+
+    /// Calls `f` with the name and value, in `format`, of each collected instance that holds
+    /// valid data; false when the values cannot be read.
+    fn each(&self, format: PDH_FMT, mut f: impl FnMut(&[u16], &PDH_FMT_COUNTERVALUE)) -> bool {
         let (mut size, mut count) = (0u32, 0u32);
         // SAFETY: a zero size with a null buffer only asks for the size needed.
         let status = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.0,
-                PDH_FMT_LARGE,
-                &mut size,
-                &mut count,
-                ptr::null_mut(),
-            )
+            PdhGetFormattedCounterArrayW(self.0, format, &mut size, &mut count, ptr::null_mut())
         };
         if status != PDH_MORE_DATA {
-            return None;
+            return false;
         }
         // u64 storage keeps the items aligned.
         let mut buf = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
@@ -91,14 +145,14 @@ impl Counter<'_> {
         let status = unsafe {
             PdhGetFormattedCounterArrayW(
                 self.0,
-                PDH_FMT_LARGE,
+                format,
                 &mut size,
                 &mut count,
                 buf.as_mut_ptr().cast(),
             )
         };
         if status != 0 {
-            return None;
+            return false;
         }
         // SAFETY: on success the buffer starts with `count` initialised items.
         let items = unsafe {
@@ -107,7 +161,6 @@ impl Counter<'_> {
                 count as usize,
             )
         };
-        let mut total = 0u64;
         for item in items {
             let status = item.FmtValue.CStatus;
             if item.szName.is_null()
@@ -116,14 +169,9 @@ impl Counter<'_> {
                 continue;
             }
             // SAFETY: `szName` points to a NUL-terminated name inside `buf`, which is alive.
-            let name = unsafe { wide_str(item.szName) };
-            if name.starts_with(prefix) {
-                // SAFETY: PDH_FMT_LARGE was asked for, so `largeValue` is the member written.
-                let value = unsafe { item.FmtValue.Anonymous.largeValue };
-                total = total.saturating_add(u64::try_from(value).unwrap_or(0));
-            }
+            f(unsafe { wide_str(item.szName) }, &item.FmtValue);
         }
-        Some(total)
+        true
     }
 }
 

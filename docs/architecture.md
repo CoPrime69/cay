@@ -32,8 +32,11 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`) and
 `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
-depends on no workspace crate; its pipe protocol is implemented on both sides against a shared
-fixture file.
+depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
+sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
+the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
+Win32 declaration allowed outside `cay-platform-windows`, and `cay-stt`'s tests keep `unsafe` code
+and `extern` blocks to that file.
 
 ## 3. Write rule
 
@@ -161,12 +164,14 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 
 ## 7. Windows backend
 
-`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`; off Windows
-the crate is empty. One module per trait family, each hiding every OS type behind the trait. Every
-`unsafe` block carries a `// SAFETY:` comment (clippy's `undocumented_unsafe_blocks` is on), and
-every handle is owned by `OwnedHandle` or a small drop guard, so no error path leaks one. Win32
-errors map to `PlatformError` in one place (`error.rs`): not found, denied, unsupported and busy
-codes get their variant, the rest are `Os(code)`.
+`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`, and on COM
+APIs (DXGI, DXCore) through `windows`; off Windows the crate is empty. One module per trait family,
+each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
+(clippy's `undocumented_unsafe_blocks` is on), every handle is owned by `OwnedHandle` or a small
+drop guard, and every COM object by its `windows` wrapper, which releases it on drop, so no error
+path leaks one. Win32 errors and COM `HRESULT`s map to `PlatformError` in one place (`error.rs`):
+not found, denied, unsupported and busy codes get their variant (an `HRESULT` that wraps a Win32
+code maps like the code), the rest are `Os(code)`.
 
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
@@ -192,8 +197,91 @@ codes get their variant, the rest are `Os(code)`.
   Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
   belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
   working set and `Memory::set_priority` sets the memory priority.
+- **GPU adapters** (`gpu`, `WinGpu`). `adapters` lists DXGI's adapters (`EnumAdapters1`) with
+  each one's LUID, name and dedicated VRAM, the software adapter (WARP) included, so the list is
+  never empty. DXGI cannot tell an integrated GPU from a discrete one, so DXCore's `IsIntegrated`
+  property decides: an adapter is discrete when it is hardware and DXCore says it is not
+  integrated, and one DXCore cannot classify is not discrete. DXGI and DXCore are not apartment
+  COM, so no thread needs `CoInitializeEx`; each call creates its factory and releases every
+  object before it returns.
+- **VRAM budget.** `budget` reads the adapter's local segment with
+  `IDXGIAdapter3::QueryVideoMemoryInfo`. Its `budget` is what Windows lets Cay use under the
+  current pressure from every process, and its `usage` counts only Cay's own process, so it is an
+  estimate of global pressure; a child's own VRAM comes from `Processes::memory`.
+- **3D use.** `process_3d_use` sums the `GPU Engine` counter's `Utilization Percentage` over the
+  process's 3D-engine instances (`pid_<pid>_..._engtype_3D`) on every adapter. PDH computes this
+  rate from two reads, so the query stays open between calls: a call within 2 s of the previous
+  one measures over that gap and took 1.2 to 1.9 ms on the baseline laptop; any other call reads
+  twice, 200 ms (est.) apart, and blocks that long. The first call in a process took 1.15 to
+  1.65 s, most of it the one-time counter-name load the first `memory` read also pays, so it
+  belongs off every gated path like that read. A machine without the counters gives
+  `Unsupported`.
+- **Device match.** `match_device` parses `llama-server --list-devices`, where every backend
+  prints `<id>: <name> (<total> MiB, <free> MiB free)`. The match is the one line whose name
+  equals the adapter's, ignoring case and spacing, and whose total is within 10% of the adapter's
+  dedicated VRAM: on the baseline laptop CUDA lists the discrete GPU at 6143 MiB and Vulkan at
+  5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
+  counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
+  an integrated GPU does not match; only a discrete GPU is pinned.
 
-## 8. Hotkey
+## 8. Model server client
+
+`cay-core::llm` is the blocking HTTP client `cay.exe` uses to talk to its `llama-server` children,
+over `ureq` with a hand-written server-sent-events reader. It never retries; whoever sends the
+request decides that.
+
+- **Loopback only.** `ChildClient::new` accepts only `http://127.0.0.1:<port>`, and its connector
+  opens TCP connections to 127.0.0.1 and nothing else. No proxy (ureq would otherwise read the
+  proxy environment variables), no redirects, no TLS. Every request carries
+  `Authorization: Bearer <key>`, the per-launch key the child was given in `LLAMA_API_KEY`.
+- **Calls.** `stream` posts to `/v1/chat/completions` with `stream` and `cache_prompt` always on;
+  `health` gets `/health`; `slot_save` and `slot_restore` post `{"filename": …}` to
+  `/slots/0?action=save` and `?action=restore`.
+- **Request shapes.** `ChatRequest` has one constructor per call type and private fields, so a
+  shape cannot be built wrong. Grammar text comes from the grammar builder unchanged.
+
+  | Constructor | Messages | Sampling | `n_predict` | Grammar | `n_probs` |
+  | --- | --- | --- | --- | --- | --- |
+  | `route`, `clarify` | prefix (system) + suffix (user) | `temperature 0` | 16 | yes | 50 |
+  | `click` | same | `temperature 0` | 8 | yes | 50 |
+  | `step` | same | `temperature 0` | 12 | yes | 50 |
+  | `score` | same, the suffix ending in the question | none | 0 | no | 50 |
+  | `draft` | same + the route line as an assistant turn the model continues; stops at a blank line | temperature 0.7, top-p 0.8, top-k 20, min-p 0 | 400 | no | 0 |
+  | `transcript` | instructions and names (system) + a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
+  | `slot_build` | prefix alone | none | 0 | no | 0 |
+
+  The server continues a trailing assistant turn and rejects two. The committed text of a
+  transcript loses its trailing whitespace, because the next token brings its own leading space;
+  the stream then carries only the new text. With `n_predict 0` llama-server still samples one
+  token and reports its top tokens, which is what `score` reads.
+- **The stream.** Each chunk's new text goes to the caller's callback in order, with the top tokens
+  of each position before sampling (`post_sampling_probs: false`). The stream ends at `[DONE]`
+  with the stop reason (`Stop` or `Length`) and the server's timings (`cache_n`, `prompt_n`,
+  `prompt_ms`, `predicted_n`, `predicted_ms`). Keep-alive comments are skipped. An event that is
+  not valid JSON, has an unknown finish reason or is over 1 MiB is `Malformed`.
+- **Abort and time limits.** Every request opens its own connection, which is never reused.
+  `CancelToken::cancel`, from any thread, shuts that connection down: llama-server sees the close,
+  cancels the task and closes its end, which ends the blocked read. The token shares the socket
+  with the request rather than holding a duplicated handle, because on Windows a handle duplicated
+  just after connect can refuse the shutdown. Windows does not wake a blocked read on a local
+  shutdown, so a child that never reacts holds the read until the deadline. The connect timeout is 250 ms (est.):
+  a loopback connect normally takes well under a millisecond, but one stalled for 21 s in about
+  2,100 measured requests, and on Windows a refused connect takes about 2 s. The caller's deadline
+  covers the whole request; missing it also closes the connection.
+- **Errors.** `LlmError` carries codes and lengths only: `Http { status }`, `ContextExceeded` (the
+  prompt is longer than `-c`; the caller asks a question, never retries), `Malformed { len }`,
+  `Cancelled`, `ConnectTimeout`, `Deadline`, `Io(kind)`, and `NotLoopback` or `InvalidKey` at
+  construction.
+- **Privacy.** Prompts, audio and model output never reach a log: `ModelText` and `ApiKey` print
+  `..`, and `Message` and `ChatRequest` print kinds and lengths. `cay-core` turns on `log`'s
+  `max_level_debug`, which compiles the trace level out of the whole build: ureq traces raw
+  request and response bytes there, and its debug lines carry only URIs, addresses, state changes
+  and an allow-list of headers (no `Authorization`). Cay's own log lines keep the levels above trace.
+- **Tests** run against a loopback server inside the test that replays streams shaped like
+  llama-server's. One ignored test runs against a real server:
+  `CAY_LLAMA_TEST_URL=http://127.0.0.1:<port>` and, if the server has a key, `CAY_LLAMA_TEST_KEY`.
+
+## 9. Hotkey
 
 `cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
 It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
