@@ -115,8 +115,8 @@ impl Args {
     }
 
     /// May this argument name the recipient of a send? Only if the user gave it: their words, their
-    /// aliases, their saved facts or a system list they picked from. Page text, an earlier line's output
-    /// and a trigger's arguments never may; a missing argument never may.
+    /// aliases or their saved facts. A system list, page text, an earlier line's output and a trigger's
+    /// arguments never may; a missing argument never may.
     pub fn provenance_ok_for_send(&self, recipient_arg: &str) -> bool {
         self.get(recipient_arg).is_some_and(|a| {
             matches!(
@@ -124,7 +124,6 @@ impl Args {
                 ArgProvenance::Transcript(_)
                     | ArgProvenance::Alias(_)
                     | ArgProvenance::Memory { .. }
-                    | ArgProvenance::AppList { .. }
             )
         })
     }
@@ -254,7 +253,6 @@ mod tests {
                 ArgProvenance::Transcript(_)
                     | ArgProvenance::Alias(_)
                     | ArgProvenance::Memory { .. }
-                    | ArgProvenance::AppList { .. }
             );
             let args = one("to", ArgValue::Text("Mom".into()), p.clone());
             assert_eq!(args.provenance_ok_for_send("to"), ok, "{p:?}");
@@ -262,9 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn page_ref_and_trigger_recipients_are_refused() {
+    fn page_app_list_ref_and_trigger_recipients_are_refused() {
         for p in [
             ArgProvenance::Page,
+            ArgProvenance::AppList {
+                list: "start_menu".into(),
+            },
             ArgProvenance::Ref { line: 0 },
             ArgProvenance::Trigger(TriggerId(1)),
         ] {

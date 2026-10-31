@@ -71,7 +71,7 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
 - **Provenance.** Every argument is an `Arg`: a value and where it came from (the command's words,
   an alias, a saved fact, an earlier line's output, a page, a system list such as the installed
   apps, or a trigger). `Args::provenance_ok_for_send` accepts a recipient only from the words, an
-  alias, a saved fact or a system list; page text, an earlier line's output and a trigger's
+  alias or a saved fact; a system list, page text, an earlier line's output and a trigger's
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
   supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
   output always has that line as its provenance, so the output never passes as the user's words.
