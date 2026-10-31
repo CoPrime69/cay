@@ -210,8 +210,9 @@ code maps like the code), the rest are `Os(code)`.
   rate from two reads, so the query stays open between calls: a call within 2 s of the previous
   one measures over that gap and took 1.2 to 1.9 ms on the baseline laptop; any other call reads
   twice, 200 ms (est.) apart, and blocks that long. The first call in a process took 1.15 to
-  1.25 s, most of it the one-time counter-name load the first `memory` read also pays. A machine
-  without the counters gives `Unsupported`.
+  1.65 s, most of it the one-time counter-name load the first `memory` read also pays, so it
+  belongs off every gated path like that read. A machine without the counters gives
+  `Unsupported`.
 - **Device match.** `match_device` parses `llama-server --list-devices`, where every backend
   prints `<id>: <name> (<total> MiB, <free> MiB free)`. The match is the one line whose name
   equals the adapter's, ignoring case and spacing, and whose total is within 10% of the adapter's

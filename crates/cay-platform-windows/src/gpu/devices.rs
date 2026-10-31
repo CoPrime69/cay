@@ -62,6 +62,9 @@ mod tests {
             (d.id, d.name, d.mib),
             ("Vulkan1", "AMD Radeon(TM) Graphics", 8886)
         );
+        // The memory is the last parenthesis; a name may hold one of its own.
+        let d = parse("  Vulkan0: Some GPU (rev 2) (4096 MiB, 4000 MiB free)").unwrap();
+        assert_eq!((d.name, d.mib), ("Some GPU (rev 2)", 4096));
         for other in [
             "Available devices:",
             "  Device 0: NVIDIA GeForce RTX 3060 Laptop GPU, compute capability 8.6, VMM: yes",

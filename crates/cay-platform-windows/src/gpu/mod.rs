@@ -83,7 +83,7 @@ impl Gpu for WinGpu {
                 luid: from_luid(desc.AdapterLuid),
                 name: String::from_utf16_lossy(&name[..len]),
                 vram: desc.DedicatedVideoMemory as u64,
-                discrete: !software && integrated == Some(false),
+                discrete: is_discrete(software, integrated),
             });
         }
         Ok(adapters)
@@ -126,11 +126,9 @@ impl Gpu for WinGpu {
             return Err(PlatformError::Unsupported);
         }
         let read_at = Instant::now();
-        let prefix: Vec<u16> = format!("pid_{pid}_").encode_utf16().collect();
-        let suffix: Vec<u16> = "_engtype_3D".encode_utf16().collect();
         let percent = sampler
             .counter()
-            .sum_f64(|name| name.starts_with(&prefix) && name.ends_with(&suffix))
+            .sum_f64(is_3d_engine_of(pid))
             .ok_or(PlatformError::Unsupported)?;
         *engine = Some(Engine { sampler, read_at });
         Ok((percent / 100.0).clamp(0.0, 1.0) as f32)
@@ -139,6 +137,19 @@ impl Gpu for WinGpu {
     fn match_device(&self, a: &Adapter, list: &str) -> Option<GpuDevice> {
         devices::find(a, list)
     }
+}
+
+/// Discrete: hardware that DXCore calls not integrated. One DXCore cannot classify is not.
+fn is_discrete(software: bool, integrated: Option<bool>) -> bool {
+    !software && integrated == Some(false)
+}
+
+/// Accepts the `GPU Engine` instances of `pid`'s 3D engines, named
+/// `pid_<pid>_luid_<adapter>_phys_<n>_eng_<n>_engtype_3D`.
+fn is_3d_engine_of(pid: u32) -> impl Fn(&[u16]) -> bool {
+    let prefix: Vec<u16> = format!("pid_{pid}_").encode_utf16().collect();
+    let suffix: Vec<u16> = "_engtype_3D".encode_utf16().collect();
+    move |name| name.starts_with(&prefix) && name.ends_with(&suffix)
 }
 
 /// Whether DXCore calls the adapter integrated; `None` when it cannot say.
@@ -174,6 +185,58 @@ mod tests {
     fn a_luid_survives_the_round_trip() {
         for v in [0, 0x0001_0E6B, 0xFFFF_FFFF_0000_0001, u64::MAX] {
             assert_eq!(from_luid(to_luid(v)), v);
+        }
+    }
+
+    #[test]
+    fn only_hardware_that_dxcore_calls_not_integrated_is_discrete() {
+        assert!(is_discrete(false, Some(false)));
+        for (software, integrated) in [
+            (false, Some(true)),
+            (false, None),
+            (true, Some(false)),
+            (true, Some(true)),
+            (true, None),
+        ] {
+            assert!(
+                !is_discrete(software, integrated),
+                "{software} {integrated:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_pids_own_3d_engines_count() {
+        // Instance names as this laptop's `GPU Engine` counter lists them.
+        let keep = is_3d_engine_of(23928);
+        for (instance, counted) in [
+            (
+                "pid_23928_luid_0x00000000_0x00010265_phys_0_eng_0_engtype_3D",
+                true,
+            ),
+            (
+                "pid_23928_luid_0x00000000_0x00010E6B_phys_0_eng_0_engtype_3D",
+                true,
+            ),
+            (
+                "pid_23928_luid_0x00000000_0x00010265_phys_0_eng_7_engtype_Copy",
+                false,
+            ),
+            (
+                "pid_23928_luid_0x00000000_0x00010265_phys_0_eng_1_engtype_High Priority Compute",
+                false,
+            ),
+            (
+                "pid_2392_luid_0x00000000_0x00010265_phys_0_eng_0_engtype_3D",
+                false,
+            ),
+            (
+                "pid_239281_luid_0x00000000_0x00010265_phys_0_eng_0_engtype_3D",
+                false,
+            ),
+        ] {
+            let name: Vec<u16> = instance.encode_utf16().collect();
+            assert_eq!(keep(&name), counted, "{instance}");
         }
     }
 }
