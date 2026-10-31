@@ -157,3 +157,42 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   per path over a window by nearest rank, counting held and aborted commands, since the user
   waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
   that reports a p50 or p95 calls it, so every report computes the same number.
+
+## 7. Hotkey
+
+`cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
+It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
+runs and is tested without the OS. Its four timings are constants there: `HOLD_THRESHOLD` (250 ms),
+`DOUBLE_TAP_WINDOW` (300 ms, counted from the tap's release), `SESSION_SILENCE_DEFAULT` (20 s, the
+default of the session's silence setting) and `RELEASE_POLL` (10 ms, how often the backend checks
+for the release while the key is down; the OS registers the chord without key repeat and sends no
+release event).
+
+| What you do | What happens |
+| --- | --- |
+| Hold for at least `HOLD_THRESHOLD`, speak, release | Push-to-talk; the release ends the utterance |
+| Tap | The text box opens; capture keeps running until `DOUBLE_TAP_WINDOW` passes, then stops and the buffered audio is dropped |
+| Tap twice within `DOUBLE_TAP_WINDOW` | Voice session, until "done" / "bas" / "that's all", the silence limit or the hotkey |
+| Tap while a card or question shows | The island takes focus so the keyboard can answer it |
+| Hotkey during a session | Ends the session |
+| Emergency-stop hotkey, in any state | Everything stops; back to Idle |
+
+States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
+key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
+release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
+final transcript routes the oldest finalised utterance, so a key pressed again while a final is
+still decoding starts a new utterance, and both are routed in press order. In Typing, Enter routes
+the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing or Finalising
+starts a new press.
+
+- **Clarifications.** An utterance whose press began while the island had a question open is
+  routed as the answer to that question, even if the question closes before its transcript is ready.
+- **Games.** While a fullscreen game is in front, key-down captures without warming the models
+  (the command runs in game mode), and a tap opens nothing, because typing needs the island:
+  commands are spoken, by push-to-talk or a double-tap session.
+- **Wakeups.** `next_wake` says when to send the next tick: the next timer, or the next release
+  poll while the key is held. Idle, Typing and Finalising have no timer, so an idle Cay never
+  wakes for the hotkey.
+- **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
+  inside a session belongs to the speech worker. The machine is told only that a session ended by
+  voice, that speech was heard (for the silence limit) and that a final transcript is ready.
