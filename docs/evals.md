@@ -45,7 +45,8 @@ Devanagari a hypothesis still contains.
 - **Percentiles (p50, p95).** Over the pooled samples of a path, by the nearest-rank method: the
   p-th percentile is the smallest sample with at least p% of the samples at or below it. Nothing
   is interpolated, so the result is always a measured sample; p95 of 20 samples is the 19th
-  smallest.
+  smallest. The ranking is `cay_core::memory::percentile`, the same one the latency log's p50 and
+  p95 use.
 
 ## The lexicon
 

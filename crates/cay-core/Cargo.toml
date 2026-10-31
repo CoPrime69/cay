@@ -8,3 +8,5 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Exact pin: rusqlite minor releases have broken builds before (docs/deps.md).
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
