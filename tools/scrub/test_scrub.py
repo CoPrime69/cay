@@ -282,9 +282,17 @@ class AttributeTest(unittest.TestCase):
         self.assertNotIn("ribat", tags.texts[0])
         self.assertEqual([leak.where for leak in find_leaks(out, load_deny("ribat"))], ["<style>", "<div id>"])
 
-    def test_angular_attribute_names_are_kept_and_pass_the_leak_check(self):
-        out = scrub('<div _ngcontent-ng-c2711393557="" class="a">x</div>')
-        self.assertIn("_ngcontent-ng-c2711393557", out)
+    def test_ids_in_inline_css_selectors_and_attribute_names_follow_renamed_ids(self):
+        out = scrub('<style>#u-447700900123>.a{color:red}@media (min-width:600px){:is(.m-0123456789abcdef0123){}}'
+                    '[data-user="asha.verma@mailbox.acme"],.row[_ngcontent-ng-c2711393557]{content:"a>b"}</style>'
+                    '<div id="u-447700900123" class="m-0123456789abcdef0123" data-user="asha.verma@mailbox.acme"'
+                    ' _ngcontent-ng-c2711393557="">x</div>')
+        attrs = Tags(out).attrs[1]
+        angular = next(name for name in attrs if name.startswith("_ngcontent"))
+        self.assertRegex(attrs["id"], r"^u-000\d{9}$")
+        self.assertRegex(angular, r"^_ngcontent-ng-c000\d{7}$")
+        self.assertIn(f'<style>#{attrs["id"]}>.a{{color:red}}@media (min-width:600px){{:is(.{attrs["class"]}){{}}}}'
+                      f'[data-user="{attrs["data-user"]}"],.row[{angular}]{{content:"a>b"}}</style>', out)
         self.assertEqual(find_leaks(out, []), [])
 
     def test_svg_url_references_follow_renamed_ids(self):

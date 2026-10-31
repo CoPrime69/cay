@@ -9,7 +9,8 @@ stays Devanagari. Drops scripts, event handlers, frames, comments and external r
 inline placeholder. In ids, classes and other kept attributes, a word of 4 or more characters that is replaced
 in the page's text or text attributes (a name shown as text and used in `data-user`, a class or an id) is
 replaced there too, unless it is a word of the keep list or of an inline CSS selector (`.hidden`, `[data-state=
-"open"]`), which are UI words. An attribute value `url(#id)` (`fill`, `clip-path`) is renamed like the id.
+"open"]`), which are UI words. An attribute value `url(#id)` (`fill`, `clip-path`) is renamed like the id, and so
+are the ids, emails and phone numbers in attribute names and inline CSS selectors (`#u-447700900123`).
 
 Stand-ins are numbered, not derived from the original: the n-th distinct word, email, phone number, URL or id of
 the page gets a candidate from a hash of n, so nothing about the original leaks except its length and shape, and
@@ -275,7 +276,7 @@ class _Collector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.keep, self.names = keep, _Names()
         self.keep_words = {w.casefold() for entry in keep for w in _runs(entry) if _is_word(w[0])}
-        self.out = []  # str, or ("text" | "attr", pieces)
+        self.out = []  # str, or ("text" | "attr" | "css", pieces)
         self.forbidden = set()
         self.shown = set()  # casefolded words replaced in text and text attributes, not in URLs
         self.styled = set()  # casefolded words of inline CSS selectors
@@ -408,12 +409,10 @@ class _Collector(HTMLParser):
             pieces = self._attr(tag, name, value)
             if pieces is None:
                 continue
-            if value is None:
-                self.out.append(f" {name}")
-                continue
-            self.out.append(f' {name}="')
-            self.out.append(("attr", pieces))
-            self.out.append('"')
+            self.out.append(" ")
+            self.out.append(("attr", self._ids(name, names=False)))  # `_ngcontent-ng-c2711393557`, as in the CSS
+            if value is not None:
+                self.out += ['="', ("attr", pieces), '"']
         self.out.append(f"{close}>")
         self.css = tag == "style" and not close
 
@@ -443,10 +442,13 @@ class _Collector(HTMLParser):
     def handle_data(self, data):
         if self.drop:
             return
-        if self.css:
-            css = neutralise_css(data)
-            self.styled.update(w.casefold() for s in CSS_SELECTOR.findall(css) for w in _runs(s) if _is_word(w[0]))
-            self.out.append(css)
+        if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
+            css, pieces, pos = neutralise_css(data), [], 0
+            for selector in CSS_SELECTOR.finditer(css):
+                self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))
+                pieces += [css[pos:selector.start()], *self._ids(selector.group(), names=False)]
+                pos = selector.end()
+            self.out.append(("css", [*pieces, css[pos:]]))
         else:
             self.out.append(("text", self._text(data)))
 
@@ -471,7 +473,7 @@ def scrub(page, keep=frozenset()):
         else:
             kind, pieces = part
             text = "".join(p if isinstance(p, str) else collector.names.render(p) for p in pieces)
-            out.append(html.escape(text, quote=kind == "attr"))
+            out.append(text if kind == "css" else html.escape(text, quote=kind == "attr"))
     return "".join(out)
 
 

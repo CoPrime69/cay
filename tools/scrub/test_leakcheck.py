@@ -51,8 +51,11 @@ class PhoneTest(unittest.TestCase):
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["phone"])
 
-    def test_attribute_names_are_not_checked_for_phones(self):
-        self.assertEqual(kinds('<div _ngcontent-ng-c2711393557="" class="a"></div>'), [])
+    def test_phones_in_attribute_names(self):
+        for page in ['<div data-chat-447700900123="" class="a"></div>', '<div _ngcontent-ng-c2711393557=""></div>']:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["phone"])
+        self.assertEqual(kinds('<div _ngcontent-ng-c0007113935=""></div>'), [])  # as scrub renames it
 
     def test_synthetic_phone_starts_with_000(self):
         self.assertEqual(kinds("<p>call +00 04821 93017 or 00048219301</p>"), [])
