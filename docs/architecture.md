@@ -157,3 +157,52 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   per path over a window by nearest rank, counting held and aborted commands, since the user
   waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
   that reports a p50 or p95 calls it, so every report computes the same number.
+
+## 7. Route lines
+
+The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
+that constrains its output for each request from the manifests (sent in llama-server's `grammar`
+field), and `parse_plan` reads the reply into a `Plan`. Both take the same `Request` (the
+transcript, the element list, the mode and the local clock) and share one set of rules, so the
+grammar lets the model emit only lines the parser reads.
+
+- **Lines.** The skill's short id, then one `|`-separated field per argument given, in manifest
+  order: a word span for `name` and `span` (`4` or `2-5`, from 1, inclusive), the value for
+  `enum`, digits within the manifest's bounds for `int` (0 to 999 when it gives none), `30m`,
+  `1h` or `3d` (up to three digits) or a clock time `at 18:30` for `dur`, `$n` (an earlier line,
+  from 0) for `ref`, an element id for `elem`, and for `flag` either `-` and a span (a negated
+  name) or the argument's own name (a switch): "launch 007 on not the work account and turn
+  wifi off" is `g|2|-6|wifi`. A skill with no arguments given is its short id alone. A span covers the entity's own words ("switch
+  steam to my alt account" gives `S|5`). `t16.step` carries one or two actions instead: `k<id>`
+  (click), `t<id>|<span>` (type the span into the element), `e` (Enter), `su` and `sd` (scroll).
+  `-` alone means no skill fits.
+- **Optional arguments.** An omitted optional argument has no field. Where leaving out different
+  optional arguments would fit the same fields, each field goes to the earliest argument that can
+  take it, so an optional argument is given with the earlier ones of the same shape.
+- **Drafts.** `>` ends the line of a skill with `drafts = true` whose `text` span is given: Cay
+  writes the text from those words, then waits for "send it" (`m|2|4-6>` for "mail Rahul that
+  I'll be late").
+- **Plans.** One to three lines. Every line but the last is a chainable skill, so a send is
+  always the last line; the exception is a trigger (a `trigger.*` skill), which is always the
+  second-to-last line, followed by the one `trigger_ok` line it runs: `1|1h` then `w|on`, or
+  `L|2`, `4|$0`, `w|on`.
+- **Requests.** A `Route` request allows every skill, and can leave out plans of several lines
+  or triggers; `Click` allows one `click` line and `Step` one `t16.step` line of up to
+  `max_actions` actions. A skill that needs an element appears only with a non-empty element
+  list, whose ids are one character class in the grammar; without one, a step can only press
+  Enter or scroll. For the shipped skills, a 40-word command and a 60-id list, the grammar is
+  about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
+- **Provenance.** A span argument is the command's words with `Transcript` provenance of that
+  span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. Every other
+  field (an enum value, int, duration, element or switch) comes from the router's reading of the
+  whole command, so its provenance is the span of every word. A clock time is the next time the
+  request's local clock shows it.
+- **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
+  refuses it, and the reply counts as no plan.
+- **Tests.** `crates/cay-core/tests/data/manifest_examples.tsv` gives every manifest example its
+  expected line (or why no single plan carries it), and `generated_rows.tsv` is a sample of the
+  synthetic command set with the generator's own reading of each line (`route_rows.py` makes
+  it). Each line must parse to that reading and pass the generated grammar, through a small GBNF
+  recognizer in the tests; property tests check that random valid lines read back as written
+  and that the grammar and the parser agree on damaged ones. An ignored test loads the grammars
+  into a real llama-server.
