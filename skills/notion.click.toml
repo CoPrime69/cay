@@ -1,0 +1,17 @@
+# Class runtime: the classifier picks each click's class; navigation runs freely, anything else is supervised by
+# its class.
+id          = "notion.click"
+short       = "K"
+summary     = "Click an element on a web Notion page"
+examples    = ["click the projects toggle", "projects wale toggle pe click karo"]
+route       = "extension"
+site        = "www.notion.so"
+side_effect = "runtime"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+target = { kind = "elem", description = "the element" }
+
+[verify]
+kind = "custom"   # the focused element or page changed

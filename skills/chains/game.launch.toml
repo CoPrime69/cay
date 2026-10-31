@@ -1,0 +1,30 @@
+# The executor expands the wifi flag into Wi-Fi off now and a trigger that turns it back on when the game exits,
+# resolves the negated account flag to an account name from step 1, and skips step 2 when that flag is absent.
+# Steps have no trigger, resolve or skip form of their own (not built yet).
+id       = "game.launch"
+short    = "g"
+summary  = "Launch a Steam game on the right account, optionally with Wi-Fi off while it runs"
+examples = ["launch 007 on not the work account and turn wifi off", "007 chalao work wale account pe nahi, aur wifi band karo"]
+patterns = ["launch {game}", "{game} chalao"]
+route    = "composite"
+languages = ["en", "hi-Latn"]
+
+[args]
+game    = { kind = "name", description = "the game" }
+account = { kind = "flag", description = "a negated account name, such as not the work one", optional = true }
+wifi    = { kind = "flag", description = "Wi-Fi off while the game runs, back on when it exits", optional = true }
+
+[[steps]]
+skill = "steam.find_game"
+args  = { game = "$game" }
+
+[[steps]]
+skill = "steam.accounts"
+
+[[steps]]
+skill = "steam.switch_account"
+args  = { account = "$account" }
+
+[[steps]]
+skill = "steam.launch"
+args  = { game = "$0.id" }

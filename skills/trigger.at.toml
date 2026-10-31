@@ -1,0 +1,16 @@
+# The action a trigger wraps is a route line of its own, not an argument. Class local_write: arming changes local
+# state, and the trigger's chip can cancel it.
+id          = "trigger.at"
+short       = "2"
+summary     = "Run an action at a time"
+examples    = ["turn wifi back on at 18:30", "saade chhe baje wifi on karo"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 1000
+languages   = ["en", "hi-Latn"]
+
+[args]
+time = { kind = "dur", description = "the time, such as at 18:30" }
+
+[verify]
+kind = "custom"   # the trigger is armed

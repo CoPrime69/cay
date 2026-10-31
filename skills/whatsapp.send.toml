@@ -1,0 +1,24 @@
+id          = "whatsapp.send"
+short       = "7"
+summary     = "Send a WhatsApp message to one chat"
+examples    = ["whatsapp mom I'm on my way", "send Manan this link on WhatsApp", "Manan ko WhatsApp pe bolo main aa raha hoon"]
+patterns    = ["whatsapp {chat} {text}", "{chat} ko whatsapp pe bolo {text}"]
+route       = "extension"
+site        = "web.whatsapp.com"
+side_effect = "external_send"
+undo        = "none"
+timeout_ms  = 8000
+locks       = ["tab:{profile}/{tab}", "input"]
+needs_foreground = true
+trigger_ok  = false
+languages   = ["en", "hi-Latn"]
+drafts      = true
+chainable   = false
+
+[args]
+chat = { kind = "name", description = "contact or group name", snap = "whatsapp_chat" }
+text = { kind = "span", description = "the message" }
+
+[verify]
+kind = "dom_contains"
+arg  = "text"

@@ -1,0 +1,26 @@
+id       = "project.clean_zip"
+short    = "Z"
+summary  = "Recycle a project's venv, then zip the project"
+examples = ["go to project A, delete its venv and zip it", "project A ka venv hata ke zip kar do"]
+patterns = ["zip {project} without the venv", "{project} ka venv hata ke zip karo"]
+route    = "composite"
+languages = ["en", "hi-Latn"]
+
+[args]
+project = { kind = "name", description = "the project", snap = "folder" }
+
+[[steps]]
+skill = "fs.find_project"
+args  = { project = "$project" }
+
+[[steps]]
+skill = "py.find_venvs"
+args  = { dir = "$0.path" }
+
+[[steps]]
+skill = "fs.recycle"
+args  = { target = "$1.paths" }
+
+[[steps]]
+skill = "fs.zip"
+args  = { dir = "$0.path" }

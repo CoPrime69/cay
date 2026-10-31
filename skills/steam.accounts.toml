@@ -1,0 +1,11 @@
+id          = "steam.accounts"
+short       = "A"
+summary     = "List the Steam accounts signed in on this PC"
+examples    = ["show my steam accounts", "mere steam accounts dikhao"]
+phrases     = ["show my steam accounts", "steam accounts dikhao", "mere steam accounts dikhao"]
+route       = "skill"
+side_effect = "read"
+languages   = ["en", "hi-Latn"]
+
+[verify]
+kind = "custom"

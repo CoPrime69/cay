@@ -1,0 +1,16 @@
+# Undo none: the undo log cannot restore a volume yet.
+id          = "audio.volume"
+short       = "V"
+summary     = "Set the output volume"
+examples    = ["set volume to 30", "volume 30 karo"]
+patterns    = ["set volume to {level}", "volume {level}", "volume {level} karo"]
+route       = "skill"
+side_effect = "local_write"
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+level = { kind = "int", description = "percent", min = 0, max = 100 }
+
+[verify]
+kind = "custom"

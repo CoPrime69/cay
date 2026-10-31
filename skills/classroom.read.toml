@@ -1,0 +1,18 @@
+id          = "classroom.read"
+short       = "q"
+summary     = "Read a pending Google Classroom assignment's description"
+examples    = ["open assignment 3 in classroom on my college profile", "college profile pe classroom ka assignment 3 kholo"]
+route       = "extension"
+site        = "classroom.google.com"
+side_effect = "read"
+timeout_ms  = 15000
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+course     = { kind = "name", description = "the course, else every course", optional = true }
+assignment = { kind = "span", description = "which assignment, else the pending one", optional = true }
+account    = { kind = "name", description = "the Chrome profile's account", snap = "email", optional = true }
+
+[verify]
+kind = "custom"   # the description text is non-empty

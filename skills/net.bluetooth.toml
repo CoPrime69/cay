@@ -1,0 +1,17 @@
+# How "chalu" and "band" map to on and off is the lexicon's (not built yet).
+id          = "net.bluetooth"
+short       = "b"
+summary     = "Turn Bluetooth on or off"
+examples    = ["turn bluetooth on", "bluetooth chalu karo"]
+patterns    = ["turn bluetooth {state}", "bluetooth {state}", "bluetooth {state} karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+state = { kind = "enum", description = "on or off", values = ["on", "off"] }
+
+[verify]
+kind = "custom"

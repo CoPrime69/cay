@@ -1,0 +1,16 @@
+# Class runtime: the classifier picks each click's class from its element.
+id          = "click"
+short       = "c"
+summary     = "Click an element by its id in the current list"
+examples    = ["click send", "projects pe click karo"]
+route       = "skill"
+side_effect = "runtime"
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+target = { kind = "elem", description = "the element" }
+
+[verify]
+kind = "custom"   # a re-read shows the change

@@ -1,0 +1,18 @@
+# The launched window comes forward, so this is a foreground step and takes the input lock.
+id          = "claude_code.open"
+short       = "O"
+summary     = "Open a Claude Code session in a Windows Terminal tab"
+examples    = ["start Claude Code in the intern app", "intern app mein Claude Code chalu karo"]
+patterns    = ["start claude code in {dir}", "{dir} mein claude code chalu karo"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 15000
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the folder, else the one in context", snap = "folder", optional = true }
+
+[verify]
+kind = "process_running"

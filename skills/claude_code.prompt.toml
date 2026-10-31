@@ -1,0 +1,17 @@
+# Every prompt, dictated or drafted, waits for "send it".
+id          = "claude_code.prompt"
+short       = "P"
+summary     = "Send a prompt to the open Claude Code session"
+examples    = ["tell Claude Code fix the login bug", "Claude Code ko bolo login bug theek karo"]
+patterns    = ["tell claude code {text}", "claude code ko bolo {text}"]
+route       = "skill"
+side_effect = "external_send"
+locks       = ["console"]
+drafts      = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+text = { kind = "span", description = "the prompt" }
+
+[verify]
+kind = "custom"   # the prompt appears in the session

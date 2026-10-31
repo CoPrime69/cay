@@ -43,3 +43,20 @@ On `ERROR_ALREADY_EXISTS` the rename tries `name (2)`, `name (3)` and so on, so 
 never overwritten and a stopped or failed write leaves no half file under the real name. At start,
 Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
 the same staging and rename, with replace allowed because they are Cay's.
+
+## 4. Skill manifests
+
+Each skill's supervision comes from its TOML manifest under `skills/` (composites under
+`skills/chains/`), never from the model. `cay-skill-api::manifest` holds the schema and its rules;
+docs/skills.md lists every field.
+
+- **Validation.** `Manifest::validate` checks the rules one file can decide; `ManifestSet::new`
+  checks the rest: unique ids and shorts, and every composite step resolved against the set, so a
+  composite's class is the highest of its steps' classes and the class rules (`trigger_ok`,
+  `chainable`, `drafts`) are checked against it.
+- **Classes.** `drafts = true` is allowed only on `external_send`, so text Cay writes always reaches
+  a "send it" card. Generic clicks and keystrokes are `runtime`: the classifier decides each action,
+  so they are never chainable, never `trigger_ok` and never a composite step.
+- **Loading.** `ManifestSet::load_dir` fails on the first bad file. It is the CI and test loader
+  (`tests/skills.rs` validates the whole shipped set); the runtime loader in `cay-core`, which skips
+  a bad file and says so, is not built yet.

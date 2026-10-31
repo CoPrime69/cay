@@ -1,0 +1,19 @@
+# timeout_ms covers waiting out a 30 s ad.
+id          = "youtube.play"
+short       = "y"
+summary     = "Play a YouTube video fullscreen, such as a show's latest episode with a guest"
+examples    = ["play the latest episode of the show with the guest on youtube", "youtube pe us show ka latest episode chalao"]
+patterns    = ["play {query} on youtube", "youtube pe {query} chalao"]
+route       = "extension"
+site        = "www.youtube.com"
+side_effect = "read"
+timeout_ms  = 45000
+locks       = ["tab:{profile}/{tab}", "input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+query = { kind = "span", description = "the show, guest or title" }
+
+[verify]
+kind = "dom_attr"   # document.fullscreenElement set

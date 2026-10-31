@@ -1,0 +1,17 @@
+# The "stash and continue" answer when a switch finds uncommitted changes.
+id          = "git.stash"
+short       = "t"
+summary     = "Stash a repo's uncommitted changes under a dated name"
+examples    = ["stash my changes in the intern app", "intern app ke changes stash karo"]
+patterns    = ["stash my changes in {dir}", "{dir} ke changes stash karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the repo folder", snap = "folder" }
+
+[verify]
+kind = "custom"

@@ -1,0 +1,17 @@
+# timeout_ms covers the first-run scan of the project folders.
+id          = "fs.find_project"
+short       = "f"
+summary     = "Find a project folder by name"
+examples    = ["find project A", "project A kahan hai"]
+patterns    = ["find project {project}", "project {project} kahan hai"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 5000
+languages   = ["en", "hi-Latn"]
+
+[args]
+project = { kind = "name", description = "the project", snap = "folder" }
+
+[verify]
+kind = "path_exists"
+arg  = "project"

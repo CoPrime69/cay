@@ -1,0 +1,36 @@
+# The branch is always dev, a literal, not an argument.
+id       = "project.open_latest"
+short    = "E"
+summary  = "Pull a project's latest dev branch and open it in VS Code"
+examples = ["open VS Code on the intern app and pull the latest dev", "intern app VS Code mein kholo aur latest dev pull karo"]
+patterns = ["open vs code on {project} and pull the latest dev", "{project} vs code mein kholo aur latest dev pull karo"]
+route    = "composite"
+foreground = ["vscode.open"]
+languages = ["en", "hi-Latn"]
+
+[args]
+project = { kind = "name", description = "the project", snap = "folder" }
+
+[[steps]]
+skill = "fs.find_project"
+args  = { project = "$project" }
+
+[[steps]]
+skill = "git.status"
+args  = { dir = "$0.path" }
+
+[[steps]]
+skill = "git.fetch"
+args  = { dir = "$0.path" }
+
+[[steps]]
+skill = "git.switch"
+args  = { dir = "$0.path", branch = "dev" }
+
+[[steps]]
+skill = "git.ff_only"
+args  = { dir = "$0.path", upstream = "origin/dev" }
+
+[[steps]]
+skill = "vscode.open"
+args  = { dir = "$0.path" }

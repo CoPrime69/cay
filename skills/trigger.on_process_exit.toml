@@ -1,0 +1,16 @@
+# The action a trigger wraps is a route line of its own, not an argument. Class local_write: arming changes local
+# state, and the trigger's chip can cancel it.
+id          = "trigger.on_process_exit"
+short       = "4"
+summary     = "Run an action when a program an earlier step started exits"
+examples    = ["turn wifi back on when the game closes", "game band ho to wifi on karo"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 1000
+languages   = ["en", "hi-Latn"]
+
+[args]
+process = { kind = "ref", description = "the earlier line that started it" }
+
+[verify]
+kind = "custom"   # the trigger is armed

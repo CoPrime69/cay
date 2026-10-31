@@ -1,0 +1,17 @@
+# How "chalu" and "band" map to on and off is the lexicon's (not built yet).
+id          = "net.wifi"
+short       = "w"
+summary     = "Turn Wi-Fi on or off"
+examples    = ["turn wifi off", "wifi band karo"]
+patterns    = ["turn wifi {state}", "wifi {state}", "wifi {state} karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+state = { kind = "enum", description = "on or off", values = ["on", "off"] }
+
+[verify]
+kind = "custom"   # the radio state, or on the Native Wifi fallback the adapter's connection

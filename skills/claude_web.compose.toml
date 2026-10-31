@@ -1,0 +1,19 @@
+id          = "claude_web.compose"
+short       = "Q"
+summary     = "Send a prompt to Claude on claude.ai"
+examples    = ["paste it into Claude and ask it to explain the steps", "isko Claude mein daal ke bolo steps samjhao"]
+route       = "extension"
+site        = "claude.ai"
+side_effect = "external_send"
+timeout_ms  = 15000
+locks       = ["tab:{profile}/{tab}", "input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+text    = { kind = "span", description = "the prompt" }
+context = { kind = "ref", description = "an earlier line's output quoted in the prompt", optional = true }
+
+[verify]
+kind = "dom_contains"
+arg  = "text"

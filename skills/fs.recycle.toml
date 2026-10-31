@@ -1,0 +1,17 @@
+id          = "fs.recycle"
+short       = "d"
+summary     = "Move a file or folder to the Recycle Bin"
+examples    = ["delete the old notes folder", "old notes folder hata do"]
+patterns    = ["delete {target}", "{target} hata do"]
+route       = "skill"
+side_effect = "destructive"
+undo        = "custom"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+target = { kind = "name", description = "the file or folder", snap = "folder" }
+
+[verify]
+kind = "path_gone"
+arg  = "target"

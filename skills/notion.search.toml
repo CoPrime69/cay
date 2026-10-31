@@ -1,0 +1,15 @@
+id          = "notion.search"
+short       = "n"
+summary     = "List Notion pages as a numbered list"
+examples    = ["show my notion pages", "notion mein projects dhundo"]
+phrases     = ["show my notion pages", "notion pages dikhao"]
+patterns    = ["search notion for {query}", "notion mein {query} dhundo"]
+route       = "skill"
+side_effect = "read"
+languages   = ["en", "hi-Latn"]
+
+[args]
+query = { kind = "span", description = "what to search for, else recent pages", optional = true }
+
+[verify]
+kind = "api_returns"

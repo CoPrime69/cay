@@ -1,0 +1,17 @@
+# timeout_ms covers a Steam restart; undo switches back.
+id          = "steam.switch_account"
+short       = "S"
+summary     = "Switch Steam to another signed-in account"
+examples    = ["switch steam to my other account", "steam ka account badlo"]
+patterns    = ["switch steam to {account}", "steam pe {account} account lagao"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 60000
+languages   = ["en", "hi-Latn"]
+
+[args]
+account = { kind = "name", description = "the Steam account", snap = "steam_account" }
+
+[verify]
+kind = "custom"

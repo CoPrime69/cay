@@ -1,0 +1,17 @@
+# kind has one value, reel, the only kind v1 needs.
+id          = "instagram.latest_shared"
+short       = "l"
+summary     = "Read the link of the latest reel shared in the open Instagram thread"
+examples    = ["get the latest reel in this thread", "is chat ki latest reel ka link do"]
+patterns    = ["get the latest {kind} in this thread", "is chat ki latest {kind} ka link do"]
+route       = "extension"
+site        = "www.instagram.com"
+side_effect = "read"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+kind = { kind = "enum", description = "what was shared", values = ["reel"] }
+
+[verify]
+kind = "custom"   # the URL matches instagram.com/reel/<id>

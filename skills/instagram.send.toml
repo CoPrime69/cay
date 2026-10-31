@@ -1,0 +1,20 @@
+id          = "instagram.send"
+short       = "i"
+summary     = "Send an Instagram DM, or share the open reel, to one thread"
+examples    = ["DM Riya on Instagram running late", "Riya ko instagram pe bolo late ho raha hoon"]
+patterns    = ["dm {thread} on instagram {text}", "{thread} ko instagram pe bolo {text}"]
+route       = "extension"
+site        = "www.instagram.com"
+side_effect = "external_send"
+locks       = ["tab:{profile}/{tab}", "input"]
+needs_foreground = true
+drafts      = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+thread = { kind = "name", description = "the thread", snap = "instagram_thread" }
+text   = { kind = "span", description = "the message, or the open reel's link" }
+
+[verify]
+kind = "dom_contains"
+arg  = "text"

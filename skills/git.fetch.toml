@@ -1,0 +1,16 @@
+# local_write, not read: it updates and prunes remote-tracking refs. There is nothing to undo.
+id          = "git.fetch"
+short       = "h"
+summary     = "Fetch a repo's remote branches"
+examples    = ["fetch the intern app", "intern app fetch karo"]
+patterns    = ["fetch {dir}", "{dir} fetch karo"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the repo folder", snap = "folder" }
+
+[verify]
+kind = "custom"

@@ -1,0 +1,14 @@
+# No "like it" phrase: in a voice session that is a card's confirm verb.
+id          = "youtube.like"
+short       = "Y"
+summary     = "Like the YouTube video that is playing"
+examples    = ["like this video", "is video ko like karo"]
+phrases     = ["like this video", "is video ko like karo"]
+route       = "extension"
+site        = "www.youtube.com"
+side_effect = "public"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[verify]
+kind = "dom_attr"   # the like button's aria-pressed is true

@@ -1,0 +1,21 @@
+# timeout_ms covers loading the compose window and the send after "send it".
+id          = "gmail.send"
+short       = "m"
+summary     = "Send an email from Gmail after showing the full draft"
+examples    = ["mail Rahul that I'll be late", "Rahul ko mail karo ki main late aaunga"]
+patterns    = ["mail {to} that {text}", "{to} ko mail karo ki {text}"]
+route       = "extension"
+site        = "mail.google.com"
+side_effect = "external_send"
+timeout_ms  = 15000
+locks       = ["tab:{profile}/{tab}", "input"]
+needs_foreground = true
+drafts      = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+to   = { kind = "name", description = "the recipient", snap = "email" }
+text = { kind = "span", description = "the mail, or the draft's brief" }
+
+[verify]
+kind = "custom"   # "Message sent" toast, or the mail in Sent

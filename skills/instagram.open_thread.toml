@@ -1,0 +1,16 @@
+id          = "instagram.open_thread"
+short       = "I"
+summary     = "Open an Instagram DM thread"
+examples    = ["open my instagram DMs with Riya", "instagram pe Riya wali chat kholo"]
+patterns    = ["open my instagram dms with {thread}", "instagram pe {thread} wali chat kholo"]
+route       = "extension"
+site        = "www.instagram.com"
+side_effect = "read"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+thread = { kind = "name", description = "the thread", snap = "instagram_thread" }
+
+[verify]
+kind = "custom"
