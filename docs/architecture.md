@@ -99,3 +99,32 @@ implementation into one `Platform` value and hands it to the core.
   fires its exit watchers (a child that already exited records none); a fake microphone counts
   as open until its `MicStream` drops; the fake pipes carry bytes both ways in memory, and a
   pipe name is `Busy` until its `Listener` drops.
+
+## 6. Storage
+
+Cay keeps its state in one SQLite file, `%LOCALAPPDATA%\Cay\cay.db`, through `rusqlite` with
+SQLite bundled and no full-text index. `cay-core::memory` owns the file; `Memory` is its one
+writer connection, held by the coordinator thread, in WAL mode with `synchronous=NORMAL`.
+
+- **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
+  `latency_log`, `state_history` and `update_state`. A column ending in `_enc` is a BLOB for
+  encrypted data (DPAPI through the `Crypto` trait, not wired yet); every other column holds ids,
+  counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
+  user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
+  Times are Unix milliseconds.
+- **Migrations.** `memory::migrate` is a forward-only list, and `PRAGMA user_version` says how many
+  have run. `Memory::open` runs the missing ones and sets the version in one write transaction, so
+  a failure leaves the file as it was. A shipped migration is never edited; a schema change is a
+  new entry. A file from a newer build is refused and left untouched.
+- **Fallback.** When the file is locked by another connection (after a short wait) or it or its
+  folder cannot be created or written, `Memory::open` returns an in-memory store with the full
+  schema and says which (`Opened::InMemory(Fallback::Locked)` or `Fallback::Unwritable`); memory
+  and undo then last until exit. A corrupt file is an error, not a fallback.
+- **Latency log.** One `latency_log` row per command: the block times (speech, rules, routing,
+  dispatch), time to action, the path, state, tier, backend and input mode, and whether the turn
+  was held, aborted or served by a speculative route. `LatencyRow` has no field that can hold
+  content: names are `Label`s, which only a `&'static str` makes, so no transcript, text, file
+  path or recipient can reach the log. `Memory::latency_stats` gives p50 and p95 of time to action
+  per path over a window by nearest rank, counting held and aborted commands, since the user
+  waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
+  that reports a p50 or p95 calls it, so every report computes the same number.

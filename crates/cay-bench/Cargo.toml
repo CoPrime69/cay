@@ -12,6 +12,7 @@ name = "cay-bench"
 path = "src/main.rs"
 
 [dependencies]
+cay-core = { path = "../cay-core", version = "0.0.0" }
 thiserror = "2.0.21"
 
 [dev-dependencies]
