@@ -377,7 +377,7 @@ class SplitTest(unittest.TestCase):
         # assignments"); a dev or test one must not reach another split that way. Free text (messages, prompts) is
         # not checked, nor everyday words as above, nor assignments, which are numbers like durations and times.
         everyday = {"label", "textbox", "steam_account", "assignment"}
-        named = {s.pool for t in INPUTS.templates.values() for s in t.slots.values() if s.kind in ("name", "flag")}
+        named = {s.pool for t in INPUTS.templates.values() for s in t.slots.values() if s.kind in ("name", "flag") or s.pool == "branch"}
         entities = gen.split_entities(INPUTS.pools, INPUTS.settings.seed, INPUTS.settings.holdout)
         said = {split: [f" {' '.join(norm(r['words']))} " for r in rows] for split, rows in FULL.items()}
         for (pool, key), by_split in entities.items():
