@@ -73,15 +73,22 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   apps, or a trigger). `Args::provenance_ok_for_send` accepts a recipient only from the words, an
   alias, a saved fact or a system list; page text, an earlier line's output and a trigger's
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
-  supplies an alias, an element or a choice.
+  supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
+  output always has that line as its provenance, so the output never passes as the user's words.
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
-  refuses a span that is empty or runs past the last word.
+  refuses a span that is empty or runs past the last word. The span does not record its
+  transcript, so code that reads words through it checks the bounds again.
 - **Locks.** `HeldLocks` has no public constructor, so the `&HeldLocks` in `Ctx` shows that the
-  scheduler granted the step's locks. The scheduler's way to build one comes with the scheduler in
-  `cay-core`. Every lock is exclusive except `model`.
-- **User text.** `UserText` is text the island may show. Its `Debug` prints `UserText(..)` and
-  `SkillError`'s `Display` leaves it out, so neither puts what the user said, typed or read into a
-  log.
+  scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
+  public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
+  in the build, so neither can give only the scheduler a constructor. The scheduler, when it is
+  built, gets one hidden constructor, and CI fails if any crate but `cay-core` calls it. It is not
+  added before then: with no caller it would only be a way for a skill to forge the proof.
+- **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
+  The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
+  or a path prints `..` in its place (`UserText`, `Word`, `ArgValue::Text` and an alias's display
+  form, `TargetDesc`, `PreviewLine`, `Fingerprint`, `Outcome`, `UndoRecord` and the extension
+  request and reply types), so a stray `{:?}` in a log line cannot leak it.
 
 ## 5. Platform boundary
 

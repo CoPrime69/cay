@@ -2,26 +2,33 @@
 //! whose recipient or target did not come from the user (docs/architecture.md, "Skill API").
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::ids::{AliasId, ElemId, ListVersion, TriggerId};
 use crate::manifest::ArgName;
-use crate::text::WordSpan;
+use crate::text::{Redacted, WordSpan};
 
 /// A plan line's arguments by name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args(pub BTreeMap<ArgName, Arg>);
 
 /// One argument and its provenance. Built only through [`Arg::new`], so page text is always plain text.
+///
+/// ```compile_fail,E0451
+/// use cay_skill_api::args::{Arg, ArgProvenance, ArgValue};
+/// let a = Arg { value: ArgValue::Int(1), prov: ArgProvenance::Page };
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arg {
     value: ArgValue,
     prov: ArgProvenance,
 }
 
-/// An argument's value, one variant per manifest argument kind.
-#[derive(Clone, Debug, PartialEq)]
+/// An argument's value, one variant per manifest argument kind. Its `Debug` hides `Text` and an
+/// alias's display form.
+#[derive(Clone, PartialEq)]
 pub enum ArgValue {
     Text(String),
     /// An alias row and its display form ("Mom ❤").
@@ -36,6 +43,22 @@ pub enum ArgValue {
     /// The output of an earlier plan line, by index.
     Ref(usize),
     Flag(String),
+}
+
+impl fmt::Debug for ArgValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(_) => f.debug_tuple("Text").field(&Redacted).finish(),
+            Self::Alias(id, _) => f.debug_tuple("Alias").field(id).field(&Redacted).finish(),
+            Self::Enum(v) => f.debug_tuple("Enum").field(v).finish(),
+            Self::Elem(id, v) => f.debug_tuple("Elem").field(id).field(v).finish(),
+            Self::Int(n) => f.debug_tuple("Int").field(n).finish(),
+            Self::Dur(d) => f.debug_tuple("Dur").field(d).finish(),
+            Self::At(t) => f.debug_tuple("At").field(t).finish(),
+            Self::Ref(line) => f.debug_tuple("Ref").field(line).finish(),
+            Self::Flag(v) => f.debug_tuple("Flag").field(v).finish(),
+        }
+    }
 }
 
 /// Where an argument came from. The executor reads it before any step that sends, deletes or posts.
@@ -59,10 +82,14 @@ pub enum ArgProvenance {
 
 impl Arg {
     /// `None` when the provenance is [`ArgProvenance::Page`] and the value is anything but
-    /// [`ArgValue::Text`]: a page can supply text to show, never an alias, a target or a choice.
+    /// [`ArgValue::Text`]: a page can supply text to show, never an alias, a target or a choice. Also
+    /// `None` for an [`ArgValue::Ref`] whose provenance is not `Ref` of the same line, so an earlier
+    /// line's output never passes as the user's own words.
     pub fn new(value: ArgValue, prov: ArgProvenance) -> Option<Arg> {
         let page_non_text = prov == ArgProvenance::Page && !matches!(value, ArgValue::Text(_));
-        (!page_non_text).then_some(Arg { value, prov })
+        let ref_elsewhere =
+            matches!(value, ArgValue::Ref(line) if prov != ArgProvenance::Ref { line });
+        (!page_non_text && !ref_elsewhere).then_some(Arg { value, prov })
     }
 
     pub fn value(&self) -> &ArgValue {
@@ -170,16 +197,53 @@ mod tests {
     }
 
     #[test]
-    fn other_provenances_hold_any_value() {
+    fn other_provenances_hold_any_value_but_a_ref() {
         for p in every_provenance() {
             if p == ArgProvenance::Page {
                 continue;
             }
             for v in every_value() {
+                if matches!(v, ArgValue::Ref(_)) {
+                    continue;
+                }
                 let a = Arg::new(v.clone(), p.clone()).unwrap_or_else(|| panic!("{v:?} {p:?}"));
                 assert_eq!((a.value(), a.prov()), (&v, &p));
             }
         }
+    }
+
+    #[test]
+    fn a_ref_value_carries_its_own_line_as_provenance() {
+        for p in every_provenance() {
+            let ok = p == ArgProvenance::Ref { line: 0 };
+            assert_eq!(Arg::new(ArgValue::Ref(0), p.clone()).is_some(), ok, "{p:?}");
+        }
+        assert!(Arg::new(ArgValue::Ref(1), ArgProvenance::Ref { line: 0 }).is_none());
+    }
+
+    #[test]
+    fn debug_hides_text_and_alias_display_forms() {
+        let args = Args(BTreeMap::from([
+            (
+                "text".into(),
+                Arg::new(ArgValue::Text("hi Mom".into()), ArgProvenance::Page).unwrap(),
+            ),
+            (
+                "to".into(),
+                Arg::new(
+                    ArgValue::Alias(AliasId(1), "Mom ❤".into()),
+                    ArgProvenance::Alias(AliasId(1)),
+                )
+                .unwrap(),
+            ),
+        ]));
+        let s = format!("{args:?}");
+        assert!(!s.contains("Mom"), "{s}");
+        assert_eq!(format!("{:?}", ArgValue::Text("Mom".into())), "Text(..)");
+        assert_eq!(
+            format!("{:?}", ArgValue::Alias(AliasId(1), "Mom".into())),
+            "Alias(AliasId(1), ..)"
+        );
     }
 
     #[test]

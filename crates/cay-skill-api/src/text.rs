@@ -11,16 +11,32 @@ pub struct Transcript {
     pub utt_id: u64,
 }
 
-/// One word, with its millisecond offsets in the audio when known (a typed command has none).
-#[derive(Clone, Debug, PartialEq)]
+/// One word, with its millisecond offsets in the audio when known (a typed command has none). Its
+/// `Debug` hides the word.
+#[derive(Clone, PartialEq)]
 pub struct Word {
     pub w: String,
     pub t0: Option<u32>,
     pub t1: Option<u32>,
 }
 
+impl fmt::Debug for Word {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Word")
+            .field("w", &Redacted)
+            .field("t0", &self.t0)
+            .field("t1", &self.t1)
+            .finish()
+    }
+}
+
 /// A run of words in a transcript: 1-based and inclusive. Built only through [`Transcript::span`], so
-/// `1 <= from <= to <= words.len()` always holds.
+/// `1 <= from <= to <= words.len()` holds for the transcript that built it; the span does not record
+/// which transcript that was.
+///
+/// ```compile_fail,E0451
+/// let s = cay_skill_api::text::WordSpan { from: 1, to: 9 };
+/// ```
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct WordSpan {
     from: u16,
@@ -54,6 +70,21 @@ impl fmt::Debug for UserText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("UserText(..)")
     }
+}
+
+/// Prints `..` in a hand-written `Debug` in place of a field that holds what the user said, typed or
+/// read, a recipient or a path.
+pub(crate) struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("..")
+    }
+}
+
+/// `Some(..)` or `None`, for an optional field of that kind.
+pub(crate) fn redacted<T>(field: &Option<T>) -> Option<Redacted> {
+    field.as_ref().map(|_| Redacted)
 }
 
 #[cfg(test)]
@@ -91,6 +122,22 @@ mod tests {
             assert_eq!(t.span(from, to), None, "{from}..={to}");
         }
         assert_eq!(transcript(0).span(1, 1), None);
+    }
+
+    #[test]
+    fn transcript_debug_hides_the_words() {
+        let t = Transcript {
+            words: vec![Word {
+                w: "Mom".into(),
+                t0: Some(10),
+                t1: Some(20),
+            }],
+            script_share: 1.0,
+            utt_id: 7,
+        };
+        let s = format!("{t:?}");
+        assert!(!s.contains("Mom"), "{s}");
+        assert!(s.contains("t0: Some(10)"), "{s}");
     }
 
     #[test]

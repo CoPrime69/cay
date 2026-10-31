@@ -30,7 +30,7 @@ impl Lock {
 /// The locks the scheduler granted for this step. A skill cannot build one, so holding a `&HeldLocks` in
 /// its `Ctx` shows the grant happened.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0423
 /// let locks = cay_skill_api::lock::HeldLocks(vec![]);
 /// ```
 #[derive(Debug)]

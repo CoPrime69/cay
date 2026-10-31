@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cay_platform::{Platform, PlatformError};
+use thiserror::Error;
 
 use crate::args::Args;
 use crate::class::ActionClass;
 use crate::ids::{AliasId, ElemId, ListVersion, ProfileId, TabId, TaskId, WindowId};
 use crate::lock::{HeldLocks, Lock};
 use crate::manifest::Manifest;
-use crate::text::UserText;
+use crate::text::{Redacted, UserText, redacted};
 
 /// One skill. The executor calls `check`, then `preview`, shows the gate the manifest's class needs, then
 /// calls `run` with the manifest's locks granted, then `verify`. Every method is synchronous and runs on
@@ -105,12 +106,24 @@ pub trait ExtensionApi: Send + Sync {
     fn perm_request(&self, origin: &str) -> Result<(), ExtError>;
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A tab. Like the other request and reply types, its `Debug` hides page text and URLs.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TabInfo {
     pub tab: TabId,
     pub url: String,
     pub title: Option<String>,
     pub active: bool,
+}
+
+impl fmt::Debug for TabInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TabInfo")
+            .field("tab", &self.tab)
+            .field("url", &Redacted)
+            .field("title", &redacted(&self.title))
+            .field("active", &self.active)
+            .finish()
+    }
 }
 
 /// How much of a page to read.
@@ -121,28 +134,58 @@ pub struct ReadReq {
 }
 
 /// A page's interactive elements at one version.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ElementList {
     pub version: ListVersion,
     pub url: String,
     pub elems: Vec<Element>,
 }
 
+impl fmt::Debug for ElementList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElementList")
+            .field("version", &self.version)
+            .field("url", &Redacted)
+            .field("elems", &self.elems)
+            .finish()
+    }
+}
+
 /// One element; the extension lists password, one-time-code and payment fields with no name.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Element {
     pub id: ElemId,
     pub role: String,
     pub name: String,
 }
 
+impl fmt::Debug for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Element")
+            .field("id", &self.id)
+            .field("role", &self.role)
+            .field("name", &Redacted)
+            .finish()
+    }
+}
+
 /// One action on an element. Never a submit or Enter: those are real input from Cay.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PageAction {
     pub op: PageOp,
     pub id: ElemId,
     /// The option for `Select`.
     pub arg: Option<String>,
+}
+
+impl fmt::Debug for PageAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PageAction")
+            .field("op", &self.op)
+            .field("id", &self.id)
+            .field("arg", &redacted(&self.arg))
+            .finish()
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -163,18 +206,37 @@ pub enum TypeMode {
 }
 
 /// What `page_wait` waits for; every condition given must match.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct WaitCond {
     pub selector: Option<String>,
     pub url_prefix: Option<String>,
     pub text: Option<String>,
 }
 
+impl fmt::Debug for WaitCond {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WaitCond")
+            .field("selector", &self.selector)
+            .field("url_prefix", &redacted(&self.url_prefix))
+            .field("text", &redacted(&self.text))
+            .finish()
+    }
+}
+
 /// One of a site adapter's verify kinds, and its argument.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VerifyCheck {
     pub kind: String,
     pub arg: Option<String>,
+}
+
+impl fmt::Debug for VerifyCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyCheck")
+            .field("kind", &self.kind)
+            .field("arg", &redacted(&self.arg))
+            .finish()
+    }
 }
 
 /// Why an extension request failed.
@@ -235,7 +297,8 @@ pub struct Preview {
     pub class: ActionClass,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// One line of a preview. Its `Debug` keeps only a `Kv` label and a path's size.
+#[derive(Clone, PartialEq, Eq)]
 pub enum PreviewLine {
     Kv(String, String),
     /// A path and its size in bytes.
@@ -247,16 +310,37 @@ pub enum PreviewLine {
     },
 }
 
-/// Where a send goes: "WhatsApp", "Mom ❤", "college profile".
-#[derive(Clone, PartialEq, Eq, Debug)]
+impl fmt::Debug for PreviewLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kv(label, _) => f.debug_tuple("Kv").field(label).field(&Redacted).finish(),
+            Self::Path(_, size) => f.debug_tuple("Path").field(&Redacted).field(size).finish(),
+            Self::Warning(_) => f.debug_tuple("Warning").field(&Redacted).finish(),
+            Self::Diff { .. } => f.debug_struct("Diff").finish_non_exhaustive(),
+        }
+    }
+}
+
+/// Where a send goes: "WhatsApp", "Mom ❤", "college profile". Its `Debug` keeps only the channel.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TargetDesc {
     pub channel: String,
     pub recipient: String,
     pub account: String,
 }
 
-/// The result of `run`.
-#[derive(Clone, Debug)]
+impl fmt::Debug for TargetDesc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TargetDesc")
+            .field("channel", &self.channel)
+            .field("recipient", &Redacted)
+            .field("account", &Redacted)
+            .finish()
+    }
+}
+
+/// The result of `run`. Its `Debug` hides the output and the hint.
+#[derive(Clone)]
 pub struct Outcome {
     pub summary: UserText,
     /// What a later plan line may use through a `Ref` argument.
@@ -264,6 +348,17 @@ pub struct Outcome {
     pub undo: Option<UndoRecord>,
     /// What `verify` should look for.
     pub verify_hint: Option<String>,
+}
+
+impl fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outcome")
+            .field("summary", &self.summary)
+            .field("output", &redacted(&self.output))
+            .field("undo", &self.undo)
+            .field("verify_hint", &redacted(&self.verify_hint))
+            .finish()
+    }
 }
 
 /// The result of `verify`. `No` fails the step; `Unknown` is reported as done but not verified.
@@ -276,36 +371,24 @@ pub enum Verified {
 
 /// Why a skill method failed. `Display` never includes the user's text; the island reads that from the
 /// variant.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Error)]
 pub enum SkillError {
+    #[error("precondition failed")]
     Precondition(UserText),
+    #[error("cancelled")]
     Cancelled,
+    #[error("timed out")]
     Timeout,
+    #[error("platform: {0}")]
     Platform(PlatformError),
+    #[error("extension: {0:?}")]
     Extension(ExtError),
     /// A skill's own web API answered with an error; only the status and the body's length are kept.
-    Api {
-        status: u16,
-        body_len: usize,
-    },
+    #[error("api status {status} ({body_len} bytes)")]
+    Api { status: u16, body_len: usize },
+    #[error("verify failed")]
     Verify(UserText),
 }
-
-impl fmt::Display for SkillError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Precondition(_) => f.write_str("precondition failed"),
-            Self::Cancelled => f.write_str("cancelled"),
-            Self::Timeout => f.write_str("timed out"),
-            Self::Platform(e) => write!(f, "platform: {e}"),
-            Self::Extension(e) => write!(f, "extension: {e:?}"),
-            Self::Api { status, body_len } => write!(f, "api status {status} ({body_len} bytes)"),
-            Self::Verify(_) => f.write_str("verify failed"),
-        }
-    }
-}
-
-impl std::error::Error for SkillError {}
 
 impl From<PlatformError> for SkillError {
     fn from(e: PlatformError) -> Self {
@@ -319,8 +402,9 @@ impl From<ExtError> for SkillError {
     }
 }
 
-/// What it takes to undo a step, kept in the undo log.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// What it takes to undo a step, kept in the undo log. Its `Debug` hides paths, the stash name and the
+/// topology bytes.
+#[derive(Clone, PartialEq, Eq)]
 pub enum UndoRecord {
     /// Restored from the Recycle Bin by original path and deletion time.
     RecycledItems {
@@ -353,6 +437,42 @@ pub enum UndoRecord {
     None,
 }
 
+impl fmt::Debug for UndoRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RecycledItems { items, size } => f
+                .debug_struct("RecycledItems")
+                .field("items", &items.len())
+                .field("size", size)
+                .finish(),
+            Self::CreatedPath(_) => f.debug_tuple("CreatedPath").field(&Redacted).finish(),
+            Self::Topology(_) => f.debug_tuple("Topology").field(&Redacted).finish(),
+            Self::AudioDefault {
+                console,
+                multimedia,
+                communications,
+            } => f
+                .debug_struct("AudioDefault")
+                .field("console", console)
+                .field("multimedia", multimedia)
+                .field("communications", communications)
+                .finish(),
+            Self::Radio { kind, was_on } => f
+                .debug_struct("Radio")
+                .field("kind", kind)
+                .field("was_on", was_on)
+                .finish(),
+            Self::GitStash { .. } => f.debug_struct("GitStash").finish_non_exhaustive(),
+            Self::Typed { hwnd_hint, chars } => f
+                .debug_struct("Typed")
+                .field("hwnd_hint", hwnd_hint)
+                .field("chars", chars)
+                .finish(),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum RadioKind {
     Wifi,
@@ -382,6 +502,7 @@ mod tests {
 
     use super::*;
     use crate::args::{Arg, ArgProvenance, ArgValue};
+    use crate::ids::ShortId;
 
     #[test]
     fn a_cancel_reaches_every_clone() {
@@ -422,6 +543,102 @@ mod tests {
         for (e, want) in cases {
             assert_eq!(e.to_string(), want);
             assert!(!format!("{e:?}").contains("Mom"), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn debug_hides_what_the_user_said_read_or_saw() {
+        let m = || "Mom".to_string();
+        let elem = ElemId(ShortId(1));
+        let shown = [
+            format!(
+                "{:?}",
+                TargetDesc {
+                    channel: "WhatsApp".into(),
+                    recipient: m(),
+                    account: m(),
+                }
+            ),
+            format!("{:?}", PreviewLine::Kv("to".into(), m())),
+            format!("{:?}", PreviewLine::Path(PathBuf::from("C:/Mom"), 3)),
+            format!("{:?}", PreviewLine::Warning(m())),
+            format!(
+                "{:?}",
+                PreviewLine::Diff {
+                    before: m(),
+                    after: m(),
+                }
+            ),
+            format!(
+                "{:?}",
+                Outcome {
+                    summary: UserText(m()),
+                    output: Some(m()),
+                    undo: Some(UndoRecord::CreatedPath("C:/Mom".into())),
+                    verify_hint: Some(m()),
+                }
+            ),
+            format!(
+                "{:?}",
+                UndoRecord::RecycledItems {
+                    items: vec![("C:/Mom".into(), SystemTime::UNIX_EPOCH)],
+                    size: 1,
+                }
+            ),
+            format!(
+                "{:?}",
+                UndoRecord::GitStash {
+                    repo: "C:/Mom".into(),
+                    name: m(),
+                }
+            ),
+            format!(
+                "{:?}",
+                TabInfo {
+                    tab: TabId(1),
+                    url: m(),
+                    title: Some(m()),
+                    active: true,
+                }
+            ),
+            format!(
+                "{:?}",
+                ElementList {
+                    version: ListVersion(1),
+                    url: m(),
+                    elems: vec![Element {
+                        id: elem,
+                        role: "button".into(),
+                        name: m(),
+                    }],
+                }
+            ),
+            format!(
+                "{:?}",
+                PageAction {
+                    op: PageOp::Select,
+                    id: elem,
+                    arg: Some(m()),
+                }
+            ),
+            format!(
+                "{:?}",
+                WaitCond {
+                    selector: None,
+                    url_prefix: Some(m()),
+                    text: Some(m()),
+                }
+            ),
+            format!(
+                "{:?}",
+                VerifyCheck {
+                    kind: "sent".into(),
+                    arg: Some(m()),
+                }
+            ),
+        ];
+        for s in shown {
+            assert!(!s.contains("Mom"), "{s}");
         }
     }
 
