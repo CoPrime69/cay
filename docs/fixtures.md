@@ -49,9 +49,10 @@ What happens to the page:
 | Tags and their nesting | kept |
 | `role`, `type`, `tabindex`, `dir`, `lang`, `contenteditable` and other enumerated attributes, SVG geometry | kept verbatim |
 | `class`, `id`, `data-testid` and id references (`for`, `aria-labelledby`, `aria-controls` and the like) | kept, with emails, phone numbers (also when joined to letters, as in `user_919876543210`) and long hex or UUID ids inside replaced; references still point at their ids |
+| An attribute value `url(#id)` (`fill`, `stroke`, `clip-path`, `mask`) | the id renamed as in its `id`, so the reference still points at it |
 | ARIA state (`aria-selected`, `aria-expanded`) | kept |
 | Any other attribute holding one lowercase token (`data-icon="send"`) | kept, like `class` |
-| A word of 4 or more characters in any of the kept attributes above, except ARIA state, that the page shows as text or in a text attribute (`data-user="asha"` next to the text `@asha`) | replaced with that word's stand-in, unless it is a word of the keep list |
+| A word of 4 or more characters in any of the kept attributes above, except ARIA state, that the page shows as text or in a text attribute (`data-user="asha"` next to the text `@asha`) | replaced with that word's stand-in, unless it is a word of the keep list or of a selector in an inline `<style>` (`.hidden`, `[data-state="open"]`, `#chat-asha`): those are UI words, kept so the page's own CSS still applies; ids, emails and phone numbers inside are still replaced, and a styled word in the deny list fails the leak check |
 | Text nodes, `alt`, `title`, `placeholder`, `aria-label`, `value`, and any other attribute with free text | replaced, unless the whole value is in the keep list |
 | Links | scheme and host dropped; path segments, query keys and values and the fragment replaced unless in the keep list; `mailto:` and `tel:` get synthetic addresses and numbers; `javascript:` and other schemes become `#` |
 | Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed |
@@ -73,7 +74,8 @@ same fixture; the same name on two different pages may get two different stand-i
 
 Before anything is written, the result goes through `tools/scrub/leakcheck.py`. It fails on an email
 outside the reserved example domains, 8 or more digits in a phone-like run that does not start with `000`
-(CSS and SVG geometry are not checked for this), an absolute URL whose path or query holds an id, any term
+(CSS, SVG geometry and attribute names such as Angular's `_ngcontent-ng-c2711393557` are not checked
+for this), an absolute URL whose path or query holds an id, any term
 of the deny list, and any script, handler, frame or external resource left in the page. Re-check a fixture
 on its own with:
 
@@ -91,8 +93,10 @@ The checks are a floor, not a proof. Before committing:
 - Skim the text: the only readable words should be the site's UI strings from the keep list.
 - Look at what the scrubber keeps by design: class names, ids and single lowercase tokens in `data-*` and
   unknown attributes, except words the page shows as text (a user name such as `data-user="asha"` that
-  appears only there, or a name of 3 letters, survives unless it is in the deny list), tag and attribute
-  names, and strings inside CSS (`content: "..."`).
+  appears only there, or a name of 3 letters, survives unless it is in the deny list), words of inline CSS
+  selectors even when the page shows them as text (`#chat-asha`), a name joined to other letters or digits
+  in a kept attribute (`profileAsha`: a word is a whole run of letters and digits, so it does not match the
+  shown word `Asha`), tag and attribute names, and strings inside CSS (`content: "..."`).
 - If a selector stops matching because a class or `data-testid` word also appears in a message (`send`,
   `header`), add that word to the keep list.
 - Run the adapter's tests against it.
@@ -113,6 +117,6 @@ python -m unittest discover -s tools/scrub -p "test_*.py"
 ```
 
 The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
-consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, removal of active
-content, the leak check's findings, and a property test over 300 random pages that no 4-character
+consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, words kept for
+inline CSS, `url(#id)` references, removal of active content, the leak check's findings, and a property test over 300 random pages that no 4-character
 substring of a personal token survives.

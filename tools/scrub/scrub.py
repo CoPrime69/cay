@@ -8,7 +8,8 @@ data with synthetic text of the same shape: letters stay letters of the same cas
 stays Devanagari. Drops scripts, event handlers, frames, comments and external resources; images get a 1x1
 inline placeholder. In ids, classes and other kept attributes, a word of 4 or more characters that is replaced
 in the page's text or text attributes (a name shown as text and used in `data-user`, a class or an id) is
-replaced there too, unless it is a word of the keep list.
+replaced there too, unless it is a word of the keep list or of an inline CSS selector (`.hidden`, `[data-state=
+"open"]`), which are UI words. An attribute value `url(#id)` (`fill`, `clip-path`) is renamed like the id.
 
 Stand-ins are numbered, not derived from the original: the n-th distinct word, email, phone number, URL or id of
 the page gets a candidate from a hash of n, so nothing about the original leaks except its length and shape, and
@@ -71,7 +72,10 @@ SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:")
 URL_SAFE = "-._~!$&'()*+,;=:@"
 CSS_URL = re.compile(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", re.IGNORECASE)
 CSS_IMPORT = re.compile(r"@import[^;]*;?", re.IGNORECASE)
-CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.DOTALL)
+CSS_STRING = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'"
+CSS_COMMENT = re.compile(rf"({CSS_STRING})|/\*.*?(?:\*/|$)", re.DOTALL)  # a string is matched to keep it whole
+CSS_SELECTOR = re.compile(r"[^{}]*(?=\{)")  # selectors and at-rule preludes
+LOCAL_REF = re.compile(r"(\s*url\(\s*([\"']?)#)([^\"'()\s]+)(\2\s*\)\s*)", re.IGNORECASE)
 CSS_HOST = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//[^\s\"'()]*", re.IGNORECASE)  # image-set(), escaped url()
 TEXT_IDS = re.compile(f"(?P<url>{URL.pattern})|(?P<email>{EMAIL.pattern})|(?P<phone>{PHONE.pattern})", re.IGNORECASE)
 HEX = r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{16,}(?![0-9A-Za-z])"
@@ -96,7 +100,8 @@ def load_keep(text):
 
 
 def neutralise_css(css):
-    return CSS_HOST.sub("", CSS_URL.sub("none", CSS_IMPORT.sub("", CSS_COMMENT.sub("", css))))
+    css = CSS_COMMENT.sub(lambda m: m.group(1) or "", css)
+    return CSS_HOST.sub("", CSS_URL.sub("none", CSS_IMPORT.sub("", css)))
 
 
 def _is_word(c):
@@ -273,16 +278,18 @@ class _Collector(HTMLParser):
         self.out = []  # str, or ("text" | "attr", pieces)
         self.forbidden = set()
         self.shown = set()  # casefolded words replaced in text and text attributes, not in URLs
+        self.styled = set()  # casefolded words of inline CSS selectors
         self.drop, self.depth, self.css = None, 0, False
 
     # Pieces: lists of str (kept), _Ref (replaced) and, until resolve_kept, _Kept.
 
     def _ref(self, kind, original):
-        self.forbidden |= _grams(original, letters_only=kind == "word")
         if kind == "phone":
             key = (kind, "".join(str(unicodedata.digit(c)) for c in original if c.isdigit()))
         else:
             key = (kind, original.lower() if kind == "email" else original)
+        if original not in self.names.shapes.get(key, ()):
+            self.forbidden |= _grams(original, letters_only=kind == "word")
         self.names.add(key, original)
         return _Ref(key, original)
 
@@ -319,7 +326,7 @@ class _Collector(HTMLParser):
 
     def resolve_kept(self):
         """Replace each kept word of 4 or more characters that is replaced in the page's text."""
-        replaced = self.shown - self.keep_words
+        replaced = self.shown - self.keep_words - self.styled
         for part in self.out:
             pieces = part[1] if isinstance(part, tuple) else []
             for i, piece in enumerate(pieces):
@@ -375,6 +382,9 @@ class _Collector(HTMLParser):
             return self._href(value)
         if name in TEXT_ATTRS:
             return self._text(value)
+        ref = LOCAL_REF.fullmatch(value)
+        if ref:  # fill="url(#g1)", clip-path, mask: renamed like the id it points at
+            return [ref.group(1), *self._ids(ref.group(3)), ref.group(4)]
         if name in ID_ATTRS:
             return self._ids(value)
         if name in VERBATIM_ATTRS:
@@ -434,7 +444,9 @@ class _Collector(HTMLParser):
         if self.drop:
             return
         if self.css:
-            self.out.append(neutralise_css(data))
+            css = neutralise_css(data)
+            self.styled.update(w.casefold() for s in CSS_SELECTOR.findall(css) for w in _runs(s) if _is_word(w[0]))
+            self.out.append(css)
         else:
             self.out.append(("text", self._text(data)))
 

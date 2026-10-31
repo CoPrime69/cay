@@ -46,9 +46,13 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual(kinds('<div id="thread-340282366841710300949128"></div>'), ["phone"])
 
     def test_digits_joined_to_letters_count_as_phones(self):
-        for page in ['<div id="user_919876543210"></div>', '<div class="c919876543210"></div>']:
+        for page in ['<div id="user_919876543210"></div>', '<div class="c919876543210"></div>',
+                     '<div id="row-919876543210abc"></div>']:
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["phone"])
+
+    def test_attribute_names_are_not_checked_for_phones(self):
+        self.assertEqual(kinds('<div _ngcontent-ng-c2711393557="" class="a"></div>'), [])
 
     def test_synthetic_phone_starts_with_000(self):
         self.assertEqual(kinds("<p>call +00 04821 93017 or 00048219301</p>"), [])

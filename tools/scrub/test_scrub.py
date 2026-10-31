@@ -155,6 +155,10 @@ class RemovalTest(unittest.TestCase):
         self.assertIn(".b>.c{color:red}", self.out)
         self.assertIn('style="background-image:none"', self.out)
 
+    def test_a_comment_start_inside_a_css_string_is_not_a_comment(self):
+        out = scrub('<style>.a::after{content:"/*"}.b{color:red}</style>')
+        self.assertEqual(out, '<style>.a::after{content:"/*"}.b{color:red}</style>')
+
     def test_css_comments_and_external_urls_are_removed(self):
         out = scrub("<style>/* by kavo */.a{background:image-set('//cdn.acme/a.png' 1x)}"
                     r".b{background:u\72l(https://cdn.acme/b.png)}</style>"
@@ -263,9 +267,43 @@ class AttributeTest(unittest.TestCase):
         self.assertEqual(attrs[6]["aria-selected"], "true")  # ARIA state stays
         self.assertNotIn("draft", out)  # a word of the message
 
+    def test_a_word_shown_only_in_alt_or_title_is_replaced_in_kept_attributes(self):
+        out = scrub('<img alt="Kavolimu" src="x.png"><span title="Ribatsel"></span>'
+                    '<div data-user="kavolimu" class="u-ribatsel"></div>')
+        self.assertNotIn("kavolimu", out.lower())
+        self.assertNotIn("ribatsel", out.lower())
+
+    def test_words_styled_by_inline_css_are_kept_in_kept_attributes(self):
+        out = scrub('<style>.hidden{display:none}[data-state="open"]{color:red}#chat-ribat{}</style>'
+                    '<p>hidden open ribat</p><div class="hidden" data-state="open" id="chat-ribat"></div>')
+        tags = Tags(out)
+        self.assertEqual(tags.attrs[-1], {"class": "hidden", "data-state": "open", "id": "chat-ribat"})
+        self.assertNotIn("hidden", tags.texts[0])  # page text is still replaced
+        self.assertNotIn("ribat", tags.texts[0])
+        self.assertEqual([leak.where for leak in find_leaks(out, load_deny("ribat"))], ["<style>", "<div id>"])
+
+    def test_angular_attribute_names_are_kept_and_pass_the_leak_check(self):
+        out = scrub('<div _ngcontent-ng-c2711393557="" class="a">x</div>')
+        self.assertIn("_ngcontent-ng-c2711393557", out)
+        self.assertEqual(find_leaks(out, []), [])
+
+    def test_svg_url_references_follow_renamed_ids(self):
+        out = scrub('<svg><linearGradient id="g_123456789"></linearGradient><path fill="url(#g_123456789)"'
+                    ' stroke="url(\'#g_123456789\')" clip-path="url(#g_123456789)" mask="url( #g_123456789 )"></path>'
+                    '<rect fill="red" stroke="none"></rect></svg>')
+        attrs = Tags(out).attrs
+        new = attrs[1]["id"]
+        self.assertRegex(new, r"^g_000\d{6}$")
+        self.assertEqual(attrs[2], {"fill": f"url(#{new})", "stroke": f"url('#{new}')", "clip-path": f"url(#{new})",
+                                    "mask": f"url( #{new} )"})
+        self.assertEqual(attrs[3], {"fill": "red", "stroke": "none"})
+        self.assertEqual(find_leaks(out, []), [])
+
     def test_digit_ids_joined_to_other_characters_are_replaced(self):
-        out = scrub('<div id="user_919876543210" class="c919876543210 x" data-testid="12345678abcdef0123456789"></div>')
+        out = scrub('<div id="user_919876543210" class="c919876543210 x" data-testid="12345678abcdef0123456789"'
+                    ' data-row="row-919876543210abc"></div>')
         attrs = Tags(out).attrs[0]
+        self.assertRegex(attrs["data-row"], r"^row-000\d{9}abc$")
         self.assertRegex(attrs["id"], r"^user_000\d{9}$")
         self.assertRegex(attrs["class"], r"^c000\d{9} x$")
         self.assertRegex(attrs["data-testid"], r"^[a-f]{24}$")
