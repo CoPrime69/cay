@@ -1,0 +1,15 @@
+name: Feature request
+description: A task you would like Cay to handle.
+labels: [feature]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: The task, in your own words
+      description: What you would say to Cay, and what it should do.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters

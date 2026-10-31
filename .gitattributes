@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.nsi text eol=crlf
+*.nsh text eol=crlf
+*.gguf binary
+*.onnx binary
+*.wav binary
+*.png binary
+*.ico binary
+*.dll binary
+*.exe binary
+*.zip binary

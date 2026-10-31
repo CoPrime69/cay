@@ -1,0 +1,16 @@
+# Tier A paths (plan section 12.4): the maintainer reads these in full and merges them himself.
+/CLAUDE.md                                @CoPrime69
+/docs/adr/                                @CoPrime69
+/crates/cay-core/src/exec/                @CoPrime69
+/crates/cay-core/src/provenance/          @CoPrime69
+/crates/cay-core/src/classifier/          @CoPrime69
+/crates/cay-core/src/sched/               @CoPrime69
+/crates/cay-core/src/confirm/             @CoPrime69
+/crates/cay-core/src/update/              @CoPrime69
+/crates/cay-platform-windows/src/input/   @CoPrime69
+/crates/cay-platform-windows/src/focus/   @CoPrime69
+/crates/cay-platform-windows/src/console/ @CoPrime69
+/crates/cay-platform-windows/src/files/   @CoPrime69
+/extension/core/typing/                   @CoPrime69
+/extension/adapters/*/verify.ts           @CoPrime69
+/installer/                               @CoPrime69

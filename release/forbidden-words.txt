@@ -1,0 +1,11 @@
+# Words that must never appear in release notes, the changelog section or PR titles (plan section 22.1).
+# One case-insensitive word or phrase per line. The maintainer's personal email addresses are checked
+# too, but they live in the FORBIDDEN_EXTRA CI secret, not in this public file.
+claude
+anthropic
+co-authored-by
+chatgpt
+openai
+copilot
+gemini
+generated with

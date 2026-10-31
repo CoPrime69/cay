@@ -1,0 +1,24 @@
+name: Site changed
+description: A website Cay works with changed and an adapter broke.
+labels: [adapter, site-changed]
+body:
+  - type: input
+    id: site
+    attributes:
+      label: Site
+      placeholder: web.whatsapp.com
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What broke
+      description: The task, the step that failed, and the line Cay showed. No screenshots of private chats.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cay and extension versions
+    validations:
+      required: true
