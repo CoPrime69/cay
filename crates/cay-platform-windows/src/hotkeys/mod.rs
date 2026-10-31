@@ -43,12 +43,13 @@ const GONE: PlatformError = PlatformError::Os(ERROR_INVALID_WINDOW_HANDLE as i64
 /// One thread owns a message-only window and its message loop; `register` and `unregister`
 /// run there, because a `RegisterHotKey` registration belongs to the thread that made it. Every
 /// chord is registered with `MOD_NOREPEAT`, so a held key gives one `Down`. Windows reports no
-/// release, so while any chord is down the thread polls `GetAsyncKeyState` every 10 ms (rounded
-/// up to the system timer tick) and sends `Up` once the main key or any of the chord's modifiers
-/// is up; with nothing down it is parked in `GetMessageW` and never wakes. A chord registered twice, here or by another app, is `Busy`;
-/// a key no virtual-key code names is `Os(ERROR_INVALID_PARAMETER)`. `unregister` returns after
-/// the chord is freed: a chord that was down gets its `Up` first, and no event follows. Dropping
-/// the value frees every chord and ends the thread, which disconnects the receivers.
+/// release, so while any chord is down the thread polls `GetAsyncKeyState` every 10 ms (fired on
+/// the system timer tick) and sends `Up` once the main key or any of the chord's modifiers is up;
+/// with nothing down it is parked in `GetMessageW` and never wakes. A chord registered twice, here
+/// or by another app, is `Busy`; a key no virtual-key code names is `Os(ERROR_INVALID_PARAMETER)`.
+/// `unregister` returns after the chord is freed: a chord that was down gets its `Up` first, and
+/// no event follows. Dropping the value frees every chord and ends the thread, which disconnects
+/// the receivers.
 #[derive(Debug)]
 pub struct WinHotkeys {
     requests: Sender<Request>,
@@ -150,16 +151,11 @@ fn register_error(code: u32) -> PlatformError {
     }
 }
 
-/// UTF-16 with a terminating NUL.
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
 /// Creates the calling thread's message-only window. Its window procedure is `DefWindowProcW`:
 /// the loop handles every message Cay posts before dispatch, so no code of Cay's runs as a
 /// window callback.
 fn create_window() -> Result<HWND> {
-    let class = wide("CayHotkeys");
+    let class: Vec<u16> = "CayHotkeys".encode_utf16().chain([0]).collect();
     // SAFETY: a null name asks for the executable's own module, which needs no release.
     let instance = unsafe { GetModuleHandleW(ptr::null()) };
     let wc = WNDCLASSW {
@@ -352,10 +348,11 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use std::os::windows::io::AsRawHandle;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use cay_platform::{Key, Mods};
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
 
     use super::*;
 
@@ -381,6 +378,25 @@ mod tests {
         // SAFETY: the join handle keeps the thread handle open; `n` is a valid out-pointer.
         assert_ne!(unsafe { QueryThreadCycleTime(thread, &mut n) }, 0);
         n
+    }
+
+    /// Whether the hotkey thread used no CPU over a whole `span`. A few spans are tried, so the
+    /// tail of earlier work or one wake by other software is not counted; a poll that keeps
+    /// running never leaves a span quiet.
+    fn parks(h: &WinHotkeys, span: Duration) -> bool {
+        (0..3).any(|_| {
+            let before = cycles(h);
+            thread::sleep(span);
+            cycles(h) == before
+        })
+    }
+
+    /// Whether a poll tick reached this thread's `window` within a few timer ticks.
+    fn ticked(window: HWND) -> bool {
+        thread::sleep(Duration::from_millis(100));
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is a valid out-pointer; the window belongs to this thread.
+        unsafe { PeekMessageW(&mut msg, window, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 }
     }
 
     /// Posts what Windows posts when a chord goes down, without touching the keyboard.
@@ -424,15 +440,32 @@ mod tests {
     fn idle_thread_never_wakes() {
         let h = WinHotkeys::new().unwrap();
         let _id = h.register(chord(20)).unwrap();
-        // Let the thread finish the request and park.
-        thread::sleep(Duration::from_millis(20));
-        let before = cycles(&h);
-        thread::sleep(Duration::from_millis(500));
-        assert_eq!(
-            cycles(&h),
-            before,
+        assert!(
+            parks(&h, Duration::from_millis(500)),
             "the hotkey thread ran while nothing was down"
         );
+    }
+
+    #[test]
+    fn a_press_gives_down_and_only_the_poll_gives_up() {
+        // The pump on this thread, with no loop running, so nothing happens between the steps.
+        let window = create_window().unwrap();
+        let (sender, events) = unbounded();
+        let mut pump = Pump::new(window, sender);
+        let id = pump.register(Keys::of(chord(24)).unwrap()).unwrap();
+        pump.pressed(id.0);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [HotkeyEvent::Down(id)]
+        );
+        assert!(ticked(window), "no poll timer while the chord is down");
+        // The chord's keys are not down, so the poll sees the release and stops the timer.
+        pump.poll();
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [HotkeyEvent::Up(id)]);
+        assert!(!ticked(window), "the poll timer outlived the release");
+        pump.unregister(id);
+        // SAFETY: the window belongs to this thread.
+        unsafe { DestroyWindow(window) };
     }
 
     #[test]
@@ -440,8 +473,9 @@ mod tests {
         let h = WinHotkeys::new().unwrap();
         let events = h.events();
         let id = h.register(chord(21)).unwrap();
-        // The chord's keys are not down, so the first poll sees the release.
-        let start = Instant::now();
+        // The chord's keys are not down, so the first poll sees the release. How soon it comes is
+        // checked without a running loop in `a_press_gives_down_and_only_the_poll_gives_up`,
+        // since a busy machine can delay this thread by any amount.
         fake_press(&h, id);
         assert_eq!(
             events.recv_timeout(Duration::from_secs(1)),
@@ -451,22 +485,8 @@ mod tests {
             events.recv_timeout(Duration::from_secs(1)),
             Ok(HotkeyEvent::Up(id))
         );
-        let first_poll = start.elapsed();
         assert!(
-            first_poll >= Duration::from_millis(5),
-            "Up before a poll: {first_poll:?}"
-        );
-        assert!(
-            first_poll < Duration::from_millis(100),
-            "first poll took {first_poll:?}"
-        );
-        // Let a tick that was already due drain, then the thread must be parked again.
-        thread::sleep(Duration::from_millis(50));
-        let before = cycles(&h);
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            cycles(&h),
-            before,
+            parks(&h, Duration::from_millis(300)),
             "the poll kept running after the release"
         );
         assert!(events.try_recv().is_err());

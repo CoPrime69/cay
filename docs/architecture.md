@@ -175,10 +175,12 @@ codes get their variant, the rest are `Os(code)`.
   holds is `Busy` (`ERROR_HOTKEY_ALREADY_REGISTERED`). Windows reports no release, so while a
   chord is down a 10 ms timer on the window polls `GetAsyncKeyState`, and the chord is `Up` as
   soon as its main key or any of its modifiers is up; the timer is killed with the last release,
-  so with nothing down the thread waits in `GetMessageW` and never wakes. Windows rounds the
-  period up to its system timer tick: on the baseline laptop the first poll came 16 to 24 ms
-  after a press, and over 25 synthetic 200 ms holds `Up` arrived 0.1 to 13.8 ms after the
-  release. The window procedure is `DefWindowProcW`; the loop handles hotkey, timer and
+  so with nothing down the thread waits in `GetMessageW` and never wakes. The release arrives
+  as that `Up` event, so this poll and its period live here only and a consumer needs no timer
+  of its own to see a release. Windows fires the timer only on its system timer tick, so a poll
+  can come a few ms early or most of a tick late: on the baseline laptop the first poll came
+  2.7 to 43 ms after a press over 200 presses, and over 25 synthetic 200 ms holds `Up` arrived
+  0.1 to 13.8 ms after the release. The window procedure is `DefWindowProcW`; the loop handles hotkey, timer and
   request messages itself before dispatch, so no Cay code runs as a window callback.
   `unregister` returns once the chord is freed, after the `Up` of a chord that was down, and no
   event follows; dropping `WinHotkeys` frees every chord, ends the loop and joins the thread.
