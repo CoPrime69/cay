@@ -223,3 +223,60 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
+
+## 8. Model server client
+
+`cay-core::llm` is the blocking HTTP client `cay.exe` uses to talk to its `llama-server` children,
+over `ureq` with a hand-written server-sent-events reader. It never retries; whoever sends the
+request decides that.
+
+- **Loopback only.** `ChildClient::new` accepts only `http://127.0.0.1:<port>`, and its connector
+  opens TCP connections to 127.0.0.1 and nothing else. No proxy (ureq would otherwise read the
+  proxy environment variables), no redirects, no TLS. Every request carries
+  `Authorization: Bearer <key>`, the per-launch key the child was given in `LLAMA_API_KEY`.
+- **Calls.** `stream` posts to `/v1/chat/completions` with `stream` and `cache_prompt` always on;
+  `health` gets `/health`; `slot_save` and `slot_restore` post `{"filename": …}` to
+  `/slots/0?action=save` and `?action=restore`.
+- **Request shapes.** `ChatRequest` has one constructor per call type and private fields, so a
+  shape cannot be built wrong. Grammar text comes from the grammar builder unchanged.
+
+  | Constructor | Messages | Sampling | `n_predict` | Grammar | `n_probs` |
+  | --- | --- | --- | --- | --- | --- |
+  | `route`, `clarify` | prefix (system) + suffix (user) | `temperature 0` | 16 | yes | 50 |
+  | `click` | same | `temperature 0` | 8 | yes | 50 |
+  | `step` | same | `temperature 0` | 12 | yes | 50 |
+  | `score` | same, the suffix ending in the question | none | 0 | no | 50 |
+  | `draft` | same + the route line as an assistant turn the model continues; stops at a blank line | temperature 0.7, top-p 0.8, top-k 20, min-p 0 | 400 | no | 0 |
+  | `transcript` | instructions and names (system) + a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
+  | `slot_build` | prefix alone | none | 0 | no | 0 |
+
+  The server continues a trailing assistant turn and rejects two. The committed text of a
+  transcript loses its trailing whitespace, because the next token brings its own leading space;
+  the stream then carries only the new text. With `n_predict 0` llama-server still samples one
+  token and reports its top tokens, which is what `score` reads.
+- **The stream.** Each chunk's new text goes to the caller's callback in order, with the top tokens
+  of each position before sampling (`post_sampling_probs: false`). The stream ends at `[DONE]`
+  with the stop reason (`Stop` or `Length`) and the server's timings (`cache_n`, `prompt_n`,
+  `prompt_ms`, `predicted_n`, `predicted_ms`). Keep-alive comments are skipped. An event that is
+  not valid JSON, has an unknown finish reason or is over 1 MiB is `Malformed`.
+- **Abort and time limits.** Every request opens its own connection, which is never reused.
+  `CancelToken::cancel`, from any thread, shuts that connection down: llama-server sees the close,
+  cancels the task and closes its end, which ends the blocked read. The token shares the socket
+  with the request rather than holding a duplicated handle, because on Windows a handle duplicated
+  just after connect can refuse the shutdown. Windows does not wake a blocked read on a local
+  shutdown, so a child that never reacts holds the read until the deadline. The connect timeout is 250 ms (est.):
+  a loopback connect normally takes well under a millisecond, but one stalled for 21 s in about
+  2,100 measured requests, and on Windows a refused connect takes about 2 s. The caller's deadline
+  covers the whole request; missing it also closes the connection.
+- **Errors.** `LlmError` carries codes and lengths only: `Http { status }`, `ContextExceeded` (the
+  prompt is longer than `-c`; the caller asks a question, never retries), `Malformed { len }`,
+  `Cancelled`, `ConnectTimeout`, `Deadline`, `Io(kind)`, and `NotLoopback` or `InvalidKey` at
+  construction.
+- **Privacy.** Prompts, audio and model output never reach a log: `ModelText` and `ApiKey` print
+  `..`, and `Message` and `ChatRequest` print kinds and lengths. `cay-core` turns on `log`'s
+  `max_level_debug`, which compiles the trace level out of the whole build: ureq traces raw
+  request and response bytes there, and its debug lines carry only URIs, addresses, state changes
+  and an allow-list of headers (no `Authorization`). Cay's own log lines keep the levels above trace.
+- **Tests** run against a loopback server inside the test that replays streams shaped like
+  llama-server's. One ignored test runs against a real server:
+  `CAY_LLAMA_TEST_URL=http://127.0.0.1:<port>` and, if the server has a key, `CAY_LLAMA_TEST_KEY`.
