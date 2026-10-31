@@ -5,6 +5,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::memory::InputMode;
+
 /// A press held this long is push-to-talk; a shorter one is a tap.
 pub const HOLD_THRESHOLD: Duration = Duration::from_millis(250);
 /// A second press this soon after a tap's release starts a voice session.
@@ -29,11 +31,13 @@ pub enum Input {
     Speech,
     /// "done", "bas" or "that's all" ended a session.
     SessionDone,
-    /// The final transcript of the oldest finalised utterance is ready.
+    /// The final transcript of the oldest finalised utterance is ready. Send exactly one for
+    /// every [`Output::Finalise`], even when nothing was said, and none for an utterance
+    /// finalised before an [`Output::StopAll`]; the machine pairs them by order alone.
     FinalTranscript,
     /// Enter in the text box.
     Enter,
-    /// Esc in the text box.
+    /// Esc while the island has focus: closes the text box, or cancels a capture.
     Esc,
     /// The text box lost focus.
     FocusLost,
@@ -45,17 +49,11 @@ pub enum Input {
     GameFront(bool),
 }
 
-/// How an utterance was spoken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    PushToTalk,
-    Session,
-}
-
 /// One spoken utterance, from its press to its route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Utterance {
-    pub mode: Mode,
+    /// [`InputMode::Ptt`] or [`InputMode::Session`]; typed text is [`Output::RouteTyped`].
+    pub mode: InputMode,
     /// Pressed while a question was open: routed as the answer to that question.
     pub clarification: bool,
 }
@@ -212,7 +210,7 @@ impl HotkeyMachine {
                 };
             }
             (State::Holding { clarification }, Input::HotkeyUp) => {
-                self.finalise(Mode::PushToTalk, clarification, &mut out);
+                self.finalise(InputMode::Ptt, clarification, &mut out);
             }
             (State::Tapped { clarification, .. }, Input::HotkeyDown) => {
                 self.state = State::Session {
@@ -228,7 +226,17 @@ impl HotkeyMachine {
                 };
             }
             (State::Session { clarification, .. }, Input::HotkeyDown | Input::SessionDone) => {
-                self.finalise(Mode::Session, clarification, &mut out);
+                self.finalise(InputMode::Session, clarification, &mut out);
+            }
+            (
+                State::Pressed { .. }
+                | State::Holding { .. }
+                | State::Tapped { .. }
+                | State::Session { .. },
+                Input::Esc,
+            ) => {
+                self.state = self.rest();
+                out.push(Output::StopCapture);
             }
             (State::Typing, Input::Enter) => {
                 self.state = self.rest();
@@ -271,13 +279,13 @@ impl HotkeyMachine {
                 last_speech,
                 clarification,
             } if now >= last_speech + self.silence => {
-                self.finalise(Mode::Session, clarification, out);
+                self.finalise(InputMode::Session, clarification, out);
             }
             _ => {}
         }
     }
 
-    fn finalise(&mut self, mode: Mode, clarification: bool, out: &mut Vec<Output>) {
+    fn finalise(&mut self, mode: InputMode, clarification: bool, out: &mut Vec<Output>) {
         let u = Utterance {
             mode,
             clarification,

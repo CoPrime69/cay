@@ -175,13 +175,16 @@ release event).
 | Tap twice within `DOUBLE_TAP_WINDOW` | Voice session, until "done" / "bas" / "that's all", the silence limit or the hotkey |
 | Tap while a card or question shows | The island takes focus so the keyboard can answer it |
 | Hotkey during a session | Ends the session |
+| Esc while the island has focus and the mic is open | The capture is cancelled; nothing is routed |
 | Emergency-stop hotkey, in any state | Everything stops; back to Idle |
 
 States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
 key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
 release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
 final transcript routes the oldest finalised utterance, so a key pressed again while a final is
-still decoding starts a new utterance, and both are routed in press order. In Typing, Enter routes
+still decoding starts a new utterance, and both are routed in press order. Finals are paired with
+utterances by order alone, so the caller sends exactly one for every finalised utterance, even an
+empty one, and none for an utterance finalised before an emergency stop. In Typing, Enter routes
 the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing or Finalising
 starts a new press.
 

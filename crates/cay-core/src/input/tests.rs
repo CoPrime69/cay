@@ -31,11 +31,11 @@ impl Rig {
 }
 
 const PTT: Utterance = Utterance {
-    mode: Mode::PushToTalk,
+    mode: InputMode::Ptt,
     clarification: false,
 };
 const SESSION: Utterance = Utterance {
-    mode: Mode::Session,
+    mode: InputMode::Session,
     clarification: false,
 };
 
@@ -247,7 +247,7 @@ fn hotkey_while_a_question_is_open_marks_the_utterance_as_a_clarification() {
     r.at(0, Input::QuestionOpen(true));
     r.at(0, Input::HotkeyDown);
     let clar = Utterance {
-        mode: Mode::PushToTalk,
+        mode: InputMode::Ptt,
         clarification: true,
     };
     assert_eq!(r.at(600, Input::HotkeyUp), vec![Output::Finalise(clar)]);
@@ -262,7 +262,7 @@ fn a_session_started_while_a_question_is_open_is_a_clarification() {
     r.at(0, Input::QuestionOpen(true));
     session(&mut r);
     let clar = Utterance {
-        mode: Mode::Session,
+        mode: InputMode::Session,
         clarification: true,
     };
     assert_eq!(
@@ -319,7 +319,7 @@ fn finals_route_in_press_order() {
     r.at(620, Input::HotkeyDown);
     r.at(1_200, Input::HotkeyUp);
     let clar = Utterance {
-        mode: Mode::PushToTalk,
+        mode: InputMode::Ptt,
         clarification: true,
     };
     assert_eq!(
@@ -596,6 +596,45 @@ fn stop_while_held_ignores_the_later_release() {
     assert_eq!(r.phase(), Phase::Idle);
 }
 
+// ---- Esc while listening ----
+
+#[test]
+fn esc_while_capturing_cancels_without_finalising() {
+    for phase in [
+        Phase::Pressed,
+        Phase::Holding,
+        Phase::Tapped,
+        Phase::Session,
+    ] {
+        let (_, mut r) = in_each_phase()
+            .into_iter()
+            .find(|(p, _)| *p == phase)
+            .unwrap();
+        assert_eq!(
+            r.at(305, Input::Esc),
+            vec![Output::StopCapture],
+            "{phase:?}"
+        );
+        assert_eq!(r.phase(), Phase::Idle, "{phase:?}");
+        assert_eq!(r.m.next_wake(r.t0 + ms(305)), None, "{phase:?}");
+        // The release of the cancelled press and any later timer do nothing.
+        assert_eq!(r.at(310, Input::HotkeyUp), vec![], "{phase:?}");
+        assert_eq!(r.at(30_000, Input::Tick), vec![], "{phase:?}");
+    }
+}
+
+#[test]
+fn esc_while_capturing_keeps_an_earlier_decode() {
+    let mut r = Rig::new();
+    r.at(0, Input::HotkeyDown);
+    r.at(600, Input::HotkeyUp);
+    r.at(650, Input::HotkeyDown);
+    assert_eq!(r.at(700, Input::Esc), vec![Output::StopCapture]);
+    assert_eq!(r.phase(), Phase::Finalising);
+    assert_eq!(r.at(800, Input::FinalTranscript), vec![Output::Route(PTT)]);
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
 // ---- Inputs that do not apply are ignored ----
 
 #[test]
@@ -688,11 +727,9 @@ impl Ledger {
                 self.capturing = true;
             }
             Output::StopCapture => {
-                assert!(
-                    self.capturing && !self.session,
-                    "stop without capture: {ctx}"
-                );
+                assert!(self.capturing, "stop without capture: {ctx}");
                 self.capturing = false;
+                self.session = false;
             }
             Output::StartSession => {
                 assert!(
@@ -704,7 +741,7 @@ impl Ledger {
             Output::Finalise(u) => {
                 assert!(self.capturing, "finalise without capture: {ctx}");
                 assert_eq!(
-                    u.mode == Mode::Session,
+                    u.mode == InputMode::Session,
                     self.session,
                     "finalise mode: {ctx}"
                 );
@@ -733,7 +770,8 @@ impl Ledger {
 
 /// Runs one generated sequence, checking every output and the state after every step.
 fn run(seed: u64, len: usize) -> (Rig, Instant, Ledger) {
-    let mut g = Gen(seed | 1);
+    // Odd and distinct for every seed: xorshift needs a non-zero state.
+    let mut g = Gen(seed * 2 + 1);
     let mut r = Rig::new();
     let mut now = r.t0;
     let mut ledger = Ledger::default();
@@ -788,7 +826,7 @@ fn any_sequence_keeps_outputs_consistent_with_the_state() {
 
 #[test]
 fn stop_after_any_sequence_reaches_idle() {
-    for seed in 0..1_000 {
+    for seed in 3_000..4_000 {
         let (mut r, now, mut ledger) = run(seed, 40);
         let out = r.m.step(now, Input::StopDown);
         assert_eq!(out, vec![Output::StopAll], "seed {seed}");
@@ -801,7 +839,7 @@ fn stop_after_any_sequence_reaches_idle() {
 
 #[test]
 fn any_sequence_settles_once_the_key_is_released_and_finals_arrive() {
-    for seed in 0..1_000 {
+    for seed in 4_000..5_000 {
         let (mut r, mut now, mut ledger) = run(seed, 40);
         // Release, let every timer run out, end a session, deliver every final, leave typing.
         let settle = [
