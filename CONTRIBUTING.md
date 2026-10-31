@@ -5,12 +5,9 @@ whoever writes it. Then read `docs/architecture.md` for the part you touch.
 
 ## Pull requests
 
-- One concern per PR, under about 400 changed lines unless it is generated code or a fixture refresh.
+- Follow the process rules in section 4 of [CLAUDE.md](CLAUDE.md): PR size, the PR template, tests
+  with every bug fix, the changelog line, the version and tags.
 - Branch names are `<area>/<short-description>`, for example `core/scheduler-locks`.
-- Fill in the PR template fully. A PR that touches a gated path shows its before/after latency row.
-- Every bug fix lands with the test that reproduces it.
-- Every user-visible change adds a line under `[Unreleased]` in `CHANGELOG.md`.
-- Never edit the version anywhere but `VERSION`, and never create, move or delete a tag.
 
 ## Dependencies
 

@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-# Must equal the VERSION file (plan section 22.1); the CI version check that enforces it is not written yet.
+# Must equal the VERSION file (plan section 22.1).
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"

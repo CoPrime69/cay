@@ -1,7 +1,8 @@
 # Cay architecture
 
-This file describes Cay as built. It grows in the same PR as the code it describes; a PR that
-changes behaviour without updating its section here is not merged.
+This file describes Cay's architecture: what is built, and the rules the code must follow before it
+exists. It grows in the same PR as the code it describes; a PR that changes behaviour without
+updating its section here is not merged.
 
 ## 1. Processes
 
