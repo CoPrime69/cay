@@ -169,6 +169,9 @@ pub enum Engine {
     Moonshine,
 }
 
+/// How an utterance is captured: the wire form of `cay-core`'s `memory::InputMode`, less `Typed`.
+/// It is a type of its own because `cay-stt` depends on no workspace crate; `cay.exe` maps
+/// `InputMode` to it where it sends `utt_start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
