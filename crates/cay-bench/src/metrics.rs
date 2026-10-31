@@ -217,16 +217,15 @@ impl Tally {
 /// The `pct`th percentile of pooled `samples` by the nearest-rank method: the smallest sample
 /// such that at least `pct`% of the samples are less than or equal to it, so the result is
 /// always one of the samples and nothing is interpolated. `None` when `samples` is empty,
-/// any sample is NaN, or `pct` is not in 1..=100.
+/// any sample is NaN, or `pct` is not in 1..=100. The ranking is `cay_core::memory::percentile`,
+/// the one the latency log uses, so both report the same number for the same samples.
 pub fn percentile(samples: &[f64], pct: u8) -> Option<f64> {
-    if samples.is_empty() || !(1..=100).contains(&pct) || samples.iter().any(|s| s.is_nan()) {
+    if samples.iter().any(|s| s.is_nan()) {
         return None;
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    // Rank in 1..=n, in integers so 95% of 20 is exactly 19.
-    let rank = (usize::from(pct) * sorted.len()).div_ceil(100);
-    Some(sorted[rank - 1])
+    cay_core::memory::percentile(&sorted, pct)
 }
 
 #[cfg(test)]

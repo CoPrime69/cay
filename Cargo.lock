@@ -22,6 +22,7 @@ version = "0.0.0"
 name = "cay-bench"
 version = "0.0.0"
 dependencies = [
+ "cay-core",
  "proptest",
  "thiserror",
 ]
