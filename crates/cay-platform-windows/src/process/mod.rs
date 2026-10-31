@@ -38,20 +38,21 @@ const MAX_PATH_UNITS: usize = 32_768;
 
 /// [`Processes`] on Win32.
 ///
-/// - `launch` binds a child with `suspended_job` to a job of its own that ends it, and every
-///   process it starts, when the `ChildHandle` drops or Cay exits for any reason. A child without
-///   `suspended_job` is not bound and outlives its handle. Children get no window
-///   (`CREATE_NO_WINDOW`, or `DETACHED_PROCESS` when `detached`), inherit only their stdin pipe,
-///   and get `env` on top of Cay's environment, never on the command line. `exe` is used as
-///   given and never searched for on `PATH`, so callers pass a full path.
+/// - `launch` binds a child to a job of its own that ends it, and every process it starts, when
+///   the `ChildHandle` drops or Cay exits for any reason. An `unbound` child outlives its handle.
+///   Children get no window (`CREATE_NO_WINDOW`, or `DETACHED_PROCESS` when `detached`), inherit
+///   only their stdin pipe, and get `env` on top of Cay's environment, never on the command line.
+///   `exe` is used as given and never searched for on `PATH`, so callers pass a full path; a
+///   `.bat` or `.cmd` file is `Unsupported`.
 /// - `watch_exit` waits on one parked thread per call. Its receiver fires once at exit, at once
 ///   for a pid no process has, and disconnects without firing when the process cannot be
 ///   watched (`Denied`).
 /// - `enumerate` gives each process's full path where Windows lets Cay read it, otherwise only its
 ///   file name (protected processes and other users' processes).
-/// - `memory` adds the process's GPU memory from the `GPU Process Memory` counters, 0 when the
-///   machine has none. The first call in a process is slow while Windows loads the counter names
-///   (docs/architecture.md, "Windows backend", has the measured time).
+/// - `memory` adds the process's GPU memory from the `GPU Process Memory` counters, 0 when they
+///   are missing or cannot be read (`Capabilities::pdh` says whether the machine has them). The
+///   first call in a process is slow while Windows loads the counter names, so it belongs off any
+///   gated path (docs/architecture.md, "Windows backend", has the measured time).
 #[derive(Debug, Default)]
 pub struct WinProcesses;
 

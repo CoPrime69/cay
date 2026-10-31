@@ -18,10 +18,12 @@ use cay_platform::{
 };
 use cay_platform_windows::{WinMemory, WinProcesses};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Console::GetConsoleProcessList;
 use windows_sys::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB, CreateEventW, GetExitCodeProcess,
-    GetPriorityClass, GetProcessInformation, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
-    MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW, NORMAL_PRIORITY_CLASS, OpenProcess,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB, CreateEventW, GetCurrentProcess,
+    GetExitCodeProcess, GetPriorityClass, GetProcessHandleCount, GetProcessInformation,
+    MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, MEMORY_PRIORITY_NORMAL,
+    MEMORY_PRIORITY_VERY_LOW, NORMAL_PRIORITY_CLASS, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ProcessMemoryPriority, SetEvent,
     TerminateProcess, WaitForSingleObject,
 };
@@ -69,9 +71,59 @@ fn helper() {
         Some("context") => check_context(),
         Some("args") => check_args(),
         Some("handle") => use_handle(),
+        Some("handle_count") => count_handles(),
+        Some("console") => console_processes(),
         _ => 99,
     };
     std::process::exit(code);
+}
+
+/// Exits 0 when launches that fail, with and without a stdin pipe, and a launch whose child is
+/// then dropped leave this process's handle count where it was.
+fn count_handles() -> i32 {
+    let (reader, _writer) = std::io::pipe().unwrap();
+    let missing = LaunchSpec {
+        exe: env::temp_dir().join("cay-no-such-program.exe"),
+        ..LaunchSpec::default()
+    };
+    let missing_with_stdin = LaunchSpec {
+        stdin: Some(PipeHandle(reader.as_raw_handle() as u64)),
+        ..missing.clone()
+    };
+    let round = |n: usize| {
+        for _ in 0..n {
+            assert!(WinProcesses.launch(&missing).is_err());
+            assert!(WinProcesses.launch(&missing_with_stdin).is_err());
+        }
+        drop(WinProcesses.launch(&helper_spec("sleep")).unwrap());
+    };
+    // The first round loads what launching needs once per process.
+    round(1);
+    let before = handle_count();
+    for _ in 0..10 {
+        round(10);
+    }
+    let after = handle_count();
+    // A leak on any path adds at least 10; the slack absorbs the OS thread pool's own handles.
+    if after <= before + 5 { 0 } else { 10 }
+}
+
+fn handle_count() -> u32 {
+    let mut n = 0;
+    // SAFETY: the pseudo-handle needs no closing and `n` is a valid out pointer.
+    assert_ne!(
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) },
+        0
+    );
+    n
+}
+
+/// Exits with the number of processes attached to this process's console (0 without one).
+fn console_processes() -> i32 {
+    let mut pids = [0u32; 16];
+    // SAFETY: `pids` holds the 16 entries the call is told about.
+    let n = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), 16) };
+    n as i32
 }
 
 /// Refuses to break away from the job, then starts a sleeping grandchild and exits.
@@ -163,7 +215,6 @@ fn helper_spec(mode: &str) -> LaunchSpec {
         exe: env::current_exe().unwrap(),
         args: helper_args(),
         env: vec![(MODE.into(), mode.into())],
-        suspended_job: true,
         ..LaunchSpec::default()
     }
 }
@@ -358,7 +409,7 @@ fn an_unbound_child_outlives_its_handle() {
     let p = WinProcesses;
     let child = p
         .launch(&LaunchSpec {
-            suspended_job: false,
+            unbound: true,
             ..helper_spec("sleep")
         })
         .unwrap();
@@ -563,12 +614,53 @@ fn a_missing_process_is_not_found() {
 fn launching_a_missing_exe_is_not_found() {
     let spec = LaunchSpec {
         exe: env::temp_dir().join("cay-no-such-program.exe"),
-        suspended_job: true,
         ..LaunchSpec::default()
     };
     assert_eq!(
         WinProcesses.launch(&spec).unwrap_err(),
         PlatformError::NotFound
+    );
+}
+
+#[test]
+fn a_batch_file_is_refused() {
+    // cmd.exe would parse the command line by rules the argument quoting does not follow.
+    let dir = env::temp_dir().join(format!("cay-test-bat-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["x.bat", "x.CMD", "x.bat. "] {
+        let bat = dir.join(name.trim_end_matches(['.', ' ']));
+        fs::write(&bat, "@exit 0\r\n").unwrap();
+        let spec = LaunchSpec {
+            exe: dir.join(name),
+            args: vec!["a&b".into()],
+            ..LaunchSpec::default()
+        };
+        assert_eq!(
+            WinProcesses.launch(&spec).map(|c| c.pid),
+            Err(PlatformError::Unsupported),
+            "{name}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn launches_leak_no_handle_on_success_or_failure() {
+    // Counted in a helper process, where no other test opens handles meanwhile.
+    assert_eq!(run(&helper_spec("handle_count")), 0);
+}
+
+#[test]
+fn a_child_gets_a_console_of_its_own_or_none_when_detached() {
+    // The helper exits with the number of processes on its console: 1 for a new windowless
+    // console, more had it shared the test's, 0 for none.
+    assert_eq!(run(&helper_spec("console")), 1);
+    assert_eq!(
+        run(&LaunchSpec {
+            detached: true,
+            ..helper_spec("console")
+        }),
+        0
     );
 }
 
