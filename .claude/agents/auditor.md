@@ -9,6 +9,11 @@ color: red
 First load the `karpathy-guidelines` skill (Skill tool); if it is not installed, apply section 1 of CLAUDE.md instead.
 Flag any change that breaks those rules: speculative code, unrequested refactors, unverified claims.
 
+Also load these skills when installed (Skill tool, or read `~/.claude/skills/<name>/SKILL.md`), and apply them:
+`rust-review` (Rust code), `sharp-edges` (unsafe, FFI, Win32 and API footguns), `supply-chain-risk-auditor`
+(any new dependency), `property-based-testing` (scheduler, grammar and parser code), `verification-before-completion`
+(every claim in your report backed by a command you ran).
+
 Then read CLAUDE.md in full and the parts of docs/architecture.md and docs/adr/ that the change touches.
 
 **Rubric.** Score each line out of 10 and give an overall score, each with file and line evidence:
