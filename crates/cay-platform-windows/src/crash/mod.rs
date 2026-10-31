@@ -4,9 +4,10 @@
 //! so it does almost nothing itself: it stores a pointer and its thread id, sets an event and
 //! waits, at most [`BOUND_MS`], for the crash thread that `install` parked earlier. That thread
 //! has its own stack and does the work: the dump, the relaunch, pruning, then the state history.
-//! It allocates a little (file names, the launch's command line), after the dump is on disk.
-//! If anything there blocks, for example on a lock the crashed thread holds, the wait runs out
-//! and the process ends anyway, without what was left, so the crash path never hangs.
+//! That work allocates (the dump's file name, dbghelp's own buffers, the launch's command line),
+//! so a crash that leaves the heap lock held gets no dump. If anything there blocks, on that lock
+//! or another the crashed thread holds, the wait runs out and the process ends anyway, without
+//! what was left, so the crash path never hangs.
 
 mod guard;
 
@@ -48,6 +49,8 @@ const BOUND_MS: u32 = 10_000;
 const CRASH_STACK: usize = 1 << 20;
 /// The state history's file beside a dump, after the dump's UTC stem.
 const HISTORY: &str = ".history.txt";
+/// The empty file a crash leaves in the dump folder when the loop guard keeps Cay down.
+const LOOP: &str = "LOOP";
 
 /// [`Crash`] on Win32.
 ///
@@ -59,16 +62,17 @@ const HISTORY: &str = ".history.txt";
 /// writes the dump itself and then ends the process with `TerminateProcess` and the exit code
 /// `abort` gives. The filter covers native faults in `unsafe` code and ends the process with the
 /// exception code, which no report sees either. Either way the dump is
-/// `MiniDumpNormal | MiniDumpWithThreadInfo` (stacks, threads and modules, no heap, so no
-/// transcript or page text), written to
+/// `MiniDumpNormal | MiniDumpWithThreadInfo` (stacks, threads and modules, no heap; a stack can
+/// still hold fragments of what its thread was working on), written to
 /// `<dump_dir>\<utc>.dmp` with `<utc>` as `YYYYMMDDTHHMMSS.mmmZ`; only the newest `keep` dumps
 /// and their history files stay.
 ///
 /// With `RelaunchPolicy::Guarded`, a crash starts `exe args… <pid>` unbound and outside any job
 /// that allows it (`Processes::launch` with `unbound`), at most three times in ten minutes. The
-/// times are kept in `state_file`, which the crash path owns and replaces whole through a staging
-/// file (docs/architecture.md, "Write rule"); a crash past the limit starts nothing. When the
-/// record cannot be written nothing starts either, so an unrecorded relaunch can never loop.
+/// times are kept in `record`, a file of its own that the crash path owns and replaces whole
+/// through a staging file (docs/architecture.md, "Write rule"); a crash past the limit starts
+/// nothing and leaves an empty `LOOP` file in the dump folder. When the record cannot be written
+/// nothing starts either, so an unrecorded relaunch can never loop.
 ///
 /// What can fail without a report: the dump (disk full, dbghelp refusing), the relaunch, pruning
 /// and the history hook. Each is skipped and the next step still runs; an error is never
@@ -77,18 +81,19 @@ const HISTORY: &str = ".history.txt";
 pub struct WinCrash {
     exe: PathBuf,
     args: Vec<OsString>,
-    state_file: PathBuf,
+    record: PathBuf,
     now: fn() -> SystemTime,
 }
 
 impl WinCrash {
     /// The crash path whose relaunch helper is `exe args… <pid>`; `cay.exe` passes itself and
-    /// `--relaunch`. `state_file` holds the relaunch record (`%LOCALAPPDATA%\Cay\state.json`).
-    pub fn new(exe: PathBuf, args: Vec<OsString>, state_file: PathBuf) -> Self {
+    /// `--relaunch`. `record` holds the relaunch times (`%LOCALAPPDATA%\Cay\relaunch.json`); no
+    /// other code may write it, since every relaunch replaces it whole.
+    pub fn new(exe: PathBuf, args: Vec<OsString>, record: PathBuf) -> Self {
         Self {
             exe,
             args,
-            state_file,
+            record,
             now: SystemTime::now,
         }
     }
@@ -138,10 +143,15 @@ impl Crash for WinCrash {
         // SAFETY: `filter` is a valid filter for the life of the process. The previous filter is
         // not chained: Cay's is the only one meant to run.
         unsafe { SetUnhandledExceptionFilter(Some(filter)) };
-        // The default hook is not chained: printing could wait forever on a stderr lock another
-        // thread holds, and the message may hold user text. The dump's stack shows the panic site.
-        panic::set_hook(Box::new(|_| {
+        // A release build does not chain the previous hook: printing could wait forever on a
+        // stderr lock another thread holds, and the message may hold user text. The dump's stack
+        // shows the panic site. A debug build prints it as before, once the dump is written.
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
             on_crash(ptr::null());
+            if cfg!(debug_assertions) {
+                previous(info);
+            }
             abort();
         }));
         Ok(())
@@ -150,7 +160,7 @@ impl Crash for WinCrash {
 
 impl WinCrash {
     fn relaunch(&self) -> Result<Relaunch> {
-        let name = self.state_file.file_name().ok_or(INVALID)?;
+        let name = self.record.file_name().ok_or(INVALID)?;
         let mut staging = OsString::from(".");
         staging.push(name);
         staging.push(".cay-partial");
@@ -164,8 +174,8 @@ impl WinCrash {
                 detached: true,
                 ..LaunchSpec::default()
             },
-            state: self.state_file.clone(),
-            staging: self.state_file.with_file_name(staging),
+            record: self.record.clone(),
+            staging: self.record.with_file_name(staging),
         })
     }
 }
@@ -267,8 +277,10 @@ impl Writer {
         let now = unix_ms((self.now)());
         let stem = guard::stamp(now);
         let dumped = self.write_dump(&stem, exception, thread).is_ok();
-        if let Some(r) = &self.relaunch {
-            let _ = r.run(now);
+        if let Some(r) = &self.relaunch
+            && let Ok(false) = r.run(now)
+        {
+            let _ = File::create(self.dir.join(LOOP));
         }
         let _ = self.prune();
         if dumped {
@@ -344,22 +356,27 @@ impl Writer {
 
 struct Relaunch {
     spec: LaunchSpec,
-    state: PathBuf,
+    record: PathBuf,
     staging: PathBuf,
 }
 
 impl Relaunch {
-    /// Records a relaunch at `now` and starts the helper, unless the guard says stay down.
-    fn run(&self, now: u64) -> io::Result<()> {
+    /// Records a relaunch at `now` and starts the helper; `Ok(false)` when the guard says stay
+    /// down.
+    fn run(&self, now: u64) -> io::Result<bool> {
         let prev =
-            fs::read_to_string(&self.state).map_or_else(|_| Vec::new(), |t| guard::parse(&t));
+            fs::read_to_string(&self.record).map_or_else(|_| Vec::new(), |t| guard::parse(&t));
         let Some(times) = guard::admit(&prev, now) else {
-            return Ok(());
+            return Ok(false);
         };
-        replace(&self.state, &self.staging, guard::format(&times).as_bytes())?;
+        replace(
+            &self.record,
+            &self.staging,
+            guard::format(&times).as_bytes(),
+        )?;
         WinProcesses
             .launch(&self.spec)
-            .map(drop)
+            .map(|_| true)
             .map_err(io::Error::other)
     }
 }

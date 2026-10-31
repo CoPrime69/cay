@@ -244,8 +244,10 @@ pub trait Shell: Send + Sync {
 pub trait Crash: Send + Sync {
     /// Installs the handlers for the rest of the process. Each crash writes a dump into
     /// `dump_dir`, which keeps the newest `keep` (at least 1), and `history`'s output beside it.
-    /// `Ok` means everything is in place; on an error nothing is installed. A second call is
-    /// `Busy`.
+    /// When `RelaunchPolicy::Guarded` keeps Cay down after repeated crashes, the crash leaves an
+    /// empty `LOOP` file in `dump_dir` for the next start to report and remove. `Ok` means
+    /// everything is in place; on an error nothing is installed. A second call is `Busy`, even
+    /// after a failed one.
     fn install(
         &self,
         dump_dir: &Path,

@@ -200,17 +200,28 @@ codes get their variant, the rest are `Os(code)`.
   value), then installs a panic hook and `SetUnhandledExceptionFilter`, and parks one crash
   thread on an event. A crashed thread only hands its exception pointers to that thread and
   waits for it, at most 10 s (est.), so a crash on a broken heap or an overflowed stack cannot
-  hang the process. The crash thread writes a `MiniDumpNormal | MiniDumpWithThreadInfo` dump
-  (stacks, threads and modules, no heap, so no transcript or page text) to
-  `<dump_dir>\<utc>.dmp`, starts the relaunch helper, deletes all but the newest `keep` dumps,
-  then runs the core's history hook into `<utc>.history.txt` beside the dump. Each step that
-  fails is skipped, never retried. A panic then ends with `TerminateProcess` and the exit code
-  `abort` gives, not with `abort` itself: `__fastfail` skips the filter and goes to the system's
-  reporting service, which ignores the per-user exclusion. A native fault ends with its
-  exception code through the filter, which no report sees either.
+  hang the process; the crash thread's own work allocates, so a crash that leaves the heap lock
+  held ends at that bound without a dump. The crash thread writes a
+  `MiniDumpNormal | MiniDumpWithThreadInfo` dump (stacks, threads and modules, no heap; a stack
+  can still hold fragments of what its thread was working on) to `<dump_dir>\<utc>.dmp`, starts
+  the relaunch helper, deletes all but the newest `keep` dumps, then runs the core's history
+  hook into `<utc>.history.txt` beside the dump; what that hook writes is the core's to keep
+  free of user text. Each step that fails is skipped, never retried. A panic then ends with
+  `TerminateProcess` and the exit code `abort` gives, not with `abort` itself: `__fastfail`
+  skips the filter and goes to the system's reporting service, which ignores the per-user
+  exclusion. A release build does not run the default panic hook, which could block on stderr
+  and print user text; a debug build runs it after the dump. A native fault ends with its
+  exception code through the filter, which no report sees either. `install` covers only the
+  running executable: the machine-wide exclusion and the children's executables are the
+  installer's. Linking dbghelp.dll and wer.dll costs every start of an executable that uses
+  this backend their load, 5 to 8 ms and 1.5 to 3 ms on the baseline laptop (`LoadLibraryW`,
+  warm file cache, 8 runs); the parked thread reserves 1 MiB of stack and commits a few pages.
 - **Relaunch guard.** With `RelaunchPolicy::Guarded` the crash starts `cay.exe --relaunch <pid>`
-  unbound (see Children) at most three times in ten minutes. The times are recorded in
-  `state.json`, which the crash path owns and replaces whole through `.state.json.cay-partial`
-  (see Write rule) before it starts the helper; when the record cannot be written, or three
-  relaunches already fall in the window, nothing starts and Cay stays down until the next logon.
-  A record that does not parse counts as empty and is rewritten.
+  unbound (see Children) at most three times in ten minutes. The guard runs in the crashing
+  process, not in the helper, so a crash past the limit starts no process at all. The times are
+  recorded in `relaunch.json`, a file of its own that only the crash path writes, replaced whole
+  through `.relaunch.json.cay-partial` (see Write rule) before the helper starts; Cay's other
+  state stays out of it, since every relaunch rewrites it. When the record cannot be written,
+  or three relaunches already fall in the window, nothing starts and Cay stays down until the
+  next logon; past the limit the crash also leaves an empty `<dump_dir>\LOOP` for the next start
+  to report and remove. A record that does not parse counts as empty and is rewritten.

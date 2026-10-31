@@ -116,8 +116,8 @@ fn heap_marker() -> Vec<u8> {
 fn install_from_env() {
     let dir = PathBuf::from(env::var_os("CAY_TEST_DIR").unwrap());
     let keep = env::var("CAY_TEST_KEEP").unwrap().parse().unwrap();
-    let state = env::var_os("CAY_TEST_STATE");
-    let policy = if state.is_some() {
+    let record = env::var_os("CAY_TEST_RECORD");
+    let policy = if record.is_some() {
         RelaunchPolicy::Guarded
     } else {
         RelaunchPolicy::Never
@@ -130,7 +130,7 @@ fn install_from_env() {
     let crash = WinCrash::new(
         env::current_exe().unwrap(),
         args,
-        state.map_or_else(|| dir.join("state.json"), PathBuf::from),
+        record.map_or_else(|| dir.join("relaunch.json"), PathBuf::from),
     )
     .with_clock(test_now);
     crash.install(&dir, keep, policy, history()).unwrap();
@@ -142,7 +142,11 @@ fn install_from_env() {
 /// Exits 0 when a zero `keep` is refused without installing, and a second install is `Busy`.
 fn misuse() -> i32 {
     let dir = PathBuf::from(env::var_os("CAY_TEST_DIR").unwrap());
-    let crash = WinCrash::new(env::current_exe().unwrap(), vec![], dir.join("state.json"));
+    let crash = WinCrash::new(
+        env::current_exe().unwrap(),
+        vec![],
+        dir.join("relaunch.json"),
+    );
     let zero = crash.install(&dir, 0, RelaunchPolicy::Never, history());
     let first = crash.install(&dir, 1, RelaunchPolicy::Never, history());
     let second = crash.install(&dir, 1, RelaunchPolicy::Never, history());
@@ -392,7 +396,7 @@ fn in_job(pid: u32, job: &OwnedHandle) -> bool {
 /// helper's pid after checking it was given the crashed pid.
 fn crash_in_job(dir: &Path, job: &OwnedHandle) -> u32 {
     let mut c = crasher("panic", dir, 10, START);
-    c.env("CAY_TEST_STATE", dir.join("state.json"))
+    c.env("CAY_TEST_RECORD", dir.join("relaunch.json"))
         .env("CAY_TEST_GO", "1")
         .stdin(Stdio::piped());
     let mut child = c.spawn().unwrap();
@@ -419,8 +423,8 @@ fn a_panic_writes_a_dump_without_heap_named_by_utc_time_then_aborts() {
         fs::read_to_string(dir.join("20260102T030405.678Z.history.txt")).unwrap(),
         "state rows\n"
     );
-    // Never relaunches, so it never touches the state file.
-    assert!(!dir.join("state.json").exists());
+    // Never relaunches, so it never touches the relaunch record.
+    assert!(!dir.join("relaunch.json").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -478,11 +482,11 @@ fn pruning_keeps_the_newest_dumps_and_their_history() {
 #[test]
 fn the_guard_stops_the_fourth_relaunch_within_ten_minutes() {
     let dir = temp_dir();
-    let state = dir.join("state.json");
+    let record_file = dir.join("relaunch.json");
     let pidfile = dir.join("relaunched.pid");
     let crash = |now: u64| {
         let mut c = crasher("panic", &dir, 10, now);
-        c.env("CAY_TEST_STATE", &state);
+        c.env("CAY_TEST_RECORD", &record_file);
         let crashed = c.spawn().unwrap();
         let pid = crashed.id();
         assert_eq!(wait_exit(crashed), ABORTED);
@@ -494,7 +498,11 @@ fn the_guard_stops_the_fourth_relaunch_within_ten_minutes() {
         assert_eq!(given, crashed);
         terminate(relaunched);
     }
-    let record = fs::read_to_string(&state).unwrap();
+    assert!(
+        !dir.join("LOOP").exists(),
+        "a loop marker before the guard tripped"
+    );
+    let record = fs::read_to_string(&record_file).unwrap();
     assert_eq!(
         record,
         format!(
@@ -507,10 +515,54 @@ fn the_guard_stops_the_fourth_relaunch_within_ten_minutes() {
     crash(START + 3 * MINUTE);
     thread::sleep(SETTLE);
     assert!(!pidfile.exists(), "a fourth relaunch within ten minutes");
-    assert_eq!(fs::read_to_string(&state).unwrap(), record);
+    assert_eq!(fs::read_to_string(&record_file).unwrap(), record);
     // The record was replaced through a staging file, which is gone.
-    assert!(!dir.join(".state.json.cay-partial").exists());
+    assert!(!dir.join(".relaunch.json.cay-partial").exists());
+    // Staying down leaves the marker the next start reports.
+    assert_eq!(fs::read(dir.join("LOOP")).unwrap(), b"");
     assert_eq!(dumps(&dir).len(), 4);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn nothing_starts_when_the_record_cannot_be_written() {
+    let dir = temp_dir();
+    // A folder where the record belongs: reading it fails, and so does renaming over it.
+    let record = dir.join("relaunch.json");
+    fs::create_dir(&record).unwrap();
+    let mut c = crasher("panic", &dir, 10, START);
+    c.env("CAY_TEST_RECORD", &record);
+    assert_eq!(run(c), ABORTED);
+    thread::sleep(SETTLE);
+    assert!(
+        !dir.join("relaunched.pid").exists(),
+        "an unrecorded relaunch"
+    );
+    assert!(!dir.join(".relaunch.json.cay-partial").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_dump_that_cannot_be_written_gets_no_history() {
+    let dir = temp_dir();
+    // The name this crash's dump would take is already used, so the dump is skipped.
+    fs::create_dir(dir.join("20260102T030405.678Z.dmp")).unwrap();
+    assert_eq!(run(crasher("panic", &dir, 10, START)), ABORTED);
+    assert!(!dir.join("20260102T030405.678Z.history.txt").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_a_debug_build_prints_the_panic() {
+    let dir = temp_dir();
+    let mut c = crasher("panic", &dir, 10, START);
+    c.stderr(Stdio::piped());
+    let out = c.output().unwrap();
+    assert_eq!(out.status.code().map(|c| c as u32), Some(ABORTED));
+    let printed = String::from_utf8_lossy(&out.stderr).contains("forced panic");
+    assert_eq!(printed, cfg!(debug_assertions));
+    // The dump is written either way.
+    assert_eq!(dumps(&dir), ["20260102T030405.678Z.dmp"]);
     fs::remove_dir_all(&dir).unwrap();
 }
 
