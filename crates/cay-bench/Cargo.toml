@@ -12,3 +12,7 @@ name = "cay-bench"
 path = "src/main.rs"
 
 [dependencies]
+thiserror = "2.0.21"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
