@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{iter, mem, ptr};
 
-use cay_platform::{ChildHandle, LaunchSpec, PipeHandle, ProcPriority, Result};
+use cay_platform::{ChildHandle, LaunchSpec, PipeHandle, PlatformError, ProcPriority, Result};
 use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -34,6 +34,9 @@ struct Child {
 }
 
 pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
+    if is_batch_file(spec.exe.as_os_str()) {
+        return Err(PlatformError::Unsupported);
+    }
     let app = wide(spec.exe.as_os_str())?;
     let mut cmdline = command_line(spec.exe.as_os_str(), &spec.args)?;
     let env = if spec.env.is_empty() {
@@ -43,7 +46,7 @@ pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
     };
     let cwd = spec.cwd.as_ref().map(|p| wide(p.as_os_str())).transpose()?;
     // The job exists before the child, so no failure below leaves a child outside it.
-    let job = spec.suspended_job.then(kill_on_close_job).transpose()?;
+    let job = (!spec.unbound).then(kill_on_close_job).transpose()?;
     let stdin = spec.stdin.map(inheritable_copy).transpose()?;
 
     let mut flags = CREATE_UNICODE_ENVIRONMENT
@@ -61,7 +64,7 @@ pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
     si.StartupInfo.cb = size_of::<STARTUPINFOW>() as u32;
     // Inheriting is all or nothing unless a handle list names what passes. With no stdin nothing
     // is inherited; with one, the list names only it, so no other inheritable handle Cay holds
-    // reaches the child.
+    // reaches the child. The child's stdout and stderr are then null handles.
     let handles: [HANDLE; 1];
     let _list;
     let inherit = match &stdin {
@@ -167,8 +170,9 @@ fn kill_on_close_job() -> Result<OwnedHandle> {
 /// inherits every inheritable handle; Cay starts children only through `launch`.
 fn inheritable_copy(h: PipeHandle) -> Result<OwnedHandle> {
     let mut dup = ptr::null_mut();
-    // SAFETY: the source handle is only read (an invalid one makes the call fail), and `dup`
-    // receives the new handle. GetCurrentProcess is a pseudo-handle that needs no closing.
+    // SAFETY: DuplicateHandle only reads the handle value (one that is not open in Cay fails the
+    // call; which handle it names is the caller's contract), and `dup` receives the new handle.
+    // GetCurrentProcess is a pseudo-handle that needs no closing.
     let ok = unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
@@ -252,6 +256,15 @@ pub(super) fn priority_class(p: ProcPriority) -> u32 {
 const QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;
 const EQUALS: u16 = b'=' as u16;
+
+/// Whether `exe` names a `.bat` or `.cmd` file, which CreateProcessW hands to cmd.exe; cmd.exe
+/// reparses the command line by its own rules, so `command_line`'s quoting would not hold.
+/// Windows drops trailing dots and spaces from a file name, so they are ignored here too.
+fn is_batch_file(exe: &OsStr) -> bool {
+    let name = exe.to_string_lossy();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.ends_with(".bat") || name.ends_with(".cmd")
+}
 
 /// `s` as a NUL-terminated wide string; refuses an interior NUL.
 fn wide(s: &OsStr) -> Result<Vec<u16>> {
