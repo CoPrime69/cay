@@ -1,0 +1,1146 @@
+//! In-memory fakes of every platform trait, for the tests of the crates above this one.
+//!
+//! Each fake is a [`Fake`]: a [`Log`] of the calls with a side effect, and a state struct whose
+//! public fields are the values its queries return. Clones share both, so a test keeps a handle
+//! while the `Platform` owns the boxed copy. Events are injected with [`Channel::send`].
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+
+use crate::*;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct LogInner {
+    calls: Vec<String>,
+    fail: HashMap<&'static str, VecDeque<PlatformError>>,
+}
+
+/// The calls a fake received that have a side effect, and the errors scripted for its next calls.
+///
+/// Queries are not recorded, so a test can assert that `check()` and `preview()` acted on nothing.
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<LogInner>>);
+
+impl Log {
+    /// Every recorded call as `method(args)`, oldest first.
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.0).calls.clone()
+    }
+
+    /// Makes the next call of `method` fail with `e`; several queue up in order.
+    pub fn fail_next(&self, method: &'static str, e: PlatformError) {
+        lock(&self.0).fail.entry(method).or_default().push_back(e);
+    }
+
+    fn record(&self, method: &str, args: String) {
+        lock(&self.0).calls.push(format!("{method}({args})"));
+    }
+
+    fn act(&self, method: &'static str, args: String) -> Result<()> {
+        self.record(method, args);
+        self.query(method)
+    }
+
+    fn query(&self, method: &'static str) -> Result<()> {
+        match lock(&self.0)
+            .fail
+            .get_mut(method)
+            .and_then(VecDeque::pop_front)
+        {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+/// One fake: its call log and its scripted state, shared by every clone.
+pub struct Fake<S> {
+    pub log: Log,
+    state: Arc<Mutex<S>>,
+}
+
+impl<S> Fake<S> {
+    /// The scripted state; set a field to change what the fake returns.
+    ///
+    /// Release the guard before calling the fake or dropping a `ChildHandle`, `Listener` or
+    /// `MicStream` it made, or the call deadlocks.
+    pub fn state(&self) -> MutexGuard<'_, S> {
+        lock(&self.state)
+    }
+}
+
+impl<S> Clone for Fake<S> {
+    fn clone(&self) -> Self {
+        Self {
+            log: self.log.clone(),
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl<S: Default> Default for Fake<S> {
+    fn default() -> Self {
+        Self {
+            log: Log::default(),
+            state: Arc::default(),
+        }
+    }
+}
+
+/// An event source; every receiver from `events()` shares its queue.
+pub struct Channel<T> {
+    tx: Sender<T>,
+    rx: Receiver<T>,
+}
+
+impl<T> Channel<T> {
+    /// Injects an event.
+    pub fn send(&self, v: T) {
+        // Cannot fail: the channel holds its own receiver.
+        let _ = self.tx.send(v);
+    }
+
+    fn receiver(&self) -> Receiver<T> {
+        self.rx.clone()
+    }
+}
+
+impl<T> Default for Channel<T> {
+    fn default() -> Self {
+        let (tx, rx) = unbounded();
+        Self { tx, rx }
+    }
+}
+
+/// Scripted state of [`FakeHotkeys`].
+#[derive(Default)]
+pub struct HotkeysState {
+    pub registered: Vec<(HotkeyId, Chord)>,
+    pub events: Channel<HotkeyEvent>,
+    next_id: u32,
+}
+
+/// Fake [`Hotkeys`]: registers into a list and hands out fresh ids.
+pub type FakeHotkeys = Fake<HotkeysState>;
+
+impl Hotkeys for FakeHotkeys {
+    fn register(&self, chord: Chord) -> Result<HotkeyId> {
+        self.log.act("register", format!("{chord:?}"))?;
+        let mut s = self.state();
+        if s.registered.iter().any(|(_, c)| *c == chord) {
+            return Err(PlatformError::Busy);
+        }
+        s.next_id += 1;
+        let id = HotkeyId(s.next_id);
+        s.registered.push((id, chord));
+        Ok(id)
+    }
+
+    fn unregister(&self, id: HotkeyId) {
+        self.log.record("unregister", format!("{id:?}"));
+        self.state().registered.retain(|(r, _)| *r != id);
+    }
+
+    fn events(&self) -> Receiver<HotkeyEvent> {
+        self.state().events.receiver()
+    }
+}
+
+/// Scripted state of [`FakeInput`].
+#[derive(Default)]
+pub struct InputState {
+    pub last_input_age: Duration,
+}
+
+/// Fake [`Input`]: records what was typed, pressed and clicked; a whole string is one batch.
+pub type FakeInput = Fake<InputState>;
+
+impl Input for FakeInput {
+    fn type_text(&self, s: &str, between: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        self.log.act("type_text", format!("{s:?}"))?;
+        between()
+    }
+
+    fn key(&self, k: Key, mods: Mods) -> Result<()> {
+        self.log.act("key", format!("{k:?}, {mods:?}"))
+    }
+
+    fn click(&self, p: Point, b: Button) -> Result<()> {
+        self.log.act("click", format!("{p:?}, {b:?}"))
+    }
+
+    fn release_all(&self) {
+        self.log.record("release_all", String::new());
+    }
+
+    fn last_input_age(&self) -> Duration {
+        self.state().last_input_age
+    }
+}
+
+/// Scripted state of [`FakeA11y`]; a window missing from a map is `NotFound`.
+#[derive(Default)]
+pub struct A11yState {
+    /// `None` makes `focused()` return `NotFound`.
+    pub focused: Option<Element>,
+    /// The elements under each root window; `tree` returns those within its depth.
+    pub tree: HashMap<WindowId, Vec<Element>>,
+    pub integrity: HashMap<WindowId, Integrity>,
+}
+
+/// Fake [`A11y`]: returns scripted element lists per window; records invokes and set values by
+/// element key.
+pub type FakeA11y = Fake<A11yState>;
+
+impl A11y for FakeA11y {
+    fn focused(&self) -> Result<Element> {
+        self.log.query("focused")?;
+        self.state().focused.clone().ok_or(PlatformError::NotFound)
+    }
+
+    fn tree(&self, root: WindowId, depth: u8, _budget: Duration) -> Result<Vec<Element>> {
+        self.log.query("tree")?;
+        let s = self.state();
+        let all = s.tree.get(&root).ok_or(PlatformError::NotFound)?;
+        Ok(all.iter().filter(|e| e.depth <= depth).cloned().collect())
+    }
+
+    fn invoke(&self, e: &Element) -> Result<()> {
+        self.log.act("invoke", e.key.to_string())
+    }
+
+    fn set_value(&self, e: &Element, v: &str) -> Result<()> {
+        self.log.act("set_value", format!("{}, {v:?}", e.key))
+    }
+
+    fn integrity(&self, w: WindowId) -> Result<Integrity> {
+        self.log.query("integrity")?;
+        self.state()
+            .integrity
+            .get(&w)
+            .copied()
+            .ok_or(PlatformError::NotFound)
+    }
+}
+
+/// Scripted state of [`FakeWindows`].
+#[derive(Default)]
+pub struct WindowsState {
+    pub foreground: Option<WindowId>,
+    pub titles: HashMap<WindowId, String>,
+    pub events: Channel<WindowEvent>,
+}
+
+/// Fake [`Windows`]: `bring_forward` makes its window the foreground.
+pub type FakeWindows = Fake<WindowsState>;
+
+impl Windows for FakeWindows {
+    fn foreground(&self) -> Option<WindowId> {
+        self.state().foreground
+    }
+
+    fn events(&self) -> Receiver<WindowEvent> {
+        self.state().events.receiver()
+    }
+
+    fn allow_set_foreground(&self, pid: u32) -> Result<()> {
+        self.log.act("allow_set_foreground", pid.to_string())
+    }
+
+    fn bring_forward(&self, w: WindowId) -> Result<()> {
+        self.log.act("bring_forward", format!("{w:?}"))?;
+        self.state().foreground = Some(w);
+        Ok(())
+    }
+
+    fn title(&self, w: WindowId) -> Result<String> {
+        self.log.query("title")?;
+        self.state()
+            .titles
+            .get(&w)
+            .cloned()
+            .ok_or(PlatformError::NotFound)
+    }
+}
+
+/// Scripted state of [`FakeOverlay`].
+#[derive(Default)]
+pub struct OverlayState {
+    /// The scene on screen, or `None` while hidden.
+    pub shown: Option<(Anchor, Scene)>,
+    pub badges: Vec<Badge>,
+}
+
+/// Fake [`Overlay`]: captures the scene and badges on screen.
+pub type FakeOverlay = Fake<OverlayState>;
+
+impl Overlay for FakeOverlay {
+    fn show(&self, anchor: Anchor, scene: Scene) -> Result<()> {
+        self.log.act("show", format!("{anchor:?}, {scene:?}"))?;
+        self.state().shown = Some((anchor, scene));
+        Ok(())
+    }
+
+    fn hide(&self) {
+        self.log.record("hide", String::new());
+        self.state().shown = None;
+    }
+
+    fn badges(&self, items: &[Badge]) -> Result<()> {
+        self.log.act("badges", format!("{items:?}"))?;
+        self.state().badges = items.to_vec();
+        Ok(())
+    }
+}
+
+/// Scripted state of [`FakeAudio`].
+pub struct AudioState {
+    pub devices: Vec<AudioDevice>,
+    pub aec: AecStatus,
+    /// Frames sent here go to the open microphones, which share one queue as `events()` receivers do.
+    pub mic: Channel<Frame>,
+    open_mics: usize,
+}
+
+impl Default for AudioState {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            aec: AecStatus::On,
+            mic: Channel::default(),
+            open_mics: 0,
+        }
+    }
+}
+
+/// Closes a fake microphone when its `MicStream` drops, as stopping the capture would.
+struct FakeCapture {
+    state: Arc<Mutex<AudioState>>,
+}
+
+impl Drop for FakeCapture {
+    fn drop(&mut self) {
+        lock(&self.state).open_mics -= 1;
+    }
+}
+
+/// Fake [`Audio`]: a microphone fed with injected frames, scripted devices whose default roles
+/// `set_default` moves, recorded cues.
+pub type FakeAudio = Fake<AudioState>;
+
+impl FakeAudio {
+    /// Microphones opened whose `MicStream` has not dropped yet.
+    pub fn open_mics(&self) -> usize {
+        self.state().open_mics
+    }
+}
+
+impl Audio for FakeAudio {
+    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)> {
+        self.log.act("open_mic", format!("{want_aec}, {dev:?}"))?;
+        let mut s = self.state();
+        s.open_mics += 1;
+        let capture = FakeCapture {
+            state: Arc::clone(&self.state),
+        };
+        Ok((MicStream::new(s.mic.receiver(), capture), s.aec))
+    }
+
+    fn devices(&self) -> Result<Vec<AudioDevice>> {
+        self.log.query("devices")?;
+        Ok(self.state().devices.clone())
+    }
+
+    fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()> {
+        self.log.act("set_default", format!("{id:?}, {roles:?}"))?;
+        let mut s = self.state();
+        let output = s
+            .devices
+            .iter()
+            .find(|d| d.id == *id)
+            .ok_or(PlatformError::NotFound)?
+            .output;
+        // Only the roles given move; a switch that misses one leaves it on the old device.
+        for d in s.devices.iter_mut().filter(|d| d.output == output) {
+            let is = d.id == *id;
+            let r = &mut d.default_for;
+            if roles.console {
+                r.console = is;
+            }
+            if roles.multimedia {
+                r.multimedia = is;
+            }
+            if roles.communications {
+                r.communications = is;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_ducking_opt_out(&self) -> Result<()> {
+        self.log.act("set_ducking_opt_out", String::new())
+    }
+
+    fn play_cue(&self, cue: Cue) {
+        self.log.record("play_cue", format!("{cue:?}"));
+    }
+}
+
+/// Scripted state of [`FakeDisplay`].
+#[derive(Default)]
+pub struct DisplayState {
+    pub topology: Topology,
+}
+
+/// Fake [`Display`]: `set_topology` replaces the topology it reports.
+pub type FakeDisplay = Fake<DisplayState>;
+
+impl Display for FakeDisplay {
+    fn topology(&self) -> Result<Topology> {
+        self.log.query("topology")?;
+        Ok(self.state().topology.clone())
+    }
+
+    fn set_topology(&self, t: Topology) -> Result<()> {
+        self.log.act("set_topology", format!("{t:?}"))?;
+        self.state().topology = t;
+        Ok(())
+    }
+}
+
+/// Scripted state of [`FakeGpu`].
+#[derive(Default)]
+pub struct GpuState {
+    pub adapters: Vec<Adapter>,
+    /// VRAM per adapter luid; an absent luid is `NotFound`.
+    pub budgets: HashMap<u64, VramInfo>,
+    /// 3D use per pid; absent pids report 0.0.
+    pub process_3d: HashMap<u32, f32>,
+    /// The `--list-devices` entry per adapter luid; it matches only a list that names it, and an
+    /// absent luid matches nothing.
+    pub devices: HashMap<u64, GpuDevice>,
+}
+
+/// Fake [`Gpu`]: scripted adapters, per-adapter budgets and devices, and per-process 3D use.
+pub type FakeGpu = Fake<GpuState>;
+
+impl Gpu for FakeGpu {
+    fn adapters(&self) -> Result<Vec<Adapter>> {
+        self.log.query("adapters")?;
+        Ok(self.state().adapters.clone())
+    }
+
+    fn budget(&self, a: &Adapter) -> Result<VramInfo> {
+        self.log.query("budget")?;
+        self.state()
+            .budgets
+            .get(&a.luid)
+            .copied()
+            .ok_or(PlatformError::NotFound)
+    }
+
+    fn process_3d_use(&self, pid: u32) -> Result<f32> {
+        self.log.query("process_3d_use")?;
+        Ok(self.state().process_3d.get(&pid).copied().unwrap_or(0.0))
+    }
+
+    fn match_device(&self, a: &Adapter, list: &str) -> Option<GpuDevice> {
+        // Matches only when `list` has a line naming the device, as `  CUDA0: ...`.
+        let s = self.state();
+        let dev = s.devices.get(&a.luid)?;
+        list.lines()
+            .any(|l| l.trim_start().split(':').next() == Some(dev.0.as_str()))
+            .then(|| dev.clone())
+    }
+}
+
+/// Scripted state of [`FakeProcesses`].
+#[derive(Default)]
+pub struct ProcessesState {
+    pub procs: Vec<ProcInfo>,
+    pub memory: HashMap<u32, MemInfo>,
+    /// Pids of launched children whose `ChildHandle` was dropped while they ran, in order.
+    pub killed: Vec<u32>,
+    next_pid: u32,
+    watchers: Vec<(u32, Sender<()>)>,
+    /// Pids that have exited, so a later `watch_exit` fires at once as the OS wait would.
+    exited: Vec<u32>,
+}
+
+fn fire_exit(s: &mut ProcessesState, pid: u32) {
+    s.exited.push(pid);
+    s.watchers.retain(|(p, tx)| {
+        if *p == pid {
+            let _ = tx.send(());
+        }
+        *p != pid
+    });
+}
+
+/// Ends a fake child when its `ChildHandle` drops, as closing the job would.
+struct FakeJob {
+    pid: u32,
+    state: Arc<Mutex<ProcessesState>>,
+}
+
+impl Drop for FakeJob {
+    fn drop(&mut self) {
+        let mut s = lock(&self.state);
+        // A child that already exited has nothing left to kill.
+        if !s.exited.contains(&self.pid) {
+            s.killed.push(self.pid);
+            fire_exit(&mut s, self.pid);
+        }
+    }
+}
+
+/// Fake [`Processes`]: launches scripted children that die when their handle drops.
+pub type FakeProcesses = Fake<ProcessesState>;
+
+impl FakeProcesses {
+    /// Ends process `pid`, firing its `watch_exit` receivers.
+    pub fn exit(&self, pid: u32) {
+        fire_exit(&mut self.state(), pid);
+    }
+}
+
+impl Processes for FakeProcesses {
+    fn enumerate(&self) -> Result<Vec<ProcInfo>> {
+        self.log.query("enumerate")?;
+        Ok(self.state().procs.clone())
+    }
+
+    fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle> {
+        self.log.act("launch", format!("{spec:?}"))?;
+        let mut s = self.state();
+        s.next_pid += 1;
+        let pid = s.next_pid;
+        // The OS reuses pids: this is a new process, not the one that exited.
+        s.exited.retain(|&p| p != pid);
+        Ok(ChildHandle::new(
+            pid,
+            FakeJob {
+                pid,
+                state: Arc::clone(&self.state),
+            },
+        ))
+    }
+
+    fn watch_exit(&self, pid: u32) -> Receiver<()> {
+        let (tx, rx) = bounded(1);
+        let mut s = self.state();
+        if s.exited.contains(&pid) {
+            let _ = tx.send(());
+        } else {
+            s.watchers.push((pid, tx));
+        }
+        rx
+    }
+
+    fn set_priority(&self, pid: u32, p: ProcPriority) -> Result<()> {
+        self.log.act("set_priority", format!("{pid}, {p:?}"))
+    }
+
+    fn memory(&self, pid: u32) -> Result<MemInfo> {
+        self.log.query("memory")?;
+        self.state()
+            .memory
+            .get(&pid)
+            .copied()
+            .ok_or(PlatformError::NotFound)
+    }
+}
+
+/// Scripted state of [`FakeConsole`] (none).
+#[derive(Default)]
+pub struct ConsoleState;
+
+/// Fake [`Console`]: records what was written to which pid.
+pub type FakeConsole = Fake<ConsoleState>;
+
+impl Console for FakeConsole {
+    fn write_input(&self, pid: u32, text: &str) -> Result<()> {
+        self.log.act("write_input", format!("{pid}, {text:?}"))
+    }
+}
+
+/// Scripted state of [`FakeMemory`] (none).
+#[derive(Default)]
+pub struct MemoryState;
+
+/// Fake [`Memory`]: records trims and priorities.
+pub type FakeMemory = Fake<MemoryState>;
+
+impl Memory for FakeMemory {
+    fn trim(&self, pid: u32) -> Result<()> {
+        self.log.act("trim", pid.to_string())
+    }
+
+    fn set_priority(&self, pid: u32, p: MemPriority) -> Result<()> {
+        self.log.act("set_priority", format!("{pid}, {p:?}"))
+    }
+}
+
+/// Scripted state of [`FakeFiles`].
+#[derive(Default)]
+pub struct FilesState {
+    /// Paths in the fake Recycle Bin.
+    pub bin: Vec<PathBuf>,
+    /// The Recycle Bin's size limit per volume root; an absent volume is `NotFound`.
+    pub quotas: HashMap<PathBuf, u64>,
+}
+
+/// Fake [`Files`]: a Recycle Bin as a list of paths; nothing on disk changes.
+pub type FakeFiles = Fake<FilesState>;
+
+impl Files for FakeFiles {
+    fn recycle(&self, paths: &[PathBuf]) -> Result<RecycleReceipt> {
+        self.log.act("recycle", format!("{paths:?}"))?;
+        self.state().bin.extend_from_slice(paths);
+        let now = SystemTime::now();
+        Ok(RecycleReceipt {
+            items: paths.iter().map(|p| (p.clone(), now)).collect(),
+            size: 0,
+        })
+    }
+
+    fn restore(&self, r: &RecycleReceipt) -> Result<()> {
+        self.log.act("restore", format!("{:?}", r.items))?;
+        self.state()
+            .bin
+            .retain(|p| !r.items.iter().any(|(q, _)| q == p));
+        Ok(())
+    }
+
+    fn bin_quota(&self, vol: &Path) -> Result<u64> {
+        self.log.query("bin_quota")?;
+        self.state()
+            .quotas
+            .get(vol)
+            .copied()
+            .ok_or(PlatformError::NotFound)
+    }
+}
+
+/// Scripted state of [`FakeClipboard`]: its contents.
+#[derive(Default)]
+pub struct ClipboardState {
+    pub text: Option<String>,
+    pub image: Option<Vec<u8>>,
+}
+
+/// Fake [`Clipboard`]: holds text and an image in memory.
+pub type FakeClipboard = Fake<ClipboardState>;
+
+impl Clipboard for FakeClipboard {
+    fn save(&self) -> Result<ClipSnapshot> {
+        self.log.query("save")?;
+        let s = self.state();
+        Ok(ClipSnapshot {
+            text: s.text.clone(),
+            image: s.image.clone(),
+        })
+    }
+
+    fn set_text(&self, text: &str, exclude_history: bool) -> Result<()> {
+        self.log
+            .act("set_text", format!("{text:?}, {exclude_history}"))?;
+        let mut s = self.state();
+        s.text = Some(text.to_owned());
+        s.image = None;
+        Ok(())
+    }
+
+    fn restore(&self, snap: ClipSnapshot) -> Result<()> {
+        self.log.act("restore", String::new())?;
+        let mut s = self.state();
+        s.text = snap.text;
+        s.image = snap.image;
+        Ok(())
+    }
+}
+
+/// Scripted state of [`FakeTray`] (none).
+#[derive(Default)]
+pub struct TrayState;
+
+/// Fake [`Tray`]: records every call.
+pub type FakeTray = Fake<TrayState>;
+
+impl Tray for FakeTray {
+    fn set_icon(&self, i: TrayIcon) {
+        self.log.record("set_icon", format!("{i:?}"));
+    }
+
+    fn set_progress(&self, p: Option<f32>) {
+        self.log.record("set_progress", format!("{p:?}"));
+    }
+
+    fn toast(&self, t: &Toast) -> Result<()> {
+        self.log.act("toast", format!("{t:?}"))
+    }
+
+    fn menu(&self, items: &[MenuItem]) {
+        self.log.record("menu", format!("{items:?}"));
+    }
+}
+
+/// Scripted state of [`FakePower`].
+pub struct PowerState {
+    pub on_ac: bool,
+    pub events: Channel<PowerEvent>,
+}
+
+impl Default for PowerState {
+    fn default() -> Self {
+        Self {
+            on_ac: true,
+            events: Channel::default(),
+        }
+    }
+}
+
+/// Fake [`Power`]: scripted AC state and injected events.
+pub type FakePower = Fake<PowerState>;
+
+impl Power for FakePower {
+    fn on_ac(&self) -> bool {
+        self.state().on_ac
+    }
+
+    fn events(&self) -> Receiver<PowerEvent> {
+        self.state().events.receiver()
+    }
+}
+
+/// Scripted state of [`FakeRadios`].
+pub struct RadiosState {
+    pub wifi: RadioState,
+}
+
+impl Default for RadiosState {
+    fn default() -> Self {
+        Self {
+            wifi: RadioState::On,
+        }
+    }
+}
+
+/// Fake [`Radios`]: `set_wifi` switches the state it reports; a `Disabled` radio is `Denied`.
+pub type FakeRadios = Fake<RadiosState>;
+
+impl Radios for FakeRadios {
+    fn wifi_state(&self) -> Result<RadioState> {
+        self.log.query("wifi_state")?;
+        Ok(self.state().wifi)
+    }
+
+    fn set_wifi(&self, on: bool) -> Result<()> {
+        self.log.act("set_wifi", on.to_string())?;
+        let mut s = self.state();
+        if s.wifi == RadioState::Disabled {
+            return Err(PlatformError::Denied);
+        }
+        s.wifi = if on { RadioState::On } else { RadioState::Off };
+        Ok(())
+    }
+}
+
+/// Scripted state of [`FakeSettings`] (none).
+#[derive(Default)]
+pub struct SettingsState;
+
+/// Fake [`Settings`]: records every call.
+pub type FakeSettings = Fake<SettingsState>;
+
+impl Settings for FakeSettings {
+    fn set_gpu_preference(&self, exe: &Path) -> Result<()> {
+        self.log.act("set_gpu_preference", format!("{exe:?}"))
+    }
+
+    fn autostart(&self, on: bool) -> Result<()> {
+        self.log.act("autostart", on.to_string())
+    }
+}
+
+/// Scripted state of [`FakeSecrets`]: the stored credentials.
+#[derive(Default)]
+pub struct SecretsState {
+    pub store: HashMap<String, Secret>,
+}
+
+/// Fake [`Secrets`]: a credential map; the log never shows a secret's bytes.
+pub type FakeSecrets = Fake<SecretsState>;
+
+impl Secrets for FakeSecrets {
+    fn get(&self, name: &str) -> Result<Option<Secret>> {
+        self.log.query("get")?;
+        Ok(self.state().store.get(name).cloned())
+    }
+
+    fn put(&self, name: &str, s: &Secret) -> Result<()> {
+        self.log.act("put", format!("{name:?}, {s:?}"))?;
+        self.state().store.insert(name.to_owned(), s.clone());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        self.log.act("delete", format!("{name:?}"))?;
+        self.state()
+            .store
+            .remove(name)
+            .map(|_| ())
+            .ok_or(PlatformError::NotFound)
+    }
+}
+
+/// Prefix the fake `protect` adds, so a test can see a value was sealed.
+pub const PROTECT_MARKER: &[u8] = b"fake-protected:";
+
+/// Scripted state of [`FakeCrypto`].
+#[derive(Default)]
+pub struct CryptoState {
+    /// The (message, signature, public key) triples `verify_p256` accepts; any other
+    /// combination is bad, so a test sees a check over the wrong bytes or key fail.
+    pub good_sigs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    counter: u64,
+}
+
+impl CryptoState {
+    /// The next value of a deterministic splitmix64 sequence.
+    fn next(&mut self) -> u64 {
+        self.counter = self.counter.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.counter;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// Fake [`Crypto`]: identity plus a marker for protect, a deterministic stand-in hash (not
+/// SHA-256), deterministic random bytes and UUIDs, and a signature oracle.
+pub type FakeCrypto = Fake<CryptoState>;
+
+impl Crypto for FakeCrypto {
+    fn protect(&self, b: &[u8]) -> Result<Vec<u8>> {
+        self.log.query("protect")?;
+        Ok([PROTECT_MARKER, b].concat())
+    }
+
+    fn unprotect(&self, b: &[u8]) -> Result<Vec<u8>> {
+        self.log.query("unprotect")?;
+        b.strip_prefix(PROTECT_MARKER)
+            .map(<[u8]>::to_vec)
+            .ok_or(PlatformError::Denied)
+    }
+
+    fn sha256(&self, r: &mut dyn Read) -> Result<[u8; 32]> {
+        self.log.query("sha256")?;
+        let mut data = Vec::new();
+        // A reader error without an OS code has no better variant; `Os(0)` only says the read failed.
+        r.read_to_end(&mut data)
+            .map_err(|e| PlatformError::Os(e.raw_os_error().unwrap_or(0).into()))?;
+        let mut out = [0u8; 32];
+        for (lane, chunk) in out.chunks_mut(8).enumerate() {
+            // FNV-1a, one lane per seed.
+            let mut h = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
+            for b in &data {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            chunk.copy_from_slice(&h.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    fn random(&self, out: &mut [u8]) {
+        let mut s = self.state();
+        for chunk in out.chunks_mut(8) {
+            let n = s.next().to_le_bytes();
+            chunk.copy_from_slice(&n[..chunk.len()]);
+        }
+    }
+
+    fn verify_p256(&self, msg: &[u8], sig: &[u8], pubkey: &[u8]) -> Result<bool> {
+        self.log.query("verify_p256")?;
+        Ok(self
+            .state()
+            .good_sigs
+            .iter()
+            .any(|(m, s, k)| m == msg && s == sig && k == pubkey))
+    }
+
+    fn uuid_v4(&self) -> String {
+        let n = self.state().next() & 0xffff_ffff_ffff;
+        format!("00000000-0000-4000-8000-{n:012x}")
+    }
+}
+
+/// Scripted state of [`FakeIpc`].
+#[derive(Default)]
+pub struct IpcState {
+    /// What `client_image` reports for every connection.
+    pub client_image: PathBuf,
+    listeners: HashMap<String, Sender<Conn>>,
+    next_id: u64,
+}
+
+/// One end of an in-memory duplex pipe; reads end when the other end drops.
+struct Pipe {
+    tx: Sender<Vec<u8>>,
+    rx: Receiver<Vec<u8>>,
+    buf: VecDeque<u8>,
+}
+
+impl Read for Pipe {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.buf.is_empty() {
+            match self.rx.recv() {
+                Ok(bytes) => self.buf.extend(bytes),
+                Err(_) => return Ok(0),
+            }
+        }
+        self.buf.read(out)
+    }
+}
+
+impl Write for Pipe {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if !b.is_empty() {
+            self.tx
+                .send(b.to_vec())
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        }
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Frees a fake pipe name when its `Listener` drops, as closing the pipe server would.
+struct FakePipeServer {
+    name: String,
+    state: Arc<Mutex<IpcState>>,
+}
+
+impl Drop for FakePipeServer {
+    fn drop(&mut self) {
+        lock(&self.state).listeners.remove(&self.name);
+    }
+}
+
+/// Fake [`Ipc`]: named in-memory pipes; `connect` hands the server end to the listener.
+pub type FakeIpc = Fake<IpcState>;
+
+impl Ipc for FakeIpc {
+    fn listen(&self, name: &str, acl: Acl) -> Result<Listener> {
+        self.log.act("listen", format!("{name:?}, {acl:?}"))?;
+        let mut s = self.state();
+        if s.listeners.contains_key(name) {
+            return Err(PlatformError::Busy);
+        }
+        let (tx, rx) = unbounded();
+        s.listeners.insert(name.to_owned(), tx);
+        Ok(Listener::new(
+            rx,
+            FakePipeServer {
+                name: name.to_owned(),
+                state: Arc::clone(&self.state),
+            },
+        ))
+    }
+
+    fn connect(&self, name: &str) -> Result<Conn> {
+        self.log.act("connect", format!("{name:?}"))?;
+        let mut s = self.state();
+        let listener = s
+            .listeners
+            .get(name)
+            .ok_or(PlatformError::NotFound)?
+            .clone();
+        s.next_id += 1;
+        let id = s.next_id;
+        let (to_server, from_client) = unbounded();
+        let (to_client, from_server) = unbounded();
+        let server = Pipe {
+            tx: to_client,
+            rx: from_client,
+            buf: VecDeque::new(),
+        };
+        let client = Pipe {
+            tx: to_server,
+            rx: from_server,
+            buf: VecDeque::new(),
+        };
+        listener
+            .send(Conn {
+                id,
+                stream: Box::new(server),
+            })
+            .map_err(|_| PlatformError::NotFound)?;
+        Ok(Conn {
+            id,
+            stream: Box::new(client),
+        })
+    }
+
+    fn client_image(&self, _c: &Conn) -> Result<PathBuf> {
+        self.log.query("client_image")?;
+        Ok(self.state().client_image.clone())
+    }
+}
+
+/// Scripted state of [`FakeShell`].
+pub struct ShellState {
+    pub folders: HashMap<KnownFolder, PathBuf>,
+    pub integrity: Integrity,
+    pub notif: NotifState,
+}
+
+impl Default for ShellState {
+    fn default() -> Self {
+        Self {
+            folders: HashMap::new(),
+            integrity: Integrity::Medium,
+            notif: NotifState::AcceptsNotifications,
+        }
+    }
+}
+
+/// Fake [`Shell`]: scripted folders and states; records what was opened.
+pub type FakeShell = Fake<ShellState>;
+
+impl Shell for FakeShell {
+    fn known_folder(&self, k: KnownFolder) -> Result<PathBuf> {
+        self.log.query("known_folder")?;
+        self.state()
+            .folders
+            .get(&k)
+            .cloned()
+            .ok_or(PlatformError::NotFound)
+    }
+
+    fn open(&self, target: &str) -> Result<()> {
+        self.log.act("open", format!("{target:?}"))
+    }
+
+    fn integrity_of_foreground(&self) -> Result<Integrity> {
+        self.log.query("integrity_of_foreground")?;
+        Ok(self.state().integrity)
+    }
+
+    fn notification_state(&self) -> Result<NotifState> {
+        self.log.query("notification_state")?;
+        Ok(self.state().notif)
+    }
+}
+
+/// Scripted state of [`FakeCrash`] (none).
+#[derive(Default)]
+pub struct CrashState;
+
+/// Fake [`Crash`]: records `install` and installs nothing.
+pub type FakeCrash = Fake<CrashState>;
+
+impl Crash for FakeCrash {
+    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy) {
+        self.log
+            .record("install", format!("{dump_dir:?}, {keep}, {relaunch:?}"));
+    }
+}
+
+/// Scripted state of [`FakeSession`].
+#[derive(Default)]
+pub struct SessionState {
+    pub events: Channel<SessionEvent>,
+}
+
+/// Fake [`Session`]: injected session events.
+pub type FakeSession = Fake<SessionState>;
+
+impl Session for FakeSession {
+    fn events(&self) -> Receiver<SessionEvent> {
+        self.state().events.receiver()
+    }
+}
+
+/// Handles to every fake inside a [`platform()`], for scripting and inspection.
+#[derive(Clone, Default)]
+pub struct Fakes {
+    pub hotkeys: FakeHotkeys,
+    pub input: FakeInput,
+    pub a11y: FakeA11y,
+    pub windows: FakeWindows,
+    pub overlay: FakeOverlay,
+    pub audio: FakeAudio,
+    pub display: FakeDisplay,
+    pub gpu: FakeGpu,
+    pub processes: FakeProcesses,
+    pub console: FakeConsole,
+    pub memory: FakeMemory,
+    pub files: FakeFiles,
+    pub clipboard: FakeClipboard,
+    pub tray: FakeTray,
+    pub power: FakePower,
+    pub radios: FakeRadios,
+    pub settings: FakeSettings,
+    pub secrets: FakeSecrets,
+    pub crypto: FakeCrypto,
+    pub ipc: FakeIpc,
+    pub shell: FakeShell,
+    pub crash: FakeCrash,
+    pub session: FakeSession,
+}
+
+/// A whole `Platform` of fakes with every capability on, and the handles that script it.
+pub fn platform() -> (Platform, Fakes) {
+    let f = Fakes::default();
+    let caps = Capabilities {
+        aec_query: true,
+        radios_api: true,
+        ifileop_cancel: true,
+        undelete_verb: true,
+        policy_config: true,
+        uia: true,
+        dxgi_budget: true,
+        pdh: true,
+        console_attach: true,
+    };
+    let p = Platform {
+        hotkeys: Box::new(f.hotkeys.clone()),
+        input: Box::new(f.input.clone()),
+        a11y: Box::new(f.a11y.clone()),
+        windows: Box::new(f.windows.clone()),
+        overlay: Box::new(f.overlay.clone()),
+        audio: Box::new(f.audio.clone()),
+        display: Box::new(f.display.clone()),
+        gpu: Box::new(f.gpu.clone()),
+        processes: Box::new(f.processes.clone()),
+        console: Box::new(f.console.clone()),
+        memory: Box::new(f.memory.clone()),
+        files: Box::new(f.files.clone()),
+        clipboard: Box::new(f.clipboard.clone()),
+        tray: Box::new(f.tray.clone()),
+        power: Box::new(f.power.clone()),
+        radios: Box::new(f.radios.clone()),
+        settings: Box::new(f.settings.clone()),
+        secrets: Box::new(f.secrets.clone()),
+        crypto: Box::new(f.crypto.clone()),
+        ipc: Box::new(f.ipc.clone()),
+        shell: Box::new(f.shell.clone()),
+        crash: Box::new(f.crash.clone()),
+        session: Box::new(f.session.clone()),
+        caps,
+    };
+    (p, f)
+}
