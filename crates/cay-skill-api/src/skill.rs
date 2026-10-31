@@ -205,7 +205,8 @@ pub enum TypeMode {
     Value,
 }
 
-/// What `page_wait` waits for; every condition given must match.
+/// What `page_wait` waits for; every condition given must match. Its `Debug` hides all three, since a
+/// selector can name a chat or a contact.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct WaitCond {
     pub selector: Option<String>,
@@ -216,7 +217,7 @@ pub struct WaitCond {
 impl fmt::Debug for WaitCond {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WaitCond")
-            .field("selector", &self.selector)
+            .field("selector", &redacted(&self.selector))
             .field("url_prefix", &redacted(&self.url_prefix))
             .field("text", &redacted(&self.text))
             .finish()
@@ -624,7 +625,7 @@ mod tests {
             format!(
                 "{:?}",
                 WaitCond {
-                    selector: None,
+                    selector: Some(format!("span[title='{}']", m())),
                     url_prefix: Some(m()),
                     text: Some(m()),
                 }
@@ -640,6 +641,10 @@ mod tests {
         for s in shown {
             assert!(!s.contains("Mom"), "{s}");
         }
+        assert_eq!(
+            format!("{:?}", UndoRecord::Topology(vec![7; 4])),
+            "Topology(..)"
+        );
     }
 
     #[test]

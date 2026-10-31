@@ -33,6 +33,10 @@ impl Lock {
 /// ```compile_fail,E0423
 /// let locks = cay_skill_api::lock::HeldLocks(vec![]);
 /// ```
+///
+/// ```compile_fail,E0599
+/// let locks = cay_skill_api::lock::HeldLocks::granted(vec![]);
+/// ```
 #[derive(Debug)]
 pub struct HeldLocks(Vec<Lock>);
 
