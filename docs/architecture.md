@@ -157,3 +157,61 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   per path over a window by nearest rank, counting held and aborted commands, since the user
   waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
   that reports a p50 or p95 calls it, so every report computes the same number.
+
+## 7. Model lifecycle
+
+`cay-core::model` decides which model children run, on which tier, and when they load, trim,
+unload and step down. `Machine` is a state machine with no I/O: it takes events (a hotkey-down or
+tap, a command done, pending cards, the 1 s tick, a game started or ended, a load finished or
+failed, a spill, a child that exited or hung, a VRAM or memory reading, a component installed or
+removed, a vision task started or finished, suspend, end of session and a GPU driver reset) and
+returns commands (read the VRAM budget, check memory, spawn, kill, trim, untrim, show a status
+line, a state change with its reason, refuse vision). `Driver` runs the commands on `Processes`,
+`Gpu` and `Memory`, answers each reading at once and holds every `ChildHandle`, so a child lives
+exactly as long as the machine wants it. The caller supplies each child's launch line; the driver
+always starts it suspended in its own job. Health probes, the offload line, spill detection and
+game detection are not here: they arrive as events.
+
+- **States.** Dormant (no children, no timer), Warming, Active and Trim on a tier, game mode with
+  its pair unloaded, loading or loaded, and Vision. Warming and a loading pair become ready only
+  once nothing is loading and the RAM check has passed.
+- **Tiers.** Chosen at each warming from the discrete adapter with the most VRAM: tier 1 (the
+  router and Srota on the GPU) when the free budget holds both with the margin, else tier 2 (the
+  small router and Srota on the GPU), else CPU mode (the small router on the CPU). A usable GPU is
+  a discrete adapter whose budget holds tier 2 with the margin; without one, CPU mode always runs.
+  The VRAM figures, the margin and the cap live in `ModelCfg::default()`. While the models are up
+  the tier only steps down, one tier at a time, on a failed load, a partial offload, a spill or
+  the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
+  tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
+- **Speech.** Hinglish through Srota on both GPU tiers. English only, through Moonshine inside
+  `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, Srota
+  runs on the CPU when `srota_on_cpu` allows it, else Moonshine.
+- **RAM cap.** Once nothing is loading after a spawn, the driver sums private commit minus
+  dedicated and shared GPU memory over `cay.exe` and its children (`Gpu::process_memory`).
+  Windows charges a process's VRAM to its private commit, so the raw sum would count VRAM against
+  a cap that excludes it. A process that cannot be read has exited and counts 0; GPU memory that
+  cannot be read is not subtracted, which errs high. Over the cap the machine takes one step and
+  checks again until the sum fits: one tier down; in CPU mode, Srota gives way to Moonshine;
+  below that every child is unloaded. A vision task gives the router back and the game-mode pair
+  unloads. The island says "memory limit: slower mode".
+- **Idle.** No command running and no pending card for 60 s trims the children's working sets
+  and lowers their memory priority; nothing is unloaded, and the next command restores the
+  priority. After `dormant_after` (5 min by default) every child is killed. A pending card holds
+  off idleness for at most 30 min. `Machine::needs_tick` is false while Dormant, so the
+  coordinator runs no timer then.
+- **Games.** A game start kills every child at once, the GPU ones included, from any state. A
+  command during the game loads the pair (the small router on the CPU and Moonshine) at below
+  normal priority; the pair unloads 60 s after the last command. The GPU models stay off until the
+  last game ends plus 30 s, then the machine goes Dormant. A suspend or driver reset during a game
+  stays in game mode.
+- **Vision.** Only from Active on tier 1, when the vision model is installed and the budget holds
+  it in the router's place with the margin; otherwise the request is refused and the task goes on
+  without it. When the task ends, fails to load or trips the cap, the router comes back.
+- **Supervision.** A child that exits or hangs is dropped and respawned on the next use; one that
+  fails while loading counts as a failed load. When every child is gone the machine goes Dormant.
+  Suspend, end of session and a GPU driver reset kill every child.
+- **Not installed.** Every model is optional. A state skips a component that is not installed
+  and the island names it: with no router only rule commands run, and with no speech model
+  commands are typed. Removing a component kills its child (the router steps the tier down,
+  Srota switches speech to English only); a newly installed one is used from the next warming or
+  game-mode load.
