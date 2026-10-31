@@ -98,7 +98,9 @@ impl<'a> Gbnf<'a> {
         }
         let set = self.set;
         for m in set.iter() {
-            if !admits(m, self.req) || !class.fits(m, set) || (factor && Class::Chain.fits(m, set))
+            if !admits(m, set, self.req)
+                || !class.fits(m, set)
+                || (factor && Class::Chain.fits(m, set))
             {
                 continue;
             }

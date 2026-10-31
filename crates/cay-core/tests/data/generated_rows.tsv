@@ -1,5 +1,5 @@
 start Snipping Tool please		o|2-3	app.launch app=2-3
-ok use my headset for audio		a|4	audio.output device=4-4
+ok use my neckband for audio		a|4	audio.output device=4-4
 hey volume 10		V|10	audio.volume level=10
 please open assignment 12 of chemistry in classroom		q|6|4	classroom.read course=6-6 assignment=4-4
 ok open Claude Code		O	claude_code.open
@@ -27,7 +27,7 @@ DM Farhan on instagram something about the electricity bill		i|2|7-9>	instagram.
 please turn bluetooth off		b|off	net.bluetooth state=off
 turn off the wifi now		w|off	net.wifi state=off
 hey click Print in notion	a b c	K|b	notion.click target=b
-hey go to the goals page in notion		N|5	notion.open page=5-5
+hey go to the vision board page in notion		N|5-6	notion.open page=5-6
 ok show my notion pages		n	notion.search
 please clean the venv out of practice code and zip it		Z|7-8	project.clean_zip project=7-8
 open practice code in VS Code and get the latest dev now		E|2-3	project.open_latest project=2-3
@@ -39,7 +39,7 @@ ok do I have Pixel Kart on steam		F|5-6	steam.find_game game=5-6
 boot up Castle Siege on steam		L|3-4	steam.launch game=3-4
 change steam to the family account		S|5	steam.switch_account account=5-5
 please search this app for storage usage	a b c	T|ta|6-7|e	t16.step t:a:6-7 e
-after 30 minutes switch audio to my headset		1|30m\na|8	trigger.after dur=1800s / audio.output device=8-8
+after 30 minutes switch audio to my neckband		1|30m\na|8	trigger.after dur=1800s / audio.output device=8-8
 switch display to external at 3 pm		2|at 15:00\nD|external	trigger.at time=at 15:00 / display.topology mode=external
 launch Snipping Tool and switch display to clone when it closes		o|2-3\n4|$0\nD|clone	app.launch app=2-3 / trigger.on_process_exit process=$0 / display.topology mode=clone
 hey switch audio to my home theater when Pixel Kart starts		3|9-10\na|6-7	trigger.on_process_start process=9-10 / audio.output device=6-7
@@ -49,7 +49,7 @@ send Simran a WhatsApp saying congrats on the new job		7|2|6-10	whatsapp.send ch
 like the video		Y	youtube.like
 ok find relaxing piano on youtube and play it		y|3-4	youtube.play query=3-4
 please Audacity app kolo		o|2	app.launch app=2-2
-headset se sound chalao		a|1	audio.output device=1-1
+neckband se sound chalao		a|1	audio.output device=1-1
 zara sound 20 percent karo		V|20	audio.volume level=20
 classroom kolo		q	classroom.read
 api server ke liye Claude Code start kro		O|1-2	claude_code.open dir=1-2
@@ -68,7 +68,7 @@ flutter app ke latest changes fetch kro jaldi		h|1-2	git.fetch dir=1-2
 jaldi se flutter app ko origin/beta tak fast forward karo		p|3-4|6	git.ff_only dir=3-4 upstream=6-6
 jldi se music player mein git stash chalaao		t|3-4	git.stash dir=3-4
 pls todo app clean he kya		s|2-3	git.status dir=2-3
-zara practice code ko refactor branch pe le jao		x|2-3|5	git.switch dir=2-3 branch=5-5
+zara practice code ko prototype branch pe le jao		x|2-3|5	git.switch dir=2-3 branch=5-5
 please GitHub pe gym log repo banao		r|4-5	github.create_repo name=4-5
 Aman ko email bhejo ki class room 4 mein shift ho gyi		m|1|6-12>	gmail.send to=1-1 text=6-12 >
 yaha ki latest reel dhundo abi		l|reel	instagram.latest_shared kind=reel
@@ -163,7 +163,7 @@ voice notes naam ka folder banao		k|1-2	fs.mkdir name=1-2
 chess engine wala folder hatao jaldi		d|1-2	fs.recycle target=1-2
 zara chess engine compress kro		z|2-3	fs.zip dir=2-3
 Star Miners chalao please		g|1-2	game.launch game=1-2
-zara client profile pe phoenix ka pichhle hafte ka GCP bill dikhao		B|5|7d|2	gcp.billing_report project=5-5 range=604800s account=2-2
+zara consulting profile pe phoenix ka pichhle hafte ka GCP bill dikhao		B|5|7d|2	gcp.billing_report project=5-5 range=604800s account=2-2
 zara website redesign repo fetch kar do		h|2-3	git.fetch dir=2-3
 expense tracker mein origin/develop pull karo jaldi		p|1-2|4	git.ff_only dir=1-2 upstream=4-4
 jldi se side project repo ke changes stash kar do		t|3-4	git.stash dir=3-4

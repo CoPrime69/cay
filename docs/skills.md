@@ -55,5 +55,7 @@ When unsure, pick the higher class.
   (`tests/skills.rs`). A new rule in `Manifest::validate` or `ManifestSet::new` gets a failing-case unit test
   in `manifest.rs`.
 - If a v1 task, chain or trigger needs the skill, add its id to `every_v1_skill_exists`.
-- Give each example an expected route line in `evals/router/expected.jsonl` once the grammar builder lands in
-  `cay-core`.
+- Give each example a row in `crates/cay-core/tests/data/manifest_examples.tsv`: the route line the router
+  should emit for it, or `none: <why>` when no single plan carries it. `cargo test -p cay-core --test grammar`
+  fails for an example without exactly one row, and checks that each line parses to the skill and passes the
+  generated grammar (docs/architecture.md, "Route lines").

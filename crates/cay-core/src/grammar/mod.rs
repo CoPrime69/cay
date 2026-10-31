@@ -18,7 +18,7 @@ pub use parse::{ParseError, parse_plan};
 use std::time::SystemTime;
 
 use cay_skill_api::ids::ID_ALPHABET;
-use cay_skill_api::manifest::{ArgKind, Manifest, ManifestSet};
+use cay_skill_api::manifest::{ArgKind, Manifest, ManifestSet, Route};
 use cay_skill_api::skill::ElementList;
 use cay_skill_api::text::Transcript;
 
@@ -42,6 +42,9 @@ pub struct Request<'a> {
     /// press Enter or scroll.
     pub list: Option<&'a ElementList>,
     pub mode: Mode,
+    /// Chrome's bridge for the task's profile is connected. Without it, skills that act on a site
+    /// through Chrome, and composites with such a step, are left out.
+    pub bridge: bool,
     /// Resolves a clock time (`at 18:30`) to the next such moment.
     pub now: LocalNow,
 }
@@ -132,8 +135,9 @@ fn has_list(req: &Request) -> bool {
     !elem_ids(req).is_empty()
 }
 
-/// May this request's lines name this skill at all? Position rules (refs) come on top.
-fn admits(m: &Manifest, req: &Request) -> bool {
+/// May this request's lines name this skill at all? Position rules (refs) come on top. Only the
+/// request's mode, its element ids and the bridge decide; page text never does.
+fn admits(m: &Manifest, set: &ManifestSet, req: &Request) -> bool {
     let id = &*m.id.0;
     let needs_list = m
         .args
@@ -144,7 +148,12 @@ fn admits(m: &Manifest, req: &Request) -> bool {
         Mode::Click => id == CLICK,
         Mode::Step { .. } => id == STEP,
     };
-    mode_ok && (!needs_list || has_list(req))
+    let on_site = |m: &Manifest| m.route == Route::Extension;
+    let needs_bridge = on_site(m)
+        || m.steps
+            .iter()
+            .any(|s| set.get(&s.skill.0).is_some_and(on_site));
+    mode_ok && (!needs_list || has_list(req)) && (req.bridge || !needs_bridge)
 }
 
 fn max_actions(mode: Mode) -> u8 {

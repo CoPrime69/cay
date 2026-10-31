@@ -66,10 +66,12 @@ impl std::error::Error for ParseError {}
 /// Arguments carry their provenance: a span (a `name`, a `span` or a negated flag) is the
 /// transcript's words as [`ArgValue::Text`] with [`ArgProvenance::Transcript`] of that span; a
 /// reference is [`ArgValue::Ref`] with [`ArgProvenance::Ref`] of the same line, and is also listed
-/// in [`PlanLine::refs`]; an enum value, int, duration, element or switch flag (the flag as its own
-/// name in [`ArgValue::Flag`]) comes from the router's reading of the whole command, so its
-/// provenance is the transcript span of every word. Where leaving out different optional arguments
-/// would fit the same fields, each field goes to the earliest argument that can take it.
+/// in [`PlanLine::refs`]; an element is [`ArgValue::Elem`] with [`ArgProvenance::AppList`] of the
+/// element list, so it never passes as words the user gave; an enum value, int, duration or switch
+/// flag (the flag as its own name in [`ArgValue::Flag`]) comes from the router's reading of the
+/// whole command, so its provenance is the transcript span of every word. Where leaving out
+/// different optional arguments would fit the same fields, each field goes to the earliest
+/// argument that can take it.
 ///
 /// A `t16.step` line has no manifest arguments; action `n` (from 1) is `act<n>` (`click`, `type`,
 /// `enter`, `scroll_up` or `scroll_down` as an enum value), with `elem<n>` for a click or type and
@@ -102,7 +104,7 @@ pub fn parse_plan(
         let rest = chars.as_str();
         let m = set
             .iter()
-            .find(|m| Some(m.short) == short && admits(m, req))
+            .find(|m| Some(m.short) == short && admits(m, set, req))
             .ok_or(ParseError::Skill { line: pos })?;
         if draft && (pos + 1 != raw.len() || !drafts(m)) {
             return Err(ParseError::Draft { line: pos });
@@ -151,6 +153,10 @@ pub fn parse_plan(
 }
 
 type Fields = (BTreeMap<ArgName, Arg>, Vec<(ArgName, usize)>);
+
+/// The [`ArgProvenance::AppList`] name of an element: an item of the list Cay read, which the page
+/// labels, so it never passes as the user's own words.
+const ELEMENTS: &str = "elements";
 
 struct Reader<'a> {
     req: &'a Request<'a>,
@@ -268,10 +274,10 @@ impl<'a> Reader<'a> {
             return None;
         }
         let version = self.req.list?.version;
-        Arg::new(
-            ArgValue::Elem(ElemId(id), version),
-            ArgProvenance::Transcript(self.whole),
-        )
+        let list = ArgProvenance::AppList {
+            list: ELEMENTS.into(),
+        };
+        Arg::new(ArgValue::Elem(ElemId(id), version), list)
     }
 
     /// `t16.step` actions: `k<id>` click, `t<id>` then a span (type), `e` Enter, `su`/`sd` scroll.

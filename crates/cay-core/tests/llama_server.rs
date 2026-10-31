@@ -233,6 +233,7 @@ fn llama_server_accepts_the_generated_grammars() {
                 transcript: &t,
                 list: l,
                 mode,
+                bridge: true,
                 now,
             };
             let grammar = build(&set, &req);
@@ -277,6 +278,7 @@ fn llama_server_accepts_the_generated_grammars() {
         transcript: &t,
         list: Some(&full),
         mode: route,
+        bridge: true,
         now,
     };
     let grammar = build(&set, &req);
