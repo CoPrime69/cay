@@ -50,10 +50,12 @@ pub fn normalise(text: &str, lexicon: &Lexicon) -> Vec<String> {
         .collect()
 }
 
-/// Deletes apostrophes and turns every other punctuation mark into a space.
+/// Deletes apostrophes and turns every other punctuation mark into a space. Also deletes the
+/// byte order mark, which Windows tools put at the start of UTF-8 files and which would
+/// otherwise stick to the first word.
 pub(crate) fn strip_punctuation(text: &str) -> String {
     text.chars()
-        .filter(|&c| !matches!(c, '\'' | '\u{2019}'))
+        .filter(|&c| !matches!(c, '\'' | '\u{2019}' | '\u{FEFF}'))
         .map(|c| if is_punctuation(c) { ' ' } else { c })
         .collect()
 }
@@ -251,6 +253,16 @@ mod tests {
         assert_eq!(normalise("don't ok,bhejo", &l), ["dont", "ok", "bhejo"]);
         assert_eq!(normalise("“kya” — haan…", &l), ["kya", "haan"]);
         assert_eq!(normalise("ये है।", &l), ["ये", "है"]);
+        assert_eq!(normalise("don\u{2019}t", &l), ["dont"]);
+        assert_eq!(normalise("ok\u{2030}haan\u{2049}", &l), ["ok", "haan"]);
+    }
+
+    #[test]
+    fn normalise_drops_a_byte_order_mark() {
+        let l = Lexicon::default();
+        assert_eq!(normalise("\u{FEFF}ye file", &l), ["ye", "file"]);
+        assert_eq!(wer("ye file", "\u{FEFF}ye file", &l).edits, 0);
+        assert_eq!(latin_share("\u{FEFF} ye"), Share { count: 1, total: 1 });
     }
 
     #[test]
@@ -329,6 +341,11 @@ mod tests {
         );
         assert_eq!(latin_share("fileको kholo"), Share { count: 1, total: 2 });
         assert_eq!(latin_share("call 911 ९११ !"), Share { count: 2, total: 3 });
+        // Devanagari Extended and Extended-A code points count as Devanagari.
+        assert_eq!(
+            latin_share("ok a\u{A8F2} b\u{11B00}"),
+            Share { count: 1, total: 3 }
+        );
         assert_eq!(latin_share("  ...  ").ratio(), None);
         assert_eq!(latin_share("kholo bhejo").ratio(), Some(1.0));
     }

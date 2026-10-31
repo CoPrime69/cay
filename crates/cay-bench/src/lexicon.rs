@@ -49,8 +49,9 @@ impl Lexicon {
         Lexicon::parse(&std::fs::read_to_string(path)?)
     }
 
-    /// Parses and validates lexicon text.
+    /// Parses and validates lexicon text. A leading byte order mark is ignored.
     pub fn parse(text: &str) -> Result<Lexicon, LexiconError> {
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         // word -> first line it appeared on, as a variant and as a canonical form.
         let mut variants: HashMap<&str, usize> = HashMap::new();
         let mut canonicals: HashMap<&str, usize> = HashMap::new();
@@ -145,6 +146,13 @@ mod tests {
         assert_eq!(l.canonical("he"), "hai");
         assert_eq!(l.canonical("karo"), "karo");
         assert_eq!(l.canonical("file"), "file");
+    }
+
+    #[test]
+    fn ignores_a_leading_byte_order_mark() {
+        let l = Lexicon::parse("\u{FEFF}kro\tkaro\n").unwrap();
+        assert_eq!(l.canonical("kro"), "karo");
+        assert!(Lexicon::parse("\u{FEFF}# comment\nkro\tkaro\n").is_ok());
     }
 
     #[test]

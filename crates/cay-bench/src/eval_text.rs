@@ -133,6 +133,12 @@ mod tests {
     }
 
     #[test]
+    fn latin_share_is_measured_on_the_hypothesis() {
+        let r = evaluate("मेरा file\n", "mera file\n", &Lexicon::default()).unwrap();
+        assert_eq!(r.latin, Share { count: 2, total: 2 });
+    }
+
+    #[test]
     fn rejects_files_of_different_lengths() {
         let err = evaluate("a\nb\n", "a\n", &Lexicon::default()).unwrap_err();
         assert!(err.contains("2") && err.contains("1"), "{err}");

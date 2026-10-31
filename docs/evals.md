@@ -10,14 +10,16 @@ Speech is scored on normalised text. Both the reference and the hypothesis are:
 
 1. lowercased;
 2. stripped of punctuation: apostrophes (`'` and `’`) are deleted, so "don't" becomes "dont";
-   every other mark (ASCII punctuation, the General Punctuation block, Latin-1 marks such as
-   `«` and `¿`, and the Devanagari danda `।` and double danda `॥`) becomes a space;
+   every other mark (ASCII punctuation, the dashes, quotes and other marks of the General
+   Punctuation block, Latin-1 marks such as `«` and `¿`, and the Devanagari danda `।` and double
+   danda `॥`) becomes a space; a byte order mark is deleted;
 3. split on whitespace into words;
 4. mapped word by word through the romanisation-variant lexicon, `evals/lexicon.tsv`.
 
 **Romanisation is not applied yet.** Cay writes Hindi words in Latin script, and the full
-definition romanises the Devanagari spans of both sides before step 1. That step is not built: the scorer takes text that is
-already romanised, and a Devanagari word is compared as written. Until romanisation lands, give
+definition romanises the Devanagari spans of both sides before step 1. That step is not built:
+the scorer takes text that is already romanised, and a Devanagari word is compared as written.
+Until romanisation lands, give
 the scorer romanised references and hypotheses, and check the Latin-script share to see how much
 Devanagari a hypothesis still contains.
 
