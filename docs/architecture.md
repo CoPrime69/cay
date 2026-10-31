@@ -178,7 +178,10 @@ codes get their variant, the rest are `Os(code)`.
   `LaunchSpec`'s `Debug` shows only the variable names. Inheritance is off unless the spec gives
   a stdin pipe, and then `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` names only that pipe. A `.bat` or
   `.cmd` file is refused, since cmd.exe would reparse its arguments. An `unbound` child has no
-  job and outlives its handle; only the crash relaunch helper is started that way.
+  job and outlives its handle; only the crash relaunch helper is started that way. It is also
+  created with `CREATE_BREAKAWAY_FROM_JOB`, so it leaves any job Cay itself runs in; a job that
+  forbids breakaway refuses that, and the child then starts inside it, which still outlives Cay
+  because Cay never holds that job's handle.
 - **Exit watches.** `watch_exit` parks one thread on the process handle, so a watch costs no
   wakeups; the receiver fires at exit, at once for a pid no process has, and disconnects when the
   process cannot be watched.
@@ -192,3 +195,22 @@ codes get their variant, the rest are `Os(code)`.
   Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
   belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
   working set and `Memory::set_priority` sets the memory priority.
+- **Crashes** (`crash`, `WinCrash`). `Crash::install` excludes the executable from Windows
+  Error Reporting for the current user (`WerAddExcludedApplication`, one idempotent registry
+  value), then installs a panic hook and `SetUnhandledExceptionFilter`, and parks one crash
+  thread on an event. A crashed thread only hands its exception pointers to that thread and
+  waits for it, at most 10 s (est.), so a crash on a broken heap or an overflowed stack cannot
+  hang the process. The crash thread writes a `MiniDumpNormal | MiniDumpWithThreadInfo` dump
+  (stacks, threads and modules, no heap, so no transcript or page text) to
+  `<dump_dir>\<utc>.dmp`, starts the relaunch helper, deletes all but the newest `keep` dumps,
+  then runs the core's history hook into `<utc>.history.txt` beside the dump. Each step that
+  fails is skipped, never retried. A panic then ends with `TerminateProcess` and the exit code
+  `abort` gives, not with `abort` itself: `__fastfail` skips the filter and goes to the system's
+  reporting service, which ignores the per-user exclusion. A native fault ends with its
+  exception code through the filter, which no report sees either.
+- **Relaunch guard.** With `RelaunchPolicy::Guarded` the crash starts `cay.exe --relaunch <pid>`
+  unbound (see Children) at most three times in ten minutes. The times are recorded in
+  `state.json`, which the crash path owns and replaces whole through `.state.json.cay-partial`
+  (see Write rule) before it starts the helper; when the record cannot be written, or three
+  relaunches already fall in the window, nothing starts and Cay stays down until the next logon.
+  A record that does not parse counts as empty and is rewritten.

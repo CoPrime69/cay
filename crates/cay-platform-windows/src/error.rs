@@ -23,6 +23,22 @@ pub(crate) fn from_win32(code: u32) -> PlatformError {
     }
 }
 
+/// Maps an HRESULT: a wrapped Win32 code as `from_win32`, any other failure as `Os(hr)`.
+pub(crate) fn from_hresult(hr: i32) -> PlatformError {
+    // FACILITY_WIN32 (7) with the failure bit: 0x8007_NNNN wraps Win32 code NNNN.
+    if (hr as u32) & 0xFFFF_0000 == 0x8007_0000 {
+        from_win32(hr as u32 & 0xFFFF)
+    } else {
+        PlatformError::Os(hr.into())
+    }
+}
+
+/// Maps an `std::io` error by its OS code; one without a code is `Os(0)`.
+pub(crate) fn from_io(e: &std::io::Error) -> PlatformError {
+    e.raw_os_error()
+        .map_or(PlatformError::Os(0), |code| from_win32(code as u32))
+}
+
 /// The calling thread's last Win32 error, mapped.
 pub(crate) fn last_error() -> PlatformError {
     // SAFETY: GetLastError only reads the calling thread's error value.
@@ -46,5 +62,18 @@ mod tests {
         assert_eq!(from_win32(ERROR_SHARING_VIOLATION), PlatformError::Busy);
         // ERROR_BAD_EXE_FORMAT has no closer variant.
         assert_eq!(from_win32(193), PlatformError::Os(193));
+    }
+
+    #[test]
+    fn hresults_and_io_errors_map_through_their_win32_code() {
+        // HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED), and E_FAIL, which wraps no Win32 code.
+        assert_eq!(from_hresult(0x8007_0005_u32 as i32), PlatformError::Denied);
+        assert_eq!(
+            from_hresult(0x8000_4005_u32 as i32),
+            PlatformError::Os(0x8000_4005_u32 as i32 as i64)
+        );
+        let missing = std::io::Error::from_raw_os_error(ERROR_PATH_NOT_FOUND as i32);
+        assert_eq!(from_io(&missing), PlatformError::NotFound);
+        assert_eq!(from_io(&std::io::Error::other("x")), PlatformError::Os(0));
     }
 }
