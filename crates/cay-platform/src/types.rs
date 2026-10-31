@@ -257,6 +257,14 @@ pub struct VramInfo {
     pub usage: u64,
 }
 
+/// A process's GPU memory in bytes. Windows charges both to the process's private commit, so a
+/// RAM figure that leaves out VRAM subtracts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemInfo {
+    pub dedicated: u64,
+    pub shared: u64,
+}
+
 /// A device name as `llama-server --list-devices` prints it, such as `CUDA0`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuDevice(pub String);

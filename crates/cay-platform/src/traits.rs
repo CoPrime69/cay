@@ -104,6 +104,8 @@ pub trait Gpu: Send + Sync {
     fn budget(&self, a: &Adapter) -> Result<VramInfo>;
     /// A process's 3D engine use, 0.0 to 1.0.
     fn process_3d_use(&self, pid: u32) -> Result<f32>;
+    /// A process's dedicated and shared GPU memory.
+    fn process_memory(&self, pid: u32) -> Result<GpuMemInfo>;
     /// The `--list-devices` entry for an adapter.
     fn match_device(&self, a: &Adapter, list: &str) -> Option<GpuDevice>;
 }
