@@ -324,8 +324,15 @@ impl fmt::Debug for ChildHandle {
 /// A process's memory use in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemInfo {
+    /// Includes what the OS charges for the process's GPU allocations (on Windows, WDDM charges
+    /// their backing to private commit), so a RAM figure that leaves out VRAM subtracts
+    /// `gpu_dedicated` and `gpu_shared`.
     pub private_commit: u64,
     pub working_set: u64,
+    /// GPU memory dedicated to the process, summed over adapters; 0 without GPU counters.
+    pub gpu_dedicated: u64,
+    /// System memory the GPU uses for the process, summed over adapters; 0 without GPU counters.
+    pub gpu_shared: u64,
 }
 
 /// A process's memory priority, for trimming children.

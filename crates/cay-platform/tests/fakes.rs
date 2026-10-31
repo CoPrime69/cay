@@ -603,10 +603,16 @@ fn processes_return_scripted_lists_and_memory() {
         MemInfo {
             private_commit: 100,
             working_set: 50,
+            gpu_dedicated: 30,
+            gpu_shared: 10,
         },
     );
     assert_eq!(p.processes.enumerate().unwrap(), [info]);
-    assert_eq!(p.processes.memory(5).unwrap().private_commit, 100);
+    let mem = p.processes.memory(5).unwrap();
+    assert_eq!(
+        (mem.private_commit, mem.gpu_dedicated, mem.gpu_shared),
+        (100, 30, 10)
+    );
     assert_eq!(p.processes.memory(6), Err(PlatformError::NotFound));
 }
 
