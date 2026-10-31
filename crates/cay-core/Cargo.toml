@@ -11,9 +11,9 @@ publish.workspace = true
 # Exact pin: rusqlite minor releases have broken builds before (docs/deps.md).
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 base64 = "0.23.1"
-# Compiled out: ureq traces request and response bytes at the trace level, and nothing a user said or a
-# model wrote may reach a log (docs/architecture.md, "Model server client").
-log = { version = "0.4.34", features = ["max_level_off"] }
+# Trace compiled out: ureq traces raw request and response bytes, and nothing a user said or a model
+# wrote may reach a log (docs/architecture.md, "Model server client"). Debug and above stay for Cay's logger.
+log = { version = "0.4.34", features = ["max_level_debug"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Exact pin: the client implements ureq's `unversioned` transport traits (docs/deps.md).

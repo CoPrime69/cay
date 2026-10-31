@@ -165,17 +165,20 @@ impl fmt::Display for LlmError {
 
 impl std::error::Error for LlmError {}
 
-/// Cancels one request from any thread. Cancelling shuts the request's connection down, so a read
-/// blocked on it returns at once and the server sees the close and stops generating. Use a new
-/// token per request; a token cancelled before its request connects stops it from connecting.
+/// Cancels one request from any thread. Cancelling shuts the request's connection down: the server
+/// sees the close, stops generating and closes its end, which ends a read blocked on it (on Windows
+/// a local shutdown alone does not wake the read, so a server that never reacts holds it until the
+/// deadline). Use a new token per request; a token cancelled before its request connects stops it
+/// from connecting.
 #[derive(Clone, Default)]
 pub struct CancelToken(Arc<Mutex<CancelState>>);
 
 #[derive(Default)]
 struct CancelState {
     cancelled: bool,
-    /// A handle to the request's socket while it is open.
-    stream: Option<TcpStream>,
+    /// The request's socket while it is open, shared with its transport. Not a duplicated handle:
+    /// on Windows a handle duplicated just after connect can refuse every shutdown (WSAENOTCONN).
+    stream: Option<Arc<TcpStream>>,
 }
 
 impl CancelToken {
@@ -199,16 +202,16 @@ impl CancelToken {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn attach(&self, stream: &TcpStream) -> io::Result<()> {
+    fn attach(&self, stream: &Arc<TcpStream>) -> io::Result<()> {
         let mut state = self.lock();
         if state.cancelled {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        state.stream = Some(stream.try_clone()?);
+        state.stream = Some(Arc::clone(stream));
         Ok(())
     }
 
-    /// Closes the request's connection when it ends. The token's handle would otherwise keep the
+    /// Closes the request's connection when it ends. The token's share would otherwise keep the
     /// socket open after the request is dropped, and the server would keep generating.
     fn detach(&self) {
         if let Some(stream) = self.lock().stream.take() {
@@ -463,6 +466,7 @@ impl Connector for LoopbackConnector {
             .ok_or(io::Error::from(io::ErrorKind::PermissionDenied))?;
         let timeout = details.timeout.not_zero().map_or(CONNECT_TIMEOUT, |d| *d);
         let stream = TcpStream::connect_timeout(addr, timeout)
+            .map(Arc::new)
             .map_err(|e| timeout_or_io(e, details.timeout))?;
         stream.set_nodelay(true)?;
         self.cancel.attach(&stream)?;
@@ -483,7 +487,7 @@ fn timeout_or_io(e: io::Error, timeout: NextTimeout) -> ureq::Error {
 /// connection and closing it aborts that request only.
 #[derive(Debug)]
 struct LoopbackTransport {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     buffers: LazyBuffers,
 }
 
@@ -496,7 +500,7 @@ impl Transport for LoopbackTransport {
         self.stream
             .set_write_timeout(timeout.not_zero().map(|d| *d))?;
         let output = &self.buffers.output()[..amount];
-        self.stream
+        (&*self.stream)
             .write_all(output)
             .map_err(|e| timeout_or_io(e, timeout))
     }
@@ -505,8 +509,7 @@ impl Transport for LoopbackTransport {
         self.stream
             .set_read_timeout(timeout.not_zero().map(|d| *d))?;
         let input = self.buffers.input_append_buf();
-        let amount = self
-            .stream
+        let amount = (&*self.stream)
             .read(input)
             .map_err(|e| timeout_or_io(e, timeout))?;
         self.buffers.input_appended(amount);

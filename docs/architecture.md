@@ -194,8 +194,11 @@ request decides that.
   `prompt_ms`, `predicted_n`, `predicted_ms`). Keep-alive comments are skipped. An event that is
   not valid JSON, has an unknown finish reason or is over 1 MiB is `Malformed`.
 - **Abort and time limits.** Every request opens its own connection, which is never reused.
-  `CancelToken::cancel`, from any thread, shuts that connection down: a blocked read returns at
-  once, and llama-server sees the close and cancels the task. The connect timeout is 250 ms (est.):
+  `CancelToken::cancel`, from any thread, shuts that connection down: llama-server sees the close,
+  cancels the task and closes its end, which ends the blocked read. The token shares the socket
+  with the request rather than holding a duplicated handle, because on Windows a handle duplicated
+  just after connect can refuse the shutdown. Windows does not wake a blocked read on a local
+  shutdown, so a child that never reacts holds the read until the deadline. The connect timeout is 250 ms (est.):
   a loopback connect normally takes well under a millisecond, but one stalled for 21 s in about
   2,100 measured requests, and on Windows a refused connect takes about 2 s. The caller's deadline
   covers the whole request; missing it also closes the connection.
@@ -205,7 +208,9 @@ request decides that.
   construction.
 - **Privacy.** Prompts, audio and model output never reach a log: `ModelText` and `ApiKey` print
   `..`, and `Message` and `ChatRequest` print kinds and lengths. `cay-core` turns on `log`'s
-  `max_level_off`, because ureq traces raw request and response bytes.
+  `max_level_debug`, which compiles the trace level out of the whole build: ureq traces raw
+  request and response bytes there, and its debug lines carry only URIs, addresses, state changes
+  and an allow-list of headers (no `Authorization`). Cay's own log lines keep the levels above trace.
 - **Tests** run against a loopback server inside the test that replays streams shaped like
   llama-server's. One ignored test runs against a real server:
   `CAY_LLAMA_TEST_URL=http://127.0.0.1:<port>` and, if the server has a key, `CAY_LLAMA_TEST_KEY`.

@@ -224,27 +224,86 @@ fn cancel_from_another_thread_closes_the_connection_promptly() {
 
 #[test]
 fn cancel_while_the_prompt_is_read_returns_promptly() {
-    // No response head yet: the server is still reading the prompt.
-    let server = serve(vec![Step::WaitForClose]);
+    // Many times over: on Windows a socket handle duplicated just after connect now and then
+    // refused the shutdown (WSAENOTCONN), which left the request running to its deadline.
+    for _ in 0..50 {
+        // No response head yet: the server is still reading the prompt.
+        let server = serve(vec![Step::WaitForClose]);
+        let token = CancelToken::new();
+        let client = server.client();
+        let worker = {
+            let token = token.clone();
+            thread::spawn(move || {
+                let req = ChatRequest::score("p", "s");
+                client.stream(&req, Duration::from_secs(2), &token, |_| ())
+            })
+        };
+        server.request();
+        let cancelled_at = Instant::now();
+        token.cancel();
+        assert_eq!(worker.join().expect("no panic"), Err(LlmError::Cancelled));
+        assert!(
+            cancelled_at.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            cancelled_at.elapsed()
+        );
+        server
+            .closed
+            .recv_timeout(LONG)
+            .expect("the server saw the close");
+    }
+}
+
+#[test]
+fn a_token_cancelled_while_connecting_refuses_the_new_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let stream =
+        Arc::new(TcpStream::connect(listener.local_addr().expect("addr")).expect("connect"));
     let token = CancelToken::new();
-    let client = server.client();
-    let worker = {
-        let token = token.clone();
-        thread::spawn(move || client.stream(&ChatRequest::score("p", "s"), LONG, &token, |_| ()))
-    };
-    server.request();
-    let cancelled_at = Instant::now();
     token.cancel();
-    assert_eq!(worker.join().expect("no panic"), Err(LlmError::Cancelled));
-    assert!(
-        cancelled_at.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        cancelled_at.elapsed()
+    assert_eq!(
+        token.attach(&stream).map_err(|e| e.kind()),
+        Err(io::ErrorKind::Interrupted)
     );
+}
+
+#[test]
+fn a_request_that_fails_closes_its_connection_while_the_token_lives() {
+    let steps = vec![
+        Step::Raw(SSE_HEAD.to_vec()),
+        Step::Chunk(b"data: {\n\n".to_vec()),
+        Step::WaitForClose,
+    ];
+    let server = serve(steps);
+    let token = CancelToken::new();
+    let result = server
+        .client()
+        .stream(&ChatRequest::route("p", "s", "g"), LONG, &token, |_| ());
+    assert_eq!(result, Err(LlmError::Malformed { len: 1 }));
     server
         .closed
-        .recv_timeout(LONG)
-        .expect("the server saw the close");
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the server saw the close before the token was dropped");
+    drop(token);
+}
+
+#[test]
+fn the_connector_reaches_no_address_but_127_0_0_1() {
+    let client = ChildClient::new("http://127.0.0.1:8080", ApiKey::new(KEY.into())).expect("ok");
+    for url in ["http://192.0.2.1:9/", "http://[::1]:9/"] {
+        let got = client.agent(LONG, &CancelToken::new()).get(url).call();
+        assert!(
+            matches!(&got, Err(ureq::Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{url}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn trace_logging_is_compiled_out_and_debug_is_not() {
+    // ureq writes raw request and response bytes at the trace level; Cay's own log lines (ids,
+    // lengths, timings, codes) need the levels above it.
+    assert_eq!(log::STATIC_MAX_LEVEL, log::LevelFilter::Debug);
 }
 
 #[test]

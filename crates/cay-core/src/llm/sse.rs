@@ -266,6 +266,14 @@ mod tests {
     }
 
     #[test]
+    fn an_event_of_many_short_lines_over_the_limit_is_refused() {
+        // Each line adds two bytes: `x` and the joining newline.
+        let mut big = b"data: x\n".repeat(MAX_EVENT / 2 + 1);
+        big.push(b'\n');
+        assert!(matches!(events(&big), Err(SseError::Framing { .. })));
+    }
+
+    #[test]
     fn parses_text_top_tokens_and_the_end() {
         let data = br#"{"choices":[{"finish_reason":null,"index":0,"delta":{"content":"0"},"logprobs":{"content":[{"id":15,"token":"0","bytes":[48],"logprob":-0.25,"top_logprobs":[{"id":15,"token":"0","bytes":[48],"logprob":-0.25},{"id":16,"token":"1","bytes":[49],"logprob":null}]}]}}],"object":"chat.completion.chunk"}"#;
         let Some(Event::Chunk {
