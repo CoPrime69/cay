@@ -128,6 +128,20 @@ class ActiveContentTest(unittest.TestCase):
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["active"])
 
+    def test_markup_in_a_style_inside_svg_or_math(self):
+        for page in ["<svg><style>.a{}<img src=x onerror=alert(1)></style></svg>",
+                     "<svg><style>.b{}<script>alert(2)</script></style></svg>",
+                     "<math><style><img src=x onerror=alert(3)></style></math>",
+                     "<svg><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>"]:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["active"])
+        self.assertEqual(kinds('<svg><style>[data-u="asha&#64;mailbox.acme"]{}</style></svg>'), ["email"])
+        for page in ["<svg><style>.a&gt;.b{}&lt;img&gt;</style></svg>",
+                     "<style>@media (width < 600px){.a>.b{}}</style>", "<svg/><style>.a<.b{}</style>",
+                     "<svg></svg><style>.a<.b{}</style>"]:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), [])
+
 
 class CliTest(unittest.TestCase):
     def run_cli(self, page, deny=None):

@@ -168,6 +168,26 @@ class RemovalTest(unittest.TestCase):
                 self.assertNotIn(needle, out)
         self.assertEqual(find_leaks(out, []), [])
 
+    def test_style_inside_svg_or_math_is_escaped_like_text(self):
+        # There a <style> holds markup, not raw text: Chromium builds these img and script elements.
+        for page in ["<svg><style>.a{}<img src=x onerror=alert(1)></style></svg>",
+                     "<svg><style>.b{}<script>alert(2)</script></style></svg>",
+                     "<math><style><img src=x onerror=alert(3)></style></math>"]:
+            with self.subTest(page=page):
+                out = scrub(page)
+                self.assertNotIn("<img", out)
+                self.assertNotIn("<script", out)
+                self.assertEqual(find_leaks(out, []), [])
+        out = scrub("<svg><style>.a>.b{fill:red}</style></svg><svg/><style>.a>.b{}</style>")
+        self.assertEqual(out, "<svg><style>.a&gt;.b{fill:red}</style></svg><svg /><style>.a>.b{}</style>")
+        # The browser decodes character references there, so they are decoded before the CSS is read.
+        page = "<svg><style>.a&gt;.b{fill:red}</style></svg>"
+        self.assertEqual(scrub(page), page)
+        out = scrub('<svg><style>[data-u="asha&#64;mailbox.acme"]'
+                    "{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>")
+        self.assertNotIn("acme", out)
+        self.assertEqual(find_leaks(out, []), [])
+
     def test_nested_dropped_elements_are_dropped_whole(self):
         out = scrub("<noscript><noscript>a</noscript>Kavo</noscript><p>Send</p>", KEEP)
         self.assertEqual(out, "<p>Send</p>")
@@ -294,6 +314,15 @@ class AttributeTest(unittest.TestCase):
         self.assertIn(f'<style>#{attrs["id"]}>.a{{color:red}}@media (min-width:600px){{:is(.{attrs["class"]}){{}}}}'
                       f'[data-user="{attrs["data-user"]}"],.row[{angular}]{{content:"a>b"}}</style>', out)
         self.assertEqual(find_leaks(out, []), [])
+
+    def test_hex_ids_in_attribute_names_follow_their_selector_whatever_the_case(self):
+        out = scrub('<style>[data-v-0123456789ABCDEF0123]{}#m-0123456789ABCDEF0123{}</style>'
+                    '<div data-v-0123456789ABCDEF0123="" id="m-0123456789ABCDEF0123">x</div>')
+        attrs = Tags(out).attrs[1]
+        name = next(name for name in attrs if name.startswith("data-v-"))
+        self.assertRegex(name, r"^data-v-[a-f]{20}$")
+        self.assertEqual(attrs["id"], "m-" + name[len("data-v-"):].upper())
+        self.assertIn(f'<style>[data-v-{name[len("data-v-"):].upper()}]{{}}#{attrs["id"]}{{}}</style>', out)
 
     def test_svg_url_references_follow_renamed_ids(self):
         out = scrub('<svg><linearGradient id="g_123456789"></linearGradient><path fill="url(#g_123456789)"'

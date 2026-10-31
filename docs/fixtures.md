@@ -50,7 +50,7 @@ What happens to the page:
 | `role`, `type`, `tabindex`, `dir`, `lang`, `contenteditable` and other enumerated attributes, SVG geometry | kept verbatim |
 | `class`, `id`, `data-testid` and id references (`for`, `aria-labelledby`, `aria-controls` and the like) | kept, with emails, phone numbers (also when joined to letters, as in `user_919876543210`) and long hex or UUID ids inside replaced; references still point at their ids |
 | An attribute value `url(#id)` (`fill`, `stroke`, `clip-path`, `mask`) | the id renamed as in its `id`, so the reference still points at it |
-| Attribute names and selectors in an inline `<style>` (`#u-447700900123`, `[_ngcontent-ng-c2711393557]`) | kept, with emails, phone numbers and long hex or UUID ids inside replaced as in the attributes, so the page's CSS still matches |
+| Attribute names and selectors in an inline `<style>` (`#u-447700900123`, `[_ngcontent-ng-c2711393557]`) | kept, with emails, phone numbers and long hex or UUID ids inside replaced as in the attributes, so the page's CSS still matches; a hex id gets the same stand-in in any case, in capitals where it was written in capitals |
 | ARIA state (`aria-selected`, `aria-expanded`) | kept |
 | Any other attribute holding one lowercase token (`data-icon="send"`) | kept, like `class` |
 | A word of 4 or more characters in any of the kept attributes above, except ARIA state, that the page shows as text or in a text attribute (`data-user="asha"` next to the text `@asha`) | replaced with that word's stand-in, unless it is a word of the keep list or of a selector in an inline `<style>` (`.hidden`, `[data-state="open"]`, `#chat-asha`): those are UI words, kept so the page's own CSS still applies; ids, emails and phone numbers inside are still replaced, and a styled word in the deny list fails the leak check |
@@ -58,6 +58,7 @@ What happens to the page:
 | Links | scheme and host dropped; path segments, query keys and values and the fragment replaced unless in the keep list; `mailto:` and `tel:` get synthetic addresses and numbers; `javascript:` and other schemes become `#` |
 | Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed |
 | Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
+| A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged |
 | `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
 
 Stand-ins keep the shape of what they replace: the same length, letter case and position of digits, and
@@ -76,7 +77,8 @@ same fixture; the same name on two different pages may get two different stand-i
 Before anything is written, the result goes through `tools/scrub/leakcheck.py`. It fails on an email
 outside the reserved example domains, 8 or more digits in a phone-like run that does not start with `000`
 (CSS and SVG geometry are not checked for this), an absolute URL whose path or query holds an id, any term
-of the deny list, and any script, handler, frame or external resource left in the page. Re-check a fixture
+of the deny list, and any script, handler, frame or external resource left in the page, including a `<` in a
+`<style>` inside `<svg>` or `<math>`. Re-check a fixture
 on its own with:
 
 ```
@@ -119,5 +121,5 @@ python -m unittest discover -s tools/scrub -p "test_*.py"
 
 The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
 consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, words kept for
-inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content, the leak check's findings, and a property test over 300 random pages that no 4-character
+inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML), the leak check's findings, and a property test over 300 random pages that no 4-character
 substring of a personal token survives.

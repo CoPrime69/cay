@@ -35,7 +35,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from leakcheck import EMAIL, GEOMETRY_ATTRS, PHONE, URL, find_leaks, load_deny
+from leakcheck import EMAIL, FOREIGN, GEOMETRY_ATTRS, PHONE, URL, find_leaks, load_deny
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DENY = HERE.parents[1] / "fixtures-private" / "deny.txt"
@@ -193,8 +193,8 @@ def _generate(kind, original, rand):
         rest = re.sub(r"^(?:https?:)?//[^/?#]*", "", original, flags=re.IGNORECASE)
         return (_fixed("https://") + _shape("site", rand) + _fixed(".example")
                 + _shape(rest, rand, digits=False))
-    upper = any(c.isupper() for c in original)  # hex: letters only, so no stand-in reads as a phone number
-    return [(rand.pick("ABCDEF" if upper else "abcdef"), True) if c.isalnum() else (c, False) for c in original]
+    # hex: letters only, so no stand-in reads as a phone number; capitals per occurrence in _Names._layout
+    return [(rand.pick("abcdef"), True) if c.isalnum() else (c, False) for c in original]
 
 
 class _Ref:
@@ -249,7 +249,10 @@ class _Names:
 
     @staticmethod
     def _layout(key, value, shape):
-        """A phone stand-in's digits laid out on one occurrence's spacing and script; other kinds as they are."""
+        """A phone stand-in's digits laid out on one occurrence's spacing and script, a hex id in capitals when
+        the occurrence has one; other kinds as they are."""
+        if key[0] == "hex" and any(c.isupper() for c in shape):
+            return [(c.upper(), random) for c, random in value]
         if key[0] != "phone":
             return value
         digits, out = iter(value), []
@@ -281,6 +284,7 @@ class _Collector(HTMLParser):
         self.shown = set()  # casefolded words replaced in text and text attributes, not in URLs
         self.styled = set()  # casefolded words of inline CSS selectors
         self.drop, self.depth, self.css = None, 0, False
+        self.foreign = 0  # depth of open svg and math elements, where a <style> holds markup
 
     # Pieces: lists of str (kept), _Ref (replaced) and, until resolve_kept, _Kept.
 
@@ -288,7 +292,7 @@ class _Collector(HTMLParser):
         if kind == "phone":
             key = (kind, "".join(str(unicodedata.digit(c)) for c in original if c.isdigit()))
         else:
-            key = (kind, original.lower() if kind == "email" else original)
+            key = (kind, original.lower() if kind in ("email", "hex") else original)  # attribute names are lowercased
         if original not in self.names.shapes.get(key, ()):
             self.forbidden |= _grams(original, letters_only=kind == "word")
         self.names.add(key, original)
@@ -415,6 +419,7 @@ class _Collector(HTMLParser):
                 self.out += ['="', ("attr", pieces), '"']
         self.out.append(f"{close}>")
         self.css = tag == "style" and not close
+        self.foreign += tag in FOREIGN and not close
 
     def handle_starttag(self, tag, attrs):
         if self.drop:
@@ -436,6 +441,8 @@ class _Collector(HTMLParser):
                 self.drop = None
             return
         self.css = False
+        if tag in FOREIGN:
+            self.foreign = max(0, self.foreign - 1)
         if tag not in DROP_SUBTREE | DROP_TAG and tag != "meta":
             self.out.append(f"</{tag}>")
 
@@ -443,12 +450,12 @@ class _Collector(HTMLParser):
         if self.drop:
             return
         if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
-            css, pieces, pos = neutralise_css(data), [], 0
+            css, pieces, pos = neutralise_css(html.unescape(data) if self.foreign else data), [], 0
             for selector in CSS_SELECTOR.finditer(css):
                 self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))
                 pieces += [css[pos:selector.start()], *self._ids(selector.group(), names=False)]
                 pos = selector.end()
-            self.out.append(("css", [*pieces, css[pos:]]))
+            self.out.append(("text" if self.foreign else "css", [*pieces, css[pos:]]))  # escaped where it is markup
         else:
             self.out.append(("text", self._text(data)))
 
