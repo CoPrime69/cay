@@ -7,8 +7,8 @@ use std::thread;
 use std::time::Duration;
 
 use cay_stt::proto::{
-    self, AUDIO_SAMPLES, Engine, ErrorCode, Frame, Hello, Mode, Pcm, Threads, UttEnd, UttStart,
-    VERSION, ty,
+    self, AUDIO_SAMPLES, Engine, ErrorCode, ErrorFrame, Frame, Hello, Mode, Pcm, RawText, Threads,
+    UttEnd, UttStart, VERSION, Vad, VadState, Xlit, ty,
 };
 
 struct Worker {
@@ -94,9 +94,12 @@ fn started() -> Worker {
     w
 }
 
-fn expect_error(frame: Frame, want: ErrorCode) {
+fn expect_error(frame: Frame, want: ErrorCode) -> ErrorFrame {
     match frame {
-        Frame::Error(e) => assert_eq!(e.code, want),
+        Frame::Error(e) => {
+            assert_eq!(e.code, want);
+            e
+        }
         other => panic!("expected an error frame, got {other:?}"),
     }
 }
@@ -167,6 +170,69 @@ fn a_session_gets_a_heartbeat_every_second() {
     }));
     expect_error(w.recv(), ErrorCode::EngineLoad);
     expect_heartbeat(w.recv());
+    expect_heartbeat(w.recv());
+    w.send(&Frame::Shutdown);
+    assert_eq!(w.exit_code(), 0);
+}
+
+#[test]
+fn heartbeats_stop_at_utt_end() {
+    let mut w = started();
+    w.send(&Frame::UttStart(UttStart {
+        utt: 3,
+        mode: Mode::Session,
+        t0: 0,
+    }));
+    expect_error(w.recv(), ErrorCode::EngineLoad);
+    w.send(&Frame::UttEnd(UttEnd { utt: 3, t: 10 }));
+    thread::sleep(Duration::from_millis(1500));
+    // A heartbeat sent after utt_end would arrive before this frame's error.
+    w.send_bytes(&[ty::UTT_END, 2, 0, 0, b'{', b'}']);
+    expect_error(w.recv(), ErrorCode::Frame);
+    w.send(&Frame::Shutdown);
+    assert_eq!(w.exit_code(), 0);
+}
+
+#[test]
+fn errors_name_the_request_or_utterance_they_end() {
+    let mut w = started();
+    w.send(&Frame::UttStart(UttStart {
+        utt: 4,
+        mode: Mode::Ptt,
+        t0: 0,
+    }));
+    let e = expect_error(w.recv(), ErrorCode::EngineLoad);
+    assert_eq!((e.id, e.utt), (None, Some(4)));
+    w.send(&Frame::RawText(RawText {
+        window_id: 1,
+        utt: 4,
+        text: "kholo".into(),
+        is_final: true,
+    }));
+    let e = expect_error(w.recv(), ErrorCode::EngineLoad);
+    assert_eq!((e.id, e.utt), (None, Some(4)));
+    w.send(&Frame::Xlit(Xlit {
+        id: 9,
+        text: "भेज दो".into(),
+    }));
+    let e = expect_error(w.recv(), ErrorCode::Xlit);
+    assert_eq!((e.id, e.utt), (Some(9), None));
+    w.send(&Frame::Shutdown);
+    assert_eq!(w.exit_code(), 0);
+}
+
+#[test]
+fn a_duplicate_hello_and_a_wrong_way_frame_get_an_error_and_are_skipped() {
+    let mut w = started();
+    w.send(&hello());
+    let e = expect_error(w.recv(), ErrorCode::Frame);
+    assert_eq!((e.id, e.utt), (None, None));
+    w.send(&Frame::Vad(Vad {
+        state: VadState::Speech,
+        t: 1,
+    }));
+    expect_error(w.recv(), ErrorCode::Frame);
+    w.send(&Frame::Ping);
     expect_heartbeat(w.recv());
     w.send(&Frame::Shutdown);
     assert_eq!(w.exit_code(), 0);

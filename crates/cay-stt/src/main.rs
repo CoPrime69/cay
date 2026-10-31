@@ -8,7 +8,9 @@
 //! Exit codes: 0 on `shutdown` or when stdin closes, 1 when stdout fails, 2 on a protocol error
 //! the stream cannot recover from, 3 on a protocol version mismatch.
 
-use std::io::{self, BufWriter, Write};
+#![deny(unsafe_code)]
+
+use std::io::{self, BufWriter, Read, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -20,6 +22,8 @@ use cay_stt::proto::{
 use cay_stt::rss::private_commit_kb;
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
+/// Frames the reader may hold ahead of the main loop: at most about 1 MiB.
+const QUEUE: usize = 16;
 const NO_ENGINE: &str = "no speech engine is loaded";
 const NO_XLIT: &str = "no transliteration model is loaded";
 
@@ -30,23 +34,13 @@ enum Exit {
 }
 
 fn main() -> ExitCode {
-    let (tx, rx) = mpsc::channel();
-    let reader = thread::Builder::new()
-        .name("main-reader".into())
-        .spawn(move || {
-            let mut stdin = io::stdin().lock();
-            loop {
-                let item = proto::read_raw(&mut stdin);
-                let more = matches!(item, Ok(Some(_)));
-                if tx.send(item).is_err() || !more {
-                    break;
-                }
-            }
-        });
-    if let Err(e) = reader {
-        log(&format!("cannot start the reader thread: {e}"));
-        return ExitCode::from(1);
-    }
+    let rx = match spawn_reader(io::stdin()) {
+        Ok(rx) => rx,
+        Err(e) => {
+            log(&format!("cannot start the reader thread: {e}"));
+            return ExitCode::from(1);
+        }
+    };
     let mut out = BufWriter::new(io::stdout().lock());
     match run(&rx, &mut out) {
         Ok(Exit::Clean) => ExitCode::SUCCESS,
@@ -57,6 +51,25 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Reads frames on their own thread, so the main loop can wait on frames and the heartbeat timer
+/// at once. It reads at most [`QUEUE`] frames ahead of the main loop; past that it stops reading,
+/// and `cay.exe`'s writes wait in the pipe instead of piling up in this process.
+fn spawn_reader(mut input: impl Read + Send + 'static) -> io::Result<mpsc::Receiver<Incoming>> {
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
+    thread::Builder::new()
+        .name("main-reader".into())
+        .spawn(move || {
+            loop {
+                let item = proto::read_raw(&mut input);
+                let more = matches!(item, Ok(Some(_)));
+                if tx.send(item).is_err() || !more {
+                    break;
+                }
+            }
+        })?;
+    Ok(rx)
 }
 
 type Incoming = Result<Option<RawFrame>, ProtoError>;
@@ -143,11 +156,13 @@ fn run(rx: &mpsc::Receiver<Incoming>, out: &mut impl Write) -> Result<Exit, Prot
                     Mode::Session => Some(Instant::now() + HEARTBEAT_EVERY),
                     Mode::Ptt => None,
                 };
-                error(out, ErrorCode::EngineLoad, NO_ENGINE)?;
+                error_about(out, ErrorCode::EngineLoad, NO_ENGINE, None, Some(u.utt))?;
             }
             Frame::UttEnd(_) => next_beat = None,
-            Frame::RawText(_) => error(out, ErrorCode::EngineLoad, NO_ENGINE)?,
-            Frame::Xlit(_) => error(out, ErrorCode::Xlit, NO_XLIT)?,
+            Frame::RawText(r) => {
+                error_about(out, ErrorCode::EngineLoad, NO_ENGINE, None, Some(r.utt))?;
+            }
+            Frame::Xlit(x) => error_about(out, ErrorCode::Xlit, NO_XLIT, Some(x.id), None)?,
             Frame::Ping => proto::write_frame(out, &heartbeat())?,
             Frame::Shutdown => return Ok(Exit::Clean),
             Frame::HelloReply(_)
@@ -182,11 +197,24 @@ fn heartbeat() -> Frame {
 }
 
 fn error(out: &mut impl Write, code: ErrorCode, msg: &str) -> Result<(), ProtoError> {
+    error_about(out, code, msg, None, None)
+}
+
+/// An error that ends one `xlit` request (`id`) or one utterance (`utt`).
+fn error_about(
+    out: &mut impl Write,
+    code: ErrorCode,
+    msg: &str,
+    id: Option<u64>,
+    utt: Option<u64>,
+) -> Result<(), ProtoError> {
     proto::write_frame(
         out,
         &Frame::Error(ErrorFrame {
             code,
             msg: msg.to_owned(),
+            id,
+            utt,
         }),
     )
 }
@@ -194,4 +222,47 @@ fn error(out: &mut impl Write, code: ErrorCode, msg: &str) -> Result<(), ProtoEr
 /// Meta lines only: frame names, type bytes, error kinds. Never content.
 fn log(line: &str) {
     eprintln!("cay-stt: {line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// An endless stream of `ping` frames that counts the frames it has started handing out.
+    struct Endless {
+        frame: Vec<u8>,
+        at: usize,
+        started: Arc<AtomicUsize>,
+    }
+
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.at == 0 {
+                self.started.fetch_add(1, Ordering::SeqCst);
+            }
+            let n = buf.len().min(self.frame.len() - self.at);
+            buf[..n].copy_from_slice(&self.frame[self.at..self.at + n]);
+            self.at = (self.at + n) % self.frame.len();
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn the_reader_stops_reading_while_the_main_loop_is_busy() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let rx = spawn_reader(Endless {
+            frame: Frame::Ping.encode().unwrap(),
+            at: 0,
+            started: Arc::clone(&started),
+        })
+        .unwrap();
+        // Nothing receives: an unbounded reader would read millions of frames in this time.
+        thread::sleep(Duration::from_millis(300));
+        let n = started.load(Ordering::SeqCst);
+        assert!(n <= QUEUE + 2, "read {n} frames ahead of the main loop");
+        drop(rx);
+    }
 }

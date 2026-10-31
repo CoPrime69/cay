@@ -18,7 +18,8 @@ path = "src/main.rs"
 # never writes audio to disk (tests/no_net_no_disk.rs).
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# float_roundtrip: floats parse back exactly, which the canonical-form check needs.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]

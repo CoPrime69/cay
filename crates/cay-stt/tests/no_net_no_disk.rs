@@ -1,19 +1,29 @@
 //! The worker never touches the network and never writes audio to disk: its source names no
-//! networking or file-writing API at all.
+//! networking, file or process-spawning API at all, and its one FFI declaration stays in rss.rs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Identifiers, matched whole, so `use std::{fs, net}` is caught as surely as `std::fs`.
 const FORBIDDEN: &[&str] = &[
-    "std::net",
+    "net",
     "TcpStream",
     "TcpListener",
     "UdpSocket",
-    "std::fs",
-    "File::create",
+    "ToSocketAddrs",
+    "to_socket_addrs",
+    "fs",
+    "File",
     "OpenOptions",
-    "fs::write",
+    "Command",
 ];
+
+/// The only file that may hold `unsafe` code or an `extern` block (docs/architecture.md, "Crates").
+const FFI_FILE: &str = "rss.rs";
+
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+}
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).expect("read src") {
@@ -36,8 +46,18 @@ fn source_has_no_networking_or_file_writing() {
     assert!(files.len() >= 4, "found {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).expect("read source");
-        for word in FORBIDDEN {
-            assert!(!text.contains(word), "{} names {word}", file.display());
+        let ffi_ok = file.file_name().is_some_and(|n| n == FFI_FILE);
+        for word in identifiers(&text) {
+            assert!(
+                !FORBIDDEN.contains(&word),
+                "{} names {word}",
+                file.display()
+            );
+            assert!(
+                ffi_ok || !["unsafe", "extern"].contains(&word),
+                "{} holds `{word}`; FFI belongs in {FFI_FILE} only",
+                file.display()
+            );
         }
     }
 }

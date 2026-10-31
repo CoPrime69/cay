@@ -323,8 +323,50 @@ fn content_never_reaches_debug_or_errors() {
     assert!(!e.to_string().contains("bhej") && !format!("{e:?}").contains("bhej"));
 }
 
-// Strategies. Floats are generated in thousandths: the protocol's probabilities and loads are
-// short decimals, and those parse back exactly.
+#[test]
+fn full_precision_floats_pass_the_canonical_check() {
+    // A model's probability has all 17 significant digits; a best-effort float parser reads
+    // some of them back one bit off, and the re-encoded bytes would then differ.
+    let f = Frame::Eot(Eot {
+        utt: 1,
+        verdict: Verdict::Complete,
+        p: 0.985_690_694_632_869_5,
+        t: 1,
+    });
+    assert_eq!(read_one(&f.encode().unwrap()).unwrap().unwrap(), f);
+}
+
+#[test]
+fn both_copies_are_the_same_code() {
+    // Root-relative paths, so this identical file finds both copies from either crate.
+    let copies = [
+        (
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/cay-core/src/speech/proto.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/cay-stt/src/proto.rs"
+            )),
+        ),
+        (
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/cay-core/src/speech/proto/tests.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/cay-stt/src/proto/tests.rs"
+            )),
+        ),
+    ];
+    for (core, stt) in copies {
+        assert!(core == stt, "the two protocol copies differ");
+    }
+}
+
+// Strategies.
 
 fn text() -> impl Strategy<Value = Text> {
     proptest::collection::vec(any::<char>(), 0..24).prop_map(|c| Text::new(String::from_iter(c)))
@@ -344,7 +386,7 @@ fn hotword() -> impl Strategy<Value = Text> {
 }
 
 fn unit_f64() -> impl Strategy<Value = f64> {
-    (0u32..=1000).prop_map(|k| f64::from(k) / 1000.0)
+    0.0..=1.0f64
 }
 
 fn threads() -> impl Strategy<Value = Threads> {
@@ -484,9 +526,16 @@ fn frame() -> impl Strategy<Value = Frame> {
                 Just(ErrorCode::Version),
                 Just(ErrorCode::Xlit)
             ],
-            "[ -~]{0,40}"
+            "[ -~]{0,40}",
+            any::<Option<u64>>(),
+            any::<Option<u64>>()
         )
-            .prop_map(|(code, msg)| Frame::Error(ErrorFrame { code, msg })),
+            .prop_map(|(code, msg, id, utt)| Frame::Error(ErrorFrame {
+                code,
+                msg,
+                id,
+                utt
+            })),
     ]
 }
 

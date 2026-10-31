@@ -5,9 +5,10 @@ stdin carries audio and control frames from `cay.exe`, its stdout carries events
 for the worker's log lines, which never hold content (below).
 
 The protocol is implemented twice, in `cay-core::speech::proto` and in `cay-stt`'s `proto`
-module, so the worker depends on no workspace crate. Both copies run the same tests against one
-fixture file, `evals/stt-frames.jsonl`, so they cannot drift apart unnoticed. A change to the
-protocol changes both copies, the fixture and this file in one PR.
+module, so the worker depends on no workspace crate. The two copies are the same file byte for
+byte, which a test checks, and both run the same tests against one fixture file,
+`evals/stt-frames.jsonl`, so they cannot drift apart unnoticed. A change to the protocol changes
+both copies, the fixture and this file in one PR.
 
 ## Framing
 
@@ -46,7 +47,7 @@ Type bytes `0x0_` travel to the worker, `0x8_` come from it.
 | `0x86` | from worker | `final` | `{"utt":id,"text":"…","words":[{"w":"…","t0":ms,"t1":ms}],"script_share":0..1}` |
 | `0x87` | from worker | `xlit_result` | `{"id":id,"text":"…"}` |
 | `0x88` | from worker | `heartbeat` | `{"load":0..1,"rss":kib}` |
-| `0x8F` | from worker | `error` | `{"code":"engine_load"\|"ort"\|"frame"\|"version"\|"xlit","msg":"…"}` |
+| `0x8F` | from worker | `error` | `{"code":"engine_load"\|"ort"\|"frame"\|"version"\|"xlit","msg":"…","id":id,"utt":id}` |
 
 Ids and times are unsigned 64-bit integers; times are milliseconds on `cay.exe`'s capture clock.
 `engine` is `relay` when `cay.exe` decodes with Srota in its own `llama-server` child and relays
@@ -65,8 +66,8 @@ Checked on decode and on encode, so neither side can send a frame the other refu
 | `window` | `from_t` ≤ `to_t`, and the window spans at most 25 s |
 | `final` | `script_share` from 0 to 1; each `words[].w` non-empty; `t0` and `t1` optional, `t0` ≤ `t1` when both are given |
 | `heartbeat` | `load` from 0 to 1 (the worker's share of the machine's CPU time since the last heartbeat) |
-| `error` | `msg` at most 256 bytes, written by the worker, never content |
-| every JSON frame | no unknown or duplicate keys; every listed field present except `words[].t0`/`t1` |
+| `error` | `msg` at most 256 bytes, written by the worker, never content; `id` only when the error answers one `xlit` request, `utt` only when it ends one utterance |
+| every JSON frame | no unknown or duplicate keys; every listed field present except `words[].t0`/`t1` and `error`'s `id` and `utt` |
 
 ## Rules
 
@@ -80,6 +81,12 @@ Checked on decode and on encode, so neither side can send a frame the other refu
   `error` of code `frame` and exit code 2: the stream cannot be resynchronised.
 - `shutdown`, or `cay.exe` closing the worker's stdin, ends the worker with exit code 0. A failed
   write to stdout ends it with exit code 1.
+- The worker reads `audio` only between an utterance's `utt_start` and `utt_end` and drops any
+  other audio frame. It buffers nothing before `utt_start`: `cay.exe` holds the audio in its own
+  ring buffer until the worker is ready, then sends `utt_start` before the utterance's first frame.
+- The worker reads frames at most 16 ahead of handling them; past that it stops reading, so a
+  peer that writes faster than the worker answers waits in the pipe instead of growing the
+  worker's memory.
 - The worker sends a `heartbeat` for each `ping`, and every second while a session-mode
   utterance is open (from `utt_start` with `mode` `session` until its `utt_end`).
 
@@ -88,7 +95,8 @@ Checked on decode and on encode, so neither side can send a frame the other refu
 The worker speaks the protocol but loads no speech engine yet. It answers `hello` with
 `ready: false` and its private commit in `rss_kb`, sends heartbeats (with `load` 0, which is not
 measured yet), accepts `audio` frames and drops them unread, and answers `utt_start` and
-`raw_text` with an `error` of code `engine_load` and `xlit` with an `error` of code `xlit`.
+`raw_text` with an `error` of code `engine_load` naming the utterance, and `xlit` with an `error`
+of code `xlit` naming the request's `id`.
 
 ## Privacy
 

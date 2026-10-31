@@ -1,8 +1,9 @@
 //! The pipe protocol between `cay.exe` and `cay-stt` (docs/protocol-stt.md).
 //!
-//! This file is implemented twice on purpose, here and in `cay-core::speech::proto`, so that
-//! `cay-stt` depends on no workspace crate. Both copies are checked byte for byte against
-//! `evals/stt-frames.jsonl`; change both and the fixture together.
+//! This file exists twice on purpose, as `cay-core::speech::proto` and as `cay-stt`'s `proto`
+//! module, so that `cay-stt` depends on no workspace crate. The two copies are the same byte for
+//! byte (a test checks it), and both are checked against `evals/stt-frames.jsonl`; change both
+//! and the fixture together.
 //!
 //! Every frame is a 1-byte type, a 3-byte little-endian payload length, then the payload. Audio
 //! payloads are exactly 640 bytes of 16 kHz mono i16; every other payload is compact UTF-8 JSON
@@ -346,6 +347,12 @@ pub struct Heartbeat {
 pub struct ErrorFrame {
     pub code: ErrorCode,
     pub msg: String,
+    /// The `xlit` request this error answers, when it answers one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// The utterance this error ends, when it ends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utt: Option<u64>,
 }
 
 /// Every frame either side can send.
