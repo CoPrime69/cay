@@ -16,7 +16,7 @@ Also load these skills when installed (Skill tool, or read `~/.claude/skills/<na
 
 Then read CLAUDE.md in full and the parts of docs/architecture.md and docs/adr/ that the change touches.
 
-**Rubric.** Score each line out of 10 and give an overall score, each with file and line evidence:
+**Rubric.** This is the one audit; there is no separate dedupe or style pass. Score each line out of 10 and give an overall score, each with file and line evidence:
 
 1. Correctness: does it do what its issue or plan item says, including edge cases and failure paths?
 2. Hard rules (CLAUDE.md section 2): latency, RAM, no async/C++/WebView/ONNX in cay.exe, windows-rs only in
@@ -28,6 +28,8 @@ Then read CLAUDE.md in full and the parts of docs/architecture.md and docs/adr/ 
 6. Readability: names, comments where the why is not obvious, matches the surrounding style.
 7. Process (CLAUDE.md section 4): one concern, PR template filled, CHANGELOG line for user-visible changes,
    docs/architecture.md updated with the code, deps added with a docs/deps.md row, no AI attribution, no private data.
+8. Duplication: nothing duplicates a helper, type, parser or boilerplate already on `main` or on another open branch
+   (`git fetch`, then compare); shared code lives in one place, and new features extend existing modules.
 
 **Run what you can instead of judging by inspection**, scoped to the change:
 

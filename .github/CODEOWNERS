@@ -1,16 +1,19 @@
 # Tier A paths (plan section 12.4): the maintainer reads these in full and merges them himself.
+# Module paths have no trailing slash so they match both `name.rs` and `name/`.
 /CLAUDE.md                                @CoPrime69
 /docs/adr/                                @CoPrime69
-/crates/cay-core/src/exec/                @CoPrime69
-/crates/cay-core/src/provenance/          @CoPrime69
-/crates/cay-core/src/classifier/          @CoPrime69
-/crates/cay-core/src/sched/               @CoPrime69
-/crates/cay-core/src/confirm/             @CoPrime69
-/crates/cay-core/src/update/              @CoPrime69
-/crates/cay-platform-windows/src/input/   @CoPrime69
-/crates/cay-platform-windows/src/focus/   @CoPrime69
-/crates/cay-platform-windows/src/console/ @CoPrime69
-/crates/cay-platform-windows/src/files/   @CoPrime69
-/extension/core/typing/                   @CoPrime69
+/crates/cay-core/src/executor*            @CoPrime69
+/crates/cay-core/src/provenance*          @CoPrime69
+/crates/cay-core/src/classifier*          @CoPrime69
+/crates/cay-core/src/scheduler*           @CoPrime69
+/crates/cay-core/src/confirm*             @CoPrime69
+/crates/cay-core/src/updater*             @CoPrime69
+/crates/cay-platform-windows/src/input*   @CoPrime69
+/crates/cay-platform-windows/src/focus*   @CoPrime69
+/crates/cay-platform-windows/src/console* @CoPrime69
+/crates/cay-platform-windows/src/files*   @CoPrime69
+/extension/core/typing*                   @CoPrime69
 /extension/adapters/*/verify.ts           @CoPrime69
 /installer/                               @CoPrime69
+# Renaming a CI job changes the required checks, which is Tier A (plan section 22.3).
+/.github/                                 @CoPrime69

@@ -19,7 +19,7 @@ by a Windows job object, so no child outlives it.
 | `cay-skill-api` | The contributor API: `Skill`, `Manifest`, `Plan`, `Card` |
 | `cay-core` | Routing, scheduling, execution, safety, models, memory; no OS code |
 | `cay-skills` | Built-in skills |
-| `cay-platform-windows` | The only crate that calls Windows APIs |
+| `cay-platform-windows` | The only crate that depends on `windows` or `windows-sys` |
 | `cay-app` | `cay.exe` |
 | `cay-bridge` | Chrome native-messaging host |
 | `cay-stt` | Speech worker |
@@ -27,5 +27,17 @@ by a Windows job object, so no child outlives it.
 | `tools/cay-sign` | Update-manifest signing |
 
 Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-skills` → both;
-`cay-platform-windows` → `cay-platform`; `cay-app` → everything. `cay-stt` depends on no workspace
-crate; its pipe protocol is implemented on both sides against a shared fixture file.
+`cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
+`cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
+(its `ipc` feature only); `cay-bench` → `cay-core` (with `bench`) and `cay-platform`;
+`tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt` depends on no
+workspace crate; its pipe protocol is implemented on both sides against a shared fixture file.
+
+## 3. Write rule
+
+Every file a skill creates is written to `.<name>.cay-partial` in the target folder, flushed, then
+renamed with `MoveFileExW(…, MOVEFILE_WRITE_THROUGH)` and never with `MOVEFILE_REPLACE_EXISTING`.
+On `ERROR_ALREADY_EXISTS` the rename tries `name (2)`, `name (3)` and so on, so an existing file is
+never overwritten and a stopped or failed write leaves no half file under the real name. At start,
+Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
+the same staging and rename, with replace allowed because they are Cay's.

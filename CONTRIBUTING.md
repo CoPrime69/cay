@@ -10,7 +10,7 @@ whoever writes it. Then read `docs/architecture.md` for the part you touch.
 - Fill in the PR template fully. A PR that touches a gated path shows its before/after latency row.
 - Every bug fix lands with the test that reproduces it.
 - Every user-visible change adds a line under `[Unreleased]` in `CHANGELOG.md`.
-- Never edit the version anywhere but `VERSION`, and never create or move a tag.
+- Never edit the version anywhere but `VERSION`, and never create, move or delete a tag.
 
 ## Dependencies
 
@@ -21,6 +21,12 @@ and a row in `docs/deps.md`. Allowed licences are listed in `deny.toml`; `cargo 
 
 A skill is a TOML manifest under `skills/` plus a Rust type implementing `Skill` in `cay-skills`,
 with fixtures and tests. `docs/skills.md` walks through it.
+
+## Adding a site adapter
+
+An adapter lives in `extension/adapters/<site>/`: its selectors, the adapter, `verify.ts` and
+fixtures. Fixtures are synthetic pages, never real snapshots (`tools/scrub` turns a snapshot into
+one). Every `verify.ts` is Tier A: the maintainer reviews it in full.
 
 ## Code of conduct
 

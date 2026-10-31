@@ -3,13 +3,13 @@
 Cay is an open-source, local-first voice-and-text agent for Windows with a "dynamic island" UI.
 Press a hotkey, say or type a task, and Cay does it on your PC: files, apps, display, audio,
 Wi-Fi, Steam and your own Chrome profiles. Routing, speech and drafting run on your machine;
-nothing you say, type or see leaves it.
+what you say, type or see goes only to the services you ask Cay to use.
 
 **Status:** early development (milestone M0). Nothing here is usable yet.
 
 ## Principles
 
-- Under 1 second per step on the reference laptop; at most 2 GB of system RAM in every state.
+- Under 1 second per step on the baseline laptop; at most 2 GB of system RAM in every state.
 - No cloud model, no account, no telemetry.
 - Anything that leaves as you (a message, an email, a post) is shown in full and sent only when
   you say "send it". Deletes go to the Recycle Bin, with undo.
