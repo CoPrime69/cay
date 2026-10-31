@@ -32,8 +32,11 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`) and
 `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
-depends on no workspace crate; its pipe protocol is implemented on both sides against a shared
-fixture file.
+depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
+sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
+the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
+Win32 declaration allowed outside `cay-platform-windows`, and `cay-stt`'s tests keep `unsafe` code
+and `extern` blocks to that file.
 
 ## 3. Write rule
 
@@ -112,7 +115,7 @@ implementation into one `Platform` value and hands it to the core.
   exit, microphone frames, pipe connections) arrive as `crossbeam_channel::Receiver`s. A backend's
   OS callback only pushes a message; nothing calls back into the core on an OS thread.
 - **Children.** `Processes::launch` returns a `ChildHandle` that owns the child's job; dropping
-  the handle ends the child.
+  the handle ends the child. Binding is the default; `LaunchSpec::unbound` opts out.
 - **Fakes.** The `fakes` feature adds an in-memory fake of every trait and
   `fakes::platform()`, which returns a whole `Platform` of fakes plus handles to script them.
   A fake records each call that has a side effect as `method(args)` (queries are not recorded, so
@@ -124,8 +127,9 @@ implementation into one `Platform` value and hands it to the core.
   that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
   and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
   matches only a device list that names it. The fake `verify_p256` accepts only the message,
-  signature and key triples a test scripts. Dropping a running fake child records a kill and
-  fires its exit watchers (a child that already exited records none); a fake microphone counts
+  signature and key triples a test scripts. Dropping a running bound fake child records a kill
+  and fires its exit watchers (a child that already exited, or an unbound one, records none and
+  keeps running until a test ends it); a fake microphone counts
   as open until its `MicStream` drops; the fake pipes carry bytes both ways in memory, and a
   pipe name is `Busy` until its `Listener` drops.
 
@@ -158,7 +162,69 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
   that reports a p50 or p95 calls it, so every report computes the same number.
 
-## 7. Route lines
+## 7. Windows backend
+
+`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`, and on COM
+APIs (DXGI, DXCore) through `windows`; off Windows the crate is empty. One module per trait family,
+each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
+(clippy's `undocumented_unsafe_blocks` is on), every handle is owned by `OwnedHandle` or a small
+drop guard, and every COM object by its `windows` wrapper, which releases it on drop, so no error
+path leaks one. Win32 errors and COM `HRESULT`s map to `PlatformError` in one place (`error.rs`):
+not found, denied, unsupported and busy codes get their variant (an `HRESULT` that wraps a Win32
+code maps like the code), the rest are `Os(code)`.
+
+- **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
+  suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
+  neither breakaway limit, then resumed, so it never runs outside the job and its own children
+  cannot leave it. `cay.exe` holds the only job handle, inside the `ChildHandle`: dropping the
+  handle, or `cay.exe` exiting for any reason, ends the child and everything it started. A child
+  gets no window (`CREATE_NO_WINDOW`, or `DETACHED_PROCESS` when detached), its priority class
+  from the spec, and `env` on top of Cay's environment, never on the command line; a
+  `LaunchSpec`'s `Debug` shows only the variable names. Inheritance is off unless the spec gives
+  a stdin pipe, and then `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` names only that pipe. A `.bat` or
+  `.cmd` file is refused, since cmd.exe would reparse its arguments. An `unbound` child has no
+  job and outlives its handle; only the crash relaunch helper is started that way.
+- **Exit watches.** `watch_exit` parks one thread on the process handle, so a watch costs no
+  wakeups; the receiver fires at exit, at once for a pid no process has, and disconnects when the
+  process cannot be watched.
+- **Memory.** `memory` reports private commit and working set (`GetProcessMemoryInfo`) and,
+  separately, the process's dedicated and shared GPU memory from the `GPU Process Memory`
+  performance counters, summed over its adapters. Under WDDM a process's private commit includes
+  the backing of its GPU allocations, so the RAM cap, which leaves VRAM out, subtracts the GPU
+  figures. When the counters are missing or cannot be read both GPU figures are 0, which makes
+  the RAM figure err high; `Capabilities::pdh` says whether the machine has the counters at all.
+  The first counter read in a process took 0.85 to 0.97 s on the baseline laptop while
+  Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
+  belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
+  working set and `Memory::set_priority` sets the memory priority.
+- **GPU adapters** (`gpu`, `WinGpu`). `adapters` lists DXGI's adapters (`EnumAdapters1`) with
+  each one's LUID, name and dedicated VRAM, the software adapter (WARP) included, so the list is
+  never empty. DXGI cannot tell an integrated GPU from a discrete one, so DXCore's `IsIntegrated`
+  property decides: an adapter is discrete when it is hardware and DXCore says it is not
+  integrated, and one DXCore cannot classify is not discrete. DXGI and DXCore are not apartment
+  COM, so no thread needs `CoInitializeEx`; each call creates its factory and releases every
+  object before it returns.
+- **VRAM budget.** `budget` reads the adapter's local segment with
+  `IDXGIAdapter3::QueryVideoMemoryInfo`. Its `budget` is what Windows lets Cay use under the
+  current pressure from every process, and its `usage` counts only Cay's own process, so it is an
+  estimate of global pressure; a child's own VRAM comes from `Processes::memory`.
+- **3D use.** `process_3d_use` sums the `GPU Engine` counter's `Utilization Percentage` over the
+  process's 3D-engine instances (`pid_<pid>_..._engtype_3D`) on every adapter. PDH computes this
+  rate from two reads, so the query stays open between calls: a call within 2 s of the previous
+  one measures over that gap and took 1.2 to 1.9 ms on the baseline laptop; any other call reads
+  twice, 200 ms (est.) apart, and blocks that long. The first call in a process took 1.15 to
+  1.65 s, most of it the one-time counter-name load the first `memory` read also pays, so it
+  belongs off every gated path like that read. A machine without the counters gives
+  `Unsupported`.
+- **Device match.** `match_device` parses `llama-server --list-devices`, where every backend
+  prints `<id>: <name> (<total> MiB, <free> MiB free)`. The match is the one line whose name
+  equals the adapter's, ignoring case and spacing, and whose total is within 10% of the adapter's
+  dedicated VRAM: on the baseline laptop CUDA lists the discrete GPU at 6143 MiB and Vulkan at
+  5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
+  counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
+  an integrated GPU does not match; only a discrete GPU is pinned.
+
+## 8. Route lines
 
 The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
 that constrains its output for each request from the manifests (sent in llama-server's `grammar`
