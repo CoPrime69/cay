@@ -1,0 +1,492 @@
+//! Plain types in the trait signatures. Each is the smallest type that carries what its trait
+//! needs today; later milestones may widen it.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use crossbeam_channel::Receiver;
+
+/// Which OS features this machine has, so the core asks instead of using `cfg` checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The microphone's echo cancellation can be queried.
+    pub aec_query: bool,
+    /// Wi-Fi can be switched through the radios API.
+    pub radios_api: bool,
+    /// A running recycle can be cancelled.
+    pub ifileop_cancel: bool,
+    /// The Recycle Bin's undelete verb is available.
+    pub undelete_verb: bool,
+    /// The default audio device can be set.
+    pub policy_config: bool,
+    /// The accessibility tree can be read.
+    pub uia: bool,
+    /// The GPU reports its VRAM budget.
+    pub dxgi_budget: bool,
+    /// Per-process GPU counters are available.
+    pub pdh: bool,
+    /// Text can be written into another process's console.
+    pub console_attach: bool,
+}
+
+/// A top-level window as an integer; never an OS handle type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowId(pub u64);
+
+/// A screen point in physical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// A screen rectangle in physical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Held modifier keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+/// A key to press; letters and digits as `Char`, the rest named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Delete,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// A function key, 1 to 24.
+    F(u8),
+}
+
+/// A mouse button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// A hotkey: modifiers plus one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub mods: Mods,
+    pub key: Key,
+}
+
+/// A registered hotkey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HotkeyId(pub u32);
+
+/// A hotkey going down or coming up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyEvent {
+    Down(HotkeyId),
+    Up(HotkeyId),
+}
+
+/// One accessibility element as the OS reports it; `cay-core::perception` turns these into its element list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Element {
+    /// Backend key for `invoke` and `set_value`; valid only for the reader that returned it.
+    pub key: u64,
+    pub role: String,
+    pub name: String,
+    pub rect: Rect,
+    pub depth: u8,
+    pub focused: bool,
+    pub enabled: bool,
+    pub password: bool,
+}
+
+/// A process's integrity level; Cay never types into a window above its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Integrity {
+    Low,
+    Medium,
+    High,
+    System,
+}
+
+/// A change to the foreground window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEvent {
+    FocusChanged(WindowId),
+    /// The window now covers its whole monitor.
+    Fullscreen(WindowId),
+    Resized(WindowId),
+}
+
+/// Where the island sits: the top edge of a monitor, never screen coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The primary monitor.
+    Primary,
+    /// The monitor holding this window.
+    MonitorOf(WindowId),
+}
+
+/// What the island draws; text only until the island milestone gives each part its view type.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scene {
+    pub pill: Option<String>,
+    pub card: Option<String>,
+    pub chips: Vec<String>,
+}
+
+/// A short id drawn over an on-screen element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub label: String,
+    pub rect: Rect,
+}
+
+/// An audio endpoint's stable id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DeviceId(pub String);
+
+/// An audio endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: DeviceId,
+    pub name: String,
+    /// A playback device; otherwise a microphone.
+    pub output: bool,
+    /// The roles this device is the default for.
+    pub default_for: Roles,
+}
+
+/// Which default-device roles to set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Roles {
+    pub console: bool,
+    pub multimedia: bool,
+    pub communications: bool,
+}
+
+/// Samples in one microphone frame: 20 ms at 16 kHz.
+pub const FRAME_SAMPLES: usize = 320;
+
+/// One 20 ms frame of 16 kHz mono i16 audio.
+pub type Frame = [i16; FRAME_SAMPLES];
+
+/// An open microphone; frames arrive on the `audio` thread's channel. Dropping it closes the
+/// microphone.
+pub struct MicStream {
+    pub frames: Receiver<Frame>,
+    _capture: Box<dyn Send>,
+}
+
+impl MicStream {
+    /// Wraps a backend's capture guard, whose drop closes the microphone.
+    pub fn new(frames: Receiver<Frame>, capture: impl Send + 'static) -> Self {
+        Self {
+            frames,
+            _capture: Box::new(capture),
+        }
+    }
+}
+
+impl fmt::Debug for MicStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MicStream").finish_non_exhaustive()
+    }
+}
+
+/// Whether the OS echo cancellation is running on the open microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AecStatus {
+    On,
+    Off,
+    /// The OS cannot tell (no AEC query capability).
+    Unknown,
+}
+
+/// The five sound cues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    Listen,
+    Heard,
+    Done,
+    NeedsYou,
+    Stop,
+}
+
+/// A saved display configuration, opaque to everyone but the backend; undo records keep it as bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Topology(pub Vec<u8>);
+
+/// A GPU adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapter {
+    pub luid: u64,
+    pub name: String,
+    /// Dedicated VRAM in bytes.
+    pub vram: u64,
+    pub discrete: bool,
+}
+
+/// An adapter's VRAM budget and current use, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VramInfo {
+    pub budget: u64,
+    pub usage: u64,
+}
+
+/// A device name as `llama-server --list-devices` prints it, such as `CUDA0`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuDevice(pub String);
+
+/// A running process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub exe: PathBuf,
+}
+
+/// A process's CPU priority class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcPriority {
+    Idle,
+    BelowNormal,
+    #[default]
+    Normal,
+    AboveNormal,
+}
+
+/// The readable end of a pipe handed to a child as stdin; an opaque backend value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipeHandle(pub u64);
+
+/// How to start a child process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchSpec {
+    pub exe: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub cwd: Option<PathBuf>,
+    /// Start suspended, bind to a fresh kill-on-close job, then resume.
+    pub suspended_job: bool,
+    pub priority: ProcPriority,
+    /// Start outside Cay's console.
+    pub detached: bool,
+    pub stdin: Option<PipeHandle>,
+}
+
+/// A launched child; dropping it closes its job, which ends the child.
+pub struct ChildHandle {
+    pub pid: u32,
+    _job: Box<dyn Send>,
+}
+
+impl ChildHandle {
+    /// Wraps a backend's job guard, whose drop ends the child.
+    pub fn new(pid: u32, job: impl Send + 'static) -> Self {
+        Self {
+            pid,
+            _job: Box::new(job),
+        }
+    }
+}
+
+impl fmt::Debug for ChildHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChildHandle")
+            .field("pid", &self.pid)
+            .finish()
+    }
+}
+
+/// A process's memory use in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemInfo {
+    pub private_commit: u64,
+    pub working_set: u64,
+}
+
+/// A process's memory priority, for trimming children.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemPriority {
+    VeryLow,
+    Low,
+    Normal,
+}
+
+/// What a recycle moved to the Recycle Bin, enough to restore it (the undo record's shape).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecycleReceipt {
+    pub items: Vec<(PathBuf, SystemTime)>,
+    /// Total bytes recycled.
+    pub size: u64,
+}
+
+/// The clipboard's contents before Cay pasted, to put back after.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipSnapshot {
+    pub text: Option<String>,
+    /// An image in the backend's own encoding.
+    pub image: Option<Vec<u8>>,
+}
+
+/// The tray icon's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayIcon {
+    Idle,
+    Active,
+    Paused,
+    /// The small dot shown while a fullscreen game is in front.
+    Dot,
+}
+
+/// A tray notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub title: String,
+    pub body: String,
+}
+
+/// One entry of the tray menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    pub id: u32,
+    pub label: String,
+    pub checked: bool,
+}
+
+/// A power change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerEvent {
+    Suspend,
+    Resume,
+    /// The machine is now on AC (`true`) or battery.
+    AcChanged(bool),
+}
+
+/// A radio's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadioState {
+    On,
+    Off,
+    /// Off by a hardware switch or policy; Cay cannot turn it on.
+    Disabled,
+}
+
+/// A stored credential; its `Debug` never prints the bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub Vec<u8>);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// Who may connect to a named pipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Acl {
+    /// Only processes of the current user, local only.
+    CurrentUser,
+}
+
+/// A byte stream over a pipe connection.
+pub trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
+
+/// One pipe connection.
+pub struct Conn {
+    /// Backend id, for `client_image`.
+    pub id: u64,
+    pub stream: Box<dyn Stream>,
+}
+
+impl fmt::Debug for Conn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Conn").field("id", &self.id).finish()
+    }
+}
+
+/// A listening pipe; each client that connects arrives on `incoming`. Dropping it frees the name.
+pub struct Listener {
+    pub incoming: Receiver<Conn>,
+    _server: Box<dyn Send>,
+}
+
+impl Listener {
+    /// Wraps a backend's pipe server, whose drop frees the name.
+    pub fn new(incoming: Receiver<Conn>, server: impl Send + 'static) -> Self {
+        Self {
+            incoming,
+            _server: Box::new(server),
+        }
+    }
+}
+
+impl fmt::Debug for Listener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listener").finish_non_exhaustive()
+    }
+}
+
+/// A well-known user folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KnownFolder {
+    LocalAppData,
+    RoamingAppData,
+    Desktop,
+    Documents,
+    Downloads,
+}
+
+/// Whether the user can be interrupted now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifState {
+    AcceptsNotifications,
+    Busy,
+    /// A fullscreen Direct3D app is in front.
+    FullscreenD3d,
+    Presentation,
+    QuietTime,
+    NotPresent,
+}
+
+/// Whether the crash path relaunches Cay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelaunchPolicy {
+    /// Relaunch through the helper, which stops a crash loop.
+    Guarded,
+    Never,
+}
+
+/// A change to the user's session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    Lock,
+    Unlock,
+    EndSession,
+    /// The session moved to (`true`) or from Remote Desktop.
+    RemoteDesktop(bool),
+}

@@ -60,3 +60,42 @@ docs/skills.md lists every field.
 - **Loading.** `ManifestSet::load_dir` fails on the first bad file. It is the CI and test loader
   (`tests/skills.rs` validates the whole shipped set); the runtime loader in `cay-core`, which skips
   a bad file and says so, is not built yet.
+
+## 5. Platform boundary
+
+`cay-platform` is the only way the core and the skills reach the OS. It holds traits and plain
+types and nothing else: no window handle, COM type or HRESULT appears in a signature, and the
+crate has no `unsafe` code. `cay-platform-windows` implements the traits; `main.rs` boxes each
+implementation into one `Platform` value and hands it to the core.
+
+- **Traits.** One per OS service: hotkeys, input, accessibility, windows, overlay, audio,
+  display, GPU, processes, console, memory, files, clipboard, tray, power, radios, OS settings,
+  secrets, crypto, IPC, shell, crash and session. Each is `Send + Sync`, because `Platform` moves
+  to the coordinator thread and task workers share it by reference.
+- **Errors.** Every fallible call returns `PlatformError`: `Unsupported`, `NeedsConsent`,
+  `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (debug builds) and `Cancelled` (the caller
+  stopped the call, such as typing on a stop). The platform crate never retries; the caller maps
+  the error to a message. `Os` carries only a numeric code, never a path or a name.
+- **Capabilities.** `Platform::capabilities()` says which optional OS features exist (AEC query,
+  radios API, cancellable recycle, undelete verb, default-device setting, UIA, VRAM budget, GPU
+  counters, console attach). The core asks it instead of using `cfg` checks.
+- **Events.** OS notifications (hotkey down and up, foreground changes, power, session, process
+  exit, microphone frames, pipe connections) arrive as `crossbeam_channel::Receiver`s. A backend's
+  OS callback only pushes a message; nothing calls back into the core on an OS thread.
+- **Children.** `Processes::launch` returns a `ChildHandle` that owns the child's job; dropping
+  the handle ends the child.
+- **Fakes.** The `fakes` feature adds an in-memory fake of every trait and
+  `fakes::platform()`, which returns a whole `Platform` of fakes plus handles to script them.
+  A fake records each call that has a side effect as `method(args)` (queries are not recorded, so
+  a test can assert that `check()` and `preview()` did nothing), fails a method's next call when a
+  test scripts an error, returns the values set in its state, and emits events a test injects.
+  A call that changes state is read back, so a skill's verify step works against the fakes
+  (`set_default` moves each default-device role it is given, `set_topology`, `set_wifi`; a
+  disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
+  that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
+  and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
+  matches only a device list that names it. The fake `verify_p256` accepts only the message,
+  signature and key triples a test scripts. Dropping a running fake child records a kill and
+  fires its exit watchers (a child that already exited records none); a fake microphone counts
+  as open until its `MicStream` drops; the fake pipes carry bytes both ways in memory, and a
+  pipe name is `Busy` until its `Listener` drops.

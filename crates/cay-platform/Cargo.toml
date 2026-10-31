@@ -7,4 +7,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# In-memory fakes of every trait, for tests of the crates above this one.
+fakes = []
+
 [dependencies]
+crossbeam-channel = "0.5.17"
+
+[[test]]
+name = "fakes"
+required-features = ["fakes"]

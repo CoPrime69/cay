@@ -1,0 +1,253 @@
+//! The OS services the core uses (docs/architecture.md, "Platform boundary"). Every trait is
+//! `Send + Sync` because `Platform` is built in `main.rs`, moved to `coord` and shared by
+//! reference with the task workers.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crossbeam_channel::Receiver;
+
+use crate::error::Result;
+use crate::types::*;
+
+/// Global hotkeys; presses arrive as events, never as callbacks.
+pub trait Hotkeys: Send + Sync {
+    /// Registers a chord; `Busy` when another app holds it.
+    fn register(&self, chord: Chord) -> Result<HotkeyId>;
+    /// Frees a registered chord.
+    fn unregister(&self, id: HotkeyId);
+    /// Down and up of every registered chord.
+    fn events(&self) -> Receiver<HotkeyEvent>;
+}
+
+/// Synthetic keyboard and mouse input, sent only under the `input` lock.
+pub trait Input: Send + Sync {
+    /// Types `s` in batches of at most 40 ms, calling `between` after each; an error
+    /// from it, such as `Cancelled` on a stop, ends typing and is returned.
+    fn type_text(&self, s: &str, between: &mut dyn FnMut() -> Result<()>) -> Result<()>;
+    /// Presses and releases one key with modifiers.
+    fn key(&self, k: Key, mods: Mods) -> Result<()>;
+    /// Clicks at a screen point.
+    fn click(&self, p: Point, b: Button) -> Result<()>;
+    /// Releases every key and button Cay holds.
+    fn release_all(&self);
+    /// Time since the user's last keyboard or mouse input.
+    fn last_input_age(&self) -> Duration;
+}
+
+/// The accessibility tree of other apps' windows.
+pub trait A11y: Send + Sync {
+    /// The element with keyboard focus.
+    fn focused(&self) -> Result<Element>;
+    /// Elements under `root` down to `depth`, stopping at `budget`.
+    fn tree(&self, root: WindowId, depth: u8, budget: Duration) -> Result<Vec<Element>>;
+    /// Invokes an element's default action.
+    fn invoke(&self, e: &Element) -> Result<()>;
+    /// Sets an element's value.
+    fn set_value(&self, e: &Element, v: &str) -> Result<()>;
+    /// The integrity level of a window's process.
+    fn integrity(&self, w: WindowId) -> Result<Integrity>;
+}
+
+/// Top-level windows and foreground changes.
+pub trait Windows: Send + Sync {
+    /// The foreground window, if any.
+    fn foreground(&self) -> Option<WindowId>;
+    /// Focus, fullscreen and resize changes.
+    fn events(&self) -> Receiver<WindowEvent>;
+    /// Lets a process take the foreground.
+    fn allow_set_foreground(&self, pid: u32) -> Result<()>;
+    /// Brings a window to the foreground.
+    fn bring_forward(&self, w: WindowId) -> Result<()>;
+    /// A window's title.
+    fn title(&self, w: WindowId) -> Result<String>;
+}
+
+/// The island and element badges, drawn by the backend.
+pub trait Overlay: Send + Sync {
+    /// Shows a scene at an anchor.
+    fn show(&self, anchor: Anchor, scene: Scene) -> Result<()>;
+    /// Hides the island.
+    fn hide(&self);
+    /// Draws badges over elements; an empty slice clears them.
+    fn badges(&self, items: &[Badge]) -> Result<()>;
+}
+
+/// Microphone, audio devices and sound cues.
+pub trait Audio: Send + Sync {
+    /// Opens a microphone, asking for echo cancellation, and says whether it is on.
+    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)>;
+    /// Playback and capture devices.
+    fn devices(&self) -> Result<Vec<AudioDevice>>;
+    /// Makes a device the default for the given roles.
+    fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()>;
+    /// Stops Windows ducking other audio while Cay listens.
+    fn set_ducking_opt_out(&self) -> Result<()>;
+    /// Plays a sound cue without waiting.
+    fn play_cue(&self, cue: Cue);
+}
+
+/// Display topology.
+pub trait Display: Send + Sync {
+    /// The current topology.
+    fn topology(&self) -> Result<Topology>;
+    /// Applies a topology.
+    fn set_topology(&self, t: Topology) -> Result<()>;
+}
+
+/// GPU adapters, VRAM budget and game signals.
+pub trait Gpu: Send + Sync {
+    /// Every adapter.
+    fn adapters(&self) -> Result<Vec<Adapter>>;
+    /// An adapter's VRAM budget and use.
+    fn budget(&self, a: &Adapter) -> Result<VramInfo>;
+    /// A process's 3D engine use, 0.0 to 1.0.
+    fn process_3d_use(&self, pid: u32) -> Result<f32>;
+    /// The `--list-devices` entry for an adapter.
+    fn match_device(&self, a: &Adapter, list: &str) -> Option<GpuDevice>;
+}
+
+/// Processes and job-bound children.
+pub trait Processes: Send + Sync {
+    /// Every running process.
+    fn enumerate(&self) -> Result<Vec<ProcInfo>>;
+    /// Starts a child bound to Cay by a job object.
+    fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle>;
+    /// Fires once when the process exits.
+    fn watch_exit(&self, pid: u32) -> Receiver<()>;
+    /// Sets a process's CPU priority.
+    fn set_priority(&self, pid: u32, p: ProcPriority) -> Result<()>;
+    /// A process's memory use.
+    fn memory(&self, pid: u32) -> Result<MemInfo>;
+}
+
+/// Writing into another process's console, through the helper.
+pub trait Console: Send + Sync {
+    /// Writes `text` as console input of `pid`.
+    fn write_input(&self, pid: u32, text: &str) -> Result<()>;
+}
+
+/// Memory trimming of Cay's processes.
+pub trait Memory: Send + Sync {
+    /// Trims a process's working set.
+    fn trim(&self, pid: u32) -> Result<()>;
+    /// Sets a process's memory priority.
+    fn set_priority(&self, pid: u32, p: MemPriority) -> Result<()>;
+}
+
+/// The Recycle Bin; Cay never deletes outright.
+pub trait Files: Send + Sync {
+    /// Moves paths to the Recycle Bin.
+    fn recycle(&self, paths: &[PathBuf]) -> Result<RecycleReceipt>;
+    /// Puts recycled items back.
+    fn restore(&self, r: &RecycleReceipt) -> Result<()>;
+    /// The Recycle Bin's size limit on a volume, in bytes.
+    fn bin_quota(&self, vol: &Path) -> Result<u64>;
+}
+
+/// The clipboard, saved and restored around a paste.
+pub trait Clipboard: Send + Sync {
+    /// Saves the current contents.
+    fn save(&self) -> Result<ClipSnapshot>;
+    /// Sets text, optionally kept out of clipboard history.
+    fn set_text(&self, s: &str, exclude_history: bool) -> Result<()>;
+    /// Puts saved contents back.
+    fn restore(&self, s: ClipSnapshot) -> Result<()>;
+}
+
+/// The tray icon, its menu and toasts.
+pub trait Tray: Send + Sync {
+    /// Sets the icon.
+    fn set_icon(&self, i: TrayIcon);
+    /// Shows progress, 0.0 to 1.0, or clears it.
+    fn set_progress(&self, p: Option<f32>);
+    /// Shows a toast.
+    fn toast(&self, t: &Toast) -> Result<()>;
+    /// Replaces the menu.
+    fn menu(&self, items: &[MenuItem]);
+}
+
+/// AC power and suspend.
+pub trait Power: Send + Sync {
+    /// Whether the machine is on AC.
+    fn on_ac(&self) -> bool;
+    /// Suspend, resume and AC changes.
+    fn events(&self) -> Receiver<PowerEvent>;
+}
+
+/// Wi-Fi radio.
+pub trait Radios: Send + Sync {
+    /// The Wi-Fi radio's state.
+    fn wifi_state(&self) -> Result<RadioState>;
+    /// Turns Wi-Fi on or off.
+    fn set_wifi(&self, on: bool) -> Result<()>;
+}
+
+/// OS-side settings only; Cay's own settings are settings.toml.
+pub trait Settings: Send + Sync {
+    /// Asks the OS to run `exe` on the discrete GPU.
+    fn set_gpu_preference(&self, exe: &Path) -> Result<()>;
+    /// Turns starting with Windows on or off.
+    fn autostart(&self, on: bool) -> Result<()>;
+}
+
+/// The OS credential store.
+pub trait Secrets: Send + Sync {
+    /// Reads a credential.
+    fn get(&self, name: &str) -> Result<Option<Secret>>;
+    /// Writes a credential.
+    fn put(&self, name: &str, s: &Secret) -> Result<()>;
+    /// Deletes a credential; `NotFound` when there is none.
+    fn delete(&self, name: &str) -> Result<()>;
+}
+
+/// Encryption for the user, hashing, randomness and signatures, all through the OS.
+pub trait Crypto: Send + Sync {
+    /// Encrypts bytes for the current user.
+    fn protect(&self, b: &[u8]) -> Result<Vec<u8>>;
+    /// Decrypts bytes from `protect`.
+    fn unprotect(&self, b: &[u8]) -> Result<Vec<u8>>;
+    /// SHA-256 of a stream.
+    fn sha256(&self, r: &mut dyn Read) -> Result<[u8; 32]>;
+    /// Fills `out` with random bytes.
+    fn random(&self, out: &mut [u8]);
+    /// Checks an ECDSA P-256 signature.
+    fn verify_p256(&self, msg: &[u8], sig: &[u8], pubkey: &[u8]) -> Result<bool>;
+    /// A new random UUID, hyphenated.
+    fn uuid_v4(&self) -> String;
+}
+
+/// Named pipes between Cay, the bridge and children.
+pub trait Ipc: Send + Sync {
+    /// Listens on a pipe name; `Busy` while another listener holds it.
+    fn listen(&self, name: &str, acl: Acl) -> Result<Listener>;
+    /// Connects to a pipe name.
+    fn connect(&self, name: &str) -> Result<Conn>;
+    /// The executable path of the process at the other end.
+    fn client_image(&self, c: &Conn) -> Result<PathBuf>;
+}
+
+/// Shell folders, opening things and the user's notification state.
+pub trait Shell: Send + Sync {
+    /// A known folder's path.
+    fn known_folder(&self, k: KnownFolder) -> Result<PathBuf>;
+    /// Opens a path or URL with its default handler.
+    fn open(&self, target: &str) -> Result<()>;
+    /// The integrity level of the foreground window's process.
+    fn integrity_of_foreground(&self) -> Result<Integrity>;
+    /// Whether the user can be interrupted.
+    fn notification_state(&self) -> Result<NotifState>;
+}
+
+/// The crash path: panic hook, exception filter, minidump, relaunch helper.
+pub trait Crash: Send + Sync {
+    /// Installs the handlers, keeping the newest `keep` dumps in `dump_dir`.
+    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy);
+}
+
+/// Lock screen, log-off and Remote Desktop.
+pub trait Session: Send + Sync {
+    /// Lock, unlock, end-session and Remote Desktop changes.
+    fn events(&self) -> Receiver<SessionEvent>;
+}
