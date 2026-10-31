@@ -81,9 +81,9 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
 - **Locks.** `HeldLocks` has no public constructor, so the `&HeldLocks` in `Ctx` shows that the
   scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
   public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
-  in the build, so neither can give only the scheduler a constructor. The scheduler, when it is
-  built, gets one hidden constructor, and CI fails if any crate but `cay-core` calls it. It is not
-  added before then: with no caller it would only be a way for a skill to forge the proof.
+  in the build, so neither can give only the scheduler a constructor. So the scheduler has one
+  hidden constructor, `HeldLocks::scheduler_grant`, which only `cay-core::sched` calls; a CI check
+  that fails any other caller is to follow.
 - **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
   The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
   or a path prints `..` in its place (`UserText`, `Word`, `ArgValue::Text` and an alias's display
@@ -192,3 +192,41 @@ codes get their variant, the rest are `Os(code)`.
   Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
   belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
   working set and `Memory::set_priority` sets the memory priority.
+
+## 8. Scheduler
+
+`cay-core::sched` decides which tasks run and which step holds which lock. It is pure logic: the
+coordinator passes each `SchedCmd` with the current time to `Scheduler::handle` and carries out the
+returned `SchedEvent`s in order (start a worker, hand it its `HeldLocks`, take a lock back, cancel,
+show a chip state, ask the user, write or delete a task row). It does no I/O and reads no clock, and
+it asks to be called back with `WakeAt` only while something waits on time, so an idle Cay has no
+scheduler wakeups. The figures below live here; the code names each as a constant.
+
+- **Tasks.** Up to 4 run at once; the rest wait in a queue that can be reordered, have a task
+  cancelled or moved to the front. "After that" makes a task wait until the earlier one is done;
+  if that one failed or stopped, the scheduler asks once before starting it. A failure does not
+  stop the queue.
+- **Locks.** A step asks for all its locks at once and gets all or none, so locks cannot deadlock.
+  Requests are served in arrival order, and a later request overtakes a waiting one only when it
+  needs none of its locks, so a step needing several cannot be starved. Only `model` is shared, and
+  it is asked for alone with nothing held, so a step never holds a lock across a model call: it
+  thinks without locks, then asks for the locks to act. A step with a side effect asks before it
+  acts even when it needs no lock.
+- **`input`.** Held per step and taken back after 40 ms, so it is released between input batches.
+  Whenever it is free, the newest command's waiting step gets it first; older steps follow in
+  arrival order. A step that needs `input` waits while the user types or moves the mouse (input
+  less than 1.5 s ago; input into the island, the hotkey, and input within 50 ms of Cay's own do
+  not count), while the user speaks, and during a game unless its command was spoken during the
+  game. Starting a game takes `input` back from every other task.
+- **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
+  once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
+  card is shown again and the locks are released.
+- **Limits.** A step fails when it has run for its timeout; time spent waiting for locks, the user
+  or a card does not count. A loop task asks "keep going?" after 15 steps or 60 s of running time,
+  any other task after 10 min, and gets no lock until the user answers.
+- **Stop.** `StopAll` ends every task and releases every lock in the same call, well inside the
+  200 ms a stop may take.
+- **Restarts.** The scheduler emits each task's row whenever it changes. A step with a side effect
+  is marked as possibly acted in its row before its grant is handed out. After a restart every task
+  comes back paused and nothing resumes until the user says so; a task whose step may have acted
+  then fails instead of running it again, and a task that was waiting on a card shows it again.

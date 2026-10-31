@@ -1,0 +1,390 @@
+use cay_skill_api::ids::CardId;
+use cay_skill_api::lock::Lock;
+
+use super::testkit::{Harness, SECOND, granted, started, t, wake, win};
+use super::*;
+
+fn spec_after(after: u32) -> TaskSpec {
+    TaskSpec {
+        origin: Origin::Command,
+        kind: TaskKind::Plain,
+        after: Some(t(after)),
+    }
+}
+
+#[test]
+fn a_fifth_task_queues_until_one_of_four_ends() {
+    let mut h = Harness::new();
+    for n in 1..=4 {
+        assert_eq!(started(&h.command(n)), vec![t(n)]);
+    }
+    let ev = h.submit_as(5, Origin::Command, TaskKind::Plain);
+    assert!(started(&ev).is_empty());
+    assert_eq!(h.s.queue(), &[t(5)]);
+    assert_eq!(h.s.running(), MAX_RUNNING);
+    let ev = h.cmd(SchedCmd::TaskDone { task: t(2) });
+    assert_eq!(started(&ev), vec![t(5)]);
+    assert!(
+        !ev.iter().any(|e| matches!(e, SchedEvent::Cancel(_))),
+        "a finished worker needs no cancel"
+    );
+}
+
+#[test]
+fn the_queue_can_be_reordered_started_now_and_cancelled() {
+    let mut h = Harness::new();
+    for n in 1..=4 {
+        h.command(n);
+    }
+    for n in 5..=8 {
+        h.submit_as(n, Origin::Command, TaskKind::Plain);
+    }
+    h.cmd(SchedCmd::Reorder(vec![t(7), t(6)]));
+    assert_eq!(h.s.queue(), &[t(7), t(6), t(5), t(8)]);
+    h.cmd(SchedCmd::StartNow(t(8)));
+    assert_eq!(h.s.queue(), &[t(8), t(7), t(6), t(5)]);
+    h.cmd(SchedCmd::Cancel(t(7)));
+    assert_eq!(h.s.queue(), &[t(8), t(6), t(5)]);
+    assert_eq!(h.s.state(t(7)), None);
+    assert_eq!(
+        h.try_cmd(SchedCmd::StartNow(t(1))).unwrap_err(),
+        SchedError::WrongState,
+        "a running task is not queued"
+    );
+    assert_eq!(
+        h.try_cmd(SchedCmd::Reorder(vec![t(9)])).unwrap_err(),
+        SchedError::UnknownTask
+    );
+    let ev = h.cmd(SchedCmd::TaskFailed { task: t(1) });
+    assert_eq!(
+        started(&ev),
+        vec![t(8)],
+        "a failure does not stop the queue"
+    );
+}
+
+#[test]
+fn after_that_waits_for_done_and_asks_when_the_first_fails() {
+    let mut h = Harness::new();
+    h.command(1);
+    let ev = h.cmd(SchedCmd::Submit {
+        task: t(2),
+        spec: spec_after(1),
+    });
+    assert!(started(&ev).is_empty());
+    let ev = h.cmd(SchedCmd::TaskDone { task: t(1) });
+    assert_eq!(started(&ev), vec![t(2)]);
+
+    h.cmd(SchedCmd::Submit {
+        task: t(3),
+        spec: spec_after(2),
+    });
+    let ev = h.cmd(SchedCmd::TaskFailed { task: t(2) });
+    assert!(started(&ev).is_empty());
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        SchedEvent::AskDependency { task, failed } if *task == t(3) && *failed == t(2)
+    )));
+    let again = h.cmd(SchedCmd::Tick);
+    assert!(
+        !again
+            .iter()
+            .any(|e| matches!(e, SchedEvent::AskDependency { .. })),
+        "asked once"
+    );
+    let ev = h.cmd(SchedCmd::Proceed(t(3)));
+    assert_eq!(started(&ev), vec![t(3)]);
+}
+
+#[test]
+fn locks_are_granted_all_or_none() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.need(1, &[win(2)]);
+    assert!(!granted(&h.need(2, &[win(1), win(2)]), 2));
+    assert!(
+        h.s.held_by(t(2)).is_empty(),
+        "window 1 is free but not taken alone"
+    );
+    assert!(matches!(
+        h.s.state(t(2)),
+        Some(TaskState::WaitingLocks { .. })
+    ));
+}
+
+#[test]
+fn a_step_adds_input_to_the_window_it_holds_between_batches() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.need(1, &[Lock::Input, win(1)]);
+    h.release(1, &[Lock::Input]);
+    let ev = h.need(1, &[Lock::Input, win(1)]);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        SchedEvent::Granted { locks, .. } if locks.holds(&Lock::Input) && locks.holds(&win(1))
+    )));
+    assert_eq!(h.s.held_by(t(1)).len(), 2);
+}
+
+#[test]
+fn foreground_steps_wait_while_the_user_types_and_background_steps_do_not() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.at(1000);
+    h.cmd(SchedCmd::UserInput { island: false });
+    let ev = h.need(1, &[Lock::Input]);
+    assert!(!granted(&ev, 1));
+    assert_eq!(h.s.state(t(1)), Some(&TaskState::WaitingYou));
+    assert_eq!(wake(&ev), Some(h.t0 + SECOND + TYPING_QUIET));
+    assert!(
+        granted(&h.need(2, &[win(1)]), 2),
+        "background work carries on"
+    );
+    h.at(2499);
+    assert!(!granted(&h.cmd(SchedCmd::Tick), 1));
+    h.at(2500);
+    assert!(granted(&h.cmd(SchedCmd::Tick), 1));
+}
+
+#[test]
+fn island_input_and_cays_own_input_are_not_the_user_typing() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::UserInput { island: true });
+    h.at(10);
+    h.cmd(SchedCmd::OwnInput);
+    h.at(60);
+    h.cmd(SchedCmd::UserInput { island: false });
+    assert!(granted(&h.need(1, &[Lock::Input]), 1));
+    h.release(1, &[Lock::Input]);
+    h.at(61);
+    h.cmd(SchedCmd::UserInput { island: false });
+    assert!(
+        !granted(&h.need(1, &[Lock::Input]), 1),
+        "61 ms after Cay's input is the user"
+    );
+}
+
+#[test]
+fn speaking_pauses_only_foreground_steps() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.need(1, &[Lock::Input]);
+    h.cmd(SchedCmd::UserSpeaking(true));
+    assert!(h.holds(1, &Lock::Input), "the current batch finishes");
+    h.at(40);
+    h.cmd(SchedCmd::Tick);
+    h.need(1, &[Lock::Input]);
+    assert_eq!(
+        h.s.state(t(1)),
+        Some(&TaskState::Paused {
+            why: PauseWhy::Speaking
+        })
+    );
+    assert!(granted(&h.need(2, &[win(1)]), 2));
+    h.command(3);
+    h.need(3, &[Lock::Input]);
+    let ev = h.cmd(SchedCmd::UserSpeaking(false));
+    assert!(granted(&ev, 3), "the new command takes input first");
+    assert!(!granted(&ev, 1));
+}
+
+#[test]
+fn a_game_withdraws_input_except_from_a_task_spoken_during_it() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.need(1, &[Lock::Input]);
+    let ev = h.cmd(SchedCmd::GameStarted);
+    assert!(!h.holds(1, &Lock::Input));
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::Revoked { .. })));
+    h.need(1, &[Lock::Input]);
+    assert_eq!(h.s.state(t(1)), Some(&TaskState::WaitingGame));
+    h.submit_as(2, Origin::Trigger, TaskKind::Plain);
+    h.step(2, true);
+    h.need(2, &[Lock::Input]);
+    assert_eq!(h.s.state(t(2)), Some(&TaskState::WaitingGame));
+    h.command(3);
+    assert!(granted(&h.need(3, &[Lock::Input]), 3));
+    h.cmd(SchedCmd::StepEnded { task: t(3) });
+    let ev = h.cmd(SchedCmd::GameEnded);
+    assert!(granted(&ev, 1), "arrival order again once the game ends");
+}
+
+#[test]
+fn a_target_that_changed_shows_the_card_again() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(4),
+    });
+    let ev = h.cmd(SchedCmd::CardConfirmed {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    assert!(granted(&ev, 1));
+    h.cmd(SchedCmd::CardMismatch { task: t(1) });
+    assert!(h.s.held_by(t(1)).is_empty());
+    assert!(matches!(
+        h.s.state(t(1)),
+        Some(TaskState::WaitingCard {
+            card: CardId(4),
+            ..
+        })
+    ));
+    let row = h.s.snapshot().pop().unwrap();
+    assert!(!row.may_have_run, "nothing acted on a mismatch");
+    let ev = h.cmd(SchedCmd::CardDeclined { task: t(1) });
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, SchedEvent::State(_, TaskState::Stopped)))
+    );
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::Forget(_))));
+}
+
+#[test]
+fn a_step_times_out_on_running_time_only() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.need(2, &[win(1)]);
+    h.at(3000);
+    h.need(1, &[win(1)]); // waits for task 2: this time does not count
+    h.at(60_000);
+    h.cmd(SchedCmd::StepEnded { task: t(2) });
+    assert!(h.holds(1, &win(1)));
+    h.at(60_000 + 4999);
+    assert!(h.s.state(t(1)).is_some());
+    h.at(65_000);
+    let ev = h.cmd(SchedCmd::Tick);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        SchedEvent::State(id, TaskState::Failed { why: FailWhy::StepTimedOut }) if *id == t(1)
+    )));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, SchedEvent::Cancel(id) if *id == t(1)))
+    );
+    assert_eq!(h.s.holder(&win(1)), None);
+}
+
+#[test]
+fn a_loop_task_asks_to_keep_going_after_15_steps() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Loop);
+    for _ in 0..LOOP_STEP_LIMIT {
+        h.step(1, false);
+        h.cmd(SchedCmd::StepEnded { task: t(1) });
+    }
+    let ev = h.step(1, false);
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))));
+    h.need(1, &[win(1)]);
+    assert!(h.s.held_by(t(1)).is_empty(), "a parked task gets no lock");
+    let ev = h.cmd(SchedCmd::KeepGoing(t(1)));
+    assert!(granted(&ev, 1));
+}
+
+#[test]
+fn a_plain_task_asks_to_keep_going_after_10_minutes_running() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Plain);
+    let ev = h.cmd(SchedCmd::Tick);
+    assert_eq!(wake(&ev), Some(h.now + TASK_TIME_LIMIT));
+    h.at(600_000);
+    let ev = h.cmd(SchedCmd::Tick);
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))));
+    assert_eq!(wake(&ev), None, "a parked task needs no wakeup");
+    h.cmd(SchedCmd::KeepGoing(t(1)));
+    assert!(matches!(h.s.state(t(1)), Some(TaskState::Running { .. })));
+}
+
+#[test]
+fn nothing_waits_on_the_clock_when_idle() {
+    let mut h = Harness::new();
+    assert_eq!(wake(&h.cmd(SchedCmd::Tick)), None);
+    h.command(1);
+    h.cmd(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(1),
+    });
+    assert_eq!(
+        wake(&h.cmd(SchedCmd::Tick)),
+        None,
+        "a card waits on the user"
+    );
+}
+
+#[test]
+fn a_refused_command_changes_nothing() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.need(1, &[win(1)]);
+    let before = h.s.snapshot();
+    for cmd in [
+        SchedCmd::NeedLocks {
+            task: t(1),
+            locks: vec![Lock::Model],
+        },
+        SchedCmd::CardMismatch { task: t(1) },
+        SchedCmd::StepStarted {
+            task: t(1),
+            timeout: SECOND,
+            side_effect: true,
+        },
+        SchedCmd::CardConfirmed {
+            task: t(1),
+            locks: vec![win(2)],
+        },
+        SchedCmd::KeepGoing(t(1)),
+        SchedCmd::Resume(t(1)),
+        SchedCmd::TaskDone { task: t(9) },
+    ] {
+        assert!(h.try_cmd(cmd).is_err());
+    }
+    assert_eq!(h.s.snapshot(), before);
+    assert_eq!(h.s.held_by(t(1)), vec![win(1)]);
+}
+
+#[test]
+fn restored_tasks_wait_for_the_user_and_resume_where_they_stopped() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::StepEnded { task: t(1) });
+    h.step(1, false);
+    h.need(1, &[win(1)]); // a step with no side effect may run again
+    h.submit_as(2, Origin::Command, TaskKind::Plain);
+    let mut s = Scheduler::restore(h.s.snapshot());
+    assert_eq!(
+        s.state(t(1)),
+        Some(&TaskState::Paused {
+            why: PauseWhy::Restarted
+        })
+    );
+    let mut out = Vec::new();
+    s.handle(SchedCmd::Tick, h.now, &mut out).unwrap();
+    assert!(started(&out).is_empty(), "nothing resumes on its own");
+    s.handle(SchedCmd::Resume(t(1)), h.now, &mut out).unwrap();
+    assert!(out.iter().any(|e| matches!(
+        e,
+        SchedEvent::Start { task, step: 1, card: None } if *task == t(1)
+    )));
+    assert!(s.held_by(t(1)).is_empty());
+}
+
+#[test]
+fn a_background_side_effect_asks_with_no_lock_and_is_marked_before_it_acts() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.need(2, &[Lock::Input, win(1)]);
+    let ev = h.need(1, &[]);
+    assert!(granted(&ev, 1), "no lock to wait for, even with input held");
+    assert!(
+        h.s.snapshot()
+            .iter()
+            .any(|r| r.id == t(1) && r.may_have_run)
+    );
+}
