@@ -13,7 +13,7 @@ checks finish in 8 min wall clock or less (est.).
 | `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same three crates, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support |
 | `clippy-windows` | `windows-2025` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `test-windows` | `windows-2025` | `cargo nextest run --workspace --all-features`, then `cargo test --workspace --all-features --doc`, because nextest does not run doctests |
-| `gates` | `ubuntu-24.04` | the unit tests of `tools/ci`, then the gates below |
+| `gates` | `ubuntu-24.04` | the unit tests of `tools/ci`, then the command generator's tests (`training/`, which fail when `evals/router/commands.lock.json` does not match the inputs), then the gates below |
 
 Every Cargo job passes `--all-features`: the `fakes` feature gates test targets (`required-features`), which
 Cargo otherwise skips without a word. `nextest` fails a run that finds no tests.

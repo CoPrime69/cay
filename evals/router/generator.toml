@@ -1,0 +1,19 @@
+# Settings for training/gen_commands.py (docs/training.md). Any change here changes the generated files:
+# rerun the generator and commit the new commands.lock.json beside this file.
+
+seed = 20261101
+
+# Rows per language in each split.
+[rows]
+train = 5000
+dev = 500
+test = 1000
+
+# The share of each entity pool held out for dev and for test. Every split gets at least one entity of each pool.
+[holdout]
+dev = 0.15
+test = 0.2
+
+# Per language, the chance that a word with spellings in evals/lexicon.tsv is written as one of its variants.
+[variant_rate]
+"hi-Latn" = 0.35
