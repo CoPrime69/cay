@@ -30,17 +30,24 @@ impl Rig {
     }
 }
 
-const PTT: Utterance = Utterance {
-    mode: InputMode::Ptt,
-    clarification: false,
-};
+/// The first press's utterance, as push-to-talk and as a session.
+const PTT: Utterance = ptt(1);
 const SESSION: Utterance = Utterance {
+    utt: 1,
     mode: InputMode::Session,
     clarification: false,
 };
 
-fn start() -> Output {
-    Output::StartCapture { warm: true }
+const fn ptt(utt: u64) -> Utterance {
+    Utterance {
+        utt,
+        mode: InputMode::Ptt,
+        clarification: false,
+    }
+}
+
+fn start(utt: u64) -> Output {
+    Output::StartCapture { warm: true, utt }
 }
 
 // ---- Every transition of the diagram ----
@@ -48,7 +55,7 @@ fn start() -> Output {
 #[test]
 fn idle_key_down_starts_capture_and_warming() {
     let mut r = Rig::new();
-    assert_eq!(r.at(0, Input::HotkeyDown), vec![start()]);
+    assert_eq!(r.at(0, Input::HotkeyDown), vec![start(1)]);
     assert_eq!(r.phase(), Phase::Pressed);
 }
 
@@ -186,7 +193,10 @@ fn finalising_final_transcript_routes_and_goes_idle() {
     let mut r = Rig::new();
     r.at(0, Input::HotkeyDown);
     r.at(600, Input::HotkeyUp);
-    assert_eq!(r.at(700, Input::FinalTranscript), vec![Output::Route(PTT)]);
+    assert_eq!(
+        r.at(700, Input::FinalTranscript(1)),
+        vec![Output::Route(PTT)]
+    );
     assert_eq!(r.phase(), Phase::Idle);
 }
 
@@ -196,7 +206,7 @@ fn a_session_routes_its_last_utterance_after_ending() {
     session(&mut r);
     r.at(5_000, Input::SessionDone);
     assert_eq!(
-        r.at(5_100, Input::FinalTranscript),
+        r.at(5_100, Input::FinalTranscript(1)),
         vec![Output::Route(SESSION)]
     );
     assert_eq!(r.phase(), Phase::Idle);
@@ -247,13 +257,16 @@ fn hotkey_while_a_question_is_open_marks_the_utterance_as_a_clarification() {
     r.at(0, Input::QuestionOpen(true));
     r.at(0, Input::HotkeyDown);
     let clar = Utterance {
-        mode: InputMode::Ptt,
         clarification: true,
+        ..PTT
     };
     assert_eq!(r.at(600, Input::HotkeyUp), vec![Output::Finalise(clar)]);
     // The answer closes the question; the clarification is still routed as one.
     r.at(650, Input::QuestionOpen(false));
-    assert_eq!(r.at(700, Input::FinalTranscript), vec![Output::Route(clar)]);
+    assert_eq!(
+        r.at(700, Input::FinalTranscript(1)),
+        vec![Output::Route(clar)]
+    );
 }
 
 #[test]
@@ -262,8 +275,8 @@ fn a_session_started_while_a_question_is_open_is_a_clarification() {
     r.at(0, Input::QuestionOpen(true));
     session(&mut r);
     let clar = Utterance {
-        mode: InputMode::Session,
         clarification: true,
+        ..SESSION
     };
     assert_eq!(
         r.at(1_000, Input::SessionDone),
@@ -296,16 +309,19 @@ fn fast_re_press_starts_a_new_window_and_routes_in_order() {
     r.at(0, Input::HotkeyDown);
     r.at(600, Input::HotkeyUp);
     // Re-pressed while the first final is still decoding.
-    assert_eq!(r.at(650, Input::HotkeyDown), vec![start()]);
+    assert_eq!(r.at(650, Input::HotkeyDown), vec![start(2)]);
     assert_eq!(r.phase(), Phase::Pressed);
     r.at(700, Input::QuestionOpen(true));
     // The first final lands mid-hold: it is routed, the hold carries on.
-    assert_eq!(r.at(950, Input::FinalTranscript), vec![Output::Route(PTT)]);
-    assert_eq!(r.phase(), Phase::Holding);
-    assert_eq!(r.at(1_400, Input::HotkeyUp), vec![Output::Finalise(PTT)]);
     assert_eq!(
-        r.at(1_500, Input::FinalTranscript),
+        r.at(950, Input::FinalTranscript(1)),
         vec![Output::Route(PTT)]
+    );
+    assert_eq!(r.phase(), Phase::Holding);
+    assert_eq!(r.at(1_400, Input::HotkeyUp), vec![Output::Finalise(ptt(2))]);
+    assert_eq!(
+        r.at(1_500, Input::FinalTranscript(2)),
+        vec![Output::Route(ptt(2))]
     );
     assert_eq!(r.phase(), Phase::Idle);
 }
@@ -319,16 +335,16 @@ fn finals_route_in_press_order() {
     r.at(620, Input::HotkeyDown);
     r.at(1_200, Input::HotkeyUp);
     let clar = Utterance {
-        mode: InputMode::Ptt,
         clarification: true,
+        ..ptt(2)
     };
     assert_eq!(
-        r.at(1_300, Input::FinalTranscript),
+        r.at(1_300, Input::FinalTranscript(1)),
         vec![Output::Route(PTT)]
     );
     assert_eq!(r.phase(), Phase::Finalising);
     assert_eq!(
-        r.at(1_400, Input::FinalTranscript),
+        r.at(1_400, Input::FinalTranscript(2)),
         vec![Output::Route(clar)]
     );
     assert_eq!(r.phase(), Phase::Idle);
@@ -345,7 +361,7 @@ fn a_tap_while_a_final_decodes_ends_in_finalising_not_idle() {
     assert_eq!(r.at(1_000, Input::Tick), vec![Output::StopCapture]);
     assert_eq!(r.phase(), Phase::Finalising);
     assert_eq!(
-        r.at(1_100, Input::FinalTranscript),
+        r.at(1_100, Input::FinalTranscript(1)),
         vec![Output::Route(PTT)]
     );
     assert_eq!(r.phase(), Phase::Idle);
@@ -354,7 +370,59 @@ fn a_tap_while_a_final_decodes_ends_in_finalising_not_idle() {
 #[test]
 fn a_stray_final_transcript_is_ignored() {
     let mut r = Rig::new();
-    assert_eq!(r.at(0, Input::FinalTranscript), vec![]);
+    assert_eq!(r.at(0, Input::FinalTranscript(1)), vec![]);
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_final_routes_the_utterance_it_names() {
+    let mut r = Rig::new();
+    r.at(0, Input::HotkeyDown);
+    r.at(600, Input::HotkeyUp);
+    r.at(610, Input::QuestionOpen(true));
+    r.at(620, Input::HotkeyDown);
+    r.at(1_200, Input::HotkeyUp);
+    let clar = Utterance {
+        clarification: true,
+        ..ptt(2)
+    };
+    // The second final comes first: it routes the second utterance, not the oldest.
+    assert_eq!(
+        r.at(1_300, Input::FinalTranscript(2)),
+        vec![Output::Route(clar)]
+    );
+    assert_eq!(r.phase(), Phase::Finalising);
+    assert_eq!(
+        r.at(1_400, Input::FinalTranscript(1)),
+        vec![Output::Route(PTT)]
+    );
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_final_from_before_a_stop_routes_nothing() {
+    let mut r = Rig::new();
+    r.at(0, Input::HotkeyDown);
+    r.at(600, Input::HotkeyUp);
+    r.at(700, Input::StopDown);
+    r.at(800, Input::HotkeyDown);
+    r.at(1_400, Input::HotkeyUp);
+    // The first utterance's final was already on its way when the stop came.
+    assert_eq!(r.at(1_500, Input::FinalTranscript(1)), vec![]);
+    assert_eq!(r.phase(), Phase::Finalising);
+    assert_eq!(
+        r.at(1_600, Input::FinalTranscript(2)),
+        vec![Output::Route(ptt(2))]
+    );
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_final_for_a_cancelled_capture_routes_nothing() {
+    let mut r = Rig::new();
+    r.at(0, Input::HotkeyDown);
+    r.at(100, Input::Esc);
+    assert_eq!(r.at(200, Input::FinalTranscript(1)), vec![]);
     assert_eq!(r.phase(), Phase::Idle);
 }
 
@@ -373,7 +441,7 @@ fn leaving_typing_with_a_final_still_decoding_waits_for_it() {
         r.at(1_100, input);
         assert_eq!(r.phase(), Phase::Finalising, "{input:?}");
         assert_eq!(
-            r.at(1_200, Input::FinalTranscript),
+            r.at(1_200, Input::FinalTranscript(1)),
             vec![Output::Route(PTT)]
         );
         assert_eq!(r.phase(), Phase::Idle);
@@ -384,7 +452,7 @@ fn leaving_typing_with_a_final_still_decoding_waits_for_it() {
 fn hotkey_down_while_typing_starts_a_new_press() {
     let mut r = Rig::new();
     typing(&mut r);
-    assert_eq!(r.at(2_000, Input::HotkeyDown), vec![start()]);
+    assert_eq!(r.at(2_000, Input::HotkeyDown), vec![start(2)]);
     assert_eq!(r.phase(), Phase::Pressed);
 }
 
@@ -397,7 +465,10 @@ fn in_front_of_a_game_a_tap_opens_nothing_and_starts_no_warming() {
     r.at(0, Input::CardPending(true));
     assert_eq!(
         r.at(0, Input::HotkeyDown),
-        vec![Output::StartCapture { warm: false }]
+        vec![Output::StartCapture {
+            warm: false,
+            utt: 1
+        }]
     );
     assert_eq!(r.at(100, Input::HotkeyUp), vec![]);
     assert_eq!(r.at(400, Input::Tick), vec![Output::StopCapture]);
@@ -410,7 +481,7 @@ fn in_front_of_a_game_commands_are_spoken() {
     r.at(0, Input::GameFront(true));
     r.at(0, Input::HotkeyDown);
     assert_eq!(r.at(600, Input::HotkeyUp), vec![Output::Finalise(PTT)]);
-    r.at(700, Input::FinalTranscript);
+    r.at(700, Input::FinalTranscript(1));
     session(&mut r);
 }
 
@@ -464,7 +535,7 @@ fn second_down_at_299_ms_is_a_session_and_at_300_or_301_a_new_press() {
             assert_eq!(out, vec![Output::StartSession], "gap {gap}");
             assert_eq!(r.phase(), Phase::Session);
         } else {
-            assert_eq!(out, vec![Output::StopCapture, start()], "gap {gap}");
+            assert_eq!(out, vec![Output::StopCapture, start(2)], "gap {gap}");
             assert_eq!(r.phase(), Phase::Pressed);
         }
     }
@@ -498,24 +569,21 @@ fn double_tap_window_counts_from_the_release_not_the_press() {
 #[test]
 fn idle_and_typing_need_no_wakeup() {
     let mut r = Rig::new();
-    assert_eq!(r.m.next_wake(r.t0), None);
+    assert_eq!(r.m.next_wake(), None);
     typing(&mut r);
-    assert_eq!(r.m.next_wake(r.t0 + ms(500)), None);
+    assert_eq!(r.m.next_wake(), None);
 }
 
 #[test]
-fn a_held_key_is_polled_and_timers_wake_at_their_deadline() {
+fn a_held_key_wakes_only_at_the_hold_threshold() {
+    // The backend reports the release; the machine never polls for it.
     let mut r = Rig::new();
     r.at(0, Input::HotkeyDown);
-    assert_eq!(r.m.next_wake(r.t0), Some(r.t0 + RELEASE_POLL));
-    assert_eq!(r.m.next_wake(r.t0 + ms(245)), Some(r.t0 + HOLD_THRESHOLD));
+    assert_eq!(r.m.next_wake(), Some(r.t0 + HOLD_THRESHOLD));
     r.at(300, Input::Tick);
-    assert_eq!(
-        r.m.next_wake(r.t0 + ms(300)),
-        Some(r.t0 + ms(300) + RELEASE_POLL)
-    );
+    assert_eq!(r.m.next_wake(), None);
     r.at(400, Input::HotkeyUp);
-    assert_eq!(r.m.next_wake(r.t0 + ms(400)), None);
+    assert_eq!(r.m.next_wake(), None);
 }
 
 #[test]
@@ -523,13 +591,10 @@ fn tapped_and_session_wake_at_their_deadlines() {
     let mut r = Rig::new();
     r.at(0, Input::HotkeyDown);
     r.at(100, Input::HotkeyUp);
-    assert_eq!(
-        r.m.next_wake(r.t0 + ms(100)),
-        Some(r.t0 + ms(100) + DOUBLE_TAP_WINDOW)
-    );
+    assert_eq!(r.m.next_wake(), Some(r.t0 + ms(100) + DOUBLE_TAP_WINDOW));
     r.at(200, Input::HotkeyDown);
     assert_eq!(
-        r.m.next_wake(r.t0 + ms(200)),
+        r.m.next_wake(),
         Some(r.t0 + ms(200) + SESSION_SILENCE_DEFAULT)
     );
 }
@@ -564,6 +629,19 @@ fn in_each_phase() -> Vec<(Phase, Rig)> {
     out
 }
 
+/// 1 ms after the last setup step of [`in_each_phase`], inside every timer.
+fn inside(phase: Phase) -> u64 {
+    match phase {
+        Phase::Idle => 0,
+        Phase::Pressed => 1,
+        Phase::Holding => 301,
+        Phase::Tapped => 101,
+        Phase::Session => 261,
+        Phase::Typing => 401,
+        Phase::Finalising => 601,
+    }
+}
+
 #[test]
 fn emergency_stop_from_every_state_stops_everything_and_goes_idle() {
     let phases = in_each_phase();
@@ -576,10 +654,10 @@ fn emergency_stop_from_every_state_stops_everything_and_goes_idle() {
             "from {phase:?}"
         );
         assert_eq!(r.phase(), Phase::Idle, "from {phase:?}");
-        assert_eq!(r.m.next_wake(r.t0 + ms(30_000)), None, "from {phase:?}");
+        assert_eq!(r.m.next_wake(), None, "from {phase:?}");
         // Nothing decoding survives the stop.
         assert_eq!(
-            r.at(30_100, Input::FinalTranscript),
+            r.at(30_100, Input::FinalTranscript(1)),
             vec![],
             "from {phase:?}"
         );
@@ -610,15 +688,17 @@ fn esc_while_capturing_cancels_without_finalising() {
             .into_iter()
             .find(|(p, _)| *p == phase)
             .unwrap();
-        assert_eq!(
-            r.at(305, Input::Esc),
-            vec![Output::StopCapture],
+        let t = inside(phase);
+        // No timer is due yet, so Esc meets the phase itself.
+        assert!(
+            r.m.next_wake().is_none_or(|w| w > r.t0 + ms(t)),
             "{phase:?}"
         );
+        assert_eq!(r.at(t, Input::Esc), vec![Output::StopCapture], "{phase:?}");
         assert_eq!(r.phase(), Phase::Idle, "{phase:?}");
-        assert_eq!(r.m.next_wake(r.t0 + ms(305)), None, "{phase:?}");
+        assert_eq!(r.m.next_wake(), None, "{phase:?}");
         // The release of the cancelled press and any later timer do nothing.
-        assert_eq!(r.at(310, Input::HotkeyUp), vec![], "{phase:?}");
+        assert_eq!(r.at(t + 5, Input::HotkeyUp), vec![], "{phase:?}");
         assert_eq!(r.at(30_000, Input::Tick), vec![], "{phase:?}");
     }
 }
@@ -631,7 +711,10 @@ fn esc_while_capturing_keeps_an_earlier_decode() {
     r.at(650, Input::HotkeyDown);
     assert_eq!(r.at(700, Input::Esc), vec![Output::StopCapture]);
     assert_eq!(r.phase(), Phase::Finalising);
-    assert_eq!(r.at(800, Input::FinalTranscript), vec![Output::Route(PTT)]);
+    assert_eq!(
+        r.at(800, Input::FinalTranscript(1)),
+        vec![Output::Route(PTT)]
+    );
     assert_eq!(r.phase(), Phase::Idle);
 }
 
@@ -654,16 +737,7 @@ fn inputs_outside_their_state_are_ignored() {
             .into_iter()
             .find(|(p, _)| *p == phase)
             .unwrap();
-        // 1 ms after the last setup step, inside every timer.
-        let now = match phase {
-            Phase::Idle => 0,
-            Phase::Pressed => 1,
-            Phase::Holding => 301,
-            Phase::Tapped => 101,
-            Phase::Session => 261,
-            Phase::Typing => 401,
-            Phase::Finalising => 601,
-        };
+        let now = inside(phase);
         assert_eq!(r.at(now, input), vec![], "{input:?} in {phase:?}");
         assert_eq!(r.phase(), phase, "{input:?} in {phase:?}");
     }
@@ -696,7 +770,8 @@ const INPUTS: [Input; 18] = [
     Input::Tick,
     Input::Speech,
     Input::SessionDone,
-    Input::FinalTranscript,
+    // The utterance is picked when the input is sent.
+    Input::FinalTranscript(0),
     Input::Enter,
     Input::Esc,
     Input::FocusLost,
@@ -709,22 +784,26 @@ const INPUTS: [Input; 18] = [
 ];
 
 /// Clock steps around every boundary, plus the silence limit.
-const STEPS_MS: [u64; 12] = [0, 1, 9, 10, 100, 249, 250, 251, 299, 300, 301, 20_000];
+const STEPS_MS: [u64; 10] = [0, 1, 100, 249, 250, 251, 299, 300, 301, 20_000];
 
 /// What the outputs so far allow, checked against each new output.
 #[derive(Default)]
 struct Ledger {
     capturing: bool,
     session: bool,
+    /// The utterance of the latest capture.
+    utt: u64,
     finalised: VecDeque<Utterance>,
 }
 
 impl Ledger {
     fn check(&mut self, out: Output, ctx: &str) {
         match out {
-            Output::StartCapture { .. } => {
+            Output::StartCapture { utt, .. } => {
                 assert!(!self.capturing, "capture started twice: {ctx}");
+                assert_eq!(utt, self.utt + 1, "utterance ids not in press order: {ctx}");
                 self.capturing = true;
+                self.utt = utt;
             }
             Output::StopCapture => {
                 assert!(self.capturing, "stop without capture: {ctx}");
@@ -745,16 +824,15 @@ impl Ledger {
                     self.session,
                     "finalise mode: {ctx}"
                 );
+                assert_eq!(u.utt, self.utt, "finalised another capture: {ctx}");
                 self.capturing = false;
                 self.session = false;
                 self.finalised.push_back(u);
             }
             Output::Route(u) => {
-                assert_eq!(
-                    self.finalised.pop_front(),
-                    Some(u),
-                    "route out of order: {ctx}"
-                );
+                let i = self.finalised.iter().position(|f| *f == u);
+                let i = i.unwrap_or_else(|| panic!("routed an utterance not awaited: {ctx}"));
+                self.finalised.remove(i);
             }
             Output::OpenTextBox | Output::FocusIsland => {
                 assert!(
@@ -763,7 +841,12 @@ impl Ledger {
                 );
             }
             Output::RouteTyped => assert!(!self.capturing, "typed while capturing: {ctx}"),
-            Output::StopAll => *self = Ledger::default(),
+            Output::StopAll => {
+                *self = Ledger {
+                    utt: self.utt,
+                    ..Ledger::default()
+                }
+            }
         }
     }
 }
@@ -777,10 +860,33 @@ fn run(seed: u64, len: usize) -> (Rig, Instant, Ledger) {
     let mut ledger = Ledger::default();
     for i in 0..len {
         now += ms(g.pick(&STEPS_MS));
-        let input = g.pick(&INPUTS);
+        let mut input = g.pick(&INPUTS);
+        if let Input::FinalTranscript(_) = input {
+            // Any utterance so far or the next one: awaited, routed, stopped, cancelled or
+            // never pressed.
+            input = Input::FinalTranscript(g.next() % (ledger.utt + 2));
+        }
         let ctx = format!("seed {seed} step {i} {input:?}");
         let out = r.m.step(now, input);
         assert!(out.len() <= 2, "too many outputs: {ctx} {out:?}");
+        if let Input::FinalTranscript(utt) = input {
+            // A final routes exactly the utterance it names, and only while it is awaited
+            // (a timer that ran out first may have just finalised it).
+            let mut awaited = ledger.finalised.clone();
+            let mut routes = Vec::new();
+            for o in &out {
+                match *o {
+                    Output::Finalise(u) => awaited.push_back(u),
+                    Output::Route(_) => routes.push(*o),
+                    _ => {}
+                }
+            }
+            let named = awaited
+                .iter()
+                .find(|u| u.utt == utt)
+                .map(|u| Output::Route(*u));
+            assert_eq!(routes, Vec::from_iter(named), "{ctx}");
+        }
         for o in out {
             ledger.check(o, &ctx);
         }
@@ -808,9 +914,9 @@ fn run(seed: u64, len: usize) -> (Rig, Instant, Ledger) {
                 ledger.finalised.is_empty(),
                 "idle with a decode pending: {ctx}"
             );
-            assert_eq!(r.m.next_wake(now), None, "idle wakeup: {ctx}");
+            assert_eq!(r.m.next_wake(), None, "idle wakeup: {ctx}");
         }
-        if let Some(w) = r.m.next_wake(now) {
+        if let Some(w) = r.m.next_wake() {
             assert!(w > now, "wake not in the future: {ctx}");
         }
     }
@@ -833,7 +939,7 @@ fn stop_after_any_sequence_reaches_idle() {
         ledger.check(Output::StopAll, "stop");
         assert!(ledger.finalised.is_empty(), "seed {seed}");
         assert_eq!(r.phase(), Phase::Idle, "seed {seed}");
-        assert_eq!(r.m.next_wake(now), None, "seed {seed}");
+        assert_eq!(r.m.next_wake(), None, "seed {seed}");
     }
 }
 
@@ -846,24 +952,28 @@ fn any_sequence_settles_once_the_key_is_released_and_finals_arrive() {
             Input::HotkeyUp,
             Input::Tick,
             Input::SessionDone,
-            Input::FinalTranscript,
-            Input::FinalTranscript,
-            Input::FinalTranscript,
+            Input::FinalTranscript(0),
+            Input::FinalTranscript(0),
+            Input::FinalTranscript(0),
             Input::Esc,
         ];
-        for input in settle {
+        for mut input in settle {
             now += ms(30_000);
+            if let Input::FinalTranscript(_) = input {
+                input = Input::FinalTranscript(ledger.finalised.front().map_or(0, |u| u.utt));
+            }
             for o in r.m.step(now, input) {
                 ledger.check(o, &format!("settle seed {seed}"));
             }
         }
         for _ in 0..10 {
-            for o in r.m.step(now, Input::FinalTranscript) {
+            let oldest = ledger.finalised.front().map_or(0, |u| u.utt);
+            for o in r.m.step(now, Input::FinalTranscript(oldest)) {
                 ledger.check(o, &format!("drain seed {seed}"));
             }
         }
         assert!(ledger.finalised.is_empty(), "seed {seed}");
         assert_eq!(r.phase(), Phase::Idle, "seed {seed}");
-        assert_eq!(r.m.next_wake(now), None, "seed {seed}");
+        assert_eq!(r.m.next_wake(), None, "seed {seed}");
     }
 }

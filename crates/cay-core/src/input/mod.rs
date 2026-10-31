@@ -13,8 +13,6 @@ pub const HOLD_THRESHOLD: Duration = Duration::from_millis(250);
 pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(300);
 /// The default of the session's silence setting: a session with no speech this long ends.
 pub const SESSION_SILENCE_DEFAULT: Duration = Duration::from_secs(20);
-/// How often the backend checks for the release while the hotkey is down.
-pub const RELEASE_POLL: Duration = Duration::from_millis(10);
 
 /// What the machine is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,13 +29,15 @@ pub enum Input {
     Speech,
     /// "done", "bas" or "that's all" ended a session.
     SessionDone,
-    /// The final transcript of the oldest finalised utterance is ready. Send exactly one for
-    /// every [`Output::Finalise`], even when nothing was said, and none for an utterance
-    /// finalised before an [`Output::StopAll`]; the machine pairs them by order alone.
-    FinalTranscript,
+    /// The final transcript of the utterance with this id is ready. Send one for every
+    /// [`Output::Finalise`], even when nothing was said or the decode failed, or the machine
+    /// keeps waiting for it; one for an utterance it no longer awaits, such as one finalised
+    /// before an [`Output::StopAll`], is ignored.
+    FinalTranscript(u64),
     /// Enter in the text box.
     Enter,
-    /// Esc while the island has focus: closes the text box, or cancels a capture.
+    /// Esc while the island shows (the text box, or the pill while listening): closes the text
+    /// box, or cancels a capture.
     Esc,
     /// The text box lost focus.
     FocusLost,
@@ -52,6 +52,8 @@ pub enum Input {
 /// One spoken utterance, from its press to its route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Utterance {
+    /// Its id, from [`Output::StartCapture`]; the speech worker's `utt`.
+    pub utt: u64,
     /// [`InputMode::Ptt`] or [`InputMode::Session`]; typed text is [`Output::RouteTyped`].
     pub mode: InputMode,
     /// Pressed while a question was open: routed as the answer to that question.
@@ -61,8 +63,9 @@ pub struct Utterance {
 /// What the caller does. No output for an input means the input is ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
-    /// Start capturing the mic and show "listening"; `warm` is false while a game is in front.
-    StartCapture { warm: bool },
+    /// Start capturing the mic and show "listening", for the utterance `utt` (each press gets
+    /// the next id); `warm` is false while a game is in front.
+    StartCapture { warm: bool, utt: u64 },
     /// Stop capturing and drop the buffered audio.
     StopCapture,
     /// Open the island's text box with focus.
@@ -132,6 +135,8 @@ pub struct HotkeyMachine {
     state: State,
     /// Finalised utterances awaiting their final transcript, oldest first.
     decoding: VecDeque<Utterance>,
+    /// The id of the latest press's utterance.
+    utt: u64,
     card: bool,
     question: bool,
     game: bool,
@@ -144,6 +149,7 @@ impl HotkeyMachine {
         HotkeyMachine {
             state: State::Idle,
             decoding: VecDeque::new(),
+            utt: 0,
             card: false,
             question: false,
             game: false,
@@ -163,15 +169,14 @@ impl HotkeyMachine {
         }
     }
 
-    /// When to send the next [`Input::Tick`]: the next timer, or the next release poll while the
-    /// key is held. `None` when nothing is timed, so an idle machine causes no wakeups.
-    pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+    /// When to send the next [`Input::Tick`]: the next timer. `None` when nothing is timed, so
+    /// an idle machine causes no wakeups; the release is an input, never polled for here.
+    pub fn next_wake(&self) -> Option<Instant> {
         match self.state {
-            State::Pressed { since, .. } => Some((since + HOLD_THRESHOLD).min(now + RELEASE_POLL)),
-            State::Holding { .. } => Some(now + RELEASE_POLL),
+            State::Pressed { since, .. } => Some(since + HOLD_THRESHOLD),
             State::Tapped { at, .. } => Some(at + DOUBLE_TAP_WINDOW),
             State::Session { last_speech, .. } => Some(last_speech + self.silence),
-            State::Idle | State::Typing | State::Finalising => None,
+            State::Idle | State::Holding { .. } | State::Typing | State::Finalising => None,
         }
     }
 
@@ -191,7 +196,11 @@ impl HotkeyMachine {
                     since: now,
                     clarification: self.question,
                 };
-                out.push(Output::StartCapture { warm: !self.game });
+                self.utt += 1;
+                out.push(Output::StartCapture {
+                    warm: !self.game,
+                    utt: self.utt,
+                });
             }
             (State::Pressed { clarification, .. }, Input::HotkeyUp) => {
                 let then = if self.game {
@@ -243,8 +252,9 @@ impl HotkeyMachine {
                 out.push(Output::RouteTyped);
             }
             (State::Typing, Input::Esc | Input::FocusLost) => self.state = self.rest(),
-            (_, Input::FinalTranscript) => {
-                if let Some(u) = self.decoding.pop_front() {
+            (_, Input::FinalTranscript(utt)) => {
+                let i = self.decoding.iter().position(|u| u.utt == utt);
+                if let Some(u) = i.and_then(|i| self.decoding.remove(i)) {
                     out.push(Output::Route(u));
                     if self.state == State::Finalising {
                         self.state = self.rest();
@@ -287,6 +297,7 @@ impl HotkeyMachine {
 
     fn finalise(&mut self, mode: InputMode, clarification: bool, out: &mut Vec<Output>) {
         let u = Utterance {
+            utt: self.utt,
             mode,
             clarification,
         };
