@@ -1,6 +1,8 @@
 # Tier A paths (plan section 12.4): the maintainer reads these in full and merges them himself.
 # Module paths have no trailing slash so they match both `name.rs` and `name/`. `exec`, `sched` and `update`
 # are prefixes so they cover the plan's names (executor, scheduler, updater) and design section 15.1's.
+# The design puts confirmation in `cay-core::cards` (section 8.3) and focus in the platform's `windows` module
+# (sections 11.11, 11.12), so those are listed beside the plan's `confirm` and `focus`.
 /CLAUDE.md                                @CoPrime69
 /docs/adr/                                @CoPrime69
 /crates/cay-core/src/exec*                @CoPrime69
@@ -8,9 +10,11 @@
 /crates/cay-core/src/classifier*          @CoPrime69
 /crates/cay-core/src/sched*               @CoPrime69
 /crates/cay-core/src/confirm*             @CoPrime69
+/crates/cay-core/src/cards*               @CoPrime69
 /crates/cay-core/src/update*              @CoPrime69
 /crates/cay-platform-windows/src/input*   @CoPrime69
 /crates/cay-platform-windows/src/focus*   @CoPrime69
+/crates/cay-platform-windows/src/windows* @CoPrime69
 /crates/cay-platform-windows/src/console* @CoPrime69
 /crates/cay-platform-windows/src/files*   @CoPrime69
 /extension/core/typing*                   @CoPrime69
