@@ -524,7 +524,6 @@ fn processes_launch_records_the_spec_and_gives_fresh_pids() {
     let (p, f) = setup();
     let spec = LaunchSpec {
         exe: "llama-server.exe".into(),
-        suspended_job: true,
         ..LaunchSpec::default()
     };
     let a = p.processes.launch(&spec).unwrap();
@@ -533,6 +532,39 @@ fn processes_launch_records_the_spec_and_gives_fresh_pids() {
     assert!(
         f.processes.log.calls()[0].starts_with("launch(LaunchSpec { exe: \"llama-server.exe\"")
     );
+}
+
+#[test]
+fn processes_launch_logs_env_names_but_never_their_values() {
+    let (p, f) = setup();
+    let spec = LaunchSpec {
+        exe: "llama-server.exe".into(),
+        env: vec![("LLAMA_API_KEY".into(), "k-123-secret".into())],
+        ..LaunchSpec::default()
+    };
+    for shown in [format!("{spec:?}"), {
+        drop(p.processes.launch(&spec).unwrap());
+        f.processes.log.calls()[0].clone()
+    }] {
+        assert!(shown.contains("LLAMA_API_KEY"), "{shown}");
+        assert!(!shown.contains("k-123-secret"), "{shown}");
+    }
+}
+
+#[test]
+fn processes_an_unbound_child_outlives_its_handle() {
+    let (p, f) = setup();
+    let child = p
+        .processes
+        .launch(&LaunchSpec {
+            unbound: true,
+            ..LaunchSpec::default()
+        })
+        .unwrap();
+    let exit = p.processes.watch_exit(child.pid);
+    drop(child);
+    assert!(f.processes.state().killed.is_empty());
+    assert!(exit.try_recv().is_err());
 }
 
 #[test]
@@ -603,10 +635,16 @@ fn processes_return_scripted_lists_and_memory() {
         MemInfo {
             private_commit: 100,
             working_set: 50,
+            gpu_dedicated: 30,
+            gpu_shared: 10,
         },
     );
     assert_eq!(p.processes.enumerate().unwrap(), [info]);
-    assert_eq!(p.processes.memory(5).unwrap().private_commit, 100);
+    let mem = p.processes.memory(5).unwrap();
+    assert_eq!(
+        (mem.private_commit, mem.gpu_dedicated, mem.gpu_shared),
+        (100, 30, 10)
+    );
     assert_eq!(p.processes.memory(6), Err(PlatformError::NotFound));
 }
 
