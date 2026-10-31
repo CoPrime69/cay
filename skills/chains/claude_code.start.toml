@@ -1,0 +1,20 @@
+id       = "claude_code.start"
+short    = "M"
+summary  = "Start Claude Code in a folder and send it a first prompt"
+examples = ["start Claude Code there and send add a README", "wahan Claude Code chalu karo aur bolo README add karo"]
+patterns = ["start claude code there and send {text}", "wahan claude code chalu karo aur bolo {text}"]
+route    = "composite"
+foreground = ["claude_code.open"]
+languages = ["en", "hi-Latn"]
+
+[args]
+dir  = { kind = "name", description = "the folder, else the one in context", snap = "folder", optional = true }
+text = { kind = "span", description = "the first prompt" }
+
+[[steps]]
+skill = "claude_code.open"
+args  = { dir = "$dir" }
+
+[[steps]]
+skill = "claude_code.prompt"
+args  = { text = "$text" }

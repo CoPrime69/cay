@@ -1,0 +1,23 @@
+id       = "reel_to_whatsapp"
+short    = "R"
+summary  = "Send the latest reel from my Instagram DMs to someone on WhatsApp"
+examples = ["send Manan the latest reel from my DMs", "mere DM wali reel Manan ko bhej do"]
+patterns = ["send {to} the latest reel from my dms", "mere dm wali reel {to} ko bhej do"]
+route    = "composite"
+foreground = ["whatsapp.send"]
+languages = ["en", "hi-Latn"]
+
+[args]
+to = { kind = "name", description = "who gets it on WhatsApp", snap = "whatsapp_chat" }
+
+[[steps]]
+skill = "instagram.open_thread"
+args  = { thread = "alias:me" }
+
+[[steps]]
+skill = "instagram.latest_shared"
+args  = { kind = "reel" }
+
+[[steps]]
+skill = "whatsapp.send"
+args  = { chat = "$to", text = "$1.url" }

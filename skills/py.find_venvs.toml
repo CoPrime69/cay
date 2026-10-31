@@ -1,0 +1,16 @@
+# timeout_ms covers sizing each venv.
+id          = "py.find_venvs"
+short       = "v"
+summary     = "Find the Python virtual environments in a project, with their sizes"
+examples    = ["find the venvs in project A", "project A mein venv dhundo"]
+patterns    = ["find the venvs in {dir}", "{dir} mein venv dhundo"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 10000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the project folder", snap = "folder" }
+
+[verify]
+kind = "custom"

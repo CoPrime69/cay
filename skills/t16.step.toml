@@ -1,0 +1,14 @@
+# One step toward a goal in an app or site Cay has no adapter for. Its 1-2 actions (click, type, Enter, scroll)
+# are a grammar of their own in cay-core, not argument kinds. Class runtime: the classifier picks each action's class.
+id          = "t16.step"
+short       = "T"
+summary     = "Take one or two actions toward a goal in an app or site Cay has no adapter for"
+examples    = ["turn on dark mode in this app", "is app mein dark mode on karo"]
+route       = "skill"
+side_effect = "runtime"
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[verify]
+kind = "custom"   # a re-read of the list shows the change

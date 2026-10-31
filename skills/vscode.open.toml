@@ -1,0 +1,17 @@
+# The launched window comes forward, so this is a foreground step and takes the input lock.
+id          = "vscode.open"
+short       = "C"
+summary     = "Open a folder in VS Code"
+examples    = ["open the intern app in VS Code", "intern app VS Code mein kholo"]
+patterns    = ["open {dir} in vs code", "{dir} vs code mein kholo"]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the folder", snap = "folder" }
+
+[verify]
+kind = "custom"   # the VS Code window title shows the folder

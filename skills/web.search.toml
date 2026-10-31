@@ -1,0 +1,16 @@
+id          = "web.search"
+short       = "W"
+summary     = "Search Google in a background tab"
+examples    = ["google best mechanical keyboards under 5000", "5000 ke under best mechanical keyboard google karo"]
+patterns    = ["google {query}", "{query} google karo"]
+route       = "extension"
+site        = "www.google.com"
+side_effect = "read"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+query = { kind = "span", description = "the search" }
+
+[verify]
+kind = "custom"   # the tab shows results

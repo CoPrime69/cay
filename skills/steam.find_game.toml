@@ -1,0 +1,14 @@
+id          = "steam.find_game"
+short       = "F"
+summary     = "Find an installed Steam game"
+examples    = ["is 007 installed on steam", "steam pe 007 hai kya"]
+patterns    = ["is {game} installed on steam", "steam pe {game} hai kya"]
+route       = "skill"
+side_effect = "read"
+languages   = ["en", "hi-Latn"]
+
+[args]
+game = { kind = "name", description = "the game, matched to the installed list" }
+
+[verify]
+kind = "custom"

@@ -1,0 +1,18 @@
+# Runs only on a clean tree (otherwise Cay offers git.stash first); undo switches back.
+id          = "git.switch"
+short       = "x"
+summary     = "Switch a clean repo to another branch"
+examples    = ["switch the intern app to dev", "intern app ko dev branch pe le jao"]
+patterns    = ["switch {dir} to {branch}", "{dir} ko {branch} branch pe le jao"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir    = { kind = "name", description = "the repo folder", snap = "folder" }
+branch = { kind = "span", description = "the branch" }
+
+[verify]
+kind = "custom"

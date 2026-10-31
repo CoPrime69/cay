@@ -1,0 +1,17 @@
+# timeout_ms covers the wait for the game process to start (est.).
+id          = "steam.launch"
+short       = "L"
+summary     = "Launch an installed Steam game"
+examples    = ["start 007 on steam", "steam pe 007 start karo"]
+patterns    = ["start {game} on steam", "steam pe {game} start karo"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 90000
+languages   = ["en", "hi-Latn"]
+
+[args]
+game = { kind = "name", description = "the game or its app id" }
+
+[verify]
+kind = "process_running"
+arg  = "game"

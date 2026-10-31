@@ -1,0 +1,16 @@
+# The action a trigger wraps is a route line of its own, not an argument. Class local_write: arming changes local
+# state, and the trigger's chip can cancel it.
+id          = "trigger.on_process_start"
+short       = "3"
+summary     = "Run an action when a program starts"
+examples    = ["turn wifi off when 007 starts", "007 start ho to wifi band karo"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 1000
+languages   = ["en", "hi-Latn"]
+
+[args]
+process = { kind = "name", description = "the program" }
+
+[verify]
+kind = "custom"   # the trigger is armed

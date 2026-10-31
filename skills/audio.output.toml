@@ -1,0 +1,17 @@
+id          = "audio.output"
+short       = "a"
+summary     = "Switch the default audio output device"
+examples    = ["switch audio to my headphones", "audio headphones pe karo"]
+patterns    = ["switch audio to {device}", "audio {device} pe karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+device = { kind = "name", description = "the output device", snap = "audio_device" }
+
+[verify]
+kind = "device_default"
+arg  = "device"

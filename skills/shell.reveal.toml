@@ -1,0 +1,17 @@
+# Explorer comes forward, so this is a foreground step and takes the input lock.
+id          = "shell.reveal"
+short       = "e"
+summary     = "Show a folder in File Explorer"
+examples    = ["show weather bot in explorer", "weather bot folder dikhao"]
+patterns    = ["show {path} in explorer", "{path} folder dikhao"]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+path = { kind = "name", description = "the folder", snap = "folder" }
+
+[verify]
+kind = "custom"

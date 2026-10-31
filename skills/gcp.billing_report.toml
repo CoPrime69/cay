@@ -1,0 +1,18 @@
+id          = "gcp.billing_report"
+short       = "B"
+summary     = "Show a GCP project's cost for a recent period, with the report's data-as-of time"
+examples    = ["show the GCP bill for project Y for the last 3 days on my office profile", "office profile pe project Y ka pichhle 3 din ka GCP bill dikhao"]
+route       = "extension"
+site        = "console.cloud.google.com"
+side_effect = "read"
+timeout_ms  = 20000
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+project = { kind = "name", description = "the GCP project" }
+range   = { kind = "dur", description = "how far back, such as 3d" }
+account = { kind = "name", description = "the Chrome profile's account", snap = "email", optional = true }
+
+[verify]
+kind = "custom"   # date range and project filter match; the reply carries "data as of"

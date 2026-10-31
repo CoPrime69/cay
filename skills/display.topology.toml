@@ -1,0 +1,18 @@
+# How "mirror", "laptop only" and "second screen" map to these values is the lexicon's (not built yet).
+id          = "display.topology"
+short       = "D"
+summary     = "Mirror, extend, or use only the laptop or only the second screen"
+examples    = ["extend my display", "screen extend karo"]
+patterns    = ["{mode} my display", "switch display to {mode}", "screen {mode} karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+mode = { kind = "enum", description = "the topology", values = ["clone", "extend", "internal", "external"] }
+
+[verify]
+kind = "topology"
+arg  = "mode"

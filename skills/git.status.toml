@@ -1,0 +1,16 @@
+# timeout_ms: 30 s per git call (est.), as for every git skill.
+id          = "git.status"
+short       = "s"
+summary     = "Check a repo for uncommitted changes"
+examples    = ["any uncommitted changes in the intern app", "intern app mein kuch uncommitted hai kya"]
+patterns    = ["any uncommitted changes in {dir}", "{dir} mein kuch uncommitted hai kya"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the repo folder", snap = "folder" }
+
+[verify]
+kind = "custom"

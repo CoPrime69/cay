@@ -1,0 +1,17 @@
+# Fast-forward only, never a reset or rebase, so there is nothing to undo.
+id          = "git.ff_only"
+short       = "p"
+summary     = "Fast-forward the current branch to its upstream"
+examples    = ["pull the latest dev in the intern app", "intern app mein latest dev pull karo"]
+patterns    = ["fast forward {dir} to {upstream}"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 30000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir      = { kind = "name", description = "the repo folder", snap = "folder" }
+upstream = { kind = "span", description = "such as origin/dev" }
+
+[verify]
+kind = "custom"   # HEAD equals the upstream

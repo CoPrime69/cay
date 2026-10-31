@@ -1,0 +1,16 @@
+# The action a trigger wraps is a route line of its own, not an argument. Class local_write: arming changes local
+# state, and the trigger's chip can cancel it.
+id          = "trigger.after"
+short       = "1"
+summary     = "Run an action after a delay"
+examples    = ["turn wifi back on in 1 hour", "1 ghante baad wifi on karo"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 1000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dur = { kind = "dur", description = "how long, such as 1h" }
+
+[verify]
+kind = "custom"   # the trigger is armed

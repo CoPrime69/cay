@@ -1,0 +1,17 @@
+# The deep link brings Notion's window forward, so this is a foreground step and takes the input lock.
+id          = "notion.open"
+short       = "N"
+summary     = "Open a Notion page"
+examples    = ["open the roadmap page in notion", "notion mein roadmap page kholo"]
+patterns    = ["open {page} in notion", "notion mein {page} kholo"]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+page = { kind = "name", description = "the page", snap = "notion_page" }
+
+[verify]
+kind = "custom"   # the page title changed

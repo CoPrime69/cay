@@ -1,0 +1,19 @@
+# The launched window comes forward, so this is a foreground step and takes the input lock.
+id          = "app.launch"
+short       = "o"
+summary     = "Open an app"
+examples    = ["open Notion", "Spotify kholo"]
+patterns    = ["open {app}", "{app} kholo"]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+trigger_ok  = true
+languages   = ["en", "hi-Latn"]
+
+[args]
+app = { kind = "name", description = "the app", snap = "app" }
+
+[verify]
+kind = "process_running"
+arg  = "app"

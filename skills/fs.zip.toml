@@ -1,0 +1,17 @@
+# timeout_ms: zipping is size-bound; 5 min covers a large project (est.).
+id          = "fs.zip"
+short       = "z"
+summary     = "Zip a folder next to itself, never overwriting a zip"
+examples    = ["zip project A", "project A ko zip karo"]
+patterns    = ["zip {dir}", "{dir} ko zip karo"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 300000
+languages   = ["en", "hi-Latn"]
+
+[args]
+dir = { kind = "name", description = "the folder", snap = "folder" }
+
+[verify]
+kind = "custom"   # the zip opens and its entry count matches the walk

@@ -1,0 +1,59 @@
+# Adding a skill
+
+A skill is a Rust implementation of `Skill` in `cay-skills` plus one TOML manifest under `skills/`
+(composites under `skills/chains/`). The manifest, not the model, decides how much supervision an action
+gets, so get its class right first. The types and every rule below live in
+`crates/cay-skill-api/src/manifest.rs`.
+
+## 1. Write the manifest
+
+Name the file after the id: `skills/<id>.toml`. Copy a neighbour and change it.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Dotted, lowercase: `family.verb` (`whatsapp.send`). Parts are `[a-z][a-z0-9_]*`. |
+| `short` | One unused symbol of `0-9a-zA-Z`. The router emits it; keep it stable within a release. |
+| `summary` | One line, shown when Cay offers numbered guesses. |
+| `examples` | At least one; give an English and a romanised Hinglish one. |
+| `phrases` | Exact L0 phrases. Only for a skill with no required arguments. |
+| `patterns` | L0 slot patterns, such as `switch audio to {device}`. Each `{slot}` must be an argument, and every brace must belong to a slot. |
+| `route` | `skill`, `extension`, `uia`, `vision` or `composite`. |
+| `site` | The origin; required for `extension`, not allowed for any other route. |
+| `side_effect` | The class (below). Plain skills only; a composite's class is computed from its steps. |
+| `undo` | `none`, `log` or `custom`. |
+| `timeout_ms` | The whole `run()`, above 0; default 8000. |
+| `locks` | `input`, `console`, `model`, `tab:{profile}/{tab}`, `window:{hwnd}`. `model` comes alone: a step holds no other lock while its model call runs. |
+| `needs_foreground` | `run()` needs the foreground (it types, clicks or brings a window forward), so `locks` must include `input`. A composite lists those steps in `foreground` instead. |
+| `trigger_ok` | May a trigger run it? Only with `read` or `local_write`. |
+| `languages` | The examples' languages, such as `["en", "hi-Latn"]`; for the eval generator, not the runtime. |
+| `drafts` | May Cay write the text? Needs a `span` argument named `text` and `external_send`, so the text waits for "send it". |
+| `chainable` | May plan lines follow it? Default true for `read` and `local_write`; a send never. |
+| `[args]` | In route-line order, each a `kind` plus an optional `description`. `kind` is `span`, `name`, `enum` (needs `values`), `elem`, `int` (`min` ≤ `max`), `dur`, `ref` or `flag`; `optional = true` allowed. `snap` (on `name` only) is an alias table: `whatsapp_chat`, `instagram_thread`, `email`, `phone`, `steam_account`, `audio_device`, `folder`, `app`, `notion_page`. |
+| `[verify]` | `kind` (`dom_contains`, `dom_attr`, `path_exists`, `path_gone`, `process_running`, `api_returns`, `topology`, `device_default`, `custom`) and an optional `arg`. Required for plain skills; not allowed on a composite, whose steps verify themselves. |
+| `[[steps]]` | Composites only: `skill` and `args`. A value is `$arg` (the composite's argument), `$n` or `$n.field` (the output of earlier step `n`, from 0), `alias:<name>`, or a literal; a literal for an `enum` argument must be one of its `values`. A step cannot be a composite. |
+
+Unknown fields, and blank examples, phrases or patterns, are errors. When a value is a judgement call (a class,
+a lock, a timeout), choose the more supervised option and give the reason in a comment at the top of the file.
+
+## 2. Pick the class
+
+| `side_effect` | What Cay does |
+| --- | --- |
+| `read` | Just does it. |
+| `local_write` | Does it; Undo offered for 30 s when the skill has an undo. |
+| `destructive` | Preview with sizes; waits for "yes" (in a voice session, the card's verb). Deletes go to the Recycle Bin. |
+| `external_send` | Shows recipient, channel, account and the full text; sends only on "send it". |
+| `public` | Preview, then "yes". |
+| `runtime` | Generic clicks and keystrokes only (`click`, `notion.click`, `t16.step`): the classifier picks the class per action from the element. Never chainable, never `trigger_ok`, never a composite step. |
+| `purchase` | Never shipped; the classifier uses it to name what Cay refuses. |
+
+When unsure, pick the higher class.
+
+## 3. Test
+
+- `cargo test -p cay-skill-api` loads every file under `skills/` and validates the whole set
+  (`tests/skills.rs`). A new rule in `Manifest::validate` or `ManifestSet::new` gets a failing-case unit test
+  in `manifest.rs`.
+- If a v1 task, chain or trigger needs the skill, add its id to `every_v1_skill_exists`.
+- Give each example an expected route line in `evals/router/expected.jsonl` once the grammar builder lands in
+  `cay-core`.

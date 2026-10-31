@@ -1,0 +1,19 @@
+# public is the conservative class: a private repo would be local_write, but the visibility is picked in the
+# preview. timeout_ms covers the create and the clone. Undo none: Cay never deletes a repo.
+id          = "github.create_repo"
+short       = "r"
+summary     = "Create a GitHub repo and clone it into the projects folder"
+examples    = ["create a GitHub repo called weather bot and clone it into Projects", "weather bot naam ka GitHub repo banao aur clone karo"]
+patterns    = ["create a github repo called {name}", "{name} naam ka github repo banao"]
+route       = "skill"
+side_effect = "public"
+timeout_ms  = 60000
+languages   = ["en", "hi-Latn"]
+
+[args]
+name       = { kind = "span", description = "the repo name" }
+visibility = { kind = "enum", description = "chosen in the preview if not said", values = ["private", "public"], optional = true }
+
+[verify]
+kind = "api_returns"
+arg  = "name"
