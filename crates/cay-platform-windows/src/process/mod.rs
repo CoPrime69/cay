@@ -1,7 +1,6 @@
 //! `Processes` and `Memory` on Win32 (docs/architecture.md, "Windows backend").
 
 mod launch;
-mod pdh;
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -30,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::error::{from_win32, last_error};
+use crate::pdh;
 
 /// Stack of an exit-watch thread, which only waits.
 const WATCH_STACK: usize = 64 * 1024;

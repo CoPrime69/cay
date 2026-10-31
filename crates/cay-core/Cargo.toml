@@ -12,6 +12,10 @@ cay-platform = { path = "../cay-platform", version = "0.0.0" }
 cay-skill-api = { path = "../cay-skill-api", version = "0.0.0" }
 # Exact pin: rusqlite minor releases have broken builds before (docs/deps.md).
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: floats parse back exactly, which the canonical-form check needs.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+thiserror = "2.0.21"
 
 [dev-dependencies]
 cay-platform = { path = "../cay-platform", version = "0.0.0", features = ["fakes"] }
