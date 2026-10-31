@@ -61,6 +61,28 @@ docs/skills.md lists every field.
   (`tests/skills.rs` validates the whole shipped set); the runtime loader in `cay-core`, which skips
   a bad file and says so, is not built yet.
 
+### Skill API
+
+`cay-skill-api` also holds what a skill implementation sees: the `Skill` trait (`check`, `preview`,
+`run`, `verify`, `undo`, all synchronous), the `Ctx` it runs with, and the `Plan` and `Card` shapes.
+Memory and the Chrome extension reach a skill through the `MemoryView` and `ExtensionApi` traits,
+which `cay-core` implements, so the crate depends on no workspace crate but `cay-platform`.
+
+- **Provenance.** Every argument is an `Arg`: a value and where it came from (the command's words,
+  an alias, a saved fact, an earlier line's output, a page, a system list such as the installed
+  apps, or a trigger). `Args::provenance_ok_for_send` accepts a recipient only from the words, an
+  alias, a saved fact or a system list; page text, an earlier line's output and a trigger's
+  arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
+  supplies an alias, an element or a choice.
+- **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
+  refuses a span that is empty or runs past the last word.
+- **Locks.** `HeldLocks` has no public constructor, so the `&HeldLocks` in `Ctx` shows that the
+  scheduler granted the step's locks. The scheduler's way to build one comes with the scheduler in
+  `cay-core`. Every lock is exclusive except `model`.
+- **User text.** `UserText` is text the island may show. Its `Debug` prints `UserText(..)` and
+  `SkillError`'s `Display` leaves it out, so neither puts what the user said, typed or read into a
+  log.
+
 ## 5. Platform boundary
 
 `cay-platform` is the only way the core and the skills reach the OS. It holds traits and plain
