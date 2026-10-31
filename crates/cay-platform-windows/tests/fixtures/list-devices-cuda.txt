@@ -1,0 +1,2 @@
+Available devices:
+  CUDA0: NVIDIA GeForce RTX 3060 Laptop GPU (6143 MiB, 5118 MiB free)
