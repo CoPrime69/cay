@@ -35,7 +35,7 @@ source.
 | 3 | Qwen3.5-0.8B and Qwen3.5-2B (router alternates, only if measurements pick them) | Apache-2.0 | cards ([0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B), [2B](https://huggingface.co/Qwen/Qwen3.5-2B)); LICENSE files (Apache 2.0 text); no NOTICE | Yes | As row 1 | As row 1 | OK |
 | 4 | Qwen3-VL-2B-Instruct + mmproj (optional vision, downloaded) | Apache-2.0 | [card](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) licence field (the HF repo has no LICENSE file); [QwenLM/Qwen3-VL LICENSE](https://github.com/QwenLM/Qwen3-VL/blob/main/LICENSE) (Apache 2.0) | Yes | Cay supplies the Apache-2.0 text itself, since the model repo has none | Not trained by Cay | OK |
 | 5 | Qwen3-ASR-0.6B (base of Srota; possible base of Cay's speech fine-tune) | Apache-2.0 | [card](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) licence field (no LICENSE file in the HF repo); [QwenLM/Qwen3-ASR LICENSE](https://github.com/QwenLM/Qwen3-ASR/blob/main/LICENSE) (Apache 2.0) | Yes | As row 1 | A fine-tune of it may be published under Apache-2.0 or any terms that keep Apache's conditions for the base | OK |
-| 6 | Srota, `moorlee/qwen3-asr-0.6b-hinglish` (the GPU speech model, downloaded; mirrored to Cay's own repo) | Apache-2.0 (author's grant) | [card](https://huggingface.co/moorlee/qwen3-asr-0.6b-hinglish) licence field and License section (no LICENSE file in the repo); card names its training data as HiACC + OpenSLR-104 and calls both CC BY 4.0 | Yes, under the author's Apache-2.0 grant | Apache-2.0 notices; attribution of HiACC and OpenSLR-104; the card's own claim about OpenSLR-104 contradicts OpenSLR's page (row 9) | 93% of its training utterances are OpenSLR-104 (card's own split table), so OpenSLR-104's ShareAlike may reach these weights and any fine-tune started from them (problem 1) | Conditions (problem 1) |
+| 6 | Srota, `moorlee/qwen3-asr-0.6b-hinglish` (the Hinglish speech model, on the GPU or, if the user allows, the CPU; downloaded; mirrored to Cay's own repo) | Apache-2.0 (author's grant) | [card](https://huggingface.co/moorlee/qwen3-asr-0.6b-hinglish) licence field and License section (no LICENSE file in the repo); card names its training data as HiACC + OpenSLR-104 and calls both CC BY 4.0 | Yes, under the author's Apache-2.0 grant | Apache-2.0 notices; attribution of HiACC and OpenSLR-104; the card's own claim about OpenSLR-104 contradicts OpenSLR's page (row 9) | 93% of its training utterances are OpenSLR-104 (card's own split table), so OpenSLR-104's ShareAlike may reach these weights and any fine-tune started from them (problem 1) | Conditions (problem 1) |
 | 7 | LFM2.5-1.2B (CPU router alternate) | LFM Open License v1.0 (not OSI) | [card](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct) (`license: other`, `lfm1.0`); [LICENSE](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE) | Yes (section 4, Apache-style) | Section 5: commercial use is licensed only to entities under 10 million USD annual revenue; above that, commercial use is not licensed at all | Not trained by Cay | Problem 4 |
 | 8 | HiACC (speech fine-tune training and evaluation) | CC BY 4.0 | [Zenodo record 15551669](https://zenodo.org/records/15551669) (licence `cc-by-4.0`, open access, published 2025-05-30) | Cay does not redistribute the data | Attribution (a link to the dataset and its authors in the model card) | No ShareAlike: weights trained on it may be published under any licence, with attribution | OK |
 | 9 | OpenSLR-104 / MUCS 2021 Hindi-English (speech fine-tune training; in Srota's training data) | CC BY-SA 4.0 | [openslr.org/104](https://openslr.org/104/) (`License: CC BY-SA 4.0`) | Cay does not redistribute the data | Attribution; ShareAlike on adapted material that is shared | Unsettled: Creative Commons' own guidance ([Using CC-licensed works for AI training](https://creativecommons.org/using-cc-licensed-works-for-ai-training-2/)) says the licence applies only where copyright permission is needed and does not decide whether a trained model is adapted material; if it is, shared weights must carry CC BY-SA 4.0 | Conditions (problem 1) |
@@ -54,7 +54,7 @@ source.
 | 22 | sherpa-onnx prebuilt Windows shared libraries (in `cay-stt`, in the installer) | Apache-2.0 | [LICENSE](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE) (Apache-2.0); its CMake build pulls kaldi-native-fbank, kaldi-decoder, simple-sentencepiece, utf8proc and nlohmann/json (their licence files not read: unverified) | Yes, unmodified | Apache-2.0 text plus the bundled libraries' notices; the release offers `no-tts` archives (for example `sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-no-tts.tar.bz2`), and Cay needs no text-to-speech | n/a | OK |
 | 23 | ONNX Runtime (`onnxruntime.dll` from sherpa-onnx's package) | MIT | [LICENSE](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) (MIT) and [ThirdPartyNotices.txt](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt) | Yes | Ship both files | n/a | OK |
 | 24 | DirectML (`DirectML.dll`, only if the speech model must run on ONNX Runtime's GPU path) | Microsoft DirectML licence (proprietary) | [NuGet Microsoft.AI.DirectML 1.15.4 licence](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/license) | Allowed inside applications for Windows and Xbox | No stand-alone offering, no reverse engineering; proprietary, so outside SignPath's open-source rule | n/a | Problem 8 |
-| 25 | Moonshine streaming models (the CPU-mode speech model, English only; downloaded) | MIT | [LICENSE](https://github.com/moonshine-ai/moonshine/blob/main/LICENSE): every streaming model and every English model is MIT; only listed legacy non-English base and tiny models are non-commercial | Yes | Keep the MIT notice | Not trained by Cay | OK |
+| 25 | Moonshine streaming models (English-only speech while gaming or while the GPU is busy; downloaded) | MIT | [LICENSE](https://github.com/moonshine-ai/moonshine/blob/main/LICENSE): every streaming model and every English model is MIT; only listed legacy non-English base and tiny models are non-commercial | Yes | Keep the MIT notice | Not trained by Cay | OK |
 
 ## Options and decision, per problem
 
@@ -140,11 +140,12 @@ research and internal use only and forbid derivative works, and on UJS Hinglish,
 licence. addyo07's were trained on 8,601 clips that its own inventory lists with an unknown source.
 The base model (OpenMDW-1.1) is clean.
 
-1. **Neither fine-tune ships, and CPU mode is English-only** (recommended). In CPU mode (while a
-   game runs, while the GPU is busy, and on PCs without a usable GPU) Cay recognises English only,
-   with Moonshine streaming (MIT, row 25). Hinglish comes only from Srota on the GPU. No Hinglish CPU
-   model is planned for v1, so the Nemotron base is not needed and no extra training job is added.
-   Cost: no Hinglish in CPU mode.
+1. **Neither fine-tune ships; Srota is the only Hinglish model** (recommended). Hinglish is the
+   default everywhere. While a game runs or the GPU is busy, Cay switches to English-only Moonshine
+   streaming (MIT, row 25) for that time, then back to Srota. On PCs without a usable GPU, Srota
+   runs on the CPU at higher latency; the user allows or disallows that in setup and in Settings,
+   and without it Cay uses Moonshine. No Nemotron model ships, neither fine-tune nor the base, and
+   no CPU fine-tune job is added. Cost: English only while gaming or while the GPU is busy.
 2. **Score the clean OpenMDW base and, if it misses, train Cay's own Hinglish fine-tune of it on
    licence-verified public data**: not for v1. addyo07's baseline file reports 42.17% WER on 1,036
    HiACC clips for the base it names, `nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b` (their
@@ -154,8 +155,9 @@ The base model (OpenMDW-1.1) is clean.
 4. **Ship smajji's fine-tune**: rejected; its training data's terms forbid derivative works.
 
 **Decision (decided by the maintainer, 2026-11-01): option 1.** Neither Nemotron fine-tune ships,
-and Nemotron and its OpenMDW-1.1 base drop out of what Cay ships; CPU mode is English-only with
-Moonshine; Hinglish is Srota's, on the GPU.
+and Nemotron and its OpenMDW-1.1 base drop out of what Cay ships. Hinglish (Srota) is the default;
+Cay is English-only (Moonshine) while gaming or while the GPU is busy; on PCs without a usable GPU,
+Srota runs on the CPU if the user allows it.
 
 ### Problem 6: NVIDIA's CUDA runtime and cuBLAS DLLs
 
@@ -224,10 +226,10 @@ install rules out Microsoft's redistributable package.
   Srota (Apache-2.0 grant, with the dataset credits of problem 1); Qwen3-VL-2B-Instruct (Apache-2.0,
   optional); the Vulkan `llama-server` build (MIT); on NVIDIA PCs, the CUDA `llama-server` build and
   `cudart-llama-bin-win-cuda-*-x64.zip`, from llama.cpp's own releases (NVIDIA CUDA EULA); the
-  DirectML ONNX Runtime build only if that path is chosen; English-only Moonshine streaming (MIT) as
-  the CPU-mode speech model (problem 5, decided).
+  DirectML ONNX Runtime build only if that path is chosen; English-only Moonshine streaming (MIT) for
+  gaming and a busy GPU (problem 5, decided).
 - **Dropped:** TEN VAD, LFM2.5-1.2B, cuDNN, both published Nemotron Hinglish fine-tunes and their
-  Nemotron base (OpenMDW-1.1; no Hinglish CPU model in v1, problem 5), and the
+  Nemotron base (OpenMDW-1.1; Srota covers Hinglish, problem 5), and the
   unlicensed or withdrawn sources of agarwalayushi/hinglish. Qwen2.5-VL-3B stays excluded: its
   [LICENSE](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) is the Qwen
   Research License (non-commercial purposes only).
