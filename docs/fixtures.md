@@ -1,0 +1,112 @@
+# Page fixtures
+
+The extension's tests run its reader and site adapters against saved pages. Those pages come from real
+sessions, so they hold names, messages, email addresses, phone numbers, photos and account ids. A real
+snapshot never enters the repository: `tools/scrub` turns it into a synthetic fixture that keeps what the
+selectors match on and replaces everything personal.
+
+`tools/scrub` is Python 3.12 with the standard library only (`html.parser`), like `tools/ci`: nothing new to
+install, and the extension's own toolchain does not exist yet.
+
+## Where files live
+
+| Path | In git | What |
+| --- | --- | --- |
+| `fixtures-private/<site>/<state>.html` | no (ignored) | real snapshots, on the maintainer's laptop only |
+| `fixtures-private/deny.txt` | no (ignored) | private terms that must never appear in a fixture |
+| `tools/scrub/keep/<site>.txt` | yes | UI strings of a site to keep verbatim |
+| `evals/pages/<site>/<state>.html` | yes | the fixtures; `<state>` names what the page shows, such as `chat-open` |
+
+## 1. Take a snapshot
+
+Open the page in Chrome in the state the adapter needs (a chat open, the compose box focused, an empty
+inbox). Saving with Ctrl+S stores the HTML the server sent, which for most of these sites is an empty shell,
+so copy the live DOM instead: open DevTools, right-click the `<html>` element in Elements, choose
+Copy > Copy outerHTML, and paste it into `fixtures-private/<site>/<state>.html` as UTF-8.
+
+## 2. Keep the deny list current
+
+`fixtures-private/deny.txt` holds one term per line (`#` starts a comment): every name and name part of the
+account owner and of the people on the page you can think of, email addresses, phone numbers with and
+without spaces, user names and account ids. Matching ignores case, letter width and runs of spaces, and
+finds a term inside longer words, so a very short term (two letters) matches almost everywhere. The file is
+never committed and never printed: a hit is reported by its line number in the deny list.
+
+## 3. Run scrub
+
+```
+python tools/scrub/scrub.py fixtures-private/<site>/<state>.html evals/pages/<site>/<state>.html --site <site>
+```
+
+Options: `--keep-selectors FILE` (default `tools/scrub/keep/<site>.txt`), `--deny FILE` (default
+`fixtures-private/deny.txt`) or `--no-deny`. The deny list is required unless `--no-deny` is given. Exit
+codes: 0 written, 1 a leak was found and nothing was written, 2 a usage or input error.
+
+What happens to the page:
+
+| Part | Result |
+| --- | --- |
+| Tags and their nesting | kept |
+| `role`, `type`, `tabindex`, `dir`, `lang`, `contenteditable` and other enumerated attributes, SVG geometry | kept verbatim |
+| `class`, `id`, `data-testid` and id references (`for`, `aria-labelledby`, `aria-controls` and the like) | kept, with emails, phone numbers and long hex or UUID ids inside replaced; references still point at their ids |
+| ARIA state (`aria-selected`, `aria-expanded`), and any other attribute holding one lowercase token (`data-icon="send"`) | kept |
+| Text nodes, `alt`, `title`, `placeholder`, `aria-label`, `value`, and any other attribute with free text | replaced, unless the whole value is in the keep list |
+| Links | scheme and host dropped; path segments, query keys and values and the fragment replaced unless in the keep list; `mailto:` and `tel:` get synthetic addresses and numbers; `javascript:` and other schemes become `#` |
+| Images | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import` is removed |
+| Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
+| `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
+
+Stand-ins keep the shape of what they replace: the same length, letter case and position of digits, and
+Devanagari stays Devanagari. They are numbered in order of first appearance and drawn from a hash of that
+number, so they reveal nothing of the original but its shape. The same original gets the same stand-in
+everywhere in one page, so a contact's name in the header, the chat list and an `aria-label` stays
+consistent. Phone numbers become numbers starting with `000`, and email and URL hosts end in `.example`,
+which the leak check knows are synthetic. No stand-in equals its original, and none shares a run of 4
+characters (ignoring case) with any word, address, number or id replaced on the page; for words only runs
+holding a letter count, since short numbers such as times have too few stand-ins to avoid each other.
+Scrubbing the same snapshot twice gives the
+same fixture; the same name on two different pages may get two different stand-ins.
+
+## 4. The leak check
+
+Before anything is written, the result goes through `tools/scrub/leakcheck.py`. It fails on an email
+outside the reserved example domains, 8 or more digits in a phone-like run that does not start with `000`
+(CSS and SVG geometry are not checked for this), an absolute URL whose path or query holds an id, any term
+of the deny list, and any script, handler, frame or external resource left in the page. Re-check a fixture
+on its own with:
+
+```
+python tools/scrub/leakcheck.py evals/pages/<site>/<state>.html --deny fixtures-private/deny.txt
+```
+
+## 5. Review the fixture
+
+The checks are a floor, not a proof. Before committing:
+
+- Open the fixture in Chrome with the network off: it loads nothing. Inline `<style>` blocks and `style`
+  attributes are kept, but external stylesheets are dropped, so layout that comes only from them is lost; a
+  test that depends on what is hidden or off screen needs that CSS inlined in the snapshot first.
+- Skim the text: the only readable words should be the site's UI strings from the keep list.
+- Look at what the scrubber keeps by design: single lowercase tokens in `data-*` and unknown attributes (a
+  lowercase user name such as `data-user="asha"` survives unless it is in the deny list), class names,
+  and strings inside CSS (`content: "..."`).
+- Run the adapter's tests against it.
+
+## Keep lists
+
+`tools/scrub/keep/<site>.txt` lists the UI strings the adapter's selectors match on: button labels, ARIA
+names and placeholders (`Send`, `Search`, `Type a message`), and URL path segments such as `direct`. One
+string per line, `#` comments. A value is kept only when it equals an entry after trimming spaces, so
+`Send` keeps the button but not a message that says "Send it". Never add a person's name: a keep-list
+entry that is also in the deny list fails the leak check. Without a keep list every text is replaced, which
+is safe but leaves the selectors nothing to match.
+
+## Tests
+
+```
+python -m unittest discover -s tools/scrub -p "test_*.py"
+```
+
+The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
+consistent names, Devanagari, removal of active content, the leak check's findings, and a property test
+over 300 random pages that no 4-character substring of a personal token survives.

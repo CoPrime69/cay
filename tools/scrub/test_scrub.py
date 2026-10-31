@@ -1,0 +1,351 @@
+import contextlib
+import io
+import random
+import re
+import tempfile
+import unicodedata
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+from leakcheck import find_leaks, load_deny
+from scrub import PLACEHOLDER_IMAGE, load_keep, main, scrub
+
+# Every name, number and address below is invented. Phone numbers are from the UK range reserved for drama
+# (07700 900000-900999); the mail domains are not real.
+PAGE = """<!DOCTYPE html>
+<html lang="en-IN"><head><meta charset="utf-8"><title>Asha Verma - Chats</title>
+<link rel="stylesheet" href="https://static.cdn.acme/app.css">
+<style>.avatar{background:url("https://pps.cdn.acme/v/123456789/photo.jpg")} @import url(x.css); .b>.c{color:red}</style>
+<script>window.me = "asha.verma@mailbox.acme"; if (a < b) {}</script></head>
+<body onload="boot()">
+<!-- user 447700900123 -->
+<div id="app" role="application" class="x1n2onr6 app">
+ <header data-testid="conversation-header" class="_amid">
+  <img src="https://pps.cdn.acme/v/t61/asha.jpg" srcset="a.jpg 2x" alt="Asha Verma" class="avatar" width="40">
+  <span title="Asha Verma" dir="auto">Asha Verma</span>
+  <span class="status">online</span>
+ </header>
+ <div role="listbox" aria-label="Chat list" tabindex="-1">
+  <div role="option" aria-selected="true" data-id="false_447700900123@c.us_3EB0C767D26A1A4C2F" id="chat-447700900123">
+   <span id="name-447700900123">Asha Verma</span><span aria-labelledby="name-447700900123">राहुल शर्मा</span>
+  </div>
+  <div role="option" aria-selected="false"><span>Ravi Menon</span><span>Asha &amp; Ravi</span></div>
+ </div>
+ <div class="message-in" data-pre-plain-text="[10:30, 01/11/2026] Asha Verma: ">
+  <span class="selectable-text">Call me on +44 7700 900123 or mail asha.verma@mailbox.acme</span>
+  <a href="https://wa.acme/447700900123?text=hello%20Asha#top" onclick="track()">wa link</a>
+  <a href="mailto:asha.verma@mailbox.acme">mail</a><a href="tel:+447700900123">call</a>
+  <a href="javascript:void(0)">x</a><a href="#name-447700900123">jump</a>
+  <span email="ravi.menon@corp.acme" name="Ravi Menon">Send it</span>
+ </div>
+ <iframe src="https://ads.acme/frame"><p>inside frame</p></iframe>
+ <noscript><p>enable javascript</p></noscript>
+ <footer>
+  <div contenteditable="true" role="textbox" aria-label="Type a message" data-tab="10" spellcheck="true"></div>
+  <input type="text" placeholder="Search" value="Asha">
+  <button aria-label="Send" data-testid="send" style="background-image:url(https://cdn.acme/s.png)">
+   <span data-icon="send"></span>Send</button>
+  <svg viewbox="0 0 24 24"><path d="M100 200 300 400 500 600Z"></path><use href="#icon-send"></use>
+   <image href="https://cdn.acme/a.png"></image></svg>
+ </footer>
+</div></body></html>
+"""
+KEEP = frozenset({"Send", "Chat list", "Type a message", "online", "Search"})
+DROPPED = {"script", "iframe", "noscript"}
+VOID_DROPPED = {"link"}
+
+
+class Tags(HTMLParser):
+    """Start tags, attributes and text nodes of a page, outside dropped elements."""
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.tags, self.attrs, self.texts, self.skip = [], [], [], 0
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag in DROPPED:
+            self.skip += 1
+        if not self.skip and tag not in VOID_DROPPED:
+            self.tags.append(tag)
+            self.attrs.append(dict(attrs))
+
+    def handle_endtag(self, tag):
+        if tag in DROPPED:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip and data.strip() and self.lasttag not in ("style", "script"):
+            self.texts.append(data)
+
+
+def devanagari(text):
+    return all(0x900 <= ord(c) <= 0x97F for c in text if not c.isspace())
+
+
+class StructureTest(unittest.TestCase):
+    def setUp(self):
+        self.out = scrub(PAGE, KEEP)
+        self.before, self.after = Tags(PAGE), Tags(self.out)
+
+    def attr(self, tags, name, index=None):
+        return [a[name] for a in tags.attrs if name in a]
+
+    def test_tag_sequence_is_kept(self):
+        self.assertEqual(self.before.tags, self.after.tags)
+        self.assertTrue(self.out.startswith("<!DOCTYPE html>\n<html"))
+
+    def test_roles_aria_state_testids_classes_and_layout_attributes_are_kept(self):
+        for name in ["role", "aria-selected", "data-testid", "class", "tabindex", "dir", "lang", "contenteditable",
+                     "spellcheck", "type", "data-icon", "data-tab", "viewbox", "d", "width"]:
+            with self.subTest(attribute=name):
+                self.assertEqual(self.attr(self.before, name), self.attr(self.after, name))
+
+    def test_allow_listed_text_and_labels_are_kept(self):
+        self.assertIn('aria-label="Send"', self.out)
+        self.assertIn('aria-label="Chat list"', self.out)
+        self.assertIn('placeholder="Search"', self.out)
+        self.assertIn(">online<", self.out)
+        self.assertRegex(self.out, r"</span>Send</button>")
+
+    def test_allow_list_matches_whole_values_only(self):
+        self.assertNotIn("Send it", self.out)
+
+    def test_every_other_text_is_replaced_with_the_same_shape(self):
+        pairs = list(zip(self.before.texts, self.after.texts, strict=True))
+        for old, new in pairs:
+            with self.subTest(text=old):
+                if old.strip() in KEEP:
+                    self.assertEqual(old, new)
+                    continue
+                self.assertNotEqual(old, new)
+                self.assertEqual(len(old.split()), len(new.split()))
+                if "@" not in old:
+                    self.assertEqual([c.isspace() for c in old], [c.isspace() for c in new])
+
+    def test_ids_and_references_stay_linked(self):
+        ids = self.attr(self.after, "id")
+        [ref] = self.attr(self.after, "aria-labelledby")
+        self.assertIn(ref, ids)
+        self.assertNotIn("447700900123", ref)
+        self.assertIn(f'href="#{ref}"', self.out)
+        self.assertIn('href="#icon-send"', self.out)
+        self.assertIn('id="app"', self.out)
+
+
+class RemovalTest(unittest.TestCase):
+    def setUp(self):
+        self.out = scrub(PAGE, KEEP)
+
+    def test_scripts_handlers_frames_and_comments_are_gone(self):
+        for needle in ["<script", "window.me", "onload", "onclick", "<iframe", "inside frame", "<noscript",
+                       "enable javascript", "<!--", "<link", "javascript:"]:
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, self.out)
+
+    def test_images_get_a_placeholder_and_no_external_url_survives(self):
+        self.assertIn(f'<img src="{PLACEHOLDER_IMAGE}"', self.out)
+        self.assertIn(f'<image href="{PLACEHOLDER_IMAGE}"', self.out)
+        self.assertNotIn("srcset", self.out)
+        self.assertNotIn("acme", self.out)
+        self.assertNotIn("@import", self.out)
+        self.assertIn(".avatar{background:none}", self.out)
+        self.assertIn(".b>.c{color:red}", self.out)
+        self.assertIn('style="background-image:none"', self.out)
+
+    def test_links_are_rewritten(self):
+        hrefs = [a["href"] for a in Tags(self.out).attrs if "href" in a]
+        wa, mail, tel, js = hrefs[:4]
+        self.assertRegex(wa, r"^/000\d{9}\?[a-z]{4}=[a-z]{5}%20[A-Z][a-z]{3}#[a-z]{3}$")
+        self.assertRegex(mail, r"^mailto:[a-z]{4}\.[a-z]{5}@[a-z]+\.example$")
+        self.assertRegex(tel, r"^tel:\+000\d{9}$")
+        self.assertEqual(js, "#")
+
+    def test_page_passes_the_leak_check(self):
+        deny = load_deny("Asha\nVerma\nRavi\nMenon\nराहुल\n447700900123\nmailbox.acme\n")
+        self.assertEqual(find_leaks(self.out, deny), [])
+
+
+class ConsistencyTest(unittest.TestCase):
+    def test_output_is_deterministic(self):
+        self.assertEqual(scrub(PAGE, KEEP), scrub(PAGE, KEEP))
+
+    def test_a_name_maps_to_one_stand_in_everywhere(self):
+        tags = Tags(scrub(PAGE, KEEP))
+        name = tags.texts[1]
+        self.assertEqual(tags.texts[3], name)
+        self.assertEqual([a["alt"] for a in tags.attrs if "alt" in a], [name])
+        self.assertIn(name, [a.get("title") for a in tags.attrs])
+        first, last = name.split()
+        self.assertTrue(tags.texts[0].startswith(f"{first} {last} - "))
+        self.assertIn(f"{first} &amp; ", scrub(PAGE, KEEP))
+        plain = [a["data-pre-plain-text"] for a in tags.attrs if "data-pre-plain-text" in a][0]
+        self.assertTrue(plain.endswith(f" {first} {last}: "))
+        self.assertEqual([a["value"] for a in tags.attrs if "value" in a], [first])
+
+    def test_an_email_or_phone_maps_to_one_stand_in(self):
+        out = scrub(PAGE, KEEP)
+        mail = re.search(r'href="mailto:([^"]+)"', out).group(1)
+        self.assertEqual(out.count(mail), 2)  # the link and the message text
+        phones = {re.sub(r"\D", "", p) for p in re.findall(r"\+0[\d ]{9,}\d", out)}
+        self.assertEqual(len(phones), 1)
+
+    def test_different_words_get_different_stand_ins(self):
+        out = scrub("<p>Asha</p><p>Ravi</p><p>Mira</p><p>Asha</p>")
+        texts = Tags(out).texts
+        self.assertEqual(len(set(texts)), 3)
+        self.assertEqual(texts[0], texts[3])
+
+    def test_devanagari_stays_devanagari(self):
+        tags = Tags(scrub(PAGE, KEEP))
+        [new] = [t for t in tags.texts if devanagari(t)]
+        self.assertEqual(len(new), len("राहुल शर्मा"))
+        self.assertNotEqual(new, "राहुल शर्मा")
+        self.assertEqual(unicodedata.category(new[1]), unicodedata.category("राहुल"[1]))
+
+    def test_latin_letter_case_and_digits_keep_their_class(self):
+        new = Tags(scrub("<p>Ab1 cD2</p>")).texts[0]
+        self.assertRegex(new, r"^[A-Z][a-z]\d [a-z][A-Z]\d$")
+
+
+class AttributeTest(unittest.TestCase):
+    def test_free_text_in_unknown_and_data_attributes_is_replaced(self):
+        out = scrub('<span email="ravi.menon@corp.acme" name="Ravi Menon" data-x="Hello there" data-y="open"></span>')
+        attrs = Tags(out).attrs[0]
+        self.assertTrue(attrs["email"].endswith(".example"))
+        self.assertNotIn("Ravi", attrs["name"])
+        self.assertNotIn("Hello", attrs["data-x"])
+        self.assertEqual(attrs["data-y"], "open")
+
+    def test_ids_inside_kept_attributes_are_replaced(self):
+        out = scrub('<div class="row u-447700900123" data-testid="msg-3EB0C767D26A1A4C2F"></div>')
+        attrs = Tags(out).attrs[0]
+        self.assertRegex(attrs["class"], r"^row u-000\d{9}$")
+        self.assertRegex(attrs["data-testid"], r"^msg-[0-9A-F]{18}$")
+        self.assertNotIn("3EB0C767D26A1A4C2F", out)
+
+    def test_meta_keeps_only_charset_and_viewport(self):
+        out = scrub('<meta charset="windows-1252"><meta name="viewport" content="width=device-width">'
+                    '<meta property="og:title" content="Asha Verma"><meta http-equiv="refresh" content="0;url=x">')
+        self.assertEqual(out, '<meta charset="utf-8"><meta name="viewport" content="width=device-width">')
+
+
+class KeepListTest(unittest.TestCase):
+    def test_load_keep(self):
+        self.assertEqual(load_keep("# ui words\n\n Send \nSearch or start a new chat\n"),
+                         frozenset({"Send", "Search or start a new chat"}))
+
+
+# Characters that appear in markup or in the fixed parts of stand-ins; personal strings are built without them so
+# that a match can only mean copied content.
+LATIN = "abcdefghijklmnopqrstuvwxyz"
+DEVA_CONS = [chr(c) for c in range(0x915, 0x93A)]
+DEVA_MATRA = [chr(c) for c in range(0x93E, 0x94D)]
+
+
+def latin_word(rng):
+    return "".join(rng.choice(LATIN) for _ in range(rng.randint(2, 9))).capitalize()
+
+
+def deva_word(rng):
+    return "".join(rng.choice(DEVA_CONS) + rng.choice(["", *DEVA_MATRA]) for _ in range(rng.randint(1, 4)))
+
+
+def personal_set(rng):
+    names = [f"{latin_word(rng)} {latin_word(rng)}" for _ in range(3)] + [deva_word(rng) + " " + deva_word(rng)]
+    words = [rng.choice([latin_word, deva_word])(rng) for _ in range(rng.randint(3, 10))]
+    message = " ".join(words)
+    email = f"{latin_word(rng).lower()}.{latin_word(rng).lower()}@{latin_word(rng).lower()}.acme"
+    phone = "+44 7700 9" + "".join(rng.choice("123456789") for _ in range(5))
+    return names, message, email, phone
+
+
+def page_for(names, message, email, phone):
+    digits = re.sub(r"\D", "", phone)
+    a, b, c, d = names
+    return f"""<!DOCTYPE html><html><head><title>{a}</title></head><body>
+<div role="listbox" aria-label="Chat list"><div role="option" id="c-{digits}" data-id="{digits}@c.us">
+<img alt="{a}" src="x.jpg"><span title="{a}">{a}</span><span>{b}</span><span>{d}</span></div>
+<div role="option"><span>{c}</span><span aria-label="{a}, {message}">{message}</span></div></div>
+<div class="msg" data-pre-plain-text="[10:30] {b}: "><span>{message} {email} {phone}</span>
+<a href="mailto:{email}">m</a><a href="tel:{phone}">t</a><a href="/u/{a}?q={b}&id={digits}">p</a></div>
+<input placeholder="{c}" value="{d}"><button aria-label="Send">Send</button></body></html>"""
+
+
+def grams(text, n=4):
+    folded = text.lower()
+    return {folded[i:i + n] for i in range(len(folded) - n + 1)}
+
+
+class NoCopiedContentProperty(unittest.TestCase):
+    """For random personal content, no 4-character substring of a personal token survives in the fixture.
+
+    Tokens are the words of names and messages, the email address and the phone number. Substrings spanning two
+    words (`a Ve` in `Asha Verma`) are not checked: they identify no one, and on a real page they cannot all be
+    avoided.
+    """
+
+    CASES = 300
+
+    def test_no_personal_substring_survives(self):
+        fixed = grams(page_for(["", "", "", ""], "", "", "") + PLACEHOLDER_IMAGE + "mailto:tel:.example%20Send")
+        rng = random.Random(20261101)
+        checked = 0
+        while checked < self.CASES:
+            seed = rng.getrandbits(32)
+            names, message, email, phone = personal_set(random.Random(seed))
+            tokens = [*" ".join(names).split(), *message.split(), email, phone]
+            if any(grams(t) & fixed for t in tokens):
+                continue
+            checked += 1
+            out = scrub(page_for(names, message, email, phone), KEEP)
+            with self.subTest(seed=seed):
+                leaked = set().union(*(grams(t) for t in tokens)) & grams(out)
+                self.assertEqual(leaked, set())
+                self.assertEqual(find_leaks(out, load_deny("\n".join([*names, message, email, phone]))), [])
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.page = self.dir / "in.html"
+        self.page.write_text(PAGE, encoding="utf-8")
+        self.keep = self.dir / "keep.txt"
+        self.keep.write_text("\n".join(sorted(KEEP)), encoding="utf-8")
+        self.deny = self.dir / "deny.txt"
+        self.deny.write_text("Asha\nVerma\n", encoding="utf-8")
+        self.out = self.dir / "pages" / "chat" / "open.html"
+
+    def run_main(self, *extra):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return main([str(self.page), str(self.out), "--site", "chat", "--keep-selectors", str(self.keep), *extra])
+
+    def test_writes_the_fixture(self):
+        self.assertEqual(self.run_main("--deny", str(self.deny)), 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), scrub(PAGE, KEEP))
+
+    def test_leak_writes_nothing_and_fails(self):
+        self.keep.write_text("Asha Verma\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--deny", str(self.deny)), 1)
+        self.assertFalse(self.out.exists())
+
+    def test_deny_list_is_required(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main("--deny", str(self.dir / "missing.txt"))
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.run_main("--no-deny"), 0)
+
+    def test_bad_site_name_and_same_file_are_refused(self):
+        for args in (["--site", "../x"], []):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                out = self.page if not args else self.out
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main([str(self.page), str(out), "--site", "chat", *args, "--no-deny"])
+
+
+if __name__ == "__main__":
+    unittest.main()
