@@ -45,6 +45,11 @@ class PhoneTest(unittest.TestCase):
     def test_long_digit_runs_count_as_phones(self):
         self.assertEqual(kinds('<div id="thread-340282366841710300949128"></div>'), ["phone"])
 
+    def test_digits_joined_to_letters_count_as_phones(self):
+        for page in ['<div id="user_919876543210"></div>', '<div class="c919876543210"></div>']:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["phone"])
+
     def test_synthetic_phone_starts_with_000(self):
         self.assertEqual(kinds("<p>call +00 04821 93017 or 00048219301</p>"), [])
 
@@ -91,6 +96,9 @@ class DenyTest(unittest.TestCase):
         self.assertEqual(kinds("<p>Prakash  Kumar</p>", "prakash kumar"), ["deny"])
         self.assertEqual(kinds("<p>ＰＲＡＫＡＳＨ</p>", "prakash"), ["deny"])
 
+    def test_term_in_raw_text_the_parser_drops(self):
+        self.assertEqual(kinds("<p>a</p><style>.prakash{}", "prakash"), ["deny"])
+
     def test_report_names_the_deny_line_not_the_term(self):
         [leak] = find_leaks("<p>a</p>\n<p>prakash</p>", load_deny("# names\n\nprakash\n"))
         self.assertNotIn("prakash", str(leak).lower())
@@ -106,7 +114,9 @@ class ActiveContentTest(unittest.TestCase):
         pages = ["<script>1</script>", '<div onclick="x()"></div>', '<iframe src="data:,"></iframe>',
                  '<img src="https://cdn.acme/a.png">', '<a href="javascript:void(0)">x</a>',
                  "<style>.a{background:url(https://cdn.acme/a.png)}</style>", '<link rel="stylesheet" href="a.css">',
-                 '<img srcset="a.png 2x">', "<style>@import 'a.css';</style>"]
+                 '<img srcset="a.png 2x">', "<style>@import 'a.css';</style>",
+                 "<style>.a{background:image-set('//cdn.acme/a.png' 1x)}</style>",
+                 r'<div style="background:u\72l(https://cdn.acme/a.png)"></div>']
         for page in pages:
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["active"])

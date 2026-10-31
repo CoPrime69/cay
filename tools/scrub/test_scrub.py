@@ -155,6 +155,19 @@ class RemovalTest(unittest.TestCase):
         self.assertIn(".b>.c{color:red}", self.out)
         self.assertIn('style="background-image:none"', self.out)
 
+    def test_css_comments_and_external_urls_are_removed(self):
+        out = scrub("<style>/* by kavo */.a{background:image-set('//cdn.acme/a.png' 1x)}"
+                    r".b{background:u\72l(https://cdn.acme/b.png)}</style>"
+                    '<div style="background:image-set(&quot;https://cdn.acme/c.png&quot; 1x)"></div>')
+        for needle in ["kavo", "/*", "acme", "//"]:
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, out)
+        self.assertEqual(find_leaks(out, []), [])
+
+    def test_nested_dropped_elements_are_dropped_whole(self):
+        out = scrub("<noscript><noscript>a</noscript>Kavo</noscript><p>Send</p>", KEEP)
+        self.assertEqual(out, "<p>Send</p>")
+
     def test_links_are_rewritten(self):
         hrefs = [a["href"] for a in Tags(self.out).attrs if "href" in a]
         wa, mail, tel, js = hrefs[:4]
@@ -205,6 +218,14 @@ class ConsistencyTest(unittest.TestCase):
         self.assertNotEqual(new, "राहुल शर्मा")
         self.assertEqual(unicodedata.category(new[1]), unicodedata.category("राहुल"[1]))
 
+    def test_no_short_word_keeps_its_original(self):
+        letters = "abcdefghijklmnopqrstuvwxyz"
+        words = [*letters, *letters.upper(), *(a + b for a, b in zip(letters, letters[1:]))]
+        texts = Tags(scrub("".join(f"<p>{w}</p>" for w in words))).texts
+        for old, new in zip(words, texts, strict=True):
+            with self.subTest(word=old):
+                self.assertNotEqual(old.casefold(), new.casefold())
+
     def test_latin_letter_case_and_digits_keep_their_class(self):
         new = Tags(scrub("<p>Ab1 cD2</p>")).texts[0]
         self.assertRegex(new, r"^[A-Z][a-z]\d [a-z][A-Z]\d$")
@@ -218,6 +239,37 @@ class AttributeTest(unittest.TestCase):
         self.assertNotIn("Ravi", attrs["name"])
         self.assertNotIn("Hello", attrs["data-x"])
         self.assertEqual(attrs["data-y"], "open")
+
+    def test_lowercase_tokens_in_text_attributes_are_replaced(self):
+        out = scrub('<img alt="kavo" title="limu"><input value="sela"><button aria-label="send"></button>')
+        for word in ["kavo", "limu", "sela", "send"]:
+            with self.subTest(word=word):
+                self.assertNotIn(word, out)
+
+    def test_a_word_replaced_in_text_is_replaced_in_kept_attributes(self):
+        out = scrub('<span>@kavolimu</span><span>Ribat</span><p>send me the draft</p>'
+                    '<div data-user="kavolimu" data-testid="UserAvatar-Container-kavolimu" class="row profile_Ribat"'
+                    ' id="chat-ribat"></div><label for="chat-ribat">x</label><a href="#chat-ribat">j</a>'
+                    '<div data-testid="send" class="draft-row" aria-selected="true"></div><p>true</p>',
+                    frozenset({"Send"}))
+        attrs = Tags(out).attrs
+        self.assertNotIn("kavolimu", out)
+        self.assertNotIn("ribat", out.lower())
+        self.assertRegex(attrs[3]["data-testid"], r"^UserAvatar-Container-[a-z]{8}$")
+        self.assertRegex(attrs[3]["class"], r"^row profile_[A-Z][a-z]{4}$")
+        self.assertEqual(attrs[4]["for"], attrs[3]["id"])
+        self.assertEqual(attrs[5]["href"], "#" + attrs[3]["id"])
+        self.assertEqual(attrs[6]["data-testid"], "send")  # a word of the keep list stays
+        self.assertEqual(attrs[6]["aria-selected"], "true")  # ARIA state stays
+        self.assertNotIn("draft", out)  # a word of the message
+
+    def test_digit_ids_joined_to_other_characters_are_replaced(self):
+        out = scrub('<div id="user_919876543210" class="c919876543210 x" data-testid="12345678abcdef0123456789"></div>')
+        attrs = Tags(out).attrs[0]
+        self.assertRegex(attrs["id"], r"^user_000\d{9}$")
+        self.assertRegex(attrs["class"], r"^c000\d{9} x$")
+        self.assertRegex(attrs["data-testid"], r"^[a-f]{24}$")
+        self.assertEqual(find_leaks(out, []), [])
 
     def test_ids_inside_kept_attributes_are_replaced(self):
         out = scrub('<div class="row u-447700900123" data-testid="msg-3EB0C767D26A1A4C2F"></div>')
@@ -265,12 +317,15 @@ def personal_set(rng):
 def page_for(names, message, email, phone):
     digits = re.sub(r"\D", "", phone)
     a, b, c, d = names
+    handle, surname = a.split(" ")[0].lower(), c.split(" ")[-1].lower()  # as a site puts them in ids and data-*
     return f"""<!DOCTYPE html><html><head><title>{a}</title></head><body>
 <div role="listbox" aria-label="Chat list"><div role="option" id="c-{digits}" data-id="{digits}@c.us">
 <img alt="{a}" src="x.jpg"><span title="{a}">{a}</span><span>{b}</span><span>{d}</span></div>
 <div role="option"><span>{c}</span><span aria-label="{a}, {message}">{message}</span></div></div>
-<div class="msg" data-pre-plain-text="[10:30] {b}: "><span>{message} {email} {phone}</span>
-<a href="mailto:{email}">m</a><a href="tel:{phone}">t</a><a href="/u/{a}?q={b}&id={digits}">p</a></div>
+<div class="msg" data-pre-plain-text="[10:30] {b}: " data-user="{handle}" id="u-{surname}">
+<span>{message} {email} {phone}</span>
+<a href="mailto:{email}">m</a><a href="tel:{phone}">t</a><a href="/u/{a}?q={b}&id={digits}">p</a>
+<a href="#u-{surname}">j</a></div>
 <input placeholder="{c}" value="{d}"><button aria-label="Send">Send</button></body></html>"""
 
 

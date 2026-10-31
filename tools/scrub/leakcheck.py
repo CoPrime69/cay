@@ -5,15 +5,17 @@ Usage: leakcheck.py <page.html> [--deny FILE]
 Findings, one per line on stderr as `<line>:<col> <where>: <kind>`:
 - email: an address outside the reserved example domains (`.example`, `.invalid`, `.test`, `.localhost`,
   `example.com`, `example.net`, `example.org`);
-- phone: 8 or more digits in a phone-like run whose digits do not start with `000` (scrub's stand-ins do);
+- phone: 8 or more digits in a phone-like run, also one joined to letters (`user_919876543210`), whose digits
+  do not start with `000` (scrub's stand-ins do);
   CSS and SVG geometry attributes are not checked for phones, since their numbers are layout;
 - url: an absolute URL on a non-reserved host whose path or query holds an id (5+ digits, a 16+ character hex
   string, or an `@`);
 - deny: a term from the deny list (one term per line, `#` comments), matched case-insensitively after Unicode
   compatibility folding and whitespace collapsing, in any text, attribute, comment, tag or attribute name.
   Reported by its line in the deny list, never by the term;
-- active: a script, frame, object, embed, link or base element, an `on*` handler, a `javascript:` URL, or a
-  resource (`src`, `srcset`, CSS `url()` or `@import`) that is not a `data:` URI.
+- active: a script, frame, object, embed, link or base element, an `on*` handler, a `javascript:` URL, a
+  resource (`src`, `srcset`, CSS `url()` or `@import`) that is not a `data:` URI, or a `//` host in CSS
+  (`image-set()`, or a `url()` written with escapes).
 Exit code 1 when anything is found.
 """
 
@@ -27,7 +29,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-PHONE = re.compile(r"(?<![\w.+])\+?\d(?:[ ().-]{0,2}\d){7,}(?!\w)")
+PHONE = re.compile(r"(?<![\d.+])\+?\d(?:[ ().-]{0,2}\d){7,}(?!\d)")
 URL = re.compile(r"(?:https?:)?//[^\s\"'<>()]+", re.IGNORECASE)
 URL_ID = re.compile(r"\d{5,}|(?=[0-9a-f]*\d)[0-9a-f]{16,}|@", re.IGNORECASE)
 RESERVED_TLDS = frozenset({"example", "invalid", "test", "localhost"})
@@ -38,7 +40,7 @@ GEOMETRY_ATTRS = frozenset({
     "width", "height", "stroke-width", "stroke-dasharray", "offset", "opacity", "fill-opacity",
 })
 ACTIVE_TAGS = frozenset({"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "base"})
-CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)", re.IGNORECASE)
+CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)|//", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

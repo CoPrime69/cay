@@ -6,7 +6,9 @@ Keeps the tag structure, roles, ARIA state, data-testid values, class names and 
 extension's selectors and reader rely on. Replaces every text node and every attribute that can carry personal
 data with synthetic text of the same shape: letters stay letters of the same case, digits stay digits, Devanagari
 stays Devanagari. Drops scripts, event handlers, frames, comments and external resources; images get a 1x1
-inline placeholder.
+inline placeholder. In ids, classes and other kept attributes, a word of 4 or more characters that is replaced
+in the page's text or text attributes (a name shown as text and used in `data-user`, a class or an id) is
+replaced there too, unless it is a word of the keep list.
 
 Stand-ins are numbered, not derived from the original: the n-th distinct word, email, phone number, URL or id of
 the page gets a candidate from a hash of n, so nothing about the original leaks except its length and shape, and
@@ -69,10 +71,12 @@ SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:")
 URL_SAFE = "-._~!$&'()*+,;=:@"
 CSS_URL = re.compile(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", re.IGNORECASE)
 CSS_IMPORT = re.compile(r"@import[^;]*;?", re.IGNORECASE)
+CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.DOTALL)
+CSS_HOST = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//[^\s\"'()]*", re.IGNORECASE)  # image-set(), escaped url()
 TEXT_IDS = re.compile(f"(?P<url>{URL.pattern})|(?P<email>{EMAIL.pattern})|(?P<phone>{PHONE.pattern})", re.IGNORECASE)
 HEX = r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{16,}(?![0-9A-Za-z])"
 UUID = r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
-ATTR_IDS = re.compile(f"(?P<email>{EMAIL.pattern})|(?P<hex>{UUID})|(?P<phone>{PHONE.pattern})|(?P<hex2>{HEX})")
+ATTR_IDS = re.compile(f"(?P<email>{EMAIL.pattern})|(?P<hex>{UUID})|(?P<hex2>{HEX})|(?P<phone>{PHONE.pattern})")
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"  # all 26: short words need every option to avoid the originals
 DEVA_CONSONANTS = [chr(c) for c in range(0x915, 0x93A)]
@@ -92,11 +96,20 @@ def load_keep(text):
 
 
 def neutralise_css(css):
-    return CSS_URL.sub("none", CSS_IMPORT.sub("", css))
+    return CSS_HOST.sub("", CSS_URL.sub("none", CSS_IMPORT.sub("", CSS_COMMENT.sub("", css))))
 
 
 def _is_word(c):
     return unicodedata.category(c)[0] in "LMN"
+
+
+def _runs(text):
+    """`text` cut into runs that are all word characters or all other characters."""
+    start = 0
+    for i in range(1, len(text) + 1):
+        if i == len(text) or _is_word(text[i]) != _is_word(text[start]):
+            yield text[start:i]
+            start = i
 
 
 def _lower(c):
@@ -187,6 +200,15 @@ class _Ref:
         self.key, self.shape = key, shape
 
 
+class _Kept:
+    """A word of an id-like attribute: kept, unless the page shows the same word as text (see resolve_kept)."""
+
+    __slots__ = ("word",)
+
+    def __init__(self, word):
+        self.word = word
+
+
 class _Names:
     """Stand-ins, assigned once every original on the page is known."""
 
@@ -247,11 +269,13 @@ class _Collector(HTMLParser):
     def __init__(self, keep):
         super().__init__(convert_charrefs=True)
         self.keep, self.names = keep, _Names()
+        self.keep_words = {w.casefold() for entry in keep for w in _runs(entry) if _is_word(w[0])}
         self.out = []  # str, or ("text" | "attr", pieces)
         self.forbidden = set()
+        self.shown = set()  # casefolded words replaced in text and text attributes, not in URLs
         self.drop, self.depth, self.css = None, 0, False
 
-    # Pieces: lists of str (kept) and _Ref (replaced).
+    # Pieces: lists of str (kept), _Ref (replaced) and, until resolve_kept, _Kept.
 
     def _ref(self, kind, original):
         self.forbidden |= _grams(original, letters_only=kind == "word")
@@ -263,15 +287,9 @@ class _Collector(HTMLParser):
         return _Ref(key, original)
 
     def _words(self, text):
-        pieces, start = [], 0
-        for i in range(1, len(text) + 1):
-            if i == len(text) or _is_word(text[i]) != _is_word(text[start]):
-                part = text[start:i]
-                pieces.append(self._ref("word", part) if _is_word(part[0]) else part)
-                start = i
-        return pieces
+        return [self._ref("word", part) if _is_word(part[0]) else part for part in _runs(text)]
 
-    def _text(self, value):
+    def _text(self, value, shown=True):
         core = value.strip()
         if not core or core in self.keep or not any(map(_is_word, core)):
             return [value]
@@ -280,19 +298,37 @@ class _Collector(HTMLParser):
             pieces += self._words(value[pos:match.start()])
             pieces.append(self._ref(match.lastgroup, match.group()))
             pos = match.end()
-        return pieces + self._words(value[pos:])
+        pieces += self._words(value[pos:])
+        if shown:
+            self.shown.update(p.key[1].casefold() for p in pieces if isinstance(p, _Ref) and p.key[0] == "word")
+        return pieces
 
-    def _ids(self, value):
+    def _ids(self, value, names=True):
+        """Ids, emails and phone numbers replaced; with names, the other words become _Kept (see resolve_kept)."""
         pieces, pos = [], 0
         for match in ATTR_IDS.finditer(value):
-            pieces.append(value[pos:match.start()])
+            pieces += self._kept(value[pos:match.start()], names)
             kind = match.lastgroup.rstrip("2")
             pieces.append(self._ref(kind, match.group()))
             pos = match.end()
-        return pieces + [value[pos:]]
+        return pieces + self._kept(value[pos:], names)
+
+    @staticmethod
+    def _kept(text, names):
+        return [_Kept(part) if names and _is_word(part[0]) else part for part in _runs(text)]
+
+    def resolve_kept(self):
+        """Replace each kept word of 4 or more characters that is replaced in the page's text."""
+        replaced = self.shown - self.keep_words
+        for part in self.out:
+            pieces = part[1] if isinstance(part, tuple) else []
+            for i, piece in enumerate(pieces):
+                if isinstance(piece, _Kept):
+                    word = piece.word
+                    pieces[i] = self._ref("word", word) if len(word) >= 4 and word.casefold() in replaced else word
 
     def _url_part(self, part):
-        return [quote(p, safe=URL_SAFE) if isinstance(p, str) else p for p in self._text(unquote(part))]
+        return [quote(p, safe=URL_SAFE) if isinstance(p, str) else p for p in self._text(unquote(part), shown=False)]
 
     def _href(self, value):
         v = value.strip()
@@ -343,7 +379,9 @@ class _Collector(HTMLParser):
             return self._ids(value)
         if name in VERBATIM_ATTRS:
             return [value]
-        return self._ids(value) if UI_TOKEN.fullmatch(value) else self._text(value)
+        if UI_TOKEN.fullmatch(value):  # ARIA state values (`true`, `open`) are never names
+            return self._ids(value, names=not name.startswith("aria-"))
+        return self._text(value)
 
     def _open(self, tag, attrs, close):
         if tag in DROP_TAG:
@@ -412,6 +450,7 @@ def scrub(page, keep=frozenset()):
     collector = _Collector(keep)
     collector.feed(page)
     collector.close()
+    collector.resolve_kept()
     collector.names.assign(collector.forbidden)
     out = []
     for part in collector.out:
