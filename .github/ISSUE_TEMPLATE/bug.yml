@@ -1,0 +1,26 @@
+name: Bug report
+description: Something Cay did wrong, or failed to do.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked Cay to do, what it did, and what you expected. Do not paste personal data.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cay version
+      description: Settings › About, or the first line of `cay doctor`.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostics
+      description: >
+        Attach the diagnostics bundle (Settings › Diagnostics › Save bundle). It holds versions, timings,
+        state history and crash minidumps, never transcripts, page text or recipients. Names are hashed
+        unless you ticked "include names".

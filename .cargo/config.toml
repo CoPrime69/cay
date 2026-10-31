@@ -1,0 +1,4 @@
+# Static CRT on Windows, so cay.exe needs no VC++ runtime installed.
+# Native child binaries ship the VC++ DLLs app-local instead.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

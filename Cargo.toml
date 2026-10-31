@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cay-platform",
+    "crates/cay-skill-api",
+    "crates/cay-core",
+    "crates/cay-skills",
+    "crates/cay-platform-windows",
+    "crates/cay-app",
+    "crates/cay-bridge",
+    "crates/cay-stt",
+    "crates/cay-bench",
+    "tools/cay-sign",
+]
+
+[workspace.package]
+# Must equal the VERSION file.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+repository = "https://github.com/CoPrime69/cay"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# What the bench runner and laptop gates run: release code with PDBs kept.
+[profile.release-dbg]
+inherits = "release"
+debug = true
+strip = "none"

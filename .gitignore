@@ -1,0 +1,13 @@
+/target/
+/fixtures-private/
+/extension/node_modules/
+/extension/dist/
+__pycache__/
+*.pyc
+.venv/
+*.part
+*.cay-partial
+*.dmp
+*.pdb
+.DS_Store
+Thumbs.db

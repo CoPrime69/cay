@@ -1,0 +1,23 @@
+# Tier A paths: the maintainer reviews these in full and merges them.
+# Patterns without a trailing slash match both `name.rs` and `name/`. `exec`, `sched` and `update` are
+# prefixes, so they also cover `executor`, `scheduler` and `updater`. Confirmation code may live in
+# `confirm` or `cards`, and focus code in `focus` or `windows`, so both names are listed.
+/CONTRIBUTING.md                          @CoPrime69
+/docs/adr/                                @CoPrime69
+/crates/cay-core/src/exec*                @CoPrime69
+/crates/cay-core/src/provenance*          @CoPrime69
+/crates/cay-core/src/classifier*          @CoPrime69
+/crates/cay-core/src/sched*               @CoPrime69
+/crates/cay-core/src/confirm*             @CoPrime69
+/crates/cay-core/src/cards*               @CoPrime69
+/crates/cay-core/src/update*              @CoPrime69
+/crates/cay-platform-windows/src/input*   @CoPrime69
+/crates/cay-platform-windows/src/focus*   @CoPrime69
+/crates/cay-platform-windows/src/windows* @CoPrime69
+/crates/cay-platform-windows/src/console* @CoPrime69
+/crates/cay-platform-windows/src/files*   @CoPrime69
+/extension/core/typing*                   @CoPrime69
+/extension/adapters/*/verify.ts           @CoPrime69
+/installer/                               @CoPrime69
+# Renaming a CI job changes the required checks, so everything under .github/ is Tier A.
+/.github/                                 @CoPrime69
