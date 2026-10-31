@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Bump when a code change alters the output for the same inputs.
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = ROOT / "skills"
@@ -379,6 +379,10 @@ def make_inputs(skills, templates_doc, config_doc, lexicon):
             n = sum(t.skill == skill.id and t.lang == lang for t in templates.values())
             if n < 3:
                 raise GenError(f"{skill.id} has {n} {lang} templates; it needs at least 3 (test, dev, train)")
+            n_draft = sum(t.skill == skill.id and t.lang == lang and t.draft for t in templates.values())
+            if 0 < n_draft < 3 or 0 < n - n_draft < 3:
+                raise GenError(f"{skill.id} has {n_draft} {lang} templates with draft and {n - n_draft} without; "
+                               "a form it has needs at least 3 (test, dev, train)")
 
     try:
         settings = Settings(int(config_doc["seed"]), {s: int(config_doc["rows"][s]) for s in SPLITS},
@@ -437,11 +441,12 @@ def entity_text(inputs, eid):
 
 
 def split_templates(templates, seed):
-    """Template id -> split: per skill and language, one template for test, one for dev, the rest for train."""
+    """Template id -> split: per skill, language and form (draft or not), one template for test, one for dev, the
+    rest for train, so each split has every form a skill has."""
     rng = random.Random(f"{seed}/templates")
     groups = {}
     for tid, t in templates.items():
-        groups.setdefault((t.skill, t.lang), []).append(tid)
+        groups.setdefault((t.skill, t.lang, t.draft), []).append(tid)
     assigned = {}
     for key in sorted(groups):
         ids = sorted(groups[key])

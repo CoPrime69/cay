@@ -321,14 +321,53 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual({r["skill"] for r in train if r["lang"] == lang}, set(INPUTS.skills), (seed, lang))
 
     def test_template_split_has_one_test_and_one_dev_template_per_group(self):
+        # A group is a skill, a language and a form (the line ends with ">" or not), so every split has both
+        # forms of a skill that has both and train never lacks the form test measures.
         for seed in SEEDS:
             assigned = gen.split_templates(INPUTS.templates, seed)
             groups = {}
             for tid, split in assigned.items():
                 t = INPUTS.templates[tid]
-                groups.setdefault((t.skill, t.lang), []).append(split)
+                groups.setdefault((t.skill, t.lang, t.draft), []).append(split)
             for key, splits in groups.items():
                 self.assertEqual((splits.count("test"), splits.count("dev")), (1, 1), (seed, key))
+
+    def test_every_split_has_every_draft_form_of_a_skill(self):
+        forms = {(t.skill, t.lang, t.draft) for t in INPUTS.templates.values()}
+        for split, rows in FULL.items():
+            with self.subTest(split=split):
+                got = {(r["skill"], r["lang"], r["expected_line"].endswith(">")) for r in rows}
+                self.assertEqual(got, forms)
+
+    def test_no_utterance_in_two_splits_even_when_templates_repeat(self):
+        # Templates in different splits can still say the same words; the generator drops the later split's copy.
+        # Five copies of one template and no carrier words leave net.wifi two utterances, which train takes.
+        doc = tomllib.loads(gen.TEMPLATES.read_text(encoding="utf-8"))
+        doc["templates"]["net.wifi"]["en"] = ["wifi {state}"] * 5
+        doc["carriers"]["en"] = {"prefix": [""], "suffix": [""]}
+        config = tomllib.loads(gen.CONFIG.read_text(encoding="utf-8"))
+        inputs = gen.make_inputs(INPUTS.skills, doc, config, INPUTS.lexicon)
+        for seed in range(3):
+            splits = gen.generate(inputs, seed=seed, rows=SMALL)
+            for (a, rows_a), (b, rows_b) in itertools.combinations(splits.items(), 2):
+                with self.subTest(seed=seed, pair=(a, b)):
+                    self.assertFalse(self.utterances(rows_a) & self.utterances(rows_b))
+
+    def test_no_held_out_entity_is_a_template_word(self):
+        # A test entity said as a template's own words would reach train anyway. Button labels, text boxes and
+        # account nicknames are everyday words ("send", "search", "work") and are left out of this check.
+        everyday = {"label", "textbox", "steam_account"}
+        runs = set()
+        for t in INPUTS.templates.values():
+            text = " ".join("|" if w.startswith("{") else w.lower() for w in t.tokens)
+            runs |= {f" {run.strip()} " for run in text.split("|")}
+        for pool, by_key in INPUTS.pools.items():
+            if pool in everyday:
+                continue
+            for values in by_key.values():
+                for value in values:
+                    hits = [run for run in runs if f" {value.lower()} " in run]
+                    self.assertFalse(hits, (pool, value))
 
     @staticmethod
     def templates(rows):
@@ -418,6 +457,14 @@ class ValidationTest(unittest.TestCase):
         doc = copy.deepcopy(self.doc)
         doc["templates"]["net.wifi"]["en"] = doc["templates"]["net.wifi"]["en"][:2]
         with self.assertRaisesRegex(gen.GenError, "at least 3"):
+            gen.make_inputs(INPUTS.skills, doc, self.config, INPUTS.lexicon)
+
+    def test_too_few_templates_of_one_form(self):
+        doc = copy.deepcopy(self.doc)
+        en = doc["templates"]["whatsapp.send"]["en"]
+        doc["templates"]["whatsapp.send"]["en"] = [e for e in en if isinstance(e, str)] + [e for e in en if
+                                                                                            not isinstance(e, str)][:2]
+        with self.assertRaisesRegex(gen.GenError, "2 en templates with draft"):
             gen.make_inputs(INPUTS.skills, doc, self.config, INPUTS.lexicon)
 
     def test_entity_in_two_pools(self):

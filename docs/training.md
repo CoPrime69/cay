@@ -28,7 +28,8 @@ code change alters the output.
 
 - **Manifests** (`skills/**/*.toml`): the skill set, each skill's short id, its arguments in route-line order
   with their kinds, enum values and int bounds, and its `drafts`, `chainable` and `trigger_ok` flags. Every
-  manifest skill must have at least three templates in each of its `languages`.
+  manifest skill must have at least three templates in each of its `languages`, and three of each form
+  (with `draft = true` or without) it has there.
 - **Templates** (`training/templates.toml`): commands with `{slot}` words, such as
   `"{chat:contact} ko whatsapp pe bolo {text:message}"`. A template can also give a plan of 2-3 lines (triggers
   and chains), `t16.step` actions, switch flags that are on, or `draft = true`. The file's header lists the
@@ -101,11 +102,13 @@ A line is the skill's short id, then one `|`-separated field per argument given,
 
 The data is split **by template and by entity**, so a test score measures commands the router has not seen:
 
-- **Templates.** For each skill and language, one template goes to test, one to dev and the rest to train,
-  chosen by the seed.
+- **Templates.** For each skill, language and form (the line ends with `>` or not), one template goes to
+  test, one to dev and the rest to train, chosen by the seed, so every split has each form a skill has.
 - **Entities.** Each pool is shuffled by the seed; `holdout.test` of it (20%) is test-only and `holdout.dev`
   (15%) dev-only, at least one entity each. A test contact, app, folder, game, profile, device, page or element
-  label never appears in train, and an element list holds only labels of its own split.
+  label never appears in train, and an element list holds only labels of its own split. No entity is also
+  part of a template's own words (no app called Notion beside the Notion skills), except button labels, text
+  boxes and account nicknames, which are everyday words.
 - **Utterances.** No utterance appears twice in a split, and none, after lowercasing and mapping lexicon
   variants to their canonical spelling, appears in two splits.
 
@@ -116,4 +119,5 @@ and the others fill the rest.
 The tests check that every manifest skill appears in every split and language, that every expected line parses
 back (with a small parser of the format above, written for the tests) to the template's skills and arguments
 with each span on the entity's words, that templates, entities and utterances are disjoint across splits for a
-range of seeds, that a fixed seed gives identical bytes, and that the committed lock file matches the inputs.
+range of seeds, that every split has each form (with `>` or without) of each skill, that a fixed seed gives
+identical bytes, and that the committed lock file matches the inputs. CI runs them in the `gates` job.

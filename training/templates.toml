@@ -7,8 +7,9 @@
 #   acts  = t16.step only: its one or two actions, "k {slot}", "t {slot} {slot}", "e", "su" or "sd"
 #   set   = switch flags that are on (game.launch's wifi)
 #   draft = true when Cay writes the text from the words given (the line ends with ">")
-# Each skill needs at least three templates per language; the generator puts one in test, one in dev and the
-# rest in train. Every entity is synthetic: made-up or common first names and generic app, folder and game names.
+# Each skill needs at least three templates per language, and three of each form (draft or not) it has; per skill,
+# language and form the generator puts one in test, one in dev and the rest in train. Every entity is synthetic:
+# made-up or common first names and generic app, folder and game names.
 
 [flags]
 # Flag arguments that are bare switches (the line carries the argument's name); every other flag is a negated
@@ -56,9 +57,9 @@ all = [
 
 [pools.app]
 all = [
-  "Notion", "Spotify", "Discord", "Slack", "Telegram", "Calculator", "Notepad", "Paint", "Zoom", "Teams", "Figma",
+  "Spotify", "Discord", "Slack", "Telegram", "Calculator", "Notepad", "Paint", "Zoom", "Teams", "Figma",
   "Obsidian", "OBS", "VLC", "Chrome", "Firefox", "Word", "Excel", "PowerPoint", "Outlook", "Postman",
-  "Docker Desktop", "File Explorer", "Task Manager", "Snipping Tool", "Sticky Notes", "Blender", "GIMP",
+  "Docker Desktop", "Task Manager", "Snipping Tool", "Sticky Notes", "Blender", "GIMP",
   "Audacity", "Krita", "Photos", "Camera", "Calendar", "Terminal", "Signal", "Thunderbird",
 ]
 
@@ -141,7 +142,7 @@ all = ["Search", "Message", "Find", "Address", "Title", "Notes field"]
 
 [pools.branch]
 all = [
-  "dev", "staging", "release", "hotfix", "testing", "beta", "experiments", "docs", "cleanup", "develop", "prod",
+  "staging", "release", "hotfix", "testing", "beta", "experiments", "docs", "cleanup", "develop", "prod",
   "refactor",
 ]
 
@@ -560,11 +561,15 @@ en = [
   "DM {thread:contact} on instagram {text:message}", "send {thread:contact} a DM saying {text:message}",
   "instagram {thread:contact} {text:message}", "message {thread:contact} on instagram {text:message}",
   { text = "write {thread:contact} an instagram DM about {text:topic}", draft = true },
+  { text = "draft an instagram message to {thread:contact} about {text:topic}", draft = true },
+  { text = "DM {thread:contact} on instagram something about {text:topic}", draft = true },
 ]
 "hi-Latn" = [
   "{thread:contact} ko instagram pe bolo {text:message}", "{thread:contact} ko insta pe likho {text:message}",
   "instagram pe {thread:contact} ko bhejo {text:message}", "{thread:contact} ko DM karo {text:message}",
   { text = "{thread:contact} ko {text:topic} ke baare mein insta DM likho", draft = true },
+  { text = "{thread:contact} ke liye insta pe {text:topic} ke baare mein kuch likh do", draft = true },
+  { text = "instagram pe {thread:contact} ko {text:topic} wala DM likho", draft = true },
 ]
 
 [templates."net.bluetooth"]
@@ -776,11 +781,15 @@ en = [
   "whatsapp {chat:contact} {text:message}", "send {chat:contact} a WhatsApp saying {text:message}",
   "message {chat:contact} on WhatsApp {text:message}", "tell {chat:contact} on WhatsApp {text:message}",
   { text = "write a WhatsApp message to {chat:contact} about {text:topic}", draft = true },
+  { text = "draft a WhatsApp to {chat:contact} about {text:topic}", draft = true },
+  { text = "whatsapp {chat:contact} something about {text:topic}", draft = true },
 ]
 "hi-Latn" = [
   "{chat:contact} ko whatsapp pe bolo {text:message}", "{chat:contact} ko whatsapp karo {text:message}",
   "whatsapp pe {chat:contact} ko bhejo {text:message}", "{chat:contact} ko message bhejo {text:message}",
   { text = "{chat:contact} ko {text:topic} ke baare mein whatsapp message likho", draft = true },
+  { text = "{chat:contact} ke liye whatsapp pe {text:topic} ke baare mein kuch likh do", draft = true },
+  { text = "whatsapp pe {chat:contact} ko {text:topic} wala message likho", draft = true },
 ]
 
 [templates."youtube.like"]
