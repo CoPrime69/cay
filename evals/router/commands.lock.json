@@ -1,0 +1,27 @@
+{
+  "generator_version": "1",
+  "seed": 20261101,
+  "files": {
+    "train.jsonl": {
+      "rows": {
+        "en": 5000,
+        "hi-Latn": 5000
+      },
+      "sha256": "4f79903faed42c803611f0f563b6f86a6901fdd7ad1926e34e78dfd7920698ea"
+    },
+    "dev.jsonl": {
+      "rows": {
+        "en": 500,
+        "hi-Latn": 500
+      },
+      "sha256": "0e3011010aae28407be0524e033ca8b8ed0349387554b25da87428e66b204bce"
+    },
+    "test.jsonl": {
+      "rows": {
+        "en": 1000,
+        "hi-Latn": 1000
+      },
+      "sha256": "6a00681af9efe131333045bc037b8d68622ae8dd71e7d4a24b7f31ea5726f03c"
+    }
+  }
+}

@@ -1,0 +1,865 @@
+# Templates and entity pools for training/gen_commands.py (docs/training.md).
+#
+# A template is a command with {slot} tokens: {slot:pool} fills the slot from a pool below, or from a generated
+# one (duration, days, clock); {slot} alone is an enum (a value from the manifest) or an int (from its bounds).
+# A plain string template's slots are its skill's arguments of the same names. A table template may also have:
+#   plan  = the route lines it means, each "skill.id arg={slot} arg=literal arg=$n" (for chains and triggers)
+#   acts  = t16.step only: its one or two actions, "k {slot}", "t {slot} {slot}", "e", "su" or "sd"
+#   set   = switch flags that are on (game.launch's wifi)
+#   draft = true when Cay writes the text from the words given (the line ends with ">")
+# Each skill needs at least three templates per language; the generator puts one in test, one in dev and the
+# rest in train. Every entity is synthetic: made-up or common first names and generic app, folder and game names.
+
+[flags]
+# Flag arguments that are bare switches (the line carries the argument's name); every other flag is a negated
+# name and carries "-" and a word span.
+switch = ["game.launch.wifi"]
+
+# Words said around a command, which shift every word position. A prefix fits in front of any command, so no
+# "can you" (it breaks "can you is ... installed"). No suffix after a template that ends in free text, where it
+# would read as part of the text, or after a plan of several lines.
+[carriers.en]
+prefix = ["", "", "", "please", "hey", "ok"]
+suffix = ["", "", "please", "now"]
+
+[carriers."hi-Latn"]
+prefix = ["", "", "", "zara", "please", "jaldi se"]
+suffix = ["", "", "please", "abhi", "jaldi"]
+
+# How enum values are said, where it is not the value itself.
+[enum_words."net.wifi.state"."hi-Latn"]
+on = ["on", "chalu"]
+off = ["off", "band"]
+
+[enum_words."net.bluetooth.state"."hi-Latn"]
+on = ["on", "chalu"]
+off = ["off", "band"]
+
+[enum_words."display.topology.mode".en]
+clone = ["clone", "duplicate"]
+
+[enum_words."display.topology.mode"."hi-Latn"]
+clone = ["clone", "duplicate"]
+
+# ---------------------------------------------------------------------------------------------------------------
+# Entity pools. A pool is one list for every language, or one list per language. Each entry is held out for
+# exactly one split, so a test contact, app or folder never appears in train.
+
+[pools.contact]
+all = [
+  "Aarav", "Aditi", "Aman", "Ananya", "Arjun", "Arnav", "Ayesha", "Deepak", "Divya", "Farhan", "Gaurav", "Isha",
+  "Ishaan", "Kabir", "Karan", "Kavya", "Kunal", "Manan", "Meera", "Mohit", "Neha", "Nikhil", "Nisha", "Pooja",
+  "Priya", "Rahul", "Ravi", "Ritika", "Riya", "Rohan", "Sahil", "Sana", "Shreya", "Simran", "Sneha", "Tanvi",
+  "Varun", "Vikram", "Yash", "Zoya", "mom", "dad", "didi", "bhaiya", "family group", "hostel gang",
+  "project team", "cricket group",
+]
+
+[pools.app]
+all = [
+  "Notion", "Spotify", "Discord", "Slack", "Telegram", "Calculator", "Notepad", "Paint", "Zoom", "Teams", "Figma",
+  "Obsidian", "OBS", "VLC", "Chrome", "Firefox", "Word", "Excel", "PowerPoint", "Outlook", "Postman",
+  "Docker Desktop", "File Explorer", "Task Manager", "Snipping Tool", "Sticky Notes", "Blender", "GIMP",
+  "Audacity", "Krita", "Photos", "Camera", "Calendar", "Terminal", "Signal", "Thunderbird",
+]
+
+[pools.folder]
+all = [
+  "weather bot", "intern app", "old notes", "college assignments", "resume", "portfolio site", "chat app",
+  "budget tracker", "photo backup", "game mods", "ml project", "data pipeline", "todo app", "blog",
+  "expense tracker", "music player", "quiz app", "landing page", "thesis", "recipes", "invoices", "screenshots",
+  "travel photos", "lab reports", "hackathon demo", "scraper", "discord bot", "chess engine", "website redesign",
+  "api server", "admin dashboard", "mobile app", "side project", "tax documents", "wallpapers", "practice code",
+  "react tutorial", "flutter app", "rust experiments", "inventory system", "attendance app",
+]
+
+[pools.new_name]
+all = [
+  "space invaders", "pixel art", "habit tracker", "recipe finder", "stock alerts", "voice notes",
+  "pomodoro timer", "url shortener", "markdown editor", "snake game", "movie picker", "study planner",
+  "plant tracker", "bus timings", "flashcards", "color picker", "typing test", "quote bot", "image resizer",
+  "sudoku solver", "file sorter", "meme maker", "poll app", "weather widget", "link saver", "notes sync",
+  "gym log", "piano keys", "star map", "trip splitter",
+]
+
+[pools.game]
+all = [
+  "Sky Racers", "Dungeon Quest", "Star Miners", "Pixel Kart", "Zombie Run", "Tank Wars", "Farm Story",
+  "Space Colony", "Cricket League", "Galaxy Raid", "Ninja Dash", "Castle Siege", "Rally Rush", "Ocean Hunt",
+  "Robot Arena", "Jungle Escape", "Mech Storm", "Desert Drift", "Frost Fortress", "Neon Rider", "Shadow Ops",
+  "Hero Academy", "Kingdom Builder", "Pirate Cove", "Lava Leap", "Turbo Tanks", "Moon Base", "Block Craft",
+  "Sniper Ridge", "Outpost", "Voidfall", "Skyline", "Brawlers",
+]
+
+[pools.steam_account]
+all = [
+  "gaming", "alt", "smurf", "old", "school", "backup", "second", "travel", "spare", "family", "work", "pro",
+  "tournament", "streaming",
+]
+
+[pools.profile]
+all = [
+  "college", "office", "personal", "freelance", "client", "university", "startup", "agency", "research",
+  "teaching", "internship", "volunteer",
+]
+
+[pools.device]
+all = [
+  "headphones", "speakers", "earbuds", "headset", "soundbar", "monitor speakers", "laptop speakers",
+  "bluetooth speaker", "USB headset", "TV", "gaming headset", "desk speakers", "home theater", "studio monitors",
+]
+
+[pools.page]
+all = [
+  "roadmap", "reading list", "meeting notes", "weekly plan", "grocery list", "habit log", "ideas", "journal",
+  "job applications", "travel plan", "book notes", "sprint board", "goals", "movie list", "workout plan",
+  "class schedule", "bug list", "wishlist", "interview prep", "recipe ideas", "monthly budget",
+  "project tracker", "daily log", "content calendar",
+]
+
+[pools.course]
+all = [
+  "physics", "data structures", "maths", "economics", "operating systems", "chemistry", "english",
+  "machine learning", "computer networks", "statistics", "biology", "databases", "discrete maths", "algorithms",
+]
+
+[pools.gcp]
+all = ["orion", "atlas", "nova", "falcon", "zephyr", "phoenix", "aurora", "titan", "comet", "nimbus", "vega", "lyra"]
+
+[pools.assignment]
+all = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
+
+[pools.label]
+all = [
+  "Send", "Projects", "Settings", "Save", "Cancel", "Next", "Back", "Profile", "Notifications", "Dark mode",
+  "Downloads", "Share", "Edit", "Home", "Library", "Inbox", "Archive", "Filters", "Sort", "Refresh", "Upload",
+  "Export", "Print", "Comments", "History", "Bookmarks", "Account", "Privacy", "Language", "Theme", "Sidebar",
+  "Full screen", "Play", "Pause", "Mute", "Captions", "Help", "Favourites", "Recent", "Templates", "Members",
+]
+
+[pools.textbox]
+all = ["Search", "Message", "Find", "Address", "Title", "Notes field"]
+
+[pools.branch]
+all = [
+  "dev", "staging", "release", "hotfix", "testing", "beta", "experiments", "docs", "cleanup", "develop", "prod",
+  "refactor",
+]
+
+[pools.upstream]
+all = [
+  "origin/dev", "origin/main", "origin/staging", "upstream/main", "origin/release", "origin/develop",
+  "upstream/dev", "origin/beta",
+]
+
+[pools.message]
+en = [
+  "I'm on my way", "running 10 minutes late", "call me when you're free", "see you at the station",
+  "can we meet tomorrow", "the meeting moved to Monday", "I reached home", "happy birthday",
+  "thanks for the notes", "don't forget the charger", "dinner is ready", "I'll call you back", "where are you",
+  "pick me up at 7", "let's play tonight", "send me the slides", "good luck for the exam",
+  "I'm stuck in traffic", "on a call right now", "lunch at 1", "check your email", "the class is cancelled",
+  "bring the keys", "did you eat", "congrats on the new job", "see you soon", "the parcel arrived",
+  "got your message", "share the location", "almost done", "leaving office now", "save me a seat",
+  "movie at 9 tonight", "let me know when you land", "miss you", "I'm outside", "talk later",
+]
+"hi-Latn" = [
+  "main aa raha hoon", "thoda late ho jaunga", "kal milte hain", "free ho to call karo",
+  "main ghar pahunch gaya", "khana kha liya kya", "notes bhej do", "aaj class nahi hai",
+  "abhi busy hoon baad mein baat karte hain", "kitne baje aa rahe ho", "main bahar khada hoon", "chabi le aana",
+  "raste mein hoon", "kal ka plan pakka hai", "birthday mubarak ho", "meeting kal shift ho gayi",
+  "mujhe station se le lo", "charger mat bhoolna", "khana ready hai", "main thodi der mein call karta hoon",
+  "tum kahan ho", "exam ke liye all the best", "traffic mein phansa hoon", "abhi call pe hoon", "lunch ek baje",
+  "apna mail check karo", "slides bhej do yaar", "parcel aa gaya", "location share karo", "bas ho gaya",
+  "office se nikal raha hoon", "mere liye seat rakhna", "raat ko movie chalein", "pahunch ke batana",
+  "baad mein baat karte hain", "kya scene hai", "jaldi aao", "phir milte hain",
+  "theek hai main dekh leta hoon", "accha chalo bye",
+]
+
+[pools.brief]
+en = [
+  "I'll be late", "the report is ready", "I can't make it to the meeting", "I need Friday off",
+  "the invoice is attached", "we should move the call to Thursday", "the server is down again",
+  "the class is moved to room 4", "I'll send the files tonight", "the payment went through", "I'm sick today",
+  "we won the hackathon", "the deadline moved to next week", "my internet is down", "the build is fixed",
+  "I'll join after lunch", "the slides need one more pass", "I got the offer", "we need more test data",
+  "the trip is confirmed", "I'm working from home today", "the demo went well", "I lost my ID card",
+  "the order has shipped",
+]
+"hi-Latn" = [
+  "main late aaunga", "report ready hai", "main meeting mein nahi aa paunga", "mujhe Friday ki chhutti chahiye",
+  "invoice attach kar diya hai", "call ko Thursday pe karte hain", "server phir se down hai",
+  "files aaj raat bhej dunga", "payment ho gaya hai", "aaj meri tabiyat theek nahi hai",
+  "humne hackathon jeet liya", "deadline agle hafte ho gayi", "mera internet band hai", "build theek ho gaya",
+  "lunch ke baad join karunga", "mujhe offer mil gaya", "trip pakki ho gayi", "aaj ghar se kaam kar raha hoon",
+  "demo accha gaya", "mera ID card kho gaya", "order ship ho gaya", "class room 4 mein shift ho gayi",
+  "thoda aur time chahiye", "kal tak kaam ho jayega",
+]
+
+[pools.topic]
+en = [
+  "the project update", "tomorrow's meeting", "the trip plan", "the internship offer", "the rent",
+  "the team lunch", "the new design", "the budget", "my leave", "the client call", "the weekend plan",
+  "the job interview", "the lab results", "the group project", "the electricity bill", "the farewell party",
+  "the course fees", "the hostel room", "the conference", "the product launch",
+]
+"hi-Latn" = [
+  "project update", "kal ki meeting", "trip ka plan", "internship offer", "kiraya", "team lunch", "naya design",
+  "chhutti", "client call", "weekend ka plan", "job interview", "lab results", "group project", "bijli ka bill",
+  "farewell party", "course fees", "hostel room", "conference", "shaadi ki taiyari", "naya launch",
+]
+
+[pools.prompt]
+en = [
+  "fix the login bug", "add a README", "write tests for the parser", "explain this error",
+  "rename the config file", "add dark mode", "update the dependencies", "refactor the payment module",
+  "add logging to the api", "make the build faster", "find why the tests fail", "add a license file",
+  "clean up unused imports", "write a commit message", "add input validation", "speed up the search",
+  "fix the typo in the header", "add a dockerfile", "split the big function", "set up the linter",
+  "add pagination to the list", "document the public functions", "remove the dead code",
+  "upgrade to the new sdk", "add a health check",
+]
+"hi-Latn" = [
+  "login bug theek karo", "README add karo", "parser ke tests likho", "is error ko samjhao",
+  "config file ka naam badlo", "dark mode add karo", "dependencies update karo", "payment module refactor karo",
+  "api mein logging daalo", "build fast karo", "tests kyun fail ho rahe hain dekho", "license file add karo",
+  "unused imports hatao", "commit message likho", "input validation add karo", "search tez karo",
+  "header ka typo theek karo", "dockerfile banao", "badi function ko tod do", "linter set up karo",
+  "list mein pagination daalo", "public functions ka documentation likho", "dead code hatao",
+  "naye sdk pe upgrade karo", "health check add karo",
+]
+
+[pools.ask]
+en = [
+  "explain the steps", "summarise it in three lines", "find the bug", "make it shorter",
+  "translate it to Hindi", "write a reply", "list the key points", "check the grammar", "explain it simply",
+  "turn it into a table", "suggest a better title", "find the mistakes", "rewrite it formally",
+  "give me three examples", "explain the error", "make a checklist from it", "tell me what this means",
+  "convert it to bullet points", "check the logic", "simplify the wording",
+]
+"hi-Latn" = [
+  "steps samjhao", "isko short mein batao", "galti dhundo", "isko chhota karo", "iska reply likho",
+  "main points batao", "grammar check karo", "aasaan bhasha mein samjhao", "iski table banao",
+  "accha sa title batao", "isko formal bana do", "teen examples do", "error ka matlab batao",
+  "isse checklist banao", "iska matlab kya hai", "bullet points mein likho", "logic check karo",
+  "isko hindi mein likho", "isme kya kami hai", "isko saaf likho",
+]
+
+[pools.web_query]
+en = [
+  "best mechanical keyboards under 5000", "weather in Pune tomorrow", "how to center a div",
+  "train timings to Jaipur", "cheap flights to Goa", "python list comprehension", "how to make cold coffee",
+  "nearest metro station", "convert 100 dollars to rupees", "rust borrow checker explained",
+  "upcoming hackathons", "how to tie a tie", "best laptops for students", "git rebase vs merge",
+  "how long to boil eggs", "monsoon forecast", "top tourist places in Kerala", "difference between ram and rom",
+  "how to clean a laptop fan", "cricket score today", "free online sql course", "healthy breakfast ideas",
+  "how to write a cover letter", "best budget phones",
+]
+"hi-Latn" = [
+  "5000 ke under best keyboard", "kal Pune ka mausam", "div ko center kaise kare", "Jaipur ki train timing",
+  "Goa ki sasti flight", "cold coffee kaise banate hain", "sabse paas ka metro station", "100 dollar kitne rupaye",
+  "students ke liye accha laptop", "aaj ka cricket score", "chai banane ka tarika", "Kerala mein ghumne ki jagah",
+  "laptop ka fan kaise saaf kare", "paneer ki recipe", "bijli bachane ke tarike", "sasta phone kaunsa le",
+  "ghar pe workout kaise kare", "Delhi mein aaj ka AQI", "resume kaise likhe", "python kaise seekhe",
+  "baarish kab hogi", "naukri ke liye tips", "neend kyun nahi aati", "sabse accha antivirus",
+]
+
+[pools.yt_query]
+en = [
+  "lofi music", "the latest cricket highlights", "python tutorial for beginners", "the new trailer",
+  "morning yoga", "a pasta recipe", "stand up comedy", "the latest episode of the tech show", "rain sounds",
+  "guitar lessons", "space documentaries", "the top 10 goals", "a cooking channel", "study with me",
+  "football highlights", "the podcast with the founder", "car reviews", "how to draw anime", "relaxing piano",
+  "travel vlogs",
+]
+"hi-Latn" = [
+  "lofi gaane", "cricket ki highlights", "python ka tutorial", "naye gaane", "subah ka yoga",
+  "pasta banane ki video", "comedy video", "us show ka latest episode", "baarish ki awaaz",
+  "guitar seekhne ki video", "space ki documentary", "football ke goals", "khana banane ki video",
+  "padhai ke liye music", "purane gaane", "bhajan", "car ka review", "drawing seekhne ki video", "piano music",
+  "ghumne ki vlogs",
+]
+
+[pools.notion_query]
+en = [
+  "project ideas", "exam dates", "standup notes", "the design doc", "launch checklist", "reading notes",
+  "client feedback", "onboarding", "budget sheet", "interview questions", "lecture notes", "team goals",
+]
+"hi-Latn" = [
+  "projects ki list", "exam ki dates", "standup ke notes", "design doc", "launch ki checklist",
+  "client ka feedback", "onboarding ke notes", "budget ki sheet", "interview ke sawal", "lecture ke notes",
+  "team ke goals", "padhai ka plan",
+]
+
+[pools.t16_text]
+en = [
+  "dark theme", "keyboard shortcuts", "weekly report", "invoice 42", "blue shirt", "export options",
+  "font settings", "my orders", "unread messages", "pending tasks", "last month", "printer setup",
+  "storage usage", "backup settings",
+]
+"hi-Latn" = [
+  "mere orders", "purane messages", "pending kaam", "pichhla mahina", "printer ki setting", "storage kitna bacha",
+  "backup ki setting", "font ka size", "shortcut keys", "naya invoice", "neeli shirt", "weekly report wala page",
+]
+
+# ---------------------------------------------------------------------------------------------------------------
+# Templates, by skill id and language.
+
+[templates."app.launch"]
+en = ["open {app:app}", "launch {app:app}", "start {app:app}", "fire up {app:app}", "open the {app:app} app"]
+"hi-Latn" = ["{app:app} kholo", "{app:app} open karo", "{app:app} chalao", "{app:app} start karo", "{app:app} app kholo"]
+
+[templates."audio.output"]
+en = [
+  "switch audio to my {device:device}", "play sound through the {device:device}", "use my {device:device} for audio",
+  "set the output to {device:device}", "move the sound to my {device:device}",
+]
+"hi-Latn" = [
+  "audio {device:device} pe karo", "sound {device:device} mein chalao", "{device:device} pe audio daalo",
+  "output {device:device} pe set karo", "{device:device} se sound chalao",
+]
+
+[templates."audio.volume"]
+en = [
+  "set volume to {level}", "volume {level}", "make the volume {level} percent", "turn the volume to {level}",
+  "change volume to {level}",
+]
+"hi-Latn" = [
+  "volume {level} karo", "awaaz {level} pe karo", "volume {level} pe set karo", "volume ko {level} kar do",
+  "sound {level} percent karo",
+]
+
+# Optional arguments are given left to right (course, then assignment, then account): the line has no
+# argument names, so leaving out course while giving assignment would read as course.
+[templates."classroom.read"]
+en = [
+  "open classroom", "open my {course:course} class on classroom",
+  "open assignment {assignment:assignment} of {course:course} in classroom",
+  "open assignment {assignment:assignment} of {course:course} in classroom on my {account:profile} profile",
+  "show the pending {course:course} assignment in classroom", "show my pending classroom work",
+]
+"hi-Latn" = [
+  "classroom kholo", "classroom pe {course:course} class kholo",
+  "{course:course} ka assignment {assignment:assignment} classroom pe kholo",
+  "{account:profile} profile pe classroom ka {course:course} assignment {assignment:assignment} kholo",
+  "classroom mein {course:course} ka pending assignment dikhao",
+]
+
+[templates."claude_code.open"]
+en = [
+  "start Claude Code in the {dir:folder}", "open Claude Code in the {dir:folder} folder",
+  "launch Claude Code for {dir:folder}", "start Claude Code here", "open Claude Code",
+]
+"hi-Latn" = [
+  "{dir:folder} mein Claude Code chalu karo", "{dir:folder} folder mein Claude Code kholo",
+  "yahan Claude Code chalu karo", "Claude Code kholo", "{dir:folder} ke liye Claude Code start karo",
+]
+
+[templates."claude_code.prompt"]
+en = [
+  "tell Claude Code {text:prompt}", "ask Claude Code to {text:prompt}", "Claude Code {text:prompt}",
+  "send Claude Code {text:prompt}", "tell Claude Code to {text:prompt}",
+]
+"hi-Latn" = [
+  "Claude Code ko bolo {text:prompt}", "Claude Code se bolo {text:prompt}", "Claude Code ko {text:prompt} bolo",
+  "Claude Code ko likho {text:prompt}", "Claude Code ko kaho {text:prompt}",
+]
+
+[templates."claude_web.compose"]
+en = [
+  "ask Claude to {text:ask}", "paste it into Claude and ask it to {text:ask}", "open Claude and ask it to {text:ask}",
+  "send this to Claude and ask it to {text:ask}",
+  { text = "check {dir:folder} for uncommitted changes and ask Claude to {text:ask}", plan = ["git.status dir={dir}", "claude_web.compose text={text} context=$0"] },
+]
+"hi-Latn" = [
+  "Claude se pucho {text:ask}", "isko Claude mein daal ke bolo {text:ask}", "Claude ko bolo {text:ask}",
+  "Claude mein paste karke bolo {text:ask}",
+  { text = "{dir:folder} mein uncommitted changes dekho aur Claude se bolo {text:ask}", plan = ["git.status dir={dir}", "claude_web.compose text={text} context=$0"] },
+]
+
+[templates.click]
+en = ["click {target:label}", "press {target:label}", "click on {target:label}", "hit the {target:label} button", "tap {target:label}"]
+"hi-Latn" = [
+  "{target:label} pe click karo", "{target:label} dabao", "{target:label} wale button pe click karo",
+  "{target:label} pe tap karo", "{target:label} click karo",
+]
+
+[templates."display.topology"]
+en = [
+  "{mode} my display", "switch display to {mode}", "set the screen to {mode}", "change display mode to {mode}",
+  "make the display {mode}",
+]
+"hi-Latn" = [
+  "screen {mode} karo", "display {mode} pe karo", "display ko {mode} mode mein daalo", "screen {mode} mode pe set karo",
+  "monitor {mode} karo",
+]
+
+[templates."fs.find_project"]
+en = [
+  "find project {project:folder}", "where is the {project:folder} project", "find the {project:folder} folder",
+  "locate {project:folder}", "search for the {project:folder} project",
+]
+"hi-Latn" = [
+  "project {project:folder} kahan hai", "{project:folder} project dhundo", "{project:folder} folder kahan hai",
+  "{project:folder} wala project dhundo", "mera {project:folder} project kahan hai",
+]
+
+[templates."fs.mkdir"]
+en = [
+  "create a project called {name:new_name}", "create project {name:new_name}",
+  "make a new folder called {name:new_name}", "make a folder {name:new_name} in {parent:folder}",
+  "create a folder called {name:new_name} inside {parent:folder}",
+]
+"hi-Latn" = [
+  "{name:new_name} naam ka project banao", "{name:new_name} naam ka folder banao", "naya folder banao {name:new_name}",
+  "{parent:folder} mein {name:new_name} naam ka folder banao", "{parent:folder} ke andar {name:new_name} folder banao",
+]
+
+[templates."fs.recycle"]
+en = [
+  "delete the {target:folder} folder", "delete {target:folder}", "move {target:folder} to the recycle bin",
+  "throw away the {target:folder} folder", "remove the {target:folder} folder",
+]
+"hi-Latn" = [
+  "{target:folder} folder hata do", "{target:folder} delete karo", "{target:folder} ko recycle bin mein daalo",
+  "{target:folder} wala folder hatao", "{target:folder} folder delete kar do",
+]
+
+[templates."fs.zip"]
+en = [
+  "zip {dir:folder}", "zip the {dir:folder} folder", "compress {dir:folder}", "make a zip of {dir:folder}",
+  "create a zip file of the {dir:folder} folder",
+]
+"hi-Latn" = [
+  "{dir:folder} ko zip karo", "{dir:folder} folder zip kar do", "{dir:folder} ka zip banao", "{dir:folder} compress karo",
+  "{dir:folder} ki zip file banao",
+]
+
+[templates."gcp.billing_report"]
+en = [
+  "show the GCP bill for {project:gcp} for the last {range:days}",
+  "GCP billing for {project:gcp} over the last {range:days}",
+  "how much did {project:gcp} cost in the last {range:days}",
+  "show the GCP bill for {project:gcp} for the last {range:days} on my {account:profile} profile",
+  "open the {project:gcp} billing report for the last {range:days}",
+]
+"hi-Latn" = [
+  "{project:gcp} ka pichhle {range:days} ka GCP bill dikhao",
+  "{account:profile} profile pe {project:gcp} ka pichhle {range:days} ka GCP bill dikhao",
+  "pichhle {range:days} mein {project:gcp} ka kharcha kitna hua",
+  "{project:gcp} ki GCP billing pichhle {range:days} ki dikhao",
+  "GCP pe {project:gcp} ka pichhle {range:days} ka bill batao",
+]
+
+[templates."git.fetch"]
+en = [
+  "fetch {dir:folder}", "fetch the {dir:folder} repo", "git fetch in {dir:folder}",
+  "fetch the latest changes for {dir:folder}", "run a fetch on {dir:folder}",
+]
+"hi-Latn" = [
+  "{dir:folder} fetch karo", "{dir:folder} repo fetch kar do", "{dir:folder} mein git fetch karo",
+  "{dir:folder} ke latest changes fetch karo", "{dir:folder} ka fetch chalao",
+]
+
+[templates."git.ff_only"]
+en = [
+  "fast forward {dir:folder} to {upstream:upstream}", "pull {upstream:upstream} into {dir:folder}",
+  "update {dir:folder} from {upstream:upstream}", "fast forward the {dir:folder} repo to {upstream:upstream}",
+  "pull the latest {upstream:upstream} in {dir:folder}",
+]
+"hi-Latn" = [
+  "{dir:folder} ko {upstream:upstream} tak fast forward karo", "{dir:folder} mein {upstream:upstream} pull karo",
+  "{upstream:upstream} se {dir:folder} update karo", "{dir:folder} repo {upstream:upstream} se pull karo",
+  "{dir:folder} mein latest {upstream:upstream} pull karo",
+]
+
+[templates."git.stash"]
+en = [
+  "stash my changes in {dir:folder}", "stash the changes in the {dir:folder} repo", "git stash in {dir:folder}",
+  "stash everything in {dir:folder}", "put my {dir:folder} changes in the stash",
+]
+"hi-Latn" = [
+  "{dir:folder} ke changes stash karo", "{dir:folder} mein stash karo", "{dir:folder} ka kaam stash kar do",
+  "{dir:folder} repo ke changes stash kar do", "{dir:folder} mein git stash chalao",
+]
+
+[templates."git.status"]
+en = [
+  "any uncommitted changes in {dir:folder}", "git status for {dir:folder}", "is {dir:folder} clean",
+  "what changed in {dir:folder}", "show the status of the {dir:folder} repo",
+]
+"hi-Latn" = [
+  "{dir:folder} mein kuch uncommitted hai kya", "{dir:folder} ka git status batao", "{dir:folder} clean hai kya",
+  "{dir:folder} mein kya badla hai", "{dir:folder} repo ka status dikhao",
+]
+
+[templates."git.switch"]
+en = [
+  "switch {dir:folder} to {branch:branch}", "check out {branch:branch} in {dir:folder}",
+  "move {dir:folder} to the {branch:branch} branch", "switch the {dir:folder} repo to {branch:branch}",
+  "change {dir:folder} to branch {branch:branch}",
+]
+"hi-Latn" = [
+  "{dir:folder} ko {branch:branch} branch pe le jao", "{dir:folder} mein {branch:branch} branch checkout karo",
+  "{dir:folder} ko {branch:branch} pe switch karo", "{dir:folder} repo {branch:branch} branch pe karo",
+  "{dir:folder} ki branch {branch:branch} karo",
+]
+
+[templates."github.create_repo"]
+en = [
+  "create a GitHub repo called {name:new_name}", "make a new GitHub repository named {name:new_name}",
+  "create a {visibility} GitHub repo called {name:new_name}",
+  "create a GitHub repo called {name:new_name} and make it {visibility}", "new GitHub repo {name:new_name}",
+]
+"hi-Latn" = [
+  "{name:new_name} naam ka GitHub repo banao", "GitHub pe {name:new_name} repo banao",
+  "{name:new_name} naam ka {visibility} GitHub repo banao", "{name:new_name} ka naya GitHub repo banao",
+  "GitHub pe {visibility} repo banao {name:new_name}",
+]
+
+[templates."gmail.send"]
+en = [
+  { text = "mail {to:contact} that {text:brief}", draft = true },
+  { text = "email {to:contact} that {text:brief}", draft = true },
+  { text = "write a mail to {to:contact} saying {text:brief}", draft = true },
+  { text = "send {to:contact} an email about {text:topic}", draft = true },
+  { text = "draft an email to {to:contact} about {text:topic}", draft = true },
+]
+"hi-Latn" = [
+  { text = "{to:contact} ko mail karo ki {text:brief}", draft = true },
+  { text = "{to:contact} ko email bhejo ki {text:brief}", draft = true },
+  { text = "{to:contact} ko {text:topic} ke baare mein mail likho", draft = true },
+  { text = "{to:contact} ko mail likho ki {text:brief}", draft = true },
+  { text = "{to:contact} ke liye {text:topic} pe email draft karo", draft = true },
+]
+
+[templates."instagram.latest_shared"]
+en = [
+  "get the latest {kind} in this thread", "copy the link of the newest {kind} here",
+  "find the last {kind} shared in this chat", "grab the latest {kind} from this thread",
+  "what's the latest {kind} in this chat",
+]
+"hi-Latn" = [
+  "is chat ki latest {kind} ka link do", "is thread ki nayi {kind} ka link do", "yahan ki latest {kind} dhundo",
+  "is chat mein last {kind} kaunsi thi", "is thread se latest {kind} nikalo",
+]
+
+[templates."instagram.open_thread"]
+en = [
+  "open my instagram DMs with {thread:contact}", "open my chat with {thread:contact} on instagram",
+  "go to {thread:contact} on instagram", "open the instagram thread with {thread:contact}",
+  "open {thread:contact} on instagram",
+]
+"hi-Latn" = [
+  "instagram pe {thread:contact} wali chat kholo", "instagram pe {thread:contact} ki chat kholo",
+  "{thread:contact} ka instagram DM kholo", "{thread:contact} ki insta chat dikhao",
+  "instagram mein {thread:contact} se chat kholo",
+]
+
+[templates."instagram.send"]
+en = [
+  "DM {thread:contact} on instagram {text:message}", "send {thread:contact} a DM saying {text:message}",
+  "instagram {thread:contact} {text:message}", "message {thread:contact} on instagram {text:message}",
+  { text = "write {thread:contact} an instagram DM about {text:topic}", draft = true },
+]
+"hi-Latn" = [
+  "{thread:contact} ko instagram pe bolo {text:message}", "{thread:contact} ko insta pe likho {text:message}",
+  "instagram pe {thread:contact} ko bhejo {text:message}", "{thread:contact} ko DM karo {text:message}",
+  { text = "{thread:contact} ko {text:topic} ke baare mein insta DM likho", draft = true },
+]
+
+[templates."net.bluetooth"]
+en = ["turn bluetooth {state}", "bluetooth {state}", "switch bluetooth {state}", "set bluetooth {state}", "turn {state} bluetooth"]
+"hi-Latn" = ["bluetooth {state} karo", "bluetooth {state} kar do", "bluetooth ko {state} karo", "bluetooth {state} karna", "bluetooth {state} rakho"]
+
+[templates."net.wifi"]
+en = ["turn wifi {state}", "wifi {state}", "switch the wifi {state}", "turn {state} the wifi", "put wifi {state}"]
+"hi-Latn" = ["wifi {state} karo", "wifi {state} kar do", "wifi ko {state} karo", "wifi {state} karna", "wifi {state} rakho"]
+
+[templates."notion.click"]
+en = [
+  "click the {target:label} toggle", "click {target:label} in notion", "open the {target:label} toggle in notion",
+  "expand the {target:label} toggle", "press {target:label} in notion",
+]
+"hi-Latn" = [
+  "{target:label} wale toggle pe click karo", "notion mein {target:label} pe click karo", "{target:label} toggle kholo",
+  "notion mein {target:label} dabao", "{target:label} wala toggle expand karo",
+]
+
+[templates."notion.open"]
+en = [
+  "open the {page:page} page in notion", "open {page:page} in notion", "show my {page:page} page in notion",
+  "go to the {page:page} page in notion", "notion open {page:page}",
+]
+"hi-Latn" = [
+  "notion mein {page:page} page kholo", "notion mein {page:page} kholo", "{page:page} wala notion page kholo",
+  "notion pe {page:page} dikhao", "mera {page:page} page notion mein kholo",
+]
+
+[templates."notion.search"]
+en = [
+  "show my notion pages", "search notion for {query:notion_query}", "find {query:notion_query} in notion",
+  "look up {query:notion_query} in notion", "search my notion for {query:notion_query}", "list my recent notion pages",
+]
+"hi-Latn" = [
+  "notion pages dikhao", "notion mein {query:notion_query} dhundo", "notion pe {query:notion_query} search karo",
+  "notion mein {query:notion_query} ke baare mein dhundo", "mere notion pages dikhao",
+]
+
+[templates."py.find_venvs"]
+en = [
+  "find the venvs in {dir:folder}", "find virtual environments in {dir:folder}", "are there any venvs in {dir:folder}",
+  "list the python venvs in the {dir:folder} folder", "show venvs inside {dir:folder}",
+]
+"hi-Latn" = [
+  "{dir:folder} mein venv dhundo", "{dir:folder} mein kitne venv hain", "{dir:folder} ke venv dikhao",
+  "{dir:folder} folder mein virtual env dhundo", "{dir:folder} mein python venv hai kya",
+]
+
+[templates."shell.reveal"]
+en = [
+  "show {path:folder} in explorer", "open {path:folder} in file explorer", "reveal the {path:folder} folder",
+  "open the {path:folder} folder", "show me where {path:folder} is",
+]
+"hi-Latn" = [
+  "{path:folder} folder dikhao", "{path:folder} explorer mein kholo", "{path:folder} folder kholo",
+  "explorer mein {path:folder} dikhao", "{path:folder} wala folder dikhao",
+]
+
+[templates."steam.accounts"]
+en = [
+  "show my steam accounts", "list my steam accounts", "which steam accounts do I have", "what accounts are on steam",
+  "show the accounts on steam",
+]
+"hi-Latn" = [
+  "steam accounts dikhao", "mere steam accounts dikhao", "steam pe kaun kaun se accounts hain",
+  "mere kitne steam accounts hain", "steam ke accounts batao",
+]
+
+[templates."steam.find_game"]
+en = [
+  "is {game:game} installed on steam", "do I have {game:game} on steam", "check if {game:game} is installed",
+  "find {game:game} in my steam library", "is {game:game} in my library",
+]
+"hi-Latn" = [
+  "steam pe {game:game} hai kya", "{game:game} installed hai kya", "steam library mein {game:game} dhundo",
+  "mere paas {game:game} hai kya steam pe", "{game:game} steam pe installed hai kya",
+]
+
+[templates."steam.launch"]
+en = [
+  "start {game:game} on steam", "play {game:game} on steam", "run {game:game} from steam", "open {game:game} on steam",
+  "boot up {game:game} on steam",
+]
+"hi-Latn" = [
+  "steam pe {game:game} start karo", "steam pe {game:game} chalao", "steam se {game:game} kholo",
+  "{game:game} steam pe chalu karo", "steam mein {game:game} start kar do",
+]
+
+[templates."steam.switch_account"]
+en = [
+  "switch steam to my {account:steam_account} account", "log into my {account:steam_account} steam account",
+  "use the {account:steam_account} account on steam", "change steam to the {account:steam_account} account",
+  "switch to my {account:steam_account} account on steam",
+]
+"hi-Latn" = [
+  "steam pe {account:steam_account} account lagao", "steam ka account {account:steam_account} pe badlo",
+  "{account:steam_account} wale steam account pe switch karo", "steam mein {account:steam_account} account kholo",
+  "steam ko {account:steam_account} account pe karo",
+]
+
+[templates."t16.step"]
+en = [
+  { text = "turn on {target:label} in this app", acts = ["k {target}"] },
+  { text = "go to {target:label} in this app", acts = ["k {target}"] },
+  { text = "search this app for {query:t16_text}", acts = ["t {box:textbox} {query}", "e"] },
+  { text = "type {query:t16_text} in the box and press enter", acts = ["t {box:textbox} {query}", "e"] },
+  { text = "scroll down in this app", acts = ["sd"] },
+  { text = "scroll up in this app", acts = ["su"] },
+]
+"hi-Latn" = [
+  { text = "is app mein {target:label} on karo", acts = ["k {target}"] },
+  { text = "is app mein {target:label} kholo", acts = ["k {target}"] },
+  { text = "is app mein {query:t16_text} search karo", acts = ["t {box:textbox} {query}", "e"] },
+  { text = "box mein {query:t16_text} likho aur enter dabao", acts = ["t {box:textbox} {query}", "e"] },
+  { text = "is app mein neeche scroll karo", acts = ["sd"] },
+  { text = "is app mein upar scroll karo", acts = ["su"] },
+]
+
+# A trigger line comes first and the action it wraps is the next line.
+[templates."trigger.after"]
+en = [
+  { text = "turn wifi {state} in {dur:duration}", plan = ["trigger.after dur={dur}", "net.wifi state={state}"] },
+  { text = "turn bluetooth {state} after {dur:duration}", plan = ["trigger.after dur={dur}", "net.bluetooth state={state}"] },
+  { text = "in {dur:duration} set the volume to {level}", plan = ["trigger.after dur={dur}", "audio.volume level={level}"] },
+  { text = "open {app:app} in {dur:duration}", plan = ["trigger.after dur={dur}", "app.launch app={app}"] },
+  { text = "after {dur:duration} switch audio to my {device:device}", plan = ["trigger.after dur={dur}", "audio.output device={device}"] },
+]
+"hi-Latn" = [
+  { text = "{dur:duration} baad wifi {state} karo", plan = ["trigger.after dur={dur}", "net.wifi state={state}"] },
+  { text = "{dur:duration} baad bluetooth {state} kar do", plan = ["trigger.after dur={dur}", "net.bluetooth state={state}"] },
+  { text = "{dur:duration} baad volume {level} karo", plan = ["trigger.after dur={dur}", "audio.volume level={level}"] },
+  { text = "{dur:duration} baad {app:app} kholo", plan = ["trigger.after dur={dur}", "app.launch app={app}"] },
+  { text = "{dur:duration} baad display {mode} karo", plan = ["trigger.after dur={dur}", "display.topology mode={mode}"] },
+]
+
+[templates."trigger.at"]
+en = [
+  { text = "turn wifi {state} at {time:clock}", plan = ["trigger.at time={time}", "net.wifi state={state}"] },
+  { text = "at {time:clock} turn bluetooth {state}", plan = ["trigger.at time={time}", "net.bluetooth state={state}"] },
+  { text = "open {app:app} at {time:clock}", plan = ["trigger.at time={time}", "app.launch app={app}"] },
+  { text = "set volume to {level} at {time:clock}", plan = ["trigger.at time={time}", "audio.volume level={level}"] },
+  { text = "switch display to {mode} at {time:clock}", plan = ["trigger.at time={time}", "display.topology mode={mode}"] },
+]
+"hi-Latn" = [
+  { text = "{time:clock} wifi {state} karo", plan = ["trigger.at time={time}", "net.wifi state={state}"] },
+  { text = "{time:clock} bluetooth {state} kar do", plan = ["trigger.at time={time}", "net.bluetooth state={state}"] },
+  { text = "{time:clock} {app:app} kholo", plan = ["trigger.at time={time}", "app.launch app={app}"] },
+  { text = "{time:clock} volume {level} karo", plan = ["trigger.at time={time}", "audio.volume level={level}"] },
+  { text = "{time:clock} audio {device:device} pe karo", plan = ["trigger.at time={time}", "audio.output device={device}"] },
+]
+
+[templates."trigger.on_process_start"]
+en = [
+  { text = "turn wifi {state} when {process:game} starts", plan = ["trigger.on_process_start process={process}", "net.wifi state={state}"] },
+  { text = "when {process:game} starts turn bluetooth {state}", plan = ["trigger.on_process_start process={process}", "net.bluetooth state={state}"] },
+  { text = "set volume to {level} when {process:app} opens", plan = ["trigger.on_process_start process={process}", "audio.volume level={level}"] },
+  { text = "turn wifi {state} once {process:game} opens", plan = ["trigger.on_process_start process={process}", "net.wifi state={state}"] },
+  { text = "switch audio to my {device:device} when {process:game} starts", plan = ["trigger.on_process_start process={process}", "audio.output device={device}"] },
+]
+"hi-Latn" = [
+  { text = "{process:game} start ho to wifi {state} karo", plan = ["trigger.on_process_start process={process}", "net.wifi state={state}"] },
+  { text = "{process:game} chalu hote hi bluetooth {state} karo", plan = ["trigger.on_process_start process={process}", "net.bluetooth state={state}"] },
+  { text = "{process:app} khulte hi volume {level} karo", plan = ["trigger.on_process_start process={process}", "audio.volume level={level}"] },
+  { text = "jab {process:game} start ho tab wifi {state} kar do", plan = ["trigger.on_process_start process={process}", "net.wifi state={state}"] },
+  { text = "{process:game} shuru ho to audio {device:device} pe karo", plan = ["trigger.on_process_start process={process}", "audio.output device={device}"] },
+]
+
+# The process to watch is the output of the line that starts it ($0).
+[templates."trigger.on_process_exit"]
+en = [
+  { text = "start {game:game} on steam and turn wifi {state} when it closes", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "net.wifi state={state}"] },
+  { text = "open {app:app} and turn bluetooth {state} when I close it", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "net.bluetooth state={state}"] },
+  { text = "play {game:game} on steam and set the volume to {level} when it exits", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "audio.volume level={level}"] },
+  { text = "launch {app:app} and switch display to {mode} when it closes", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "display.topology mode={mode}"] },
+  { text = "start {game:game} on steam and when it quits turn wifi {state}", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "net.wifi state={state}"] },
+]
+"hi-Latn" = [
+  { text = "steam pe {game:game} chalao aur band hone pe wifi {state} karo", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "net.wifi state={state}"] },
+  { text = "{app:app} kholo aur band hone pe bluetooth {state} kar do", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "net.bluetooth state={state}"] },
+  { text = "steam pe {game:game} start karo aur khatam hone pe volume {level} karo", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "audio.volume level={level}"] },
+  { text = "{app:app} chalao aur band ho to display {mode} karo", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "display.topology mode={mode}"] },
+  { text = "steam se {game:game} kholo aur game band ho to wifi {state} karo", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "net.wifi state={state}"] },
+]
+
+[templates."vscode.open"]
+en = [
+  "open {dir:folder} in VS Code", "open the {dir:folder} folder in VS Code", "launch VS Code in {dir:folder}",
+  "edit {dir:folder} in VS Code", "open VS Code on {dir:folder}",
+]
+"hi-Latn" = [
+  "{dir:folder} VS Code mein kholo", "VS Code mein {dir:folder} kholo", "{dir:folder} folder VS Code mein khol do",
+  "{dir:folder} ko VS Code mein open karo", "VS Code pe {dir:folder} chalao",
+]
+
+[templates."web.search"]
+en = [
+  "google {query:web_query}", "search the web for {query:web_query}", "look up {query:web_query}",
+  "search for {query:web_query} on google", "search {query:web_query}",
+]
+"hi-Latn" = [
+  "{query:web_query} google karo", "google pe {query:web_query} search karo", "{query:web_query} dhundo google pe",
+  "google mein {query:web_query} dekho", "net pe {query:web_query} search karo",
+]
+
+[templates."whatsapp.send"]
+en = [
+  "whatsapp {chat:contact} {text:message}", "send {chat:contact} a WhatsApp saying {text:message}",
+  "message {chat:contact} on WhatsApp {text:message}", "tell {chat:contact} on WhatsApp {text:message}",
+  { text = "write a WhatsApp message to {chat:contact} about {text:topic}", draft = true },
+]
+"hi-Latn" = [
+  "{chat:contact} ko whatsapp pe bolo {text:message}", "{chat:contact} ko whatsapp karo {text:message}",
+  "whatsapp pe {chat:contact} ko bhejo {text:message}", "{chat:contact} ko message bhejo {text:message}",
+  { text = "{chat:contact} ko {text:topic} ke baare mein whatsapp message likho", draft = true },
+]
+
+[templates."youtube.like"]
+en = ["like this video", "hit like on this video", "like the video", "give this video a like", "thumbs up this video"]
+"hi-Latn" = ["is video ko like karo", "video like kar do", "is video pe like karo", "ye video like karo", "video pe like daal do"]
+
+[templates."youtube.play"]
+en = [
+  "play {query:yt_query} on youtube", "put on {query:yt_query} on youtube", "youtube {query:yt_query}",
+  "find {query:yt_query} on youtube and play it", "play {query:yt_query}",
+]
+"hi-Latn" = [
+  "youtube pe {query:yt_query} chalao", "youtube pe {query:yt_query} lagao", "{query:yt_query} youtube pe chalao",
+  "youtube mein {query:yt_query} play karo", "youtube pe {query:yt_query} dikhao",
+]
+
+# Composites (skills/chains/).
+
+[templates."claude_code.start"]
+en = [
+  "start Claude Code there and send {text:prompt}", "start Claude Code in {dir:folder} and tell it {text:prompt}",
+  "open Claude Code in the {dir:folder} folder and ask it to {text:prompt}",
+  "start Claude Code here and tell it to {text:prompt}", "launch Claude Code in {dir:folder} and send {text:prompt}",
+]
+"hi-Latn" = [
+  "wahan Claude Code chalu karo aur bolo {text:prompt}", "{dir:folder} mein Claude Code chalu karo aur bolo {text:prompt}",
+  "{dir:folder} mein Claude Code kholo aur usko bolo {text:prompt}", "yahan Claude Code start karo aur bolo {text:prompt}",
+  "{dir:folder} folder mein Claude Code chalao aur kaho {text:prompt}",
+]
+
+[templates."game.launch"]
+en = [
+  "launch {game:game}",
+  "launch {game:game} on not the {account:steam_account} account",
+  { text = "launch {game:game} and turn wifi off", set = ["wifi"] },
+  { text = "launch {game:game} on not the {account:steam_account} account and turn wifi off", set = ["wifi"] },
+  { text = "play {game:game} but not on my {account:steam_account} account and keep wifi off while it runs", set = ["wifi"] },
+  { text = "launch {game:game} with wifi off", set = ["wifi"] },
+]
+"hi-Latn" = [
+  "{game:game} chalao",
+  "{game:game} chalao {account:steam_account} wale account pe nahi",
+  { text = "{game:game} chalao aur wifi band karo", set = ["wifi"] },
+  { text = "{game:game} chalao {account:steam_account} wale account pe nahi aur wifi band karo", set = ["wifi"] },
+  { text = "{game:game} launch karo wifi band karke", set = ["wifi"] },
+]
+
+[templates."project.clean_zip"]
+en = [
+  "zip {project:folder} without the venv", "go to {project:folder} delete its venv and zip it",
+  "clean the venv out of {project:folder} and zip it", "zip the {project:folder} project without its virtual env",
+  "remove the venv from {project:folder} and make a zip",
+]
+"hi-Latn" = [
+  "{project:folder} ka venv hata ke zip karo", "{project:folder} ka venv hata ke zip kar do",
+  "{project:folder} se venv nikal ke zip banao", "venv hata ke {project:folder} zip karo",
+  "{project:folder} project bina venv ke zip karo",
+]
+
+[templates."project.open_latest"]
+en = [
+  "open VS Code on {project:folder} and pull the latest dev", "open {project:folder} in VS Code and pull the latest dev",
+  "open {project:folder} in VS Code and get the latest dev", "pull the latest dev in {project:folder} and open it in VS Code",
+  "open the {project:folder} project in VS Code with the latest dev",
+]
+"hi-Latn" = [
+  "{project:folder} VS Code mein kholo aur latest dev pull karo", "{project:folder} ko VS Code mein kholo aur dev ka latest lo",
+  "VS Code mein {project:folder} kholo aur latest dev pull kar do", "{project:folder} mein latest dev pull karke VS Code mein kholo",
+  "{project:folder} VS Code mein kholo latest dev ke saath",
+]
+
+[templates.reel_to_whatsapp]
+en = [
+  "send {to:contact} the latest reel from my DMs", "forward the latest reel in my DMs to {to:contact} on WhatsApp",
+  "share the reel from my instagram DMs with {to:contact}", "send the newest reel from my DMs to {to:contact}",
+  "whatsapp {to:contact} the latest reel from my DMs",
+]
+"hi-Latn" = [
+  "mere DM wali reel {to:contact} ko bhej do", "DM wali latest reel {to:contact} ko whatsapp pe bhejo",
+  "insta DM ki reel {to:contact} ko bhejo", "meri latest DM reel {to:contact} ko forward karo",
+  "{to:contact} ko DM wali reel bhejo",
+]
