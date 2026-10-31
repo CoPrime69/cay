@@ -164,12 +164,14 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 
 ## 7. Windows backend
 
-`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`; off Windows
-the crate is empty. One module per trait family, each hiding every OS type behind the trait. Every
-`unsafe` block carries a `// SAFETY:` comment (clippy's `undocumented_unsafe_blocks` is on), and
-every handle is owned by `OwnedHandle` or a small drop guard, so no error path leaks one. Win32
-errors map to `PlatformError` in one place (`error.rs`): not found, denied, unsupported and busy
-codes get their variant, the rest are `Os(code)`.
+`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`, and on COM
+APIs (DXGI, DXCore) through `windows`; off Windows the crate is empty. One module per trait family,
+each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
+(clippy's `undocumented_unsafe_blocks` is on), every handle is owned by `OwnedHandle` or a small
+drop guard, and every COM object by its `windows` wrapper, which releases it on drop, so no error
+path leaks one. Win32 errors and COM `HRESULT`s map to `PlatformError` in one place (`error.rs`):
+not found, denied, unsupported and busy codes get their variant (an `HRESULT` that wraps a Win32
+code maps like the code), the rest are `Os(code)`.
 
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
@@ -195,3 +197,29 @@ codes get their variant, the rest are `Os(code)`.
   Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
   belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
   working set and `Memory::set_priority` sets the memory priority.
+- **GPU adapters** (`gpu`, `WinGpu`). `adapters` lists DXGI's adapters (`EnumAdapters1`) with
+  each one's LUID, name and dedicated VRAM, the software adapter (WARP) included, so the list is
+  never empty. DXGI cannot tell an integrated GPU from a discrete one, so DXCore's `IsIntegrated`
+  property decides: an adapter is discrete when it is hardware and DXCore says it is not
+  integrated, and one DXCore cannot classify is not discrete. DXGI and DXCore are not apartment
+  COM, so no thread needs `CoInitializeEx`; each call creates its factory and releases every
+  object before it returns.
+- **VRAM budget.** `budget` reads the adapter's local segment with
+  `IDXGIAdapter3::QueryVideoMemoryInfo`. Its `budget` is what Windows lets Cay use under the
+  current pressure from every process, and its `usage` counts only Cay's own process, so it is an
+  estimate of global pressure; a child's own VRAM comes from `Processes::memory`.
+- **3D use.** `process_3d_use` sums the `GPU Engine` counter's `Utilization Percentage` over the
+  process's 3D-engine instances (`pid_<pid>_..._engtype_3D`) on every adapter. PDH computes this
+  rate from two reads, so the query stays open between calls: a call within 2 s of the previous
+  one measures over that gap and took 1.2 to 1.9 ms on the baseline laptop; any other call reads
+  twice, 200 ms (est.) apart, and blocks that long. The first call in a process took 1.15 to
+  1.65 s, most of it the one-time counter-name load the first `memory` read also pays, so it
+  belongs off every gated path like that read. A machine without the counters gives
+  `Unsupported`.
+- **Device match.** `match_device` parses `llama-server --list-devices`, where every backend
+  prints `<id>: <name> (<total> MiB, <free> MiB free)`. The match is the one line whose name
+  equals the adapter's, ignoring case and spacing, and whose total is within 10% of the adapter's
+  dedicated VRAM: on the baseline laptop CUDA lists the discrete GPU at 6143 MiB and Vulkan at
+  5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
+  counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
+  an integrated GPU does not match; only a discrete GPU is pinned.
