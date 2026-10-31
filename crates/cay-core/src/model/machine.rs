@@ -311,14 +311,16 @@ impl Machine {
         live.loaded = true;
     }
 
-    /// A child failed to load, lost its offload or spilled: a GPU child steps the tier down, a
-    /// CPU child is respawned on the next use.
+    /// A child failed to load, lost its offload or spilled: a GPU child steps the tier down,
+    /// Srota on the CPU gives way to Moonshine until the next warming, and any other CPU child is
+    /// respawned on the next use.
     fn failed(&mut self, c: Child, why: Reason) {
         let Some(on) = self.on(c) else {
             return;
         };
         self.kill(c);
         match (self.life, on) {
+            (_, Placement::Cpu) if c == Child::Srota => self.speech = Speech::Moonshine,
             (Lifecycle::Vision { .. }, Placement::Gpu) if c == Child::Vision => {
                 self.leave_vision(why)
             }

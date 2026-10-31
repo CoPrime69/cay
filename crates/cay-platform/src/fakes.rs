@@ -425,15 +425,12 @@ pub struct GpuState {
     pub budgets: HashMap<u64, VramInfo>,
     /// 3D use per pid; absent pids report 0.0.
     pub process_3d: HashMap<u32, f32>,
-    /// GPU memory per pid; absent pids report none.
-    pub process_memory: HashMap<u32, GpuMemInfo>,
     /// The `--list-devices` entry per adapter luid; it matches only a list that names it, and an
     /// absent luid matches nothing.
     pub devices: HashMap<u64, GpuDevice>,
 }
 
-/// Fake [`Gpu`]: scripted adapters, per-adapter budgets and devices, and per-process 3D use and
-/// GPU memory.
+/// Fake [`Gpu`]: scripted adapters, per-adapter budgets and devices, and per-process 3D use.
 pub type FakeGpu = Fake<GpuState>;
 
 impl Gpu for FakeGpu {
@@ -454,16 +451,6 @@ impl Gpu for FakeGpu {
     fn process_3d_use(&self, pid: u32) -> Result<f32> {
         self.log.query("process_3d_use")?;
         Ok(self.state().process_3d.get(&pid).copied().unwrap_or(0.0))
-    }
-
-    fn process_memory(&self, pid: u32) -> Result<GpuMemInfo> {
-        self.log.query("process_memory")?;
-        Ok(self
-            .state()
-            .process_memory
-            .get(&pid)
-            .copied()
-            .unwrap_or_default())
     }
 
     fn match_device(&self, a: &Adapter, list: &str) -> Option<GpuDevice> {

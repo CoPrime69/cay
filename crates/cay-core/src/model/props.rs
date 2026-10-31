@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use cay_platform::fakes::{self, Fakes};
-use cay_platform::{Adapter, GpuMemInfo, LaunchSpec, MemInfo, VramInfo};
+use cay_platform::{Adapter, LaunchSpec, MemInfo, VramInfo};
 use cay_skill_api::ids::TaskId;
 use proptest::prelude::*;
 
@@ -233,7 +233,7 @@ fn gpu_platform(budget_mib: u64, usage_mib: u64) -> (cay_platform::Platform, Fak
         OWN_PID,
         MemInfo {
             private_commit: 80 * MIB,
-            working_set: 0,
+            ..MemInfo::default()
         },
     );
     (p, f)
@@ -252,13 +252,8 @@ fn script(d: &Driver<'_>, f: &Fakes, fp: &Footprint) -> u64 {
             MemInfo {
                 private_commit: (host + vram) * MIB,
                 working_set: 0,
-            },
-        );
-        f.gpu.state().process_memory.insert(
-            pid,
-            GpuMemInfo {
-                dedicated: vram * MIB,
-                shared: 0,
+                gpu_dedicated: vram * MIB,
+                gpu_shared: 0,
             },
         );
         host_total += host;

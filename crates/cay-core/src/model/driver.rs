@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::iter;
 use std::time::Instant;
 
-use cay_platform::{ChildHandle, LaunchSpec, MemPriority, Platform, Receiver};
+use cay_platform::{ChildHandle, LaunchSpec, MemPriority, Platform, PlatformError, Receiver};
 
 use super::*;
 
@@ -68,7 +68,10 @@ impl<'p> Driver<'p> {
     pub fn handle(&mut self, now: Instant, ev: Event) -> Vec<Command> {
         let mut queue = VecDeque::from([ev]);
         let mut notices = Vec::new();
-        while let Some(ev) = queue.pop_front() {
+        for _ in 0..MAX_STEPS {
+            let Some(ev) = queue.pop_front() else {
+                return notices;
+            };
             for cmd in self.machine.handle(now, ev) {
                 match cmd {
                     Command::ReadVram => queue.push_back(Event::Vram(self.read_vram())),
@@ -88,12 +91,12 @@ impl<'p> Driver<'p> {
                 }
             }
         }
+        debug_assert!(queue.is_empty(), "the machine ran past the step budget");
         notices
     }
 
     fn spawn(&mut self, spec: &ChildSpec) -> bool {
         let line = LaunchSpec {
-            suspended_job: true,
             priority: spec.priority,
             ..(self.launch_line)(spec)
         };
@@ -138,29 +141,29 @@ impl<'p> Driver<'p> {
     }
 
     /// The RAM cap's metric: private commit minus dedicated and shared GPU memory, summed over
-    /// `cay.exe` and its children. Windows charges a process's VRAM to its private commit, so the
-    /// raw sum would count VRAM. A process whose commit cannot be read has exited and counts 0;
-    /// GPU memory that cannot be read is not subtracted, which errs high.
+    /// `cay.exe` and its children (docs/architecture.md, "Windows backend", says why). A process
+    /// that is gone counts 0; one whose memory cannot be read otherwise counts as over the cap,
+    /// so an unknown figure steps down instead of passing.
     fn commit_mib(&self) -> u32 {
         let pids = iter::once(self.own_pid).chain(self.children.values().map(|(h, _)| h.pid));
         let bytes = pids
-            .map(|pid| {
-                let commit = self
-                    .platform
-                    .processes
-                    .memory(pid)
-                    .map_or(0, |m| m.private_commit);
-                let gpu = self
-                    .platform
-                    .gpu
-                    .process_memory(pid)
-                    .map_or(0, |g| g.dedicated.saturating_add(g.shared));
-                commit.saturating_sub(gpu)
+            .map(|pid| match self.platform.processes.memory(pid) {
+                Ok(m) => m
+                    .private_commit
+                    .saturating_sub(m.gpu_dedicated.saturating_add(m.gpu_shared)),
+                Err(PlatformError::NotFound) => 0,
+                Err(_) => u64::MAX,
             })
             .fold(0u64, u64::saturating_add);
         mib_ceil(bytes)
     }
 }
+
+/// Events one input may take, readings and failed launches included. Each reading over the cap
+/// and each failed launch lowers the tier, gives up a child or ends the run, so the longest real
+/// cascade is far shorter (`the_longest_cascade_fits_the_step_budget`); a longer one is a bug,
+/// and stopping leaves the machine waiting for a reading rather than hanging Cay.
+const MAX_STEPS: usize = 64;
 
 const MIB: u64 = 1 << 20;
 

@@ -203,9 +203,10 @@ removed, a vision task started or finished, suspend, end of session and a GPU dr
 returns commands (read the VRAM budget, check memory, spawn, kill, trim, untrim, show a status
 line, a state change with its reason, refuse vision). `Driver` runs the commands on `Processes`,
 `Gpu` and `Memory`, answers each reading at once and holds every `ChildHandle`, so a child lives
-exactly as long as the machine wants it. The caller supplies each child's launch line; the driver
-always starts it suspended in its own job. Health probes, the offload line, spill detection and
-game detection are not here: they arrive as events.
+exactly as long as the machine wants it. The caller supplies each child's launch line, which the
+driver leaves bound to Cay (the launch default, see "Windows backend"); one input runs at most a
+fixed number of events, so a cascade of readings and failed launches always ends. Health probes,
+the offload line, spill detection and game detection are not here: they arrive as events.
 
 - **States.** Dormant (no children, no timer), Warming, Active and Trim on a tier, game mode with
   its pair unloaded, loading or loaded, and Vision. Warming and a loading pair become ready only
@@ -220,12 +221,14 @@ game detection are not here: they arrive as events.
   tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
 - **Speech.** Hinglish through Srota on both GPU tiers. English only, through Moonshine inside
   `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, Srota
-  runs on the CPU when `srota_on_cpu` allows it, else Moonshine.
+  runs on the CPU unless the user turns `srota_on_cpu` off (it is on by default, since Hinglish
+  is the default), else Moonshine; if Srota fails to load there, Moonshine takes over until the
+  next warming.
 - **RAM cap.** Once nothing is loading after a spawn, the driver sums private commit minus
-  dedicated and shared GPU memory over `cay.exe` and its children (`Gpu::process_memory`).
-  Windows charges a process's VRAM to its private commit, so the raw sum would count VRAM against
-  a cap that excludes it. A process that cannot be read has exited and counts 0; GPU memory that
-  cannot be read is not subtracted, which errs high. Over the cap the machine takes one step and
+  dedicated and shared GPU memory over `cay.exe` and its children, all from `Processes::memory`
+  ("Windows backend", Memory, says why the GPU figures are subtracted and when they read 0). A
+  process that is gone counts 0; one whose memory cannot be read for another reason counts as
+  over the cap, so an unknown figure never passes. Over the cap the machine takes one step and
   checks again until the sum fits: one tier down; in CPU mode, Srota gives way to Moonshine;
   below that every child is unloaded. A vision task gives the router back and the game-mode pair
   unloads. The island says "memory limit: slower mode".

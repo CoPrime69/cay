@@ -254,25 +254,44 @@ fn a_busy_gpu_runs_cpu_mode_english_only() {
 }
 
 #[test]
-fn without_a_usable_gpu_srota_runs_on_the_cpu_only_when_allowed() {
+fn without_a_usable_gpu_srota_runs_on_the_cpu_unless_disallowed() {
     for r in [None, Some(SMALL)] {
+        // Hinglish is the default, so Srota runs on the CPU unless the user turns it off.
         let mut t = T::new(&ALL);
         let out = t.warm(r);
         assert_eq!(t.m.state(), Lifecycle::Warming { tier: Tier::Cpu });
-        assert_eq!(spawned(&out), CPU_PAIR);
-        assert_eq!(lines(&out), [], "no GPU is not a busy GPU");
-
-        let cfg = ModelCfg {
-            srota_on_cpu: true,
-            ..ModelCfg::default()
-        };
-        let mut t = T::with(cfg, &ALL);
-        let out = t.warm(r);
         assert_eq!(
             spawned(&out),
             [(SmallRouter, C, false), (Srota, C, false), (Stt, C, false)]
         );
+        assert_eq!(lines(&out), [], "no GPU is not a busy GPU");
+
+        let cfg = ModelCfg {
+            srota_on_cpu: false,
+            ..ModelCfg::default()
+        };
+        let mut t = T::with(cfg, &ALL);
+        let out = t.warm(r);
+        assert_eq!(spawned(&out), CPU_PAIR);
     }
+}
+
+#[test]
+fn a_failed_srota_on_the_cpu_falls_back_to_english_only() {
+    let mut t = T::new(&ALL);
+    t.warm(None);
+    let out = t.ev(Event::LoadFailed(Srota));
+    assert_eq!(killed(&out), [Srota, Stt]);
+    assert_eq!(spawned(&out), [(Stt, C, true)]);
+    t.load(OK_MIB);
+    t.ev(Event::CommandDone);
+    assert_eq!(t.m.state(), active(Tier::Cpu));
+    // The next command does not retry Srota; the next warming does.
+    assert_eq!(spawned(&t.ev(Event::Wake(WakeReason::HotkeyDown))), []);
+    t.ev(Event::CommandDone);
+    t.after(300, Event::Tick);
+    let out = t.warm(None);
+    assert!(spawned(&out).contains(&(Srota, C, false)));
 }
 
 #[test]
@@ -512,11 +531,7 @@ fn tier_1_without_the_small_router_steps_straight_to_cpu_mode() {
 
 #[test]
 fn cpu_mode_over_the_cap_drops_srota_for_moonshine_then_unloads_everything() {
-    let cfg = ModelCfg {
-        srota_on_cpu: true,
-        ..ModelCfg::default()
-    };
-    let mut t = T::with(cfg, &ALL);
+    let mut t = T::new(&ALL);
     t.warm(None);
     let out = t.load(OVER_MIB);
     assert_eq!(t.m.state(), Lifecycle::Warming { tier: Tier::Cpu });
@@ -532,11 +547,7 @@ fn cpu_mode_over_the_cap_drops_srota_for_moonshine_then_unloads_everything() {
 
 #[test]
 fn the_cap_is_checked_again_after_a_step_that_loads_nothing() {
-    let cfg = ModelCfg {
-        srota_on_cpu: true,
-        ..ModelCfg::default()
-    };
-    let mut t = T::with(cfg, &[Component::SmallRouter, Component::Srota]);
+    let mut t = T::new(&[Component::SmallRouter, Component::Srota]);
     t.warm(None);
     let out = t.load(OVER_MIB);
     // Srota gives way and Moonshine is not installed, so nothing loads: what is left is checked.
@@ -580,6 +591,29 @@ fn vision_swaps_in_for_the_router_when_it_fits() {
     assert_eq!(changed_to(&out), [(active(Tier::Gpu1), Reason::VisionOut)]);
     assert_eq!(killed(&out), [Vision]);
     assert_eq!(spawned(&out), [(Router, G, false)]);
+}
+
+#[test]
+fn vision_counts_the_router_it_replaces_and_keeps_the_margin_exactly() {
+    let c = ModelCfg::default();
+    // Read while tier 1 runs, so the router's VRAM is in use and comes back when it is killed.
+    let need = c.vram.vision + c.margin_mib - c.vram.router;
+    let at = |free: u32| VramReading {
+        budget_mib: 6000,
+        usage_mib: 6000 - free,
+    };
+    let task = TaskId(3);
+    let mut t = T::active(&ALL, Some(ROOMY));
+    t.ev(Event::VisionRequested(task));
+    t.ev(Event::Vram(Some(at(need))));
+    assert!(matches!(t.m.state(), Lifecycle::Vision { .. }));
+
+    let mut t = T::active(&ALL, Some(ROOMY));
+    t.ev(Event::VisionRequested(task));
+    assert_eq!(
+        t.ev(Event::Vram(Some(at(need - 1)))),
+        [Command::VisionRefused(task)]
+    );
 }
 
 #[test]
@@ -902,9 +936,7 @@ mod driver {
     use std::path::PathBuf;
 
     use cay_platform::fakes::{self, Fakes};
-    use cay_platform::{
-        Adapter, GpuMemInfo, LaunchSpec, MemInfo, Platform, PlatformError, VramInfo,
-    };
+    use cay_platform::{Adapter, LaunchSpec, MemInfo, Platform, PlatformError, VramInfo};
 
     use super::*;
 
@@ -946,26 +978,22 @@ mod driver {
             OWN_PID,
             MemInfo {
                 private_commit: 80 * MIB,
-                working_set: 0,
+                ..MemInfo::default()
             },
         );
         (p, f)
     }
 
-    /// Scripts each child the way Windows reports it: its VRAM is charged to its commit.
-    fn charge(f: &Fakes, pid: u32, host_mib: u64, vram_mib: u64) {
+    /// Scripts a child the way Windows reports it: its VRAM is charged to its commit, and the
+    /// GPU counters read `counted` of it (0 when they are missing).
+    fn charge(f: &Fakes, pid: u32, host_mib: u64, vram_mib: u64, counted: u64) {
         f.processes.state().memory.insert(
             pid,
             MemInfo {
                 private_commit: (host_mib + vram_mib) * MIB,
                 working_set: 0,
-            },
-        );
-        f.gpu.state().process_memory.insert(
-            pid,
-            GpuMemInfo {
-                dedicated: vram_mib * MIB,
-                shared: 0,
+                gpu_dedicated: counted * MIB,
+                gpu_shared: 0,
             },
         );
     }
@@ -1015,7 +1043,11 @@ mod driver {
         );
         let calls = launches(&f);
         assert_eq!(calls.len(), 3);
-        assert!(calls.iter().all(|c| c.contains("suspended_job: true")));
+        // Bound to Cay, the launch default: dropping a handle ends its child.
+        assert!(
+            calls.iter().all(|c| c.contains("unbound: false")),
+            "{calls:?}"
+        );
         assert!(calls[0].contains("Router.exe") && calls[0].contains("Gpu"));
         assert!(d.pid(Child::Router).is_some());
     }
@@ -1032,9 +1064,20 @@ mod driver {
             line,
         );
         d.handle(now, Event::Wake(WakeReason::HotkeyDown));
-        charge(&f, d.pid(Child::Router).unwrap(), 672, 1571);
-        charge(&f, d.pid(Child::Srota).unwrap(), 898, 1727);
-        charge(&f, d.pid(Child::Stt).unwrap(), 80, 0);
+        // The GPU figures reach the driver through `Processes::memory`, split as dedicated and
+        // shared; both come off. 80 + 672 + 898 + 380 = 2030 MiB fits only with the shared part
+        // subtracted too.
+        f.processes.state().memory.insert(
+            d.pid(Child::Router).unwrap(),
+            MemInfo {
+                private_commit: (672 + 1571) * MIB,
+                working_set: 0,
+                gpu_dedicated: 1271 * MIB,
+                gpu_shared: 300 * MIB,
+            },
+        );
+        charge(&f, d.pid(Child::Srota).unwrap(), 898, 1727, 1727);
+        charge(&f, d.pid(Child::Stt).unwrap(), 380, 0, 0);
         let out = loaded(&mut d, now);
         assert_eq!(lines(&out), []);
         assert_eq!(d.machine().state(), active(Tier::Gpu1));
@@ -1052,8 +1095,8 @@ mod driver {
         );
         d.handle(now, Event::Wake(WakeReason::HotkeyDown));
         let router = d.pid(Child::Router).unwrap();
-        charge(&f, router, 1200, 1571);
-        charge(&f, d.pid(Child::Srota).unwrap(), 898, 1727);
+        charge(&f, router, 1200, 1571, 1571);
+        charge(&f, d.pid(Child::Srota).unwrap(), 898, 1727, 1727);
         let out = loaded(&mut d, now);
         assert_eq!(lines(&out), [Line::MemoryLimit]);
         assert_eq!(f.processes.state().killed, [router]);
@@ -1062,7 +1105,7 @@ mod driver {
     }
 
     #[test]
-    fn unreadable_gpu_memory_is_not_subtracted() {
+    fn gpu_memory_the_counters_miss_is_not_subtracted() {
         let (p, f) = setup(5 * GIB);
         let now = Instant::now();
         let mut d = Driver::new(
@@ -1072,14 +1115,60 @@ mod driver {
             line,
         );
         d.handle(now, Event::Wake(WakeReason::HotkeyDown));
-        charge(&f, d.pid(Child::Router).unwrap(), 672, 1571);
-        for _ in 0..4 {
-            f.gpu
-                .log
-                .fail_next("process_memory", PlatformError::Unsupported);
-        }
+        charge(&f, d.pid(Child::Router).unwrap(), 672, 1571, 0);
         let out = loaded(&mut d, now);
         assert_eq!(lines(&out), [Line::MemoryLimit]);
+    }
+
+    #[test]
+    fn an_exited_child_counts_0_and_an_unreadable_one_counts_over_the_cap() {
+        fn start<'p>(f: &Fakes, p: &'p Platform) -> (Driver<'p>, Instant) {
+            let now = Instant::now();
+            let mut d = Driver::new(
+                Machine::new(ModelCfg::default(), ALL, now),
+                p,
+                OWN_PID,
+                line,
+            );
+            d.handle(now, Event::Wake(WakeReason::HotkeyDown));
+            charge(f, d.pid(Child::Router).unwrap(), 672, 1571, 1571);
+            (d, now)
+        }
+        // Srota and cay-stt have no memory scripted: the fake says NotFound, as for an exited
+        // process.
+        let (p, f) = setup(5 * GIB);
+        let (mut d, now) = start(&f, &p);
+        assert_eq!(lines(&loaded(&mut d, now)), []);
+        assert_eq!(d.machine().state(), active(Tier::Gpu1));
+
+        // Any other error leaves the commit unknown, so it counts against the cap.
+        let (p, f) = setup(5 * GIB);
+        let (mut d, now) = start(&f, &p);
+        f.processes.log.fail_next("memory", PlatformError::Denied);
+        assert_eq!(lines(&loaded(&mut d, now)), [Line::MemoryLimit]);
+        assert_eq!(d.machine().state(), Lifecycle::Warming { tier: Tier::Gpu2 });
+    }
+
+    #[test]
+    fn the_longest_cascade_fits_the_step_budget() {
+        // Every launch fails: each failure steps down or gives up a child, all inside one call.
+        // The driver's step budget is a debug assertion, so a cascade that ran past it, or never
+        // ended, fails here instead of hanging.
+        let (p, f) = setup(5 * GIB);
+        for _ in 0..16 {
+            f.processes.log.fail_next("launch", PlatformError::Os(2));
+        }
+        let now = Instant::now();
+        let mut d = Driver::new(
+            Machine::new(ModelCfg::default(), ALL, now),
+            &p,
+            OWN_PID,
+            line,
+        );
+        let out = d.handle(now, Event::Wake(WakeReason::HotkeyDown));
+        assert_eq!(d.machine().state(), active(Tier::Cpu));
+        assert_eq!(d.machine().children().count(), 0);
+        assert!(lines(&out).contains(&Line::SlowerMode));
     }
 
     #[test]

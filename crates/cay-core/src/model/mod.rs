@@ -287,7 +287,7 @@ pub struct ModelCfg {
     pub cap_mib: u32,
     pub dormant_after: Duration,
     /// Whether Srota may run on the CPU on a PC without a usable GPU; otherwise speech there is
-    /// English-only.
+    /// English-only. On by default, since Hinglish is the default; the user can turn it off.
     pub srota_on_cpu: bool,
 }
 
@@ -307,7 +307,7 @@ impl Default for ModelCfg {
             margin_mib: 512,
             cap_mib: 2048,
             dormant_after: Duration::from_secs(5 * 60),
-            srota_on_cpu: false,
+            srota_on_cpu: true,
         }
     }
 }

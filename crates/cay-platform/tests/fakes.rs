@@ -500,22 +500,6 @@ fn gpu_answers_per_adapter() {
 }
 
 #[test]
-fn gpu_reports_process_memory_per_pid() {
-    let (p, f) = setup();
-    let used = GpuMemInfo {
-        dedicated: 1600 << 20,
-        shared: 76 << 20,
-    };
-    f.gpu.state().process_memory.insert(42, used);
-    assert_eq!(p.gpu.process_memory(42), Ok(used));
-    assert_eq!(p.gpu.process_memory(43), Ok(GpuMemInfo::default()));
-    f.gpu
-        .log
-        .fail_next("process_memory", PlatformError::Unsupported);
-    assert_eq!(p.gpu.process_memory(42), Err(PlatformError::Unsupported));
-}
-
-#[test]
 fn gpu_match_device_needs_the_device_in_the_list() {
     // A child whose backend lists no such device must not match, whatever the adapter.
     let (p, f) = setup();
