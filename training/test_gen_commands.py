@@ -341,10 +341,13 @@ class SplitTest(unittest.TestCase):
 
     def test_no_utterance_in_two_splits_even_when_templates_repeat(self):
         # Templates in different splits can still say the same words; the generator drops the later split's copy.
-        # Five copies of one template and no carrier words leave net.wifi two utterances, which train takes.
+        # Five copies of one template and no carrier words leave net.wifi two utterances, which train takes. In
+        # Hinglish "karo" and its variant "kro" spell one utterance two ways, which count as the same.
         doc = tomllib.loads(gen.TEMPLATES.read_text(encoding="utf-8"))
         doc["templates"]["net.wifi"]["en"] = ["wifi {state}"] * 5
-        doc["carriers"]["en"] = {"prefix": [""], "suffix": [""]}
+        doc["templates"]["net.wifi"]["hi-Latn"] = ["wifi {state} karo"] * 5
+        for lang in INPUTS.languages:
+            doc["carriers"][lang] = {"prefix": [""], "suffix": [""]}
         config = tomllib.loads(gen.CONFIG.read_text(encoding="utf-8"))
         inputs = gen.make_inputs(INPUTS.skills, doc, config, INPUTS.lexicon)
         for seed in range(3):
@@ -368,6 +371,24 @@ class SplitTest(unittest.TestCase):
                 for value in values:
                     hits = [run for run in runs if f" {value.lower()} " in run]
                     self.assertFalse(hits, (pool, value))
+
+    def test_no_held_out_entity_is_said_in_another_split(self):
+        # A named entity's words can also sit inside another entity or a free-text pool ("college" in "college
+        # assignments"); a dev or test one must not reach another split that way. Free text (messages, prompts) is
+        # not checked, nor everyday words as above, nor assignments, which are numbers like durations and times.
+        everyday = {"label", "textbox", "steam_account", "assignment"}
+        named = {s.pool for t in INPUTS.templates.values() for s in t.slots.values() if s.kind in ("name", "flag")}
+        entities = gen.split_entities(INPUTS.pools, INPUTS.settings.seed, INPUTS.settings.holdout)
+        said = {split: [f" {' '.join(norm(r['words']))} " for r in rows] for split, rows in FULL.items()}
+        for (pool, key), by_split in entities.items():
+            if pool not in named or pool in everyday:
+                continue
+            for held in ("dev", "test"):
+                for index in by_split[held]:
+                    value = f" {' '.join(norm(INPUTS.pools[pool][key][index].split()))} "
+                    for split in set(gen.SPLITS) - {held}:
+                        hits = [u for u in said[split] if value in u]
+                        self.assertFalse(hits[:1], (pool, value, held, split))
 
     @staticmethod
     def templates(rows):
@@ -447,6 +468,11 @@ class ValidationTest(unittest.TestCase):
         entry = {"text": "wifi please", "plan": ["net.wifi state=maybe"]}
         self.refused("net.wifi", entry, match="maybe")
 
+    def test_reference_to_a_later_line(self):
+        entry = {"text": "check {dir:folder} and ask Claude to {text:ask}",
+                 "plan": ["claude_web.compose text={text} context=$1", "git.status dir={dir}"]}
+        self.refused("claude_web.compose", entry, match="earlier line")
+
     def test_t16_step_inside_a_plan(self):
         self.refused("t16.step", {"text": "scroll down", "plan": ["t16.step"]}, match="acts")
 
@@ -465,6 +491,14 @@ class ValidationTest(unittest.TestCase):
         doc["templates"]["whatsapp.send"]["en"] = [e for e in en if isinstance(e, str)] + [e for e in en if
                                                                                             not isinstance(e, str)][:2]
         with self.assertRaisesRegex(gen.GenError, "2 en templates with draft"):
+            gen.make_inputs(INPUTS.skills, doc, self.config, INPUTS.lexicon)
+
+    def test_too_few_templates_without_draft(self):
+        doc = copy.deepcopy(self.doc)
+        en = doc["templates"]["whatsapp.send"]["en"]
+        doc["templates"]["whatsapp.send"]["en"] = [e for e in en if isinstance(e, str)][:2] + [e for e in en if
+                                                                                                not isinstance(e, str)]
+        with self.assertRaisesRegex(gen.GenError, "with draft and 2 without"):
             gen.make_inputs(INPUTS.skills, doc, self.config, INPUTS.lexicon)
 
     def test_entity_in_two_pools(self):

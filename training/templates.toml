@@ -99,20 +99,20 @@ all = [
 
 [pools.profile]
 all = [
-  "college", "office", "personal", "freelance", "client", "university", "startup", "agency", "research",
+  "campus", "office", "personal", "freelance", "consulting", "university", "startup", "agency", "research",
   "teaching", "internship", "volunteer",
 ]
 
 [pools.device]
 all = [
-  "headphones", "speakers", "earbuds", "headset", "soundbar", "monitor speakers", "laptop speakers",
+  "headphones", "speakers", "earbuds", "neckband", "soundbar", "monitor speakers", "laptop speakers",
   "bluetooth speaker", "USB headset", "TV", "gaming headset", "desk speakers", "home theater", "studio monitors",
 ]
 
 [pools.page]
 all = [
   "roadmap", "reading list", "meeting notes", "weekly plan", "grocery list", "habit log", "ideas", "journal",
-  "job applications", "travel plan", "book notes", "sprint board", "goals", "movie list", "workout plan",
+  "job applications", "travel plan", "book notes", "sprint board", "vision board", "movie list", "workout plan",
   "class schedule", "bug list", "wishlist", "interview prep", "recipe ideas", "monthly budget",
   "project tracker", "daily log", "content calendar",
 ]
@@ -143,7 +143,7 @@ all = ["Search", "Message", "Find", "Address", "Title", "Notes field"]
 [pools.branch]
 all = [
   "staging", "release", "hotfix", "testing", "beta", "experiments", "docs", "cleanup", "develop", "prod",
-  "refactor",
+  "prototype",
 ]
 
 [pools.upstream]

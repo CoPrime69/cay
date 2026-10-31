@@ -107,8 +107,10 @@ The data is split **by template and by entity**, so a test score measures comman
 - **Entities.** Each pool is shuffled by the seed; `holdout.test` of it (20%) is test-only and `holdout.dev`
   (15%) dev-only, at least one entity each. A test contact, app, folder, game, profile, device, page or element
   label never appears in train, and an element list holds only labels of its own split. No entity is also
-  part of a template's own words (no app called Notion beside the Notion skills), except button labels, text
-  boxes and account nicknames, which are everyday words.
+  part of a template's own words (no app called Notion beside the Notion skills), and no held-out named entity
+  is said in another split inside a longer entity or free text (no profile "college" beside a folder "college
+  assignments"), except button labels, text boxes, account nicknames and assignment numbers, which are
+  everyday words.
 - **Utterances.** No utterance appears twice in a split, and none, after lowercasing and mapping lexicon
   variants to their canonical spelling, appears in two splits.
 
