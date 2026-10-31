@@ -13,6 +13,3 @@ The constraint or finding this serves. Link the ADR if one applies.
 
 ## Risk
 Which of the hard rules this PR comes near (sends, input, RAM, latency, privacy) and why it is safe. "None" is allowed only for docs and tests.
-
-## Open questions
-Numbered options, recommended marked, last "Discuss". Or "None".
