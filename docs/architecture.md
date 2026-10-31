@@ -157,3 +157,34 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   per path over a window by nearest rank, counting held and aborted commands, since the user
   waited for them too. `memory::percentile` is the one nearest-rank implementation; anything else
   that reports a p50 or p95 calls it, so every report computes the same number.
+
+## 7. Windows backend
+
+`cay-platform-windows` implements the platform traits on Win32 through `windows-sys`; off Windows
+the crate is empty. One module per trait family, each hiding every OS type behind the trait. Every
+`unsafe` block carries a `// SAFETY:` comment (clippy's `undocumented_unsafe_blocks` is on), and
+every handle is owned by `OwnedHandle` or a small drop guard, so no error path leaks one. Win32
+errors map to `PlatformError` in one place (`error.rs`): not found, denied, unsupported and busy
+codes get their variant, the rest are `Os(code)`.
+
+- **Children** (`process`, `WinProcesses::launch`). A bound child (`suspended_job`) is created
+  suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no
+  breakaway limit, then resumed, so it never runs outside the job and its own children cannot
+  leave it. `cay.exe` holds the only job handle, inside the `ChildHandle`: dropping the handle, or
+  `cay.exe` exiting for any reason, ends the child and everything it started. A child gets no
+  window (`CREATE_NO_WINDOW`, or `DETACHED_PROCESS` when detached), its priority class from the
+  spec, and `env` on top of Cay's environment, never on the command line. Inheritance is off
+  unless the spec gives a stdin pipe, and then `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` names only that
+  pipe. A child without `suspended_job` is not bound and outlives its handle; only the crash
+  relaunch helper is started that way.
+- **Exit watches.** `watch_exit` parks one thread on the process handle, so a watch costs no
+  wakeups; the receiver fires at exit, at once for a pid no process has, and disconnects when the
+  process cannot be watched.
+- **Memory.** `memory` reports private commit and working set (`GetProcessMemoryInfo`) and,
+  separately, the process's dedicated and shared GPU memory from the `GPU Process Memory`
+  performance counters, summed over its adapters. Under WDDM a process's private commit includes
+  the backing of its GPU allocations, so the RAM cap, which leaves VRAM out, subtracts the GPU
+  figures. Without the counters both GPU figures are 0, which makes the RAM figure err high.
+  The first counter read in a process took 0.85 to 0.97 s on the baseline laptop while Windows
+  loaded the counter names; later reads took under 1 ms. `Memory::trim` empties a working set and
+  `Memory::set_priority` sets the memory priority.
