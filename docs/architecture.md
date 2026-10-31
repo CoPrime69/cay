@@ -32,8 +32,11 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`) and
 `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
-depends on no workspace crate; its pipe protocol is implemented on both sides against a shared
-fixture file.
+depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
+sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
+the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
+Win32 declaration allowed outside `cay-platform-windows`, and `cay-stt`'s tests keep `unsafe` code
+and `extern` blocks to that file.
 
 ## 3. Write rule
 
