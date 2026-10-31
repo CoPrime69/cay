@@ -8,6 +8,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 thiserror = "2.0.21"
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse", "preserve_order"] }
+
+[dev-dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0", features = ["fakes"] }
