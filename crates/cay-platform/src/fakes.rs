@@ -503,7 +503,7 @@ impl Drop for FakeJob {
     }
 }
 
-/// Fake [`Processes`]: launches scripted children that die when their handle drops.
+/// Fake [`Processes`]: launches scripted children; a bound one dies when its handle drops.
 pub type FakeProcesses = Fake<ProcessesState>;
 
 impl FakeProcesses {
@@ -526,6 +526,10 @@ impl Processes for FakeProcesses {
         let pid = s.next_pid;
         // The OS reuses pids: this is a new process, not the one that exited.
         s.exited.retain(|&p| p != pid);
+        if spec.unbound {
+            // No job: dropping the handle leaves the child running.
+            return Ok(ChildHandle::new(pid, ()));
+        }
         Ok(ChildHandle::new(
             pid,
             FakeJob {
