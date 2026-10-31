@@ -29,11 +29,11 @@ the core, the Linux port becomes a rewrite and the core's tests need a real desk
 
 ## Decision
 
-Option 1. No `HWND`, COM type or `HRESULT` appears in a `cay-platform` signature; errors are
-`PlatformError { Unsupported, NeedsConsent, Denied, NotFound, Busy, Os(i64) }`; OS events arrive as
-channel messages, never callbacks on OS threads. The real `Platform` value is built only from
-`cay-app`'s `main.rs`; tests build one from the fakes. CI enforces the dependency rule with a
-`cargo metadata` check (design section 10.3).
+Option 1. No `HWND`, COM type or `HRESULT` appears in a `cay-platform` signature; errors are the
+plain `PlatformError` enum, with any other OS failure carried as its numeric code (its variants are
+listed in design section 15.1); OS events arrive as channel messages, never callbacks on OS threads.
+The real `Platform` value is built only from `cay-app`'s `main.rs`; tests build one from the fakes.
+CI enforces the dependency rule with a `cargo metadata` check (design section 10.3).
 
 ## Consequences
 

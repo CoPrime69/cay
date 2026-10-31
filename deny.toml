@@ -30,6 +30,7 @@ allow = [
 multiple-versions = "warn"
 wildcards = "deny"
 # No async runtime, WebView or ONNX Runtime in the product (plan section 11; design section 10.3).
+# `reqwest` runs on tokio even in blocking mode; `winapi` because Win32 goes through windows-rs only.
 deny = [
     { name = "tokio" },
     { name = "async-std" },

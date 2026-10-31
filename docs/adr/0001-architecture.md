@@ -30,7 +30,7 @@ has to fit the installer size limit and be buildable by contributors.
 3. **An Electron or WebView shell with a Python sidecar**. Cost: a WebView in the main exe, against the
    no-WebView hard rule, and a far larger installer. Latency: not estimated. RAM: 100+ MB resident
    (est.), against the Dormant figure. Risk: not assessed. Reversibility: a rewrite (est. weeks).
-   Rejected on the hard rules and rule 8 before any measurement.
+   Rejected on the hard rules and design rule 8 before any measurement.
 
 ## Decision
 
