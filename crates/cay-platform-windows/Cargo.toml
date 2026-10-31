@@ -7,4 +7,26 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
+# Off Windows the crate is empty, so nothing below is built there.
+[target.'cfg(windows)'.dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0" }
+crossbeam-channel = "0.5.17"
+# Exact pin (docs/deps.md).
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
