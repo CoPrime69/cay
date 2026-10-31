@@ -168,6 +168,20 @@ every handle is owned by `OwnedHandle` or a small drop guard, so no error path l
 errors map to `PlatformError` in one place (`error.rs`): not found, denied, unsupported and busy
 codes get their variant, the rest are `Os(code)`.
 
+- **Hotkeys** (`hotkeys`, `WinHotkeys`). No keyboard hook. One thread owns a message-only
+  window and its message loop, and `register` and `unregister` run there, because a
+  `RegisterHotKey` registration belongs to the thread that made it. Chords are registered with
+  `MOD_NOREPEAT`, so a held chord gives one `Down`. A chord another app, or this one, already
+  holds is `Busy` (`ERROR_HOTKEY_ALREADY_REGISTERED`). Windows reports no release, so while a
+  chord is down a 10 ms timer on the window polls `GetAsyncKeyState`, and the chord is `Up` as
+  soon as its main key or any of its modifiers is up; the timer is killed with the last release,
+  so with nothing down the thread waits in `GetMessageW` and never wakes. Windows rounds the
+  period up to its system timer tick: on the baseline laptop the first poll came 16 to 24 ms
+  after a press, and over 25 synthetic 200 ms holds `Up` arrived 0.1 to 13.8 ms after the
+  release. The window procedure is `DefWindowProcW`; the loop handles hotkey, timer and
+  request messages itself before dispatch, so no Cay code runs as a window callback.
+  `unregister` returns once the chord is freed, after the `Up` of a chord that was down, and no
+  event follows; dropping `WinHotkeys` frees every chord, ends the loop and joins the thread.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children

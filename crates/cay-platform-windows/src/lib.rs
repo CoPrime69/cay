@@ -8,7 +8,11 @@
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
+mod hotkeys;
+#[cfg(windows)]
 mod process;
 
+#[cfg(windows)]
+pub use hotkeys::WinHotkeys;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};
