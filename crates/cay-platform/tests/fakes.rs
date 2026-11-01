@@ -1014,3 +1014,14 @@ fn session_emits_injected_events() {
         .send(SessionEvent::RemoteDesktop(true));
     assert_eq!(rx.try_recv(), Ok(SessionEvent::RemoteDesktop(true)));
 }
+
+#[test]
+fn a_key_no_virtual_key_names_is_refused_like_the_real_backend() {
+    let (p, _f) = cay_platform::fakes::platform();
+    for k in [Key::Char('!'), Key::F(0), Key::F(25)] {
+        assert_eq!(
+            p.input.key(&input_lock(), k, Mods::default()),
+            Err(PlatformError::Os(87))
+        );
+    }
+}

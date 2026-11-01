@@ -28,6 +28,7 @@ struct World {
     swapped: bool,
     /// A send that has put its input in waits here twice, so a test can read while it is in flight.
     in_flight: Option<Arc<Barrier>>,
+    modifier: bool,
 }
 
 struct FakeOs {
@@ -76,6 +77,9 @@ impl Os for FakeOs {
     fn buttons_swapped(&self) -> bool {
         self.world.lock().unwrap().swapped
     }
+    fn modifier_down(&self) -> bool {
+        self.world.lock().unwrap().modifier
+    }
 }
 
 fn engine_at(tick: u32) -> Engine<FakeOs> {
@@ -90,6 +94,7 @@ fn engine_at(tick: u32) -> Engine<FakeOs> {
             last_input: tick,
             swapped: false,
             in_flight: None,
+            modifier: false,
         }),
     })
 }
@@ -494,6 +499,97 @@ proptest! {
             prop_assert_eq!(&w.sent[1], &ups);
         }
     }
+}
+
+#[test]
+fn a_press_still_stuck_is_released_before_the_next_send() {
+    let e = engine();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    world(&e)
+        .script
+        .extend([(1, ERROR_ACCESS_DENIED), (0, ERROR_ACCESS_DENIED)]);
+    assert!(e.key(&locks(), Key::Enter, ctrl).is_err());
+    e.key(&locks(), Key::Enter, Mods::default()).unwrap();
+    let c = key(VK_CONTROL, false);
+    let enter = key(VK_RETURN, false);
+    let w = world(&e);
+    assert_eq!(w.sent[2], [Event::Up(c)]);
+    assert_eq!(w.sent[3], [Event::Down(enter), Event::Up(enter)]);
+}
+
+#[test]
+fn nothing_is_sent_over_a_press_that_will_not_release() {
+    let e = engine();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    world(&e).script.extend([
+        (1, ERROR_ACCESS_DENIED),
+        (0, ERROR_ACCESS_DENIED),
+        (0, ERROR_ACCESS_DENIED),
+    ]);
+    assert!(e.key(&locks(), Key::Enter, ctrl).is_err());
+    assert_eq!(
+        e.key(&locks(), Key::Enter, Mods::default()),
+        Err(PlatformError::Denied)
+    );
+    let c = key(VK_CONTROL, false);
+    let w = world(&e);
+    assert_eq!(w.sent.len(), 3, "only the failed release went out");
+    assert_eq!(w.sent[2], [Event::Up(c)]);
+}
+
+// --- keys the user holds ---
+
+#[test]
+fn a_held_modifier_refuses_every_send() {
+    let e = engine();
+    world(&e).modifier = true;
+    assert_eq!(
+        e.key(&locks(), Key::Enter, Mods::default()),
+        Err(PlatformError::Busy)
+    );
+    assert_eq!(
+        e.click(&locks(), Point { x: 0, y: 0 }, Button::Left),
+        Err(PlatformError::Busy)
+    );
+    assert_eq!(
+        e.type_text(&locks(), "hi", &mut || panic!("no batch ran")),
+        Err(PlatformError::Busy)
+    );
+    assert!(world(&e).sent.is_empty());
+}
+
+#[test]
+fn a_modifier_pressed_during_typing_stops_the_next_batch() {
+    let e = engine();
+    let text = "x".repeat(FIRST_BATCH_CHARS * 2);
+    let r = e.type_text(&locks(), &text, &mut || {
+        world(&e).modifier = true;
+        Ok(())
+    });
+    assert_eq!(r, Err(PlatformError::Busy));
+    assert_eq!(world(&e).sent.len(), 1);
+}
+
+#[test]
+fn a_held_modifier_never_stops_a_release() {
+    let e = engine();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    world(&e)
+        .script
+        .extend([(1, ERROR_ACCESS_DENIED), (0, ERROR_ACCESS_DENIED)]);
+    assert!(e.key(&locks(), Key::Enter, ctrl).is_err());
+    world(&e).modifier = true;
+    e.release_all();
+    assert_eq!(world(&e).sent[2], [Event::Up(key(VK_CONTROL, false))]);
 }
 
 // --- the idle clock ---

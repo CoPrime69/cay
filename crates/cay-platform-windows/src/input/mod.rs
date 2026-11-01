@@ -17,12 +17,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, MapVirtualKeyW, SendInput,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN,
 };
 
+use crate::hotkeys::key_down;
 use engine::{Engine, Event, Os, Press, Sent};
 
 /// [`Input`] on `SendInput`.
@@ -30,8 +32,10 @@ use engine::{Engine, Event, Os, Press, Sent};
 /// Each press and its release go in one send, so nothing stays down between calls unless the OS
 /// cuts a send short; what that leaves down is released at once, and by `release_all` if that
 /// fails too. `Denied` means the OS refused the send: an elevated foreground window (UIPI) or the
-/// secure desktop. UIPI can also drop input with no error, so a caller checks the target's
-/// integrity first. The foreground check before a send is the caller's, in `between` for typing.
+/// secure desktop. `Busy` means a modifier is down, so nothing was sent. UIPI can also drop input
+/// with no error, so a caller checks the target's integrity first and verifies afterwards. The
+/// foreground check is the caller's, before each call and in `between` for typing: the first batch
+/// goes out before `between` first runs.
 /// `Point`s are physical pixels, so the process must be per-monitor DPI aware.
 pub struct WinInput {
     engine: Engine<RealOs>,
@@ -140,6 +144,12 @@ impl Os for RealOs {
     fn buttons_swapped(&self) -> bool {
         // SAFETY: as in `desktop`.
         unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+    }
+
+    fn modifier_down(&self) -> bool {
+        [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .into_iter()
+            .any(key_down)
     }
 }
 

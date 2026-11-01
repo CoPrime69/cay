@@ -198,7 +198,7 @@ fn create_window() -> Result<HWND> {
 }
 
 /// Whether a key is down right now, as the keyboard reports it.
-fn key_down(vk: VIRTUAL_KEY) -> bool {
+pub(crate) fn key_down(vk: VIRTUAL_KEY) -> bool {
     // SAFETY: GetAsyncKeyState only reads key state; the high bit means down.
     let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
     state < 0

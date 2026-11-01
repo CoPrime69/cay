@@ -37,10 +37,12 @@ impl Tracker {
 
     /// The foreground window's rectangle may have changed. A plain move is no event, and
     /// `Fullscreen` fires only on the change to covering the monitor.
-    pub fn moved(&mut self, rect: Rect, monitor: Rect) -> Vec<WindowEvent> {
-        let Some(w) = self.window else {
+    /// A rectangle read from a window other than the tracked one gives nothing: the foreground
+    /// moved on, and that window's own focus event is on its way.
+    pub fn moved(&mut self, w: WindowId, rect: Rect, monitor: Rect) -> Vec<WindowEvent> {
+        if self.window != Some(w) {
             return Vec::new();
-        };
+        }
         let mut events = Vec::new();
         if (rect.w, rect.h) != self.size {
             self.size = (rect.w, rect.h);
@@ -108,9 +110,9 @@ mod tests {
     fn a_move_is_no_event_and_a_resize_is_one() {
         let mut t = Tracker::default();
         t.focus(W, SMALL, MONITOR);
-        assert_eq!(t.moved(Rect { x: 2100, ..SMALL }, MONITOR), []);
+        assert_eq!(t.moved(W, Rect { x: 2100, ..SMALL }, MONITOR), []);
         assert_eq!(
-            t.moved(Rect { w: 301, ..SMALL }, MONITOR),
+            t.moved(W, Rect { w: 301, ..SMALL }, MONITOR),
             [WindowEvent::Resized(W)]
         );
     }
@@ -120,14 +122,22 @@ mod tests {
         let mut t = Tracker::default();
         t.focus(W, SMALL, MONITOR);
         let grown = [WindowEvent::Resized(W), WindowEvent::Fullscreen(W)];
-        assert_eq!(t.moved(MONITOR, MONITOR), grown);
-        assert_eq!(t.moved(MONITOR, MONITOR), []);
-        assert_eq!(t.moved(SMALL, MONITOR), [WindowEvent::Resized(W)]);
-        assert_eq!(t.moved(MONITOR, MONITOR), grown);
+        assert_eq!(t.moved(W, MONITOR, MONITOR), grown);
+        assert_eq!(t.moved(W, MONITOR, MONITOR), []);
+        assert_eq!(t.moved(W, SMALL, MONITOR), [WindowEvent::Resized(W)]);
+        assert_eq!(t.moved(W, MONITOR, MONITOR), grown);
+    }
+
+    #[test]
+    fn a_rectangle_of_a_newer_foreground_window_is_not_blamed_on_the_old_one() {
+        let mut t = Tracker::default();
+        t.focus(W, SMALL, MONITOR);
+        assert_eq!(t.moved(X, MONITOR, MONITOR), []);
+        assert_eq!(t.focus(X, MONITOR, MONITOR).len(), 2);
     }
 
     #[test]
     fn nothing_before_the_first_focus() {
-        assert_eq!(Tracker::default().moved(MONITOR, MONITOR), []);
+        assert_eq!(Tracker::default().moved(W, MONITOR, MONITOR), []);
     }
 }

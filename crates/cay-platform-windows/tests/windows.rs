@@ -12,8 +12,8 @@ use cay_platform::{PlatformError, Receiver, WindowEvent, WindowId, Windows};
 use cay_platform_windows::WinWindows;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_TOP, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SetWindowPos,
-    ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, HWND_TOP, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// An unshown window of this test; "STATIC" is a system class, so nothing is registered.
@@ -118,4 +118,23 @@ fn its_own_window_gives_focus_and_resize_events() {
     // SAFETY: as above; a resize of this test's own window only.
     unsafe { SetWindowPos(own.0, HWND_TOP, 0, 0, 300, 150, SWP_NOMOVE | SWP_NOACTIVATE) };
     wait_for(&events, WindowEvent::Resized(own.id()));
+}
+
+#[test]
+#[ignore = "takes the foreground for its own window, so it moves focus off whatever the user is in"]
+fn a_minimized_window_of_a_hung_thread_does_not_stall_bring_forward() {
+    let w = WinWindows::new().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // This thread makes the window and then never pumps it, as a hung app does.
+    std::thread::spawn(move || {
+        let own = Own::new("Cay hung test");
+        // SAFETY: `own` is a live window of this thread.
+        unsafe { ShowWindow(own.0, SW_MINIMIZE) };
+        tx.send(own.id()).unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let id = rx.recv().unwrap();
+    let start = Instant::now();
+    let _ = w.bring_forward(id);
+    assert!(start.elapsed() < Duration::from_secs(2));
 }

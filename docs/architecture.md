@@ -222,13 +222,18 @@ code maps like the code), the rest are `Os(code)`.
   or Shift+arrow stops selecting. Since each send is balanced, Cay holds a key only when the OS cuts a
   send short. It then releases what went in at once, newest first; what that fails to release stays
   for `release_all`, which waits for a send in flight, at most a batch, and never touches keys the
-  user holds. 0 from `SendInput` is `Denied`, whichever code comes with it or none: an elevated
-  foreground window (UIPI) or the secure desktop; UIPI can also drop input with no error, so callers
-  check the target's integrity first. `last_input_age` reads `GetLastInputInfo`, which Cay's own input
+  user holds. A press still stuck is released before the next send, which is `Denied` and sends
+  nothing if that fails. Any send while Ctrl, Alt, Shift or a Windows key is down, whoever holds it,
+  is `Busy` and sends nothing, since it would combine with Cay's keys (Enter into Ctrl+Enter; the
+  hotkey's own modifiers count until they are let go). 0 from `SendInput` with no code or
+  `ERROR_ACCESS_DENIED` is `Denied`: an elevated foreground window (UIPI) or the secure desktop;
+  any other code keeps its mapping. UIPI can also drop input with no error, so callers check the
+  target's integrity first and verify afterwards. `last_input_age` reads `GetLastInputInfo`, which Cay's own input
   overwrites, so the tick is read before each send and any tick within 50 ms of a send counts as
   Cay's, leaving the user's last real input. User input inside that window is missed by design, the hotkey and input
   into the island are the caller's to discount, and the age wraps with the tick after 49.7 days. The
-  foreground check before a send is the executor's, in `between` for typing. Nothing typed reaches
+  foreground check is the executor's, before each call and in `between` for typing, since the first
+  batch goes out before `between` first runs. Nothing typed reaches
   a log or `Debug`: a pending unit prints as `..`.
 - **Windows** (`windows`, `WinWindows`). One thread owns the `SetWinEventHook` hooks and runs
   `bring_forward`, so task workers never touch a window; they wait on a channel for the answer.
@@ -237,16 +242,19 @@ code maps like the code), the rest are `Os(code)`.
   everywhere and rectangle changes only in the foreground process, re-hooked when it changes; a
   rectangle is looked at no more than once a second, with one timer so a burst's last change still
   counts. A repeat focus and a plain move give no event; `Fullscreen` fires on changing to cover the
-  monitor. `bring_forward` restores a minimized window and is `Denied` unless the window is in
+  monitor. `bring_forward` restores a minimized window without waiting for it, so a hung app cannot stall the thread, and is `Denied` unless the window is in
   front afterwards. `allow_set_foreground` refuses `u32::MAX`, which Windows reads as any process.
   `foreground` and `title` only read, and another process's title is read without a message to it.
   The hooks run until `WinWindows` is dropped, so while Dormant any foreground change is a wakeup
-  unless the owner drops it.
+  unless the owner drops it, and so is every object location change in the foreground process,
+  which the callback filters only after waking (rate not measured). A rectangle read from a window
+  other than the tracked one gives no event.
 - **Crypto and secrets** (`crypto`, `WinCrypto`; `secrets`, `WinSecrets`). `protect` is DPAPI in user
-  scope with no UI; `unprotect` is `Denied` for anything this user cannot decrypt. SHA-256, random
+  scope with no UI; `unprotect` is `Denied` for anything this user cannot decrypt, `Os` for a memory shortage or an
+  unavailable DPAPI service, and wipes the OS's copy of the plaintext, as `get` does for a credential. SHA-256, random
   bytes and P-256 checks are CNG, through its built-in algorithm handles. `verify_p256` takes a raw
   `r || s` signature and an uncompressed SEC1 key over the message's SHA-256: a wrong or malformed
-  signature is `false`, a malformed key an error, and neither passes. `random` panics if the system
+  signature is `false`, a malformed key or any other status an error, and only `STATUS_SUCCESS` passes. `random` panics if the system
   RNG fails, because the trait has no error and unfilled bytes must never become a key. Secrets are
   generic credentials of the current user, persisted on this PC only, at most 2560 bytes.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created

@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, KillTimer, MSG, OBJID_WINDOW,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_RESTORE, SetForegroundWindow, SetTimer,
-    ShowWindow, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
+    ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use crate::error::{INVALID, last_error};
@@ -251,8 +251,10 @@ fn bring_forward(w: WindowId) -> Result<()> {
         if IsWindow(h) == 0 {
             return Err(PlatformError::NotFound);
         }
+        // Not ShowWindow: it waits for the window's thread, so a hung app would stall this thread
+        // and the worker holding `input` behind it.
         if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
+            ShowWindowAsync(h, SW_RESTORE);
         }
         // Windows may refuse without saying so, so what counts is what is in front afterwards.
         if SetForegroundWindow(h) == 0 || GetForegroundWindow() != h {
@@ -294,7 +296,7 @@ fn run(inbox: &Receiver<Request>, events: &Sender<WindowEvent>, ready: &Sender<R
         if w.is_null() {
             return;
         }
-        if pid != hooked_pid {
+        if needs_rehook(pid, hooked_pid) {
             unhook(move_hook);
             move_hook = set_hook(EVENT_OBJECT_LOCATIONCHANGE, pid);
             hooked_pid = pid;
@@ -324,7 +326,7 @@ fn run(inbox: &Receiver<Request>, events: &Sender<WindowEvent>, ready: &Sender<R
                     // SAFETY: GetForegroundWindow only reads.
                     let w = unsafe { GetForegroundWindow() };
                     if let Some((r, m)) = rects(w) {
-                        for e in tracker.moved(r, m) {
+                        for e in tracker.moved(id(w), r, m) {
                             let _ = events.send(e);
                         }
                     }
@@ -357,6 +359,12 @@ fn run(inbox: &Receiver<Request>, events: &Sender<WindowEvent>, ready: &Sender<R
     unhook(focus_hook);
 }
 
+/// Whether the rectangle hook must move to `pid`. Pid 0 is a window that died just now, and to
+/// `SetWinEventHook` it would mean every process.
+fn needs_rehook(pid: u32, hooked: u32) -> bool {
+    pid != 0 && pid != hooked
+}
+
 fn next_message(msg: &mut MSG) -> bool {
     // SAFETY: `msg` is a live MSG the call writes.
     unsafe { GetMessageW(msg, ptr::null_mut(), 0, 0) > 0 }
@@ -386,6 +394,13 @@ mod tests {
         let later = now + Duration::from_millis(400);
         assert_eq!(wait_for(Some(now), later), Duration::from_millis(600));
         assert_eq!(wait_for(Some(now), now + MOVE_EVERY), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_rectangle_hook_never_widens_to_every_process() {
+        assert!(!needs_rehook(0, 7));
+        assert!(!needs_rehook(7, 7));
+        assert!(needs_rehook(8, 7));
     }
 
     #[test]

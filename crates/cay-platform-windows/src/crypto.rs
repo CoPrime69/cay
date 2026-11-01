@@ -4,7 +4,9 @@ use std::io::{ErrorKind, Read};
 use std::ptr;
 
 use cay_platform::{Crypto, PlatformError, Result};
-use windows_sys::Win32::Foundation::{LocalFree, STATUS_INVALID_SIGNATURE};
+use windows_sys::Win32::Foundation::{
+    ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY, GetLastError, LocalFree, STATUS_INVALID_SIGNATURE,
+};
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE,
     BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
@@ -20,6 +22,9 @@ const SIG_LEN: usize = 64;
 /// An uncompressed SEC1 public key: `0x04 || x || y`.
 const KEY_LEN: usize = 65;
 const READ_CHUNK: usize = 64 * 1024;
+/// The RPC server behind DPAPI is not up, or is overloaded.
+const RPC_S_SERVER_UNAVAILABLE: u32 = 1722;
+const RPC_S_SERVER_TOO_BUSY: u32 = 1723;
 
 /// [`Crypto`] on DPAPI (user scope) and CNG's built-in algorithm handles, so nothing is opened or
 /// cached. `verify_p256` takes a raw 64-byte `r || s` signature and a 65-byte uncompressed public
@@ -29,7 +34,7 @@ const READ_CHUNK: usize = 64 * 1024;
 pub struct WinCrypto;
 
 fn check(status: i32) -> Result<()> {
-    if status >= 0 {
+    if status == 0 {
         Ok(())
     } else {
         Err(PlatformError::Os(i64::from(status as u32)))
@@ -56,6 +61,45 @@ fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
         LocalFree(out.pbData.cast());
         v
     }
+}
+
+/// Copies a buffer holding plaintext, then overwrites it, so nothing readable is left when the
+/// OS's allocator takes it back.
+///
+/// # Safety
+/// `p` must be valid for reads and writes of `len` bytes, or `len` must be 0.
+pub(crate) unsafe fn copy_and_wipe(p: *mut u8, len: usize) -> Vec<u8> {
+    if len == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the caller's contract; volatile so the writes to a buffer about to be freed stay.
+    unsafe {
+        let v = std::slice::from_raw_parts(p, len).to_vec();
+        for i in 0..len {
+            p.add(i).write_volatile(0);
+        }
+        v
+    }
+}
+
+/// `Denied` means these bytes will not open for this user. A shortage or a DPAPI service not up yet
+/// says nothing about the bytes, so it keeps its code and a caller does not give up on the store.
+fn unprotect_error(code: u32) -> PlatformError {
+    match code {
+        ERROR_NOT_ENOUGH_MEMORY
+        | ERROR_OUTOFMEMORY
+        | RPC_S_SERVER_UNAVAILABLE
+        | RPC_S_SERVER_TOO_BUSY => PlatformError::Os(code.into()),
+        _ => PlatformError::Denied,
+    }
+}
+
+/// What `BCryptVerifySignature`'s status means: only `STATUS_SUCCESS` passes.
+fn verdict(status: i32) -> Result<bool> {
+    if status == STATUS_INVALID_SIGNATURE {
+        return Ok(false);
+    }
+    check(status).map(|()| true)
 }
 
 fn sha256_of(r: &mut dyn Read) -> Result<[u8; 32]> {
@@ -123,7 +167,9 @@ impl Crypto for WinCrypto {
         Ok(take(out))
     }
 
-    /// `Denied` for anything this user cannot decrypt: tampered, truncated or another user's.
+    /// `Denied` for anything this user cannot decrypt: tampered, truncated or another user's. A
+    /// memory shortage or an unavailable DPAPI service is `Os`. The OS's copy of the plaintext is
+    /// wiped; the returned bytes are the caller's to wipe.
     fn unprotect(&self, b: &[u8]) -> Result<Vec<u8>> {
         let input = blob(b)?;
         let mut out = CRYPT_INTEGER_BLOB {
@@ -143,9 +189,15 @@ impl Crypto for WinCrypto {
             )
         };
         if ok == 0 {
-            return Err(PlatformError::Denied);
+            // SAFETY: GetLastError only reads the calling thread's error value.
+            return Err(unprotect_error(unsafe { GetLastError() }));
         }
-        Ok(take(out))
+        // SAFETY: on success DPAPI gives a LocalAlloc'd buffer of cbData bytes, freed here once.
+        unsafe {
+            let plain = copy_and_wipe(out.pbData, out.cbData as usize);
+            LocalFree(out.pbData.cast());
+            Ok(plain)
+        }
     }
 
     fn sha256(&self, r: &mut dyn Read) -> Result<[u8; 32]> {
@@ -165,7 +217,7 @@ impl Crypto for WinCrypto {
                     BCRYPT_USE_SYSTEM_PREFERRED_RNG,
                 )
             };
-            assert!(status >= 0, "the system RNG failed: {status:#x}");
+            assert!(status == 0, "the system RNG failed: {status:#x}");
         }
     }
 
@@ -215,10 +267,7 @@ impl Crypto for WinCrypto {
             BCryptDestroyKey(key);
             status
         };
-        if status == STATUS_INVALID_SIGNATURE {
-            return Ok(false);
-        }
-        check(status).map(|()| true)
+        verdict(status)
     }
 
     fn uuid_v4(&self) -> String {
@@ -235,5 +284,42 @@ impl Crypto for WinCrypto {
             hex(&b[8..10]),
             hex(&b[10..])
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_success_passes_a_signature_check() {
+        assert_eq!(verdict(0), Ok(true));
+        assert_eq!(verdict(STATUS_INVALID_SIGNATURE), Ok(false));
+        // A failure and two informational statuses: none is a pass.
+        for status in [0xC000_000Du32 as i32, 0x4000_0000, 1] {
+            assert!(verdict(status).is_err(), "{status:#x}");
+        }
+    }
+
+    #[test]
+    fn wiping_returns_the_bytes_and_leaves_zeroes() {
+        let mut buf = *b"plain";
+        // SAFETY: `buf` is valid for its length.
+        let copy = unsafe { copy_and_wipe(buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(copy, b"plain");
+        assert_eq!(buf, [0; 5]);
+        // SAFETY: a zero length reads nothing.
+        assert!(unsafe { copy_and_wipe(ptr::null_mut(), 0) }.is_empty());
+    }
+
+    #[test]
+    fn only_a_shortage_or_a_missing_service_escapes_denied() {
+        // ERROR_INVALID_DATA, NTE_BAD_DATA, NTE_BAD_KEY_STATE.
+        for code in [13, 0x8009_0005, 0x8009_000B] {
+            assert_eq!(unprotect_error(code), PlatformError::Denied, "{code:#x}");
+        }
+        for code in [ERROR_NOT_ENOUGH_MEMORY, RPC_S_SERVER_UNAVAILABLE] {
+            assert_eq!(unprotect_error(code), PlatformError::Os(code.into()));
+        }
     }
 }

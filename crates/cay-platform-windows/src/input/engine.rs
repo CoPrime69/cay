@@ -71,6 +71,8 @@ pub(super) trait Os: Send + Sync {
     /// The virtual desktop, in the pixels of a `Point`.
     fn desktop(&self) -> Rect;
     fn buttons_swapped(&self) -> bool;
+    /// Whether Ctrl, Alt, Shift or a Windows key is down now, whoever pressed it.
+    fn modifier_down(&self) -> bool;
 }
 
 /// Ticks for telling the user's input from Cay's.
@@ -232,9 +234,18 @@ impl<O: Os> Engine<O> {
     }
 
     /// One `SendInput`. Its events go in unbroken, and a press left down by a cut is released at
-    /// once, since a stuck Ctrl would change every key the user presses next.
+    /// once, since a stuck Ctrl would change every key the user presses next. Nothing is sent over
+    /// a press still stuck from an earlier cut (`Denied`) or a modifier that is down (`Busy`),
+    /// because it would turn Enter into Ctrl+Enter.
     fn send(&self, events: &[Event]) -> Result<()> {
         let mut held = lock(&self.held);
+        self.release(&mut held);
+        if !held.is_empty() {
+            return Err(PlatformError::Denied);
+        }
+        if self.os.modifier_down() {
+            return Err(PlatformError::Busy);
+        }
         let sent = self.send_marked(events);
         if sent.count >= events.len() {
             return Ok(());

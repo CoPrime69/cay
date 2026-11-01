@@ -190,6 +190,15 @@ impl Input for FakeInput {
 
     fn key(&self, locks: &HeldLocks, k: Key, mods: Mods) -> Result<()> {
         need_input(locks)?;
+        // The real backend refuses a key no virtual-key code names.
+        let named = match k {
+            Key::Char(c) => c.is_ascii_alphanumeric(),
+            Key::F(n) => (1..=24).contains(&n),
+            _ => true,
+        };
+        if !named {
+            return Err(PlatformError::Os(87));
+        }
         self.log.act("key", format!("{k:?}, {mods:?}"))
     }
 

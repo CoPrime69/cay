@@ -10,6 +10,7 @@ use windows_sys::Win32::Security::Credentials::{
     CredWriteW,
 };
 
+use crate::crypto::copy_and_wipe;
 use crate::error::{INVALID, from_win32, last_error};
 use crate::process::launch::wide;
 
@@ -23,7 +24,7 @@ impl Secrets for WinSecrets {
     fn get(&self, name: &str) -> Result<Option<Secret>> {
         let target = wide(OsStr::new(name))?;
         let mut cred: *mut CREDENTIALW = ptr::null_mut();
-        // SAFETY: `target` is NUL-terminated and `cred` is written on success, then read for the
+        // SAFETY: `target` is NUL-terminated and `cred` is written on success, then copied and wiped for the
         // blob's stated length and freed once. An empty blob may have a null pointer, not read.
         unsafe {
             if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) == 0 {
@@ -33,11 +34,7 @@ impl Secrets for WinSecrets {
                 };
             }
             let c = &*cred;
-            let bytes = if c.CredentialBlobSize == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
-            };
+            let bytes = copy_and_wipe(c.CredentialBlob, c.CredentialBlobSize as usize);
             CredFree(cred.cast());
             Ok(Some(Secret(bytes)))
         }
