@@ -1,6 +1,6 @@
 # ADR-0021: Structured personal memory: entities, statement memories and outcome notes
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-01
 - Deciders: CoPrime69
 - Spike: S25 (retrieval recall and index cost, M1), results under `bench/results/m1/`
