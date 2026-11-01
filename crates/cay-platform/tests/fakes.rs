@@ -337,6 +337,7 @@ fn audio_lists_scripted_devices_and_records_cues() {
         name: "Speakers".into(),
         output: true,
         default_for: ALL,
+        loopback: false,
     };
     f.audio.state().devices = vec![dev.clone()];
     assert_eq!(p.audio.devices().unwrap(), [dev]);
@@ -350,6 +351,7 @@ fn device(id: &str, output: bool, default_for: Roles) -> AudioDevice {
         name: id.into(),
         output,
         default_for,
+        loopback: false,
     }
 }
 
