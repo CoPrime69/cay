@@ -42,12 +42,18 @@ fn fake_platform_supports_everything() {
 fn a_scripted_error_fails_only_the_next_call_of_that_method() {
     let (p, f) = setup();
     f.input.log.fail_next("key", PlatformError::Busy);
-    assert_eq!(p.input.click(Point::default(), Button::Left), Ok(()));
     assert_eq!(
-        p.input.key(Key::Enter, Mods::default()),
+        p.input.click(&input_lock(), Point::default(), Button::Left),
+        Ok(())
+    );
+    assert_eq!(
+        p.input.key(&input_lock(), Key::Enter, Mods::default()),
         Err(PlatformError::Busy)
     );
-    assert_eq!(p.input.key(Key::Enter, Mods::default()), Ok(()));
+    assert_eq!(
+        p.input.key(&input_lock(), Key::Enter, Mods::default()),
+        Ok(())
+    );
 }
 
 #[test]
@@ -131,12 +137,16 @@ fn hotkeys_emit_injected_events() {
     assert_eq!(rx.try_recv(), Ok(HotkeyEvent::Down(HotkeyId(1))));
 }
 
+fn input_lock() -> HeldLocks {
+    HeldLocks::scheduler_grant(vec![Lock::Input])
+}
+
 #[test]
 fn input_records_typing_and_calls_the_batch_hook() {
     let (p, f) = setup();
     let mut batches = 0;
     p.input
-        .type_text("hello", &mut || {
+        .type_text(&input_lock(), "hello", &mut || {
             batches += 1;
             Ok(())
         })
@@ -154,17 +164,47 @@ fn input_stops_typing_when_the_batch_hook_fails() {
     let (p, _) = setup();
     let r = p
         .input
-        .type_text("hello", &mut || Err(PlatformError::NoLock));
-    assert_eq!(r, Err(PlatformError::NoLock));
+        .type_text(&input_lock(), "hello", &mut || Err(PlatformError::Busy));
+    assert_eq!(r, Err(PlatformError::Busy));
 }
 
 #[test]
 fn input_a_cancel_from_the_batch_hook_stops_typing() {
     let (p, _) = setup();
-    let r = p
-        .input
-        .type_text("hello", &mut || Err(PlatformError::Cancelled));
+    let r = p.input.type_text(&input_lock(), "hello", &mut || {
+        Err(PlatformError::Cancelled)
+    });
     assert_eq!(r, Err(PlatformError::Cancelled));
+}
+
+#[test]
+fn input_without_the_input_lock_is_refused_and_nothing_is_recorded() {
+    let (p, f) = setup();
+    let other = HeldLocks::scheduler_grant(vec![Lock::Console]);
+    let mut hook = || Ok(());
+    assert_eq!(
+        p.input.type_text(&other, "hello", &mut hook),
+        Err(PlatformError::NoLock)
+    );
+    assert_eq!(
+        p.input.key(&other, Key::Enter, Mods::default()),
+        Err(PlatformError::NoLock)
+    );
+    assert_eq!(
+        p.input.click(&other, Point::default(), Button::Left),
+        Err(PlatformError::NoLock)
+    );
+    assert!(f.input.log.calls().is_empty());
+}
+
+#[test]
+fn input_refuses_control_characters_in_text() {
+    let (p, f) = setup();
+    for text in ["a\nb", "a\rb", "a\tb", "a\0b"] {
+        let r = p.input.type_text(&input_lock(), text, &mut || Ok(()));
+        assert!(matches!(r, Err(PlatformError::Os(_))), "{text:?}");
+    }
+    assert!(f.input.log.calls().is_empty());
 }
 
 #[test]
@@ -997,4 +1037,15 @@ fn session_emits_injected_events() {
         .events
         .send(SessionEvent::RemoteDesktop(true));
     assert_eq!(rx.try_recv(), Ok(SessionEvent::RemoteDesktop(true)));
+}
+
+#[test]
+fn a_key_no_virtual_key_names_is_refused_like_the_real_backend() {
+    let (p, _f) = cay_platform::fakes::platform();
+    for k in [Key::Char('!'), Key::F(0), Key::F(25)] {
+        assert_eq!(
+            p.input.key(&input_lock(), k, Mods::default()),
+            Err(PlatformError::Os(87))
+        );
+    }
 }
