@@ -127,6 +127,12 @@ string per line, `#` comments. A value is kept only when it equals an entry afte
 entry that is also in the deny list fails the leak check. Without a keep list every text is replaced, which
 is safe but leaves the selectors nothing to match.
 
+## Hand-written pages
+
+`evals/pages/page/` holds synthetic pages written by hand for the extension's reader and actions, with no real
+snapshot behind them, so they skip `scrub` and still pass the leak check, which CI runs on all of `evals/pages`.
+The tests add iframes and shadow roots at run time, since a fixture may hold none.
+
 ## Tests
 
 ```

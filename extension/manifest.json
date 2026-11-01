@@ -1,0 +1,22 @@
+{
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmZPdLA0M7LS4HmExHg5EM9ix/QGhlHsPmzNeR9ltlg3Qfo4SH2iEeyrG+Rmj6vp27vaPB5zVqdKS73kLfWuLBB5R/LrKVsT0p7dsMl8YDssp+ylY3XbTsVgbWmQlkYvB1ZMT+OL5dBEgE8z5YSW6ZPdCA2/fkfZ36s8+psMotBMnbgO9um1SQDCmONdgGwVhb3ExOscBfTXbXkovJaA5FtntP4S6t93Qa5m/+zDYctVr1ZUvOn11io9EZKLt32tzdbY3nV+sXeNxX2HNTHemGBVO4ECv5m0I2CzL8r5rKYbSaFjLGFJKSPKZiVOQdpbFwKQgtscL9QhLStzC9lSABwIDAQAB",
+  "manifest_version": 3,
+  "name": "Cay",
+  "description": "Lets Cay, on this PC, read and click pages you ask it to. Nothing leaves your computer.",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "scripting",
+    "tabs",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [],
+  "optional_host_permissions": [
+    "https://*/*"
+  ]
+}

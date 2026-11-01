@@ -12,3 +12,4 @@ __pycache__/
 *.pdb
 .DS_Store
 Thumbs.db
+/extension/test-results/

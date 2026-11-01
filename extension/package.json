@@ -1,0 +1,17 @@
+{
+  "name": "cay-extension",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "tsc --noEmit && node build.mjs && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/chrome": "0.3.5",
+    "@types/node": "22.19.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

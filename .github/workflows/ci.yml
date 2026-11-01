@@ -78,6 +78,40 @@ jobs:
       - run: cargo nextest run --locked --workspace --all-features
       - run: cargo test --locked --workspace --all-features --doc # nextest does not run doctests
 
+  # Always reports, so it can be a required check; does its work only when its paths changed.
+  ext-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Did its paths change
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=${PR_BASE:-$BEFORE}
+          if [ "$EVENT" = workflow_dispatch ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
+            || [ -n "$(git diff --name-only "$base...$GITHUB_SHA" -- extension evals/pages VERSION)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: npm ci
+        if: steps.paths.outputs.run == 'true'
+        working-directory: extension
+      - run: npx playwright install --with-deps chromium
+        if: steps.paths.outputs.run == 'true'
+        working-directory: extension
+      - name: Leak check on every page fixture
+        if: steps.paths.outputs.run == 'true'
+        run: find evals/pages -name '*.html' -print0 | xargs -0 -n1 python3 tools/scrub/leakcheck.py
+      - run: npm test
+        if: steps.paths.outputs.run == 'true'
+        working-directory: extension
+
   gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

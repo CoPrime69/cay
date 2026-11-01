@@ -13,6 +13,7 @@ checks finish in 8 min wall clock or less (est.).
 | `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same four crates and `cay-skills`, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support. `cay-bench`'s tests run the data generators, so they need Python (`python` or `python3`) |
 | `clippy-windows` | `windows-2025` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `test-windows` | `windows-2025` | `cargo nextest run --workspace --all-features`, then `cargo test --workspace --all-features --doc`, because nextest does not run doctests |
+| `ext-test` | `ubuntu-24.04` | when `extension/`, `evals/pages` or `VERSION` changed: `npm ci`, Playwright's Chromium, the leak check on every page under `evals/pages`, `npm test` in `extension/`. Otherwise it exits green in seconds, so it can be required. Uses the runner's own Node, with install scripts off (`extension/.npmrc`) |
 | `gates` | `ubuntu-24.04` | the unit tests of `tools/ci` and of `tools/scrub` (docs/fixtures.md), then the data generators' tests (`training/`, which fail when `evals/router/commands.lock.json` or `evals/personal/personal.lock.json` does not match the inputs), then the gates below |
 
 Every Cargo job passes `--all-features`: the `fakes` feature gates test targets (`required-features`), which
@@ -49,13 +50,14 @@ The scripts are Python 3.12, standard library only. Run them locally from the re
 
 ## Required checks
 
-The `main` ruleset matches checks by name, so these five job ids are the required checks:
+The `main` ruleset matches checks by name, so these six job ids are the required checks:
 
 - `lint-linux`
 - `test-portable`
 - `clippy-windows`
 - `test-windows`
 - `gates`
+- `ext-test`
 
 Renaming, adding or removing one is a Tier A PR whose description includes the ruleset change: add
 `test-portable` to the ruleset when this workflow lands, or no PR waits for it.
@@ -95,7 +97,6 @@ The Rust toolchain comes from `rust-toolchain.toml` through the runner's own `ru
 | Stage | Added with | Why not now |
 | --- | --- | --- |
 | `cargo xwin check` of the Windows crates from Linux | not added while `windows-2025` builds them directly | the Windows jobs already compile them |
-| `ext-test` (Playwright), path-filtered | `extension/` | no extension yet. It must always start and exit green in seconds when its paths are unchanged, so it can be required |
 | `eval-router` (100 dev utterances through the model router), path-filtered | the model router's fine-tune and a CPU `llama-server` | no model to run yet; `cay-bench eval` (docs/evals.md) scores the rules router only, with no bar of its own. Same always-report rule as `ext-test` |
 | Size gate job (`cay-bench size`, docs/evals.md; `size-ok` label) | the first real code in `cay.exe` | the command and its baseline exist, but an empty `main` has no size to guard. The job must read the baseline from the base commit, or a PR could raise it and skip the label |
 | Import-table check on `cay-stt.exe` and `cay-bridge.exe` (no `ws2_32`, `winhttp`, `wininet`, `dnsapi`, `secur32`, `schannel`) and the `ureq`-only-in-`net` check | the first code in each binary | both binaries are empty |
