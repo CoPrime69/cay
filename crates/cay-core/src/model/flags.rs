@@ -93,9 +93,12 @@ pub fn server_line(spec: &ChildSpec, files: &ServerFiles) -> Option<LaunchSpec> 
     Some(LaunchSpec {
         exe: files.exe.clone(),
         args: flags_for(spec, files)?,
-        env: [("CUDA_MODULE_LOADING", "LAZY"), ("GGML_CUDA_NO_PINNED", "1")]
-            .map(|(k, v)| (k.into(), v.into()))
-            .to_vec(),
+        env: [
+            ("CUDA_MODULE_LOADING", "LAZY"),
+            ("GGML_CUDA_NO_PINNED", "1"),
+        ]
+        .map(|(k, v)| (k.into(), v.into()))
+        .to_vec(),
         ..LaunchSpec::default()
     })
 }

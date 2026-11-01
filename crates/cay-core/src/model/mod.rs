@@ -6,6 +6,7 @@
 //! platform's `Processes`, `Gpu` and `Memory` and feeds the readings back as events.
 
 mod driver;
+mod flags;
 mod machine;
 #[cfg(test)]
 mod props;
@@ -13,6 +14,7 @@ mod props;
 mod tests;
 
 pub use driver::Driver;
+pub use flags::{API_KEY_VAR, ServerFiles, flags_for, server_line};
 pub use machine::Machine;
 
 use std::time::Duration;

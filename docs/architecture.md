@@ -567,6 +567,17 @@ the offload line, spill detection and game detection are not here: they arrive a
 - **Supervision.** A child that exits or hangs is dropped and respawned on the next use; one that
   fails while loading counts as a failed load. When every child is gone the machine goes Dormant.
   Suspend, end of session and a GPU driver reset kill every child.
+- **Launching a server** (`flags`). `flags_for` is the one table of `llama-server` arguments, one
+  row per child, and refuses a row missing its device, projector or slot folder. Layers are placed
+  explicitly on the GPU, with `-lm mmap` on every child; the CPU router and CPU Srota take `-lm mmap`
+  because the cap holds on the CPU only with it, and CPU Srota adds `--no-warmup` for the same reason.
+  KV stays q8_0 on the routers. Game mode is `-t 4 --prio -1`; other CPU children use the cores less
+  two, between 2 and 6. `Driver` adds what changes per launch: a free loopback port and a new
+  32-byte key from `Crypto::random`, the key in `LLAMA_API_KEY` only, never on the command line, and
+  keeps a `ChildClient` with both until the child is killed (`Driver::client`). `LaunchSpec`,
+  `ApiKey` and the client print no key. The port is free when chosen, not reserved; a child that
+  loses it fails to start, which counts as a failed load. Reading the child's offload line needs
+  output capture on `LaunchSpec`, which comes next.
 - **Not installed.** Every model is optional. A state skips a component that is not installed
   and the island names it: with no router only rule commands run, and with no speech model
   commands are typed. Removing a component kills its child (the router steps the tier down,

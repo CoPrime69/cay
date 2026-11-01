@@ -1281,3 +1281,148 @@ mod driver {
         assert!(d.pid(Child::Srota).is_some_and(|p| p != srota));
     }
 }
+
+mod launching {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use cay_platform::fakes;
+    use cay_platform::{Adapter, LaunchSpec, VramInfo};
+
+    use super::super::*;
+    use crate::model::{API_KEY_VAR, ServerFiles, server_line};
+
+    const GIB: u64 = 1 << 30;
+
+    /// A platform with a free GPU, and a driver launching real lines for every child.
+    fn wake() -> (
+        fakes::Fakes,
+        Vec<LaunchSpec>,
+        Vec<(Child, Option<String>)>,
+        String,
+    ) {
+        let (p, f) = fakes::platform();
+        let adapter = Adapter {
+            luid: 1,
+            name: "GPU".into(),
+            vram: 6 * GIB,
+            discrete: true,
+        };
+        {
+            let mut g = f.gpu.state();
+            g.adapters = vec![adapter.clone()];
+            g.budgets.insert(
+                adapter.luid,
+                VramInfo {
+                    budget: 5 * GIB,
+                    usage: 0,
+                },
+            );
+        }
+        let line = |s: &ChildSpec| {
+            let files = ServerFiles {
+                exe: PathBuf::from("llama-server.exe"),
+                model: PathBuf::from("m.gguf"),
+                mmproj: Some(PathBuf::from("p.gguf")),
+                slot_dir: Some(PathBuf::from("slots")),
+                device: Some("CUDA0".into()),
+                cores: 16,
+            };
+            server_line(s, &files).unwrap_or_default()
+        };
+        let installed = [
+            Component::Router,
+            Component::SmallRouter,
+            Component::Srota,
+            Component::Vision,
+            Component::Moonshine,
+        ];
+        let now = Instant::now();
+        let mut d = Driver::new(
+            Machine::new(ModelCfg::default(), installed, now),
+            &p,
+            1,
+            line,
+        );
+        d.handle(now, Event::Wake(WakeReason::HotkeyDown));
+        let clients = [Child::Router, Child::Srota, Child::Stt]
+            .map(|c| (c, d.client(c).map(|cl| format!("{cl:?}"))))
+            .to_vec();
+        // Reach the router's client against a stand-in server on the launched port.
+        let launched = f.processes.state().launched.clone();
+        let port = port_of(&launched[0]);
+        let server = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let client = d.client(Child::Router).unwrap().clone();
+        let call = thread::spawn(move || client.health(Duration::from_secs(5)));
+        let (mut conn, _) = server.accept().unwrap();
+        let mut auth = String::new();
+        for line in BufReader::new(conn.try_clone().unwrap()).lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line
+                .strip_prefix("authorization: ")
+                .or(line.strip_prefix("Authorization: "))
+            {
+                auth = v.to_string();
+            }
+        }
+        conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        call.join().unwrap().unwrap();
+        let calls = f.processes.log.calls().join("\n");
+        (f, launched, clients, format!("{auth}\n{calls}"))
+    }
+
+    fn port_of(l: &LaunchSpec) -> u16 {
+        let i = l.args.iter().position(|a| a == "--port").unwrap();
+        l.args[i + 1].to_str().unwrap().parse().unwrap()
+    }
+
+    fn key_of(l: &LaunchSpec) -> Option<String> {
+        l.env
+            .iter()
+            .find(|(k, _)| k == API_KEY_VAR)
+            .map(|(_, v)| v.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn a_launched_server_gets_a_key_its_client_presents_and_nothing_leaks_it() {
+        let (_f, launched, clients, log) = wake();
+        let (auth, calls) = log.split_once('\n').unwrap();
+        assert_eq!(launched.len(), 3);
+        let key = key_of(&launched[0]).unwrap();
+        // 32 bytes in base64.
+        assert_eq!(key.len(), 44);
+        assert_eq!(auth, format!("Bearer {key}"));
+        // Never on a command line, in the fake's record of `Debug`, or in a client's `Debug`.
+        for l in &launched {
+            assert!(!l.args.iter().any(|a| a == "--api-key"));
+            if let Some(k) = key_of(l) {
+                assert!(!l.args.iter().any(|a| a.to_str() == Some(k.as_str())));
+                assert!(!calls.contains(&k));
+                assert!(!format!("{l:?}").contains(&k));
+            }
+        }
+        for (_, debug) in &clients {
+            assert!(!debug.as_deref().unwrap_or("").contains(&key));
+        }
+    }
+
+    #[test]
+    fn each_server_has_its_own_key_and_port_and_the_speech_worker_neither() {
+        let (_f, launched, clients, _) = wake();
+        let servers: Vec<_> = launched.iter().filter(|l| key_of(l).is_some()).collect();
+        assert_eq!(servers.len(), 2);
+        assert_ne!(key_of(servers[0]), key_of(servers[1]));
+        assert_ne!(port_of(servers[0]), port_of(servers[1]));
+        let stt = clients.iter().find(|(c, _)| *c == Child::Stt).unwrap();
+        assert_eq!(stt.1, None);
+        let worker = launched.iter().find(|l| key_of(l).is_none()).unwrap();
+        assert!(!worker.args.iter().any(|a| a == "--port"));
+    }
+}

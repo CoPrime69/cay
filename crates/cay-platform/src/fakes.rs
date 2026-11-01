@@ -510,6 +510,8 @@ impl Gpu for FakeGpu {
 pub struct ProcessesState {
     pub procs: Vec<ProcInfo>,
     pub memory: HashMap<u32, MemInfo>,
+    /// Every launch line, secrets included, for tests that must check them.
+    pub launched: Vec<LaunchSpec>,
     /// Pids of launched children whose `ChildHandle` was dropped while they ran, in order.
     pub killed: Vec<u32>,
     next_pid: u32,
@@ -564,6 +566,7 @@ impl Processes for FakeProcesses {
     fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle> {
         self.log.act("launch", format!("{spec:?}"))?;
         let mut s = self.state();
+        s.launched.push(spec.clone());
         s.next_pid += 1;
         let pid = s.next_pid;
         // The OS reuses pids: this is a new process, not the one that exited.
