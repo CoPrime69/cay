@@ -879,7 +879,20 @@ decides nothing here.
   from an absent optional argument is skipped; a reference to it stops the chain. The flag forms (a
   negated account, the Wi-Fi trigger pair) are not built, so a line carrying a flag is refused
   rather than run without it.
-- **Not here yet.** The runtime classifier, the action log, the file-based
+- **Runtime classes.** A `runtime` skill's `check` reports the element it would act on in
+  `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
+  form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
+  lower it. Closed tables hold the verbs in English, romanised Hindi and Devanagari, matched as
+  whole words: pay, buy, checkout, book, login and any form with a password or one-time-code field
+  are handed back; send, post, publish, share, comment, reply, "bhejo" and "bhej do" wait for "send
+  it", which a click with no full text to show cannot get; delete, remove, "hatao", "hata do",
+  "mitao" get a delete card; like, follow, star, subscribe a public card; submit, confirm, accept,
+  and a click that submits a form, wait for "yes". The riskiest signal wins. Links, tabs, menus and
+  scrolling, and Enter in a search box, are navigation unless a verb says otherwise; Enter in a
+  compose box is a send. A plain named button is navigation only on a site with an adapter; on any
+  other site it waits for "yes". So does a name the tables cannot read (empty, or not ASCII with no
+  verb), since page text can only ever match a table, never lower a class.
+- **Not here yet.** The action log, the file-based
   registry loader, model calls inside a step, releasing `input` between batches during `run` with
   the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
   `run` fails the line, and nothing retries it), and ending or folding a card when it expires

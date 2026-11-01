@@ -22,6 +22,7 @@ use cay_skill_api::text::UserText;
 use super::composite::{Step, expand_plan, output_field};
 use super::gate::{Gate, gate_for};
 use super::{StepContext, StepPlan, TaskProvenance};
+use crate::classifier::classify;
 use crate::sched::SchedCmd;
 use crate::skills::SkillRegistry;
 
@@ -259,7 +260,11 @@ impl Executor<'_> {
         loop {
             let (precheck, preview) =
                 look(skill, args, &self.ctx(run, &none, Instant::now() + timeout))?;
-            let step = StepPlan::new(m, args.clone(), None, false);
+            let classified = precheck
+                .looked_at
+                .as_ref()
+                .map(|l| classify(&l.element, l.form.as_ref(), l.site_has_adapter));
+            let step = StepPlan::new(m, args.clone(), classified, false);
             let sc = StepContext {
                 task: run.id,
                 prov,

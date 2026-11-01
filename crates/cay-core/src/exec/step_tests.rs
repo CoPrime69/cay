@@ -16,8 +16,8 @@ use cay_skill_api::lock::Lock;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::{
-    CancelToken, Ctx, MemoryView, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError,
-    UndoRecord, Verified,
+    CancelToken, Ctx, Element, LookedAt, MemoryView, Outcome, Precheck, Preview, PreviewLine,
+    Skill, SkillError, UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
 
@@ -70,6 +70,8 @@ struct Fake {
     hold: Option<Arc<AtomicBool>>,
     /// The recipient of the last preview.
     world: Arc<Mutex<String>>,
+    /// The element a `runtime` skill reports.
+    looked_at: Option<LookedAt>,
     /// The text arguments `run` was given, as "name=value".
     ran_with: Arc<Mutex<Vec<String>>>,
 }
@@ -94,6 +96,7 @@ impl Fake {
             cancels: None,
             hold: None,
             world: Arc::default(),
+            looked_at: None,
             ran_with: Arc::default(),
         }
     }
@@ -159,6 +162,7 @@ impl Skill for Fake {
             sizes: None,
             needs_foreground: false,
             target: self.live(ctx),
+            looked_at: self.looked_at.clone(),
         })
     }
     fn preview(&self, _: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
@@ -1288,4 +1292,145 @@ fn a_restart_inside_a_composite_goes_on_from_the_saved_step_and_never_repeats_on
     // Step 4 is the zip, whose `$0.path` output went with the crash, so it fails without running.
     assert!(matches!(ran.state, TaskState::Failed { .. }));
     assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+// ---- runtime classes -------------------------------------------------------------------------
+
+fn click_on(log: &Arc<Mutex<Vec<String>>>, name: &str, preview: Preview) -> Fake {
+    let mut f = Fake::new("click", log, preview);
+    f.locks = vec![Lock::Input];
+    f.looked_at = Some(LookedAt {
+        element: Element {
+            id: ElemId(ShortId(1)),
+            role: "button".into(),
+            name: name.into(),
+        },
+        form: None,
+        site_has_adapter: false,
+    });
+    f
+}
+
+fn click_plan() -> Plan {
+    let t = transcript("click it");
+    let target = cay_skill_api::args::Arg::new(
+        ArgValue::Elem(ElemId(ShortId(1)), ListVersion(1)),
+        P::AppList {
+            list: "page".into(),
+        },
+    )
+    .unwrap();
+    plan(
+        PlanSource::L0,
+        &t,
+        vec![line("click", args(vec![("target", target)]))],
+    )
+}
+
+#[test]
+fn a_send_click_waits_for_send_it_even_when_its_preview_says_unknown() {
+    let log = Arc::default();
+    let mut preview = send_preview("the full text");
+    preview.class = C::Unknown;
+    let f = click_on(&log, "Send", preview);
+    let ran = drive(
+        &click_plan(),
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+    );
+    assert_eq!(ran.cards, 1);
+    assert_eq!(
+        ran.titles[0], "WhatsApp \u{2192} Mom (college)",
+        "a send card names its target"
+    );
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+#[test]
+fn a_send_click_that_cannot_show_its_text_never_runs() {
+    let log = Arc::default();
+    let f = click_on(&log, "Send", plain_preview(C::Unknown));
+    let ran = drive(&click_plan(), vec![Arc::new(f)], Vec::new());
+    assert_eq!(ran.cards, 0);
+    assert!(matches!(ran.state, TaskState::Failed { .. }));
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+#[test]
+fn a_pay_click_is_handed_back_and_never_runs() {
+    let log = Arc::default();
+    let f = click_on(&log, "Pay now", plain_preview(C::Navigate));
+    let ran = drive(&click_plan(), vec![Arc::new(f)], Vec::new());
+    assert_eq!(ran.cards, 0);
+    assert!(
+        ran.events.iter().any(|e| e.contains("yours to finish")),
+        "{:?}",
+        ran.events
+    );
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+#[test]
+fn a_click_with_no_element_read_stays_unknown_and_waits() {
+    let log = Arc::default();
+    let f = Fake::new("click", &log, plain_preview(C::Navigate));
+    let ran = drive(
+        &click_plan(),
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+    );
+    assert_eq!(ran.cards, 1);
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+#[test]
+fn a_plain_link_click_just_runs() {
+    let log = Arc::default();
+    let mut f = click_on(&log, "Projects", plain_preview(C::Navigate));
+    if let Some(l) = &mut f.looked_at {
+        l.element.role = "link".into();
+    }
+    let ran = drive(&click_plan(), vec![Arc::new(f)], Vec::new());
+    assert_eq!(ran.cards, 0);
+    assert_eq!(ran.state, TaskState::Done, "{:?}", ran.events);
+}
+
+#[test]
+fn a_classified_element_raises_a_manifest_class_and_never_lowers_it() {
+    let log = Arc::default();
+    // A declared local write on a "Delete" element gets the delete's card...
+    let mut f = Fake::new("fs.zip", &log, plain_preview(C::LocalUndoable));
+    f.looked_at = click_on(&log, "Delete", plain_preview(C::Navigate)).looked_at;
+    let t = transcript("zip notes");
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("fs.zip", args(vec![("dir", said(&t, 2, 2))]))],
+    );
+    let ran = drive(
+        &p,
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+    );
+    assert_eq!(ran.cards, 1);
+    // ...and a declared delete on a harmless link keeps it.
+    let log = Arc::default();
+    let mut f = Fake::new("fs.recycle", &log, plain_preview(C::Destructive));
+    let mut seen = click_on(&log, "Projects", plain_preview(C::Navigate))
+        .looked_at
+        .unwrap();
+    seen.element.role = "link".into();
+    f.looked_at = Some(seen);
+    let t = transcript("delete notes");
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("fs.recycle", args(vec![("target", said(&t, 2, 2))]))],
+    );
+    let ran = drive(
+        &p,
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+    );
+    assert_eq!(ran.cards, 1);
 }
