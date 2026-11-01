@@ -1,6 +1,9 @@
-//! Win32 error codes to `PlatformError`.
+//! Win32 error codes and COM `HRESULT`s to `PlatformError`.
 
 use cay_platform::PlatformError;
+use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED};
+use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_CALL_NOT_IMPLEMENTED, ERROR_DIRECTORY,
     ERROR_ELEVATION_REQUIRED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER,
@@ -23,13 +26,15 @@ pub(crate) fn from_win32(code: u32) -> PlatformError {
     }
 }
 
-/// Maps an HRESULT: a wrapped Win32 code as `from_win32`, any other failure as `Os(hr)`.
-pub(crate) fn from_hresult(hr: i32) -> PlatformError {
-    // FACILITY_WIN32 (7) with the failure bit: 0x8007_NNNN wraps Win32 code NNNN.
-    if (hr as u32) & 0xFFFF_0000 == 0x8007_0000 {
-        from_win32(hr as u32 & 0xFFFF)
-    } else {
-        PlatformError::Os(hr.into())
+/// Maps an HRESULT, from a `windows-sys` call or a COM `windows::core::Error`: a wrapped Win32
+/// code (`0x8007xxxx`) as [`from_win32`] does, DXGI's not found and unsupported to their
+/// variants, anything else to `Os(hresult)`.
+pub(crate) fn from_hresult(hr: impl Into<HRESULT>) -> PlatformError {
+    match hr.into() {
+        DXGI_ERROR_NOT_FOUND => PlatformError::NotFound,
+        DXGI_ERROR_UNSUPPORTED | E_NOTIMPL => PlatformError::Unsupported,
+        hr if (hr.0 as u32) >> 16 == 0x8007 => from_win32(hr.0 as u32 & 0xFFFF),
+        hr => PlatformError::Os((hr.0 as u32).into()),
     }
 }
 
@@ -65,13 +70,21 @@ mod tests {
     }
 
     #[test]
-    fn hresults_and_io_errors_map_through_their_win32_code() {
-        // HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED), and E_FAIL, which wraps no Win32 code.
-        assert_eq!(from_hresult(0x8007_0005_u32 as i32), PlatformError::Denied);
+    fn hresults_and_io_errors_map_to_their_variant() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+        let map = |hr| from_hresult(windows::core::Error::from_hresult(hr));
+        assert_eq!(map(DXGI_ERROR_NOT_FOUND), PlatformError::NotFound);
+        assert_eq!(map(DXGI_ERROR_UNSUPPORTED), PlatformError::Unsupported);
+        assert_eq!(map(E_NOTIMPL), PlatformError::Unsupported);
+        // E_ACCESSDENIED wraps ERROR_ACCESS_DENIED.
+        assert_eq!(map(E_ACCESSDENIED), PlatformError::Denied);
+        assert_eq!(map(E_FAIL), PlatformError::Os(0x8000_4005));
+        // The same codes as a `windows-sys` call returns them.
         assert_eq!(
-            from_hresult(0x8000_4005_u32 as i32),
-            PlatformError::Os(0x8000_4005_u32 as i32 as i64)
+            from_hresult(HRESULT(0x8007_0005_u32 as i32)),
+            PlatformError::Denied
         );
+        assert_eq!(from_hresult(E_FAIL), PlatformError::Os(0x8000_4005));
         let missing = std::io::Error::from_raw_os_error(ERROR_PATH_NOT_FOUND as i32);
         assert_eq!(from_io(&missing), PlatformError::NotFound);
         assert_eq!(from_io(&std::io::Error::other("x")), PlatformError::Os(0));

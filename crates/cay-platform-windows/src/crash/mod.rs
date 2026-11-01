@@ -24,6 +24,7 @@ use std::{env, panic, process, ptr, thread};
 use cay_platform::{
     Crash, CrashHistory, LaunchSpec, PlatformError, Processes, RelaunchPolicy, Result,
 };
+use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::{STATUS_STACK_BUFFER_OVERRUN, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -412,7 +413,7 @@ fn exclude_from_wer() -> Result<()> {
     // SAFETY: `name` is a NUL-terminated wide string that outlives the call.
     let hr = unsafe { WerAddExcludedApplication(name.as_ptr(), 0) };
     if hr < 0 {
-        Err(from_hresult(hr))
+        Err(from_hresult(HRESULT(hr)))
     } else {
         Ok(())
     }

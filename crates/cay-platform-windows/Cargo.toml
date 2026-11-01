@@ -11,7 +11,12 @@ publish.workspace = true
 [target.'cfg(windows)'.dependencies]
 cay-platform = { path = "../cay-platform", version = "0.0.0" }
 crossbeam-channel = "0.5.17"
-# Exact pin (docs/deps.md).
+# Exact pins (docs/deps.md).
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DXCore",
+    "Win32_Graphics_Dxgi",
+] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
