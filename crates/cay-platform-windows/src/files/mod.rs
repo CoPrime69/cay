@@ -27,27 +27,34 @@ const POLL: Duration = Duration::from_millis(10);
 ///
 /// - `recycle` first sizes every path (a folder's files summed, links not followed) and refuses
 ///   the whole call with `Os(ERROR_FILE_TOO_LARGE)` when the paths on one volume add up to more
-///   than that volume's [`bin_quota`](Files::bin_quota), because the shell destroys an item too
-///   big for the Bin instead of recycling it. Then one `IFileOperation` recycles them in order
-///   (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI, stop at the first failure).
-///   Its progress sink refuses the next item, or the next progress step of the current one,
-///   once `stop` has returned true; a shell item moves as one rename into the Bin, so it is
-///   either there or still in place. A failure other than a stop puts back the items already
-///   recycled, so an error leaves every path where it was (an item that cannot be put back stays
-///   in the Bin). Each receipt time is when the shell started moving the item.
+///   than that volume's [`bin_quota`](Files::bin_quota), or when that quota is 0, because the
+///   shell would destroy them instead of recycling them. Then one `IFileOperation` recycles them
+///   in order (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI, stop at the first
+///   failure). Its progress sink refuses the next item, or the next progress step of the current
+///   one, once `stop` has returned true; a shell item moves as one rename into the Bin, so it is
+///   either there or still in place. The sink also refuses, with `Unsupported`, an item the shell
+///   is about to destroy rather than recycle, which it does for some paths with no warning. The
+///   nuke warning is the last guard: for an item over the quota the shell asks "permanently
+///   delete it?" in a dialog even with no other UI, which blocks the call, `stop` included, until
+///   answered. A failure other than a stop puts back the items already recycled, so an error
+///   leaves every path where it was (an item that cannot be put back stays in the Bin), and so
+///   does an end without a stop before every item reached the Bin. Each receipt time is when the
+///   shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
 ///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)), then invokes each
-///   one's "undelete" verb. It restores nothing and is `NotFound` when an item is no longer in
-///   the Bin, and `Os(ERROR_ALREADY_EXISTS)` when something now occupies an original path: the
-///   verb would otherwise open a "Replace or Skip" dialog even with UI turned off.
+///   one's "undelete" verb and removes the `$I` record the verb leaves behind. It restores nothing
+///   and is `NotFound` when an item is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when
+///   something now occupies an original path: the verb would otherwise open a "Replace or Skip"
+///   dialog even with UI turned off.
 /// - `bin_quota` is the volume's Recycle Bin size (`MaxCapacity` under the user's per-volume
-///   `BitBucket` key), 0 when the volume deletes outright (`NukeOnDelete`), and `NotFound` for a
-///   volume without Bin settings (a network share, or a drive Explorer has never listed).
+///   `BitBucket` key, capped by the `RecycleBinSize` policy's percentage of the volume), 0 when
+///   the volume (`NukeOnDelete`) or the `NoRecycleFiles` policy deletes outright, and `NotFound`
+///   for a volume without Bin settings (a network share, or a drive Explorer has never listed).
 ///
 /// Shell COM runs on a new single-threaded-apartment thread for each call; `stop` stays on the
 /// calling thread, asked between the files of the sizing walk and every 10 ms (est.) while the
 /// shell works. Every path Cay's own calls use carries the `\\?\` prefix; the shell gets the plain
-/// absolute path because it rejects the prefix, and it handles paths longer than `MAX_PATH`.
+/// absolute path because it rejects the prefix, and it parses paths longer than `MAX_PATH`.
 #[derive(Debug, Default)]
 pub struct WinFiles;
 
@@ -58,20 +65,16 @@ impl Files for WinFiles {
             size: 0,
         };
         let mut items = Vec::with_capacity(paths.len());
-        let mut per_volume: HashMap<String, u64> = HashMap::new();
+        let mut volumes = Vec::with_capacity(paths.len());
         for p in paths {
             let path = plain(&std::path::absolute(p).map_err(|e| from_io(&e))?);
             let Some(size) = tree_size(&path, stop)? else {
                 return Ok(stopped);
             };
-            *per_volume.entry(quota::volume_id(&path)?).or_default() += size;
+            volumes.push((quota::volume_id(&path)?, size));
             items.push(op::Item { path, size });
         }
-        for (volume, size) in &per_volume {
-            if *size > quota::bin_quota(volume)? {
-                return Err(from_win32(ERROR_FILE_TOO_LARGE));
-            }
-        }
+        fits(&volumes, quota::bin_quota)?;
         if items.is_empty() || stop() {
             return Ok(stopped);
         }
@@ -105,6 +108,22 @@ impl Files for WinFiles {
         let vol = std::path::absolute(vol).map_err(|e| from_io(&e))?;
         quota::bin_quota(&quota::volume_id(&vol)?)
     }
+}
+
+/// `Os(ERROR_FILE_TOO_LARGE)` when the sizes on one volume add up to more than its quota, or its
+/// quota is 0: the Bin would not keep them all.
+fn fits(sizes: &[(String, u64)], quota: impl Fn(&str) -> Result<u64>) -> Result<()> {
+    let mut per_volume: HashMap<&str, u64> = HashMap::new();
+    for (volume, size) in sizes {
+        *per_volume.entry(volume).or_default() += size;
+    }
+    for (volume, size) in per_volume {
+        let quota = quota(volume)?;
+        if quota == 0 || size > quota {
+            return Err(from_win32(ERROR_FILE_TOO_LARGE));
+        }
+    }
+    Ok(())
 }
 
 /// The bytes under `path`: a file's size, or a folder's files summed without following links;
@@ -231,5 +250,28 @@ mod tests {
         // Already in the asked form: unchanged.
         assert_eq!(plain(disk), disk);
         assert_eq!(verbatim(&verbatim(disk)), verbatim(disk));
+    }
+
+    #[test]
+    fn sizes_on_one_volume_add_up_against_its_quota() {
+        use cay_platform::PlatformError;
+        let sizes = |list: &[(&str, u64)]| -> Vec<(String, u64)> {
+            list.iter().map(|&(v, s)| (v.to_owned(), s)).collect()
+        };
+        let too_large = Err(from_win32(ERROR_FILE_TOO_LARGE));
+        let quota = |v: &str| Ok(if v == "c" { 10 } else { 0 });
+        assert_eq!(fits(&sizes(&[("c", 4), ("c", 6)]), quota), Ok(()));
+        // Each fits alone; together they would push each other out of the Bin.
+        assert_eq!(fits(&sizes(&[("c", 6), ("c", 5)]), quota), too_large);
+        // A volume whose Bin keeps nothing refuses even an empty file.
+        assert_eq!(fits(&sizes(&[("c", 1), ("d", 0)]), quota), too_large);
+        // Volumes do not add up with each other.
+        let quota = |v: &str| Ok(if v == "c" { 10 } else { 8 });
+        assert_eq!(fits(&sizes(&[("c", 9), ("d", 8)]), quota), Ok(()));
+        let missing = |_: &str| Err(PlatformError::NotFound);
+        assert_eq!(
+            fits(&sizes(&[("c", 1)]), missing),
+            Err(PlatformError::NotFound)
+        );
     }
 }

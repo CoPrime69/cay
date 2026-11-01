@@ -146,6 +146,35 @@ fn in_bin(path: &Path) -> bool {
     .unwrap()
 }
 
+/// How many `$I` records in the readable Recycle Bin folders of `path`'s volume give `path` as
+/// their origin. The shell does not list a record whose `$R` file is gone, so this reads the
+/// records themselves (version 2: the path's length at byte 24, the path from byte 28).
+fn records(path: &Path) -> usize {
+    let want = path.to_string_lossy().to_lowercase();
+    let root = path.ancestors().last().unwrap().join("$Recycle.Bin");
+    let mut n = 0;
+    for user in fs::read_dir(root).into_iter().flatten().flatten() {
+        for f in fs::read_dir(user.path()).into_iter().flatten().flatten() {
+            let named = f.file_name().to_string_lossy().starts_with("$I");
+            let Ok(b) = fs::read(f.path()) else { continue };
+            if !named || b.len() < 28 {
+                continue;
+            }
+            let units: Vec<u16> = b[28..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| u16::from_le_bytes(c))
+                .take_while(|&u| u != 0)
+                .collect();
+            if String::from_utf16_lossy(&units).to_lowercase() == want {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Makes `path` a sparse file of `len` bytes, so it takes no disk space.
 fn sparse(path: &Path, len: u64) {
     let f = File::create(path).unwrap();
@@ -177,9 +206,12 @@ fn recycles_a_file_and_restores_it() {
     assert_eq!(r.size, 5);
     assert!(!a.exists());
     assert!(in_bin(&a));
+    assert_eq!(records(&a), 1);
     s.restore(&r).unwrap();
     assert_eq!(fs::read_to_string(&a).unwrap(), "hello");
     assert!(!in_bin(&a));
+    // The undelete verb leaves the record behind; restore removes it.
+    assert_eq!(records(&a), 0);
 }
 
 #[test]
@@ -214,16 +246,9 @@ fn refuses_items_over_the_quota_and_deletes_nothing() {
         Err(TOO_LARGE)
     );
     assert!(big.exists());
-    // Two items that fit alone but not together: the second would push the first out.
-    let (x, y) = (s.dir.join("x.bin"), s.dir.join("y.bin"));
-    sparse(&x, quota / 2 + (1 << 20));
-    sparse(&y, quota / 2 + (1 << 20));
-    assert_eq!(
-        WinFiles.recycle(&[x.clone(), y.clone()], &mut never()),
-        Err(TOO_LARGE)
-    );
-    assert!(x.exists() && y.exists());
-    assert!(!in_bin(&big) && !in_bin(&x));
+    assert!(!in_bin(&big));
+    // Items that fit alone but not together are a unit test: here a regression would put an item
+    // that fits into the user's Bin, which may then destroy the user's oldest items to make room.
 }
 
 #[test]

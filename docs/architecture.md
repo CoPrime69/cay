@@ -256,28 +256,38 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
-
 - **Files** (`files`, `WinFiles`). Shell COM through the `windows` crate, on a new
   single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
-  whole call when the paths on one volume exceed that volume's Recycle Bin quota (`MaxCapacity`
-  under the user's per-volume `BitBucket` key; 0 with `NukeOnDelete`), because the shell destroys
-  an item too big for the Bin. One `IFileOperation` (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`,
-  no other UI) then recycles the paths in order, and its progress sink refuses the next item or
-  progress step once the caller's `stop` returns true. A shell item moves as a unit, so it is
-  either in the Bin or still in place; any failure other than a stop puts back what already moved,
-  so an error leaves every path where it was. On the baseline laptop a stop while the shell was
-  still scanning a 3,000-file folder returned in 16 to 160 ms, and a stop between items of a
-  200-file batch in 35 to 140 ms, over three runs. The shell gives no step to stop at while one item moves: a stop
+  whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
+  0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the
+  user's per-volume `BitBucket` key, capped by the `RecycleBinSize` policy (a percentage of the
+  volume), and 0 under `NukeOnDelete` or the `NoRecycleFiles` policy (HKLM or HKCU). One
+  `IFileOperation` (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI) then recycles the
+  paths in order, and its progress sink refuses the next item or progress step once the caller's
+  `stop` returns true. The sink also refuses any item the shell announces without
+  `TSF_DELETE_RECYCLE_IF_POSSIBLE`, which means the shell is about to destroy it: on a second
+  volume of the baseline laptop the shell destroyed a 403-character path that way with no
+  warning, while the same path on the system volume was recycled. The call then fails with
+  `Unsupported`. The nuke warning stays as the last guard: for a file over the quota it opens a
+  "permanently delete it?" dialog even with no other UI, which blocks the call, `stop` included,
+  until it is answered, so the checks above keep it from appearing. A shell item moves as a unit,
+  so it is either in the Bin or still in place; any failure other than a stop, and an end without
+  a stop before every item reached the Bin, puts back what already moved, so an error leaves
+  every path where it was. On the baseline laptop a stop while the shell was still scanning a
+  3,000-file folder returned in 16 to 160 ms, and a stop between items of a 200-file batch in 35
+  to 140 ms, over three runs. The shell gives no step to stop at while one item moves: a stop
   after that folder had started moving returned 0.3 to 1.8 s later, with the folder wholly in the
-  Bin, so for a large folder the current item can take longer than 1 s to finish. `restore` finds each
-  item in `FOLDERID_RecycleBinFolder` by original path and deletion time (the Bin keeps the time to
-  the second, so the nearest within 2 s) and invokes its "undelete" verb: 10 of 10 restores
-  passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with about 100
-  other items in the Bin, since the Bin is
-  read item by item. It restores nothing when an item is gone from the Bin, or when its original
-  path is taken: there the verb opens a "Replace or Skip" dialog even with UI turned off. The shell
-  rejects `\?\` paths but parses plain paths longer than `MAX_PATH`, so it gets the plain
-  absolute path and Cay's own file calls get the prefixed one.
+  Bin, so for a large folder the current item can take longer than 1 s to finish. `restore` finds
+  each item in `FOLDERID_RecycleBinFolder` by original path and deletion time (the Bin keeps the
+  time to the second, so the nearest within 2 s) and invokes its "undelete" verb: 10 of 10
+  restores passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with
+  about 100 other items in the Bin, since the Bin is read item by item. The verb leaves the
+  item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes it
+  once the item is out. It restores nothing when an item is gone from the Bin, or when its
+  original path is taken: there the verb opens a "Replace or Skip" dialog even with UI turned
+  off. Each path is checked again just before its own undelete. The shell rejects `\?\` paths
+  but parses plain paths longer than `MAX_PATH`, so it gets the plain absolute path and Cay's own
+  file calls get the prefixed one.
 
 ## 8. Model server client
 

@@ -49,18 +49,29 @@ const BATCH: usize = 64;
 const LAST_ID: u32 = 0x7FFF;
 
 /// Puts `items` back where they were deleted from. Restores nothing when one is no longer in the
-/// Bin (`NotFound`) or its original path is taken (`Os(ERROR_ALREADY_EXISTS)`).
+/// Bin (`NotFound`) or its original path is taken (`Os(ERROR_ALREADY_EXISTS)`). Each path is
+/// checked again just before its own undelete, so one taken meanwhile stops the restore there
+/// and leaves it and the rest in the Bin.
 pub(super) fn restore(items: &[(PathBuf, SystemTime)]) -> Result<()> {
     let mut targets = Vec::with_capacity(items.len());
     for ((path, _), found) in items.iter().zip(find(items)?) {
         let (entry, _) = found.ok_or(PlatformError::NotFound)?;
-        // Undelete over an existing path opens a "Replace or Skip" dialog even with UI off.
-        if fs::symlink_metadata(verbatim(path)).is_ok() {
-            return Err(from_win32(ERROR_ALREADY_EXISTS.0));
-        }
-        targets.push(entry);
+        vacant(path)?;
+        targets.push((path, entry));
     }
-    targets.iter().try_for_each(undelete)
+    targets.iter().try_for_each(|(path, entry)| {
+        vacant(path)?;
+        undelete(entry)
+    })
+}
+
+/// `Os(ERROR_ALREADY_EXISTS)` when something occupies `path`: undelete over it opens a "Replace
+/// or Skip" dialog even with UI off.
+fn vacant(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(verbatim(path)).is_ok() {
+        return Err(from_win32(ERROR_ALREADY_EXISTS.0));
+    }
+    Ok(())
 }
 
 /// For each item, the Bin entry deleted from its path nearest its time, within [`SLACK`].
@@ -99,10 +110,8 @@ fn find(items: &[(PathBuf, SystemTime)]) -> Result<Vec<Option<(IShellItem, Durat
                 continue;
             };
             for (i, (_, at)) in items.iter().enumerate() {
-                let gap = deleted.duration_since(*at).unwrap_or_else(|e| e.duration());
-                if wanted[i].0 == folder
-                    && gap <= SLACK
-                    && best[i].as_ref().is_none_or(|(_, g)| gap < *g)
+                let so_far = best[i].as_ref().map(|(_, g)| *g);
+                if let Some(gap) = closer((&wanted[i].0, *at), (&folder, deleted), so_far)
                     && names_match(&entry, &name, &wanted[i].1)
                 {
                     best[i] = Some((entry.clone(), gap));
@@ -111,6 +120,21 @@ fn find(items: &[(PathBuf, SystemTime)]) -> Result<Vec<Option<(IShellItem, Durat
         }
     }
     Ok(best)
+}
+
+/// How far a Bin entry (its origin folder and deletion time) is from a receipt item (its folder
+/// and recycle time), when it was deleted from that folder within [`SLACK`] and is nearer than
+/// the best gap `so_far`; `None` otherwise.
+fn closer(
+    item: (&str, SystemTime),
+    entry: (&str, SystemTime),
+    so_far: Option<Duration>,
+) -> Option<Duration> {
+    let gap = entry
+        .1
+        .duration_since(item.1)
+        .unwrap_or_else(|e| e.duration());
+    (item.0 == entry.0 && gap <= SLACK && so_far.is_none_or(|g| gap < g)).then_some(gap)
 }
 
 /// Whether a Bin entry shown as `shown` is the item first named `name` (both folded). Windows may
@@ -126,15 +150,18 @@ fn names_match(entry: &IShellItem, shown: &str, name: &str) -> bool {
     if shown != stem.to_string_lossy() {
         return false;
     }
+    stored(entry).is_some_and(|file| Path::new(&fold(&file)).extension() == Some(ext))
+}
+
+/// The entry's own file in the Bin (`$R...`).
+fn stored(entry: &IShellItem) -> Option<PathBuf> {
     // SAFETY: the entry is alive; the returned string is freed below.
-    let Ok(file) = (unsafe { entry.GetDisplayName(SIGDN_FILESYSPATH) }) else {
-        return false;
-    };
+    let file = unsafe { entry.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
     // SAFETY: GetDisplayName returned a NUL-terminated string.
-    let stored = unsafe { file.to_string() }.unwrap_or_default();
+    let path = unsafe { file.to_string() }.ok();
     // SAFETY: the string came from the shell's task allocator and is not used after this.
     unsafe { CoTaskMemFree(Some(file.0 as _)) };
-    Path::new(&fold(Path::new(&stored))).extension() == Some(ext)
+    path.map(PathBuf::from)
 }
 
 /// The folder an entry was deleted from, its shown name (both folded) and its deletion time.
@@ -157,6 +184,7 @@ fn origin(entry: &IShellItem) -> Option<(String, String, SystemTime)> {
 
 /// Invokes an entry's "undelete" verb, which moves it back to where it was deleted from.
 fn undelete(entry: &IShellItem) -> Result<()> {
+    let file = stored(entry);
     // SAFETY: the entry is alive.
     let menu: IContextMenu =
         unsafe { entry.BindToHandler(None, &BHID_SFUIObject) }.map_err(from_hresult)?;
@@ -173,7 +201,22 @@ fn undelete(entry: &IShellItem) -> Result<()> {
         ..Default::default()
     };
     // SAFETY: `info` is filled in as the call requires and outlives it.
-    unsafe { menu.InvokeCommand(&info) }.map_err(from_hresult)
+    unsafe { menu.InvokeCommand(&info) }.map_err(from_hresult)?;
+    // The verb moves the item's `$R` file back but leaves its `$I` record, which the Bin no longer
+    // shows; remove that record once the item is out of the Bin.
+    if let Some(file) = file
+        && let Some(record) = record_of(&file)
+        && fs::symlink_metadata(verbatim(&file)).is_err()
+    {
+        let _ = fs::remove_file(verbatim(&record));
+    }
+    Ok(())
+}
+
+/// The `$I` record beside a Bin file named `$R<id>`, which keeps the item's origin.
+fn record_of(file: &Path) -> Option<PathBuf> {
+    let id = file.file_name()?.to_str()?.strip_prefix("$R")?;
+    Some(file.with_file_name(format!("$I{id}")))
 }
 
 /// An empty popup menu for a context menu handler to fill, destroyed on drop.
@@ -267,6 +310,45 @@ mod tests {
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
         );
         assert_eq!(from_filetime(at(0)), None);
+    }
+
+    #[test]
+    fn the_nearest_entry_from_the_same_folder_within_the_slack_matches() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let secs = Duration::from_secs;
+        let here = r"c:\temp";
+        // Kept to the second, so the Bin's time may be just before or after the receipt's.
+        assert_eq!(
+            closer((here, at), (here, at - secs(1)), None),
+            Some(secs(1))
+        );
+        assert_eq!(
+            closer((here, at), (here, at + secs(2)), None),
+            Some(secs(2))
+        );
+        assert_eq!(closer((here, at), (here, at + secs(3)), None), None);
+        assert_eq!(closer((here, at), (r"c:\other", at), None), None);
+        // Two entries from the same path: the nearer one wins, whichever comes first.
+        assert_eq!(closer((here, at), (here, at), Some(secs(1))), Some(secs(0)));
+        assert_eq!(
+            closer((here, at), (here, at + secs(2)), Some(secs(1))),
+            None
+        );
+        assert_eq!(
+            closer((here, at), (here, at + secs(1)), Some(secs(1))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bin_files_record_is_its_i_twin() {
+        let bin = Path::new(r"C:\$Recycle.Bin\S-1-5-21-1\");
+        assert_eq!(
+            record_of(&bin.join("$R0HZKFX.txt")),
+            Some(bin.join("$I0HZKFX.txt"))
+        );
+        assert_eq!(record_of(&bin.join("$I0HZKFX.txt")), None);
+        assert_eq!(record_of(&bin.join("desktop.ini")), None);
     }
 
     #[test]
