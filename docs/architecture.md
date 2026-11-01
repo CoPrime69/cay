@@ -162,8 +162,8 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   have run. `Memory::open` runs the missing ones and sets the version in one write transaction, so
   a failure leaves the file as it was. A shipped migration is never edited; a schema change is a
   new entry. A file from a newer build is refused and left untouched.
-- **Connection rules.** Both open paths set `foreign_keys` and `secure_delete` on before migrating. The
-  personal tables' rows carry a 16-byte UUIDv7 `uid`, and deletes are hard. There is no cascade from
+- **Connection rules.** Both open paths set `foreign_keys` and `secure_delete` on before migrating. Each
+  entity, memory, outcome note, goal, agenda item and grant carries a 16-byte UUIDv7 `uid`, and deletes are hard. There is no cascade from
   `entities`, so an entity with memories cannot be deleted raw: code deletes the memories first. Aliases and
   agenda items only lose the link; a goal's steps go with it.
 - **Fallback.** When the file is locked by another connection (after a short wait) or it or its
@@ -269,8 +269,8 @@ code maps like the code), the rest are `Os(code)`.
   AES-256-GCM through CNG, as `version (1) | nonce (12) | ciphertext | tag (16)` with a random nonce per value and
   caller-given associated data. `open` is `Denied` with no plaintext for anything tampered, truncated, of another
   version, or under another key or associated data, and wipes its buffer on failure; the expanded key sits in a key
-  object Cay owns and wipes. `DataKey` (`cay-platform`) is boxed, unprintable, wiped on drop, and leaves the process
-  only through `wrap`, which is DPAPI; `wipe` in it is the one `unsafe` in `cay-platform`. `uuid_v7` is RFC 9562. Secrets are
+  object Cay owns and wipes. `DataKey` (`cay-platform`) is boxed, unprintable, not cloneable and wiped on drop; only a `Crypto` backend reads its bytes,
+  and it is stored only through `wrap`, which is DPAPI; `wipe` in it is the one `unsafe` in `cay-platform`. `uuid_v7` is RFC 9562. Secrets are
   generic credentials of the current user, persisted on this PC only, at most 2560 bytes.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
