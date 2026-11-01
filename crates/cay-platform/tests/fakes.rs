@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cay_platform::fakes::{self, Fakes};
+use cay_platform::fakes::{self, FakeCrypto, Fakes};
 use cay_platform::*;
 
 fn setup() -> (Platform, Fakes) {
@@ -1087,4 +1087,87 @@ fn a_key_no_virtual_key_names_is_refused_like_the_real_backend() {
             Err(PlatformError::Os(87))
         );
     }
+}
+
+#[test]
+fn fake_seal_fails_closed_like_the_real_one() {
+    let c = FakeCrypto::default();
+    let key = DataKey::generate(&c);
+    let sealed = c.seal(&key, b"row 1", b"a recognisable value").unwrap();
+    assert_eq!(sealed.len(), 1 + 12 + 20 + 16);
+    assert!(!sealed.windows(12).any(|w| w == b"recognisable"));
+    assert_eq!(
+        c.open(&key, b"row 1", &sealed).unwrap(),
+        b"a recognisable value"
+    );
+    assert_ne!(
+        c.seal(&key, b"row 1", b"a recognisable value").unwrap(),
+        sealed
+    );
+
+    assert_eq!(c.open(&key, b"row 2", &sealed), Err(PlatformError::Denied));
+    let other = DataKey::generate(&c);
+    assert_eq!(
+        c.open(&other, b"row 1", &sealed),
+        Err(PlatformError::Denied)
+    );
+    for i in 0..sealed.len() {
+        let mut bad = sealed.clone();
+        bad[i] ^= 1;
+        assert_eq!(
+            c.open(&key, b"row 1", &bad),
+            Err(PlatformError::Denied),
+            "byte {i}"
+        );
+    }
+    for n in 0..sealed.len() {
+        assert_eq!(
+            c.open(&key, b"row 1", &sealed[..n]),
+            Err(PlatformError::Denied),
+            "{n} bytes"
+        );
+    }
+    assert_eq!(c.seal(&key, b"", b"").map(|s| s.len()), Ok(29));
+}
+
+#[test]
+fn fake_seal_can_be_scripted_to_fail() {
+    let c = FakeCrypto::default();
+    let key = DataKey::generate(&c);
+    let sealed = c.seal(&key, b"a", b"v").unwrap();
+    c.log.fail_next("seal", PlatformError::Os(5));
+    c.log.fail_next("open", PlatformError::Os(6));
+    assert_eq!(c.seal(&key, b"a", b"v"), Err(PlatformError::Os(5)));
+    assert_eq!(c.open(&key, b"a", &sealed), Err(PlatformError::Os(6)));
+}
+
+#[test]
+fn fake_uuid_v7_is_well_formed_and_rising() {
+    let c = FakeCrypto::default();
+    let (a, b) = (c.uuid_v7(), c.uuid_v7());
+    for u in [a, b] {
+        assert_eq!(u[6] >> 4, 7);
+        assert_eq!(u[8] >> 6, 2);
+    }
+    assert!(a[..6] < b[..6]);
+}
+
+#[test]
+fn a_wrapped_key_round_trips_and_a_bad_length_is_denied() {
+    let c = FakeCrypto::default();
+    let key = DataKey::generate(&c);
+    let sealed = c.seal(&key, b"a", b"v").unwrap();
+    let back = DataKey::from_wrapped(&c, &key.wrap(&c).unwrap()).unwrap();
+    assert_eq!(c.open(&back, b"a", &sealed).unwrap(), b"v");
+    let short = Secret(c.protect(&[1; 31]).unwrap());
+    assert_eq!(
+        DataKey::from_wrapped(&c, &short).unwrap_err(),
+        PlatformError::Denied
+    );
+    let long = Secret(c.protect(&[1; 33]).unwrap());
+    assert_eq!(
+        DataKey::from_wrapped(&c, &long).unwrap_err(),
+        PlatformError::Denied
+    );
+    assert_eq!(format!("{key:?}"), "DataKey(..)");
 }

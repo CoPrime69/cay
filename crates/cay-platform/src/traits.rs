@@ -269,6 +269,16 @@ pub trait Crypto: Send + Sync {
     fn verify_p256(&self, msg: &[u8], sig: &[u8], pubkey: &[u8]) -> Result<bool>;
     /// A new random UUID, hyphenated.
     fn uuid_v4(&self) -> String;
+    /// Seals a value with AES-256-GCM under `key` and a fresh random nonce, as
+    /// `version (1) | nonce (12) | ciphertext | tag (16)`. `aad` is bound to the value but not
+    /// stored; it must name where the value lives, so a value moved elsewhere fails to open.
+    fn seal(&self, key: &DataKey, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>>;
+    /// Opens bytes from `seal`. `Denied`, with no plaintext, for anything tampered, truncated, of
+    /// an unknown version, or sealed under another key or `aad`. The returned bytes are the
+    /// caller's to wipe.
+    fn open(&self, key: &DataKey, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>>;
+    /// A new UUIDv7 (RFC 9562): the Unix time in milliseconds, then random bits.
+    fn uuid_v7(&self) -> [u8; 16];
 }
 
 /// Named pipes between Cay, the bridge and children.

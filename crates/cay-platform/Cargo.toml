@@ -20,3 +20,7 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 [[test]]
 name = "fakes"
 required-features = ["fakes"]
+
+[[test]]
+name = "data_key"
+required-features = ["fakes"]

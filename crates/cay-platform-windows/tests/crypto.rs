@@ -5,8 +5,9 @@
 
 use std::io::{self, Read};
 
-use cay_platform::{Crypto, PlatformError, Secret, Secrets};
+use cay_platform::{Crypto, DataKey, PlatformError, Secret, Secrets};
 use cay_platform_windows::{WinCrypto, WinSecrets};
+use proptest::prelude::*;
 
 const C: WinCrypto = WinCrypto;
 
@@ -194,4 +195,196 @@ fn a_blob_over_the_windows_limit_is_an_error_and_writes_nothing() {
     let n = TestCred::new("big");
     assert!(WinSecrets.put(&n.0, &Secret(vec![1; 2561])).is_err());
     assert_eq!(WinSecrets.get(&n.0), Ok(None));
+}
+
+// --- Sealing ---
+
+/// A chosen key can only arrive the way a real one does: through its wrapped form.
+fn key_of(bytes: &[u8]) -> DataKey {
+    DataKey::from_wrapped(&C, &Secret(C.protect(bytes).unwrap())).unwrap()
+}
+
+const K15: &str = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308";
+const N15: &str = "cafebabefacedbaddecaf888";
+const P16: &str = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39";
+const C16: &str = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662";
+
+/// The AES-256 cases of the GCM specification (McGrew and Viega, test cases 13 to 16):
+/// key, nonce, associated data, plaintext, ciphertext, tag.
+const VECTORS: [[&str; 6]; 4] = [
+    [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000",
+        "",
+        "",
+        "",
+        "530f8afbc74536b9a963b4f1c4cb738b",
+    ],
+    [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000",
+        "",
+        "00000000000000000000000000000000",
+        "cea7403d4d606b6e074ec5d3baf39d18",
+        "d0d1c8a799996bf0265b98b5d48ab919",
+    ],
+    [
+        K15,
+        N15,
+        "",
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255",
+        "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad",
+        "b094dac5d93471bdec1a502270e3cc6c",
+    ],
+    [
+        K15,
+        N15,
+        "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+        P16,
+        C16,
+        "76fc6ece0f4e1768cddf8853bb2d551b",
+    ],
+];
+
+#[test]
+fn open_reads_the_standard_gcm_vectors() {
+    for [k, n, a, p, c, t] in VECTORS {
+        let sealed = [vec![1], unhex(n), unhex(c), unhex(t)].concat();
+        assert_eq!(C.open(&key_of(&unhex(k)), &unhex(a), &sealed), Ok(unhex(p)));
+    }
+}
+
+#[test]
+fn a_sealed_value_has_the_documented_shape_and_a_fresh_nonce() {
+    let key = DataKey::generate(&C);
+    let plain = b"a recognisable value";
+    let (a, b) = (
+        C.seal(&key, b"aad", plain).unwrap(),
+        C.seal(&key, b"aad", plain).unwrap(),
+    );
+    assert_eq!(a.len(), 1 + 12 + plain.len() + 16);
+    assert_eq!(a[0], 1);
+    assert_ne!(a[1..13], b[1..13], "a nonce was reused");
+    assert!(!a.windows(12).any(|w| w == b"recognisable"));
+}
+
+#[test]
+fn every_change_to_a_sealed_value_is_denied() {
+    let key = DataKey::generate(&C);
+    let aad = b"facts\0value_enc\0k";
+    let sealed = C.seal(&key, aad, b"value").unwrap();
+    for i in 0..sealed.len() {
+        let mut bad = sealed.clone();
+        bad[i] ^= 1;
+        assert_eq!(
+            C.open(&key, aad, &bad),
+            Err(PlatformError::Denied),
+            "byte {i}"
+        );
+    }
+    for n in 0..sealed.len() {
+        assert_eq!(
+            C.open(&key, aad, &sealed[..n]),
+            Err(PlatformError::Denied),
+            "{n} bytes"
+        );
+    }
+    let longer = [&sealed[..], &[0]].concat();
+    assert_eq!(C.open(&key, aad, &longer), Err(PlatformError::Denied));
+}
+
+#[test]
+fn a_value_opens_only_under_its_own_aad_and_key() {
+    let key = DataKey::generate(&C);
+    let sealed = C.seal(&key, b"row 1", b"value").unwrap();
+    assert_eq!(C.open(&key, b"row 2", &sealed), Err(PlatformError::Denied));
+    assert_eq!(C.open(&key, b"", &sealed), Err(PlatformError::Denied));
+    let other = DataKey::generate(&C);
+    assert_eq!(
+        C.open(&other, b"row 1", &sealed),
+        Err(PlatformError::Denied)
+    );
+    assert_eq!(C.open(&key, b"row 1", &sealed).unwrap(), b"value");
+}
+
+proptest! {
+    #[test]
+    fn seal_then_open_returns_the_value(
+        aad in proptest::collection::vec(any::<u8>(), 0..64),
+        plain in proptest::collection::vec(any::<u8>(), 0..2048),
+    ) {
+        let key = DataKey::generate(&C);
+        let sealed = C.seal(&key, &aad, &plain).unwrap();
+        prop_assert_eq!(sealed.len(), plain.len() + 29);
+        prop_assert_eq!(C.open(&key, &aad, &sealed).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_changed_aad_never_opens(
+        aad in proptest::collection::vec(any::<u8>(), 1..64),
+        at in any::<proptest::sample::Index>(),
+        flip in 1u8..=255,
+    ) {
+        let key = DataKey::generate(&C);
+        let sealed = C.seal(&key, &aad, b"value").unwrap();
+        let mut other = aad.clone();
+        other[at.index(aad.len())] ^= flip;
+        prop_assert_eq!(C.open(&key, &other, &sealed), Err(PlatformError::Denied));
+    }
+}
+
+#[test]
+fn the_data_key_survives_dpapi_and_credential_manager() {
+    let n = TestCred::new("data-key");
+    let key = DataKey::generate(&C);
+    let sealed = C.seal(&key, b"aad", b"value").unwrap();
+    WinSecrets.put(&n.0, &key.wrap(&C).unwrap()).unwrap();
+    drop(key);
+    let stored = WinSecrets.get(&n.0).unwrap().unwrap();
+    let back = DataKey::from_wrapped(&C, &stored).unwrap();
+    assert_eq!(C.open(&back, b"aad", &sealed).unwrap(), b"value");
+}
+
+#[test]
+fn a_bad_wrapped_key_is_denied() {
+    let short = Secret(C.protect(&[1; 31]).unwrap());
+    assert_eq!(
+        DataKey::from_wrapped(&C, &short).unwrap_err(),
+        PlatformError::Denied
+    );
+    let long = Secret(C.protect(&[1; 33]).unwrap());
+    assert_eq!(
+        DataKey::from_wrapped(&C, &long).unwrap_err(),
+        PlatformError::Denied
+    );
+    let mut tampered = DataKey::generate(&C).wrap(&C).unwrap();
+    *tampered.0.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        DataKey::from_wrapped(&C, &tampered).unwrap_err(),
+        PlatformError::Denied
+    );
+}
+
+#[test]
+fn uuid_v7_carries_the_time_the_version_and_the_variant() {
+    let ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let before = ms();
+    let u = C.uuid_v7();
+    let after = ms();
+    let mut stamp = [0u8; 8];
+    stamp[2..].copy_from_slice(&u[..6]);
+    let stamp = u64::from_be_bytes(stamp);
+    assert!(
+        (before..=after).contains(&stamp),
+        "{before} {stamp} {after}"
+    );
+    assert_eq!(u[6] >> 4, 7);
+    assert_eq!(u[8] >> 6, 2);
+    let all: std::collections::HashSet<_> = (0..10_000).map(|_| C.uuid_v7()).collect();
+    assert_eq!(all.len(), 10_000);
 }
