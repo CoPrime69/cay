@@ -299,6 +299,7 @@ pub(super) mod fixtures {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::collections::btree_map::Entry;
 
     use proptest::prelude::*;
 
@@ -494,8 +495,8 @@ mod tests {
                         prop_assert_eq!(got, facts.remove(&k).is_some());
                     }
                     Op::AddAlias(a) => {
-                        if !aliases.contains_key(&i64::from(a)) {
-                            aliases.insert(i64::from(a), (0, None));
+                        if let Entry::Vacant(row) = aliases.entry(i64::from(a)) {
+                            row.insert((0, None));
                             alias(&mem, i64::from(a), "folder", false);
                         }
                     }
