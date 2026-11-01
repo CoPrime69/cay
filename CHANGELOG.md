@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read or anything shaped like a code, refuses secrets, and finds them again for a request.
+- Memory is sealed under keys kept outside the database; forgetting deletes the keys first, a lost key starts a new memory and keeps the old file, and a key that will not open right now changes nothing.
 - Repository scaffold: workspace, crate skeletons, contributor files.
 - Composite skills run as their own gated steps, and a generic click takes its class from the element
   it acts on, so a "Send" button needs "send it", a "Pay" button is never clicked, and any other

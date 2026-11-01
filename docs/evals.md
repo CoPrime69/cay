@@ -50,6 +50,11 @@ Devanagari a hypothesis still contains.
   smallest. The ranking is `cay_core::memory::percentile`, the same one the latency log's p50 and
   p95 use.
 
+- **Retrieval recall@5.** Requests whose relevant profile row is in the first five lines, in English
+  and Hinglish apart. "Words only" gives no domain, as on the fast path before routing; "with domain"
+  gives the row's domain, as a goal does. The bar is held on words only. Rows a request must not reach
+  are counted at the planning budget and must be zero. Timings need a release build.
+
 ## The lexicon
 
 `evals/lexicon.tsv` maps common spellings of romanised words to one canonical spelling, one

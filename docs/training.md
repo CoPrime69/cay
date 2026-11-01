@@ -180,7 +180,7 @@ below. Nothing from a real person's life is in them.
 ```
 python training/gen_personal.py                 # writes training/data/personal/
 python -m unittest discover -s training         # the generators' tests
-cargo run -p cay-bench -- personal --split dev  # loads a split and checks it against the lock
+cargo run --release -p cay-bench -- personal --split dev  # checks a split against the lock and scores retrieval
 ```
 
 **What is committed:** the generator, its templates, pools and predicate list (`training/personal.toml`), its settings

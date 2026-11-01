@@ -9,4 +9,5 @@ pub mod eval_router;
 pub mod eval_text;
 pub mod metrics;
 pub mod personal;
+pub mod retrieval;
 pub mod size;

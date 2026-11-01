@@ -846,7 +846,8 @@ impl ManifestSet {
         c.validate_class(c.effective_side_effect(self))
     }
 
-    /// Reads every `*.toml` under `dir`, recursively; each file is named `<id>.toml`.
+    /// Reads every `*.toml` under `dir`, recursively, but for the memory vocabulary
+    /// `predicates.toml`; each file is named `<id>.toml`.
     pub fn load_dir(dir: &Path) -> Result<Self, ManifestError> {
         let mut files = Vec::new();
         collect_toml(dir, &mut files)?;
@@ -900,7 +901,9 @@ fn collect_toml(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ManifestError>
         // file_type() does not follow links, so a directory link loop cannot recurse forever.
         if entry.file_type().map_err(read_err)?.is_dir() {
             collect_toml(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "toml") {
+        } else if path.extension().is_some_and(|e| e == "toml")
+            && path.file_name().is_none_or(|n| n != "predicates.toml")
+        {
             out.push(path);
         }
     }

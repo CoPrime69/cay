@@ -36,6 +36,7 @@ version = "0.0.0"
 dependencies = [
  "cay-core",
  "cay-platform",
+ "cay-platform-windows",
  "cay-skill-api",
  "proptest",
  "serde",
