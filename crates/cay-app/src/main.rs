@@ -13,15 +13,29 @@
 compile_error!("cay.exe needs the static CRT; RUSTFLAGS overrode it (see the comment above)");
 
 #[cfg(windows)]
-fn main() {
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use std::sync::Arc;
+
+    use cay_app::coord::{Coord, UiLink, Wiring};
     use cay_app::island::{TRAY_OPEN, TRAY_QUIT};
+    use cay_app::skills::{Places, builtin};
     use cay_app::ui::UiDriver;
     use cay_platform::{MenuItem, Tray};
-    use cay_platform_windows::island::{UiLoop, UiOptions};
+    use cay_platform_windows::build_platform;
+    use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
 
-    let Ok((ui, overlay, tray, _waker)) = UiLoop::new(UiOptions::default()) else {
-        return;
+    let Some(options) = cay_app::args::parse(std::env::args().skip(1)) else {
+        return ExitCode::from(2);
     };
+    // A second copy could only fail to get the hotkeys and add a second tray icon.
+    let Ok(_instance) = already_running() else {
+        return ExitCode::SUCCESS;
+    };
+    let Ok((ui, overlay, tray, waker)) = UiLoop::new(UiOptions::default()) else {
+        return ExitCode::FAILURE;
+    };
+    let own_window = Some(ui.window_id());
     tray.menu(&[
         MenuItem {
             id: TRAY_OPEN,
@@ -34,9 +48,39 @@ fn main() {
             checked: false,
         },
     ]);
-    let (_events_tx, events) = crossbeam_channel::unbounded();
-    let (commands, _commands_rx) = crossbeam_channel::unbounded();
-    ui.run(&mut UiDriver::new(Box::new(overlay), events, commands));
+    let Ok(platform) = build_platform(Box::new(overlay.clone()), Box::new(tray)) else {
+        return ExitCode::FAILURE;
+    };
+    let (registry, rules, aliases) = builtin();
+    let (events_tx, events) = crossbeam_channel::unbounded();
+    let (commands_tx, commands) = crossbeam_channel::unbounded();
+    let coord = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(registry),
+        rules,
+        aliases,
+        memory: Arc::new(Places {
+            projects: options.projects.map(|p| p.display().to_string()),
+        }),
+        ui: UiLink {
+            events: events_tx,
+            wake: Box::new(move || waker.wake()),
+        },
+        commands,
+        own_window,
+        hotkey: options.hotkey,
+        stop: options.stop,
+    });
+    let Ok(thread) = std::thread::Builder::new()
+        .name("coord".into())
+        .spawn(move || coord.run())
+    else {
+        return ExitCode::FAILURE;
+    };
+    ui.run(&mut UiDriver::new(Box::new(overlay), events, commands_tx));
+    // The hotkeys are freed before the process ends, so none is left behind.
+    let _ = thread.join();
+    ExitCode::SUCCESS
 }
 
 #[cfg(not(windows))]

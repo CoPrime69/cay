@@ -1,5 +1,6 @@
 //! Built-in skills: files, zip, display, audio, radio, Steam, git, GitHub, Notion, terminal, VS Code, apps and triggers.
 
+pub mod apps;
 pub mod audio;
 pub mod display;
 pub mod fs;

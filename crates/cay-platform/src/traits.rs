@@ -291,6 +291,10 @@ pub trait Shell: Send + Sync {
     fn integrity_of_foreground(&self) -> Result<Integrity>;
     /// Whether the user can be interrupted.
     fn notification_state(&self) -> Result<NotifState>;
+    /// The apps installed for this user, by the names the OS shows.
+    fn installed_apps(&self) -> Result<Vec<InstalledApp>>;
+    /// Starts one of those apps, outside Cay: it outlives Cay and is never bound to it.
+    fn launch_app(&self, app: &InstalledApp) -> Result<()>;
 }
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.

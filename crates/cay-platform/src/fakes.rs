@@ -1210,6 +1210,8 @@ impl Ipc for FakeIpc {
 
 /// Scripted state of [`FakeShell`].
 pub struct ShellState {
+    pub apps: Vec<InstalledApp>,
+    pub apps_reads: usize,
     pub folders: HashMap<KnownFolder, PathBuf>,
     pub integrity: Integrity,
     pub notif: NotifState,
@@ -1218,6 +1220,8 @@ pub struct ShellState {
 impl Default for ShellState {
     fn default() -> Self {
         Self {
+            apps: Vec::new(),
+            apps_reads: 0,
             folders: HashMap::new(),
             integrity: Integrity::Medium,
             notif: NotifState::AcceptsNotifications,
@@ -1250,6 +1254,17 @@ impl Shell for FakeShell {
     fn notification_state(&self) -> Result<NotifState> {
         self.log.query("notification_state")?;
         Ok(self.state().notif)
+    }
+
+    fn installed_apps(&self) -> Result<Vec<InstalledApp>> {
+        self.log.query("installed_apps")?;
+        let mut s = self.state();
+        s.apps_reads += 1;
+        Ok(s.apps.clone())
+    }
+
+    fn launch_app(&self, app: &InstalledApp) -> Result<()> {
+        self.log.act("launch_app", format!("{:?}", app.id))
     }
 }
 

@@ -604,6 +604,15 @@ impl fmt::Debug for Listener {
     }
 }
 
+/// An app from the OS's list. `id` is the backend's own key for starting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: String,
+    pub id: String,
+    /// Its executable, where the OS says.
+    pub exe: Option<PathBuf>,
+}
+
 /// A well-known user folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KnownFolder {

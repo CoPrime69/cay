@@ -34,6 +34,7 @@ dependencies = [
  "cay-platform",
  "cay-platform-windows",
  "cay-skill-api",
+ "cay-skills",
  "crossbeam-channel",
  "proptest",
  "toml",
