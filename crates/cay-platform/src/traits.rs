@@ -77,7 +77,9 @@ pub trait Overlay: Send + Sync {
 /// Microphone, audio devices and sound cues.
 pub trait Audio: Send + Sync {
     /// Opens a microphone, asking for echo cancellation, and says whether it is on.
-    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)>;
+    fn open_mic(&self, want_aec: bool, source: MicSource) -> Result<(MicStream, AecStatus)>;
+    /// Fires when devices come or go or a default changes; several changes may fire once.
+    fn device_changes(&self) -> Result<Receiver<()>>;
     /// Playback and capture devices.
     fn devices(&self) -> Result<Vec<AudioDevice>>;
     /// Makes a device the default for the given roles.

@@ -71,6 +71,7 @@ version = "0.0.0"
 dependencies = [
  "cay-platform",
  "crossbeam-channel",
+ "proptest",
  "windows",
  "windows-core",
  "windows-sys",

@@ -353,7 +353,36 @@ code maps like the code), the rest are `Os(code)`.
   build, the first call in a process the slowest, and setting one role 32 to 36 ms in a debug
   build. Neither is on the key-down path: the microphone opens on the chosen device's id, or on
   the default, without listing the devices.
-  The microphone, ducking and cue methods come with capture, when `WinAudio` implements `Audio`.
+- **Microphone** (`audio::capture`). `open_mic` takes a `MicSource`: the Windows default, the
+  Windows communications device (both looked up again at each open, so a moved default is followed)
+  or one device by id, which must be an active capture endpoint. It runs event-driven shared-mode
+  WASAPI on an `audio` thread of its own, asking Windows to convert to 16 kHz mono i16, and cuts
+  packets into 20 ms frames. With `want_aec` the stream takes the communications category, so a
+  driver's echo cancellation can run, and the status reports the effect from
+  `IAudioEffectsManager`: on or off, or unknown before Windows 11. While the default playback device
+  is on Bluetooth and the default source's microphone is too, `MicSource::Default` takes the first
+  other microphone that is not a loopback input, if there is one, so the headset keeps its stereo
+  profile; the other two sources are the user's explicit choice and are honoured. The queue holds
+  one second and drops the oldest frame rather than block. When the device fails, the thread ends
+  and `frames` disconnects; the wait is timed (200 ms), because a removed device may never signal.
+  Dropping the `MicStream` stops the stream and joins the thread. A device held exclusively is
+  `Busy`, one that left is `NotFound`, and the Windows privacy switch is `Denied`. Samples go only
+  into the queue: no log, no `Debug`, no disk. The crate's capture tests read a few hundred ms and
+  discard it. On the baseline laptop an open took 102 to 117 ms in a debug build.
+  This uses Core Audio through `windows` rather than the `wasapi` crate, whose capture read calls
+  `unwrap()` on `ReleaseBuffer`: with `panic = "abort"`, a microphone unplugged at that moment would
+  end `cay.exe`.
+- **Ducking.** Every `open_mic` also opts out of Windows' ducking, and `set_ducking_opt_out` does
+  the same alone. The preference exists only on a playback session (on a capture one Windows
+  answers `AUDCLNT_E_WRONG_ENDPOINT_TYPE`), so it is set on this process's session on the default
+  communications playback device. A failure there never costs the microphone.
+- **Device changes** (`audio::notify`). The first `device_changes` call registers an
+  `IMMNotificationClient` from a parked thread, which keeps it and its apartment alive with no
+  wakeups. The sink only pushes one coalesced signal, for a device added, removed, changing state
+  or a default moving, and ignores property changes such as volume. Dropping `WinAudio` unregisters.
+- **Cues** (`audio::cue`). The five cues are synthesised once, on the first cue played (about
+  23 KB), and played with `PlaySoundW` (`SND_MEMORY | SND_ASYNC | SND_NODEFAULT`) on the default
+  device, without waiting; a new cue replaces one still playing. Muting is the caller's.
 - **Display** (`display`, `WinDisplay`). The `Display` trait has two pairs of calls. A
   `Topology` is opaque bytes only the backend can read, so it cannot name the mode a user asks
   for or the mode a verify step checks; `mode` and `set_mode` do that, and `topology` and

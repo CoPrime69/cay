@@ -229,6 +229,19 @@ pub struct Roles {
     pub communications: bool,
 }
 
+/// Which microphone to open. `Default` and `Communications` follow Windows' role defaults as they
+/// change, and are looked up again at each open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MicSource {
+    /// The default capture device, unless playing through a Bluetooth headset, where the backend
+    /// prefers another microphone so the headset keeps its stereo profile.
+    Default,
+    /// The default communications capture device.
+    Communications,
+    /// This capture device; `NotFound` when it is gone.
+    Device(DeviceId),
+}
+
 /// Samples in one microphone frame: 20 ms at 16 kHz.
 pub const FRAME_SAMPLES: usize = 320;
 
@@ -236,7 +249,7 @@ pub const FRAME_SAMPLES: usize = 320;
 pub type Frame = [i16; FRAME_SAMPLES];
 
 /// An open microphone; frames arrive on the `audio` thread's channel. Dropping it closes the
-/// microphone.
+/// microphone. `frames` disconnects when the microphone is lost, for example unplugged.
 pub struct MicStream {
     pub frames: Receiver<Frame>,
     _capture: Box<dyn Send>,

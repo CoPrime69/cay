@@ -1,8 +1,16 @@
-//! The device half of `Audio` on Core Audio (docs/architecture.md, "Windows backend").
+//! `Audio` on Core Audio (docs/architecture.md, "Windows backend").
 
+mod capture;
+mod cue;
+mod notify;
 mod policy;
 
-use cay_platform::{AudioDevice, DeviceId, PlatformError, Result, Roles};
+use std::sync::{Mutex, PoisonError};
+
+use cay_platform::{
+    AecStatus, Audio, AudioDevice, Cue, DeviceId, MicSource, MicStream, PlatformError, Receiver,
+    Result, Roles,
+};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, RPC_E_CHANGED_MODE};
 use windows::Win32::Media::Audio::{
@@ -26,7 +34,7 @@ use crate::error::from_hresult;
 /// The three default-device roles, in `Roles` field order.
 const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
-/// The device half of `Audio` on Core Audio: listing endpoints and setting the default one.
+/// `Audio` on Core Audio: listing endpoints, setting the default one, the microphone and cues.
 ///
 /// - `devices` lists the active playback and capture endpoints (`IMMDeviceEnumerator`), each with
 ///   its endpoint id, friendly name, direction and the roles it is the default for. A capture
@@ -39,19 +47,47 @@ const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 ///   refused one stay set; the previous defaults, read with `devices`, are the undo record. No
 ///   roles only checks the id.
 ///
-/// The microphone, ducking and cue methods of `Audio` come with capture, which is when this type
-/// implements the trait.
+/// - `open_mic` captures on an `audio` thread of its own (module `capture`) and always opts out of
+///   ducking. `frames` disconnects when the device is lost.
+/// - `device_changes` starts its notification thread on the first call.
 ///
-/// Each call initialises COM on the calling thread for its own duration: it joins the process's
+/// Each device-list call initialises COM on the calling thread for its own duration: it joins the process's
 /// multithreaded apartment, or, on a thread already in a single-threaded apartment, uses that
 /// one and leaves it initialised. The endpoint objects are free-threaded, live only inside the
 /// call and are released before COM is uninitialised.
 #[derive(Default)]
-pub struct WinAudio;
+pub struct WinAudio {
+    notify: Mutex<Option<notify::Notify>>,
+}
 
-impl WinAudio {
+impl Audio for WinAudio {
+    fn open_mic(&self, want_aec: bool, source: MicSource) -> Result<(MicStream, AecStatus)> {
+        capture::open(want_aec, source)
+    }
+
+    fn device_changes(&self) -> Result<Receiver<()>> {
+        let mut slot = self.notify.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = slot.as_ref() {
+            return Ok(n.changes.clone());
+        }
+        let n = notify::Notify::start()?;
+        let changes = n.changes.clone();
+        *slot = Some(n);
+        Ok(changes)
+    }
+
+    /// `NotFound` with no playback device. `open_mic` does this too, on every open.
+    fn set_ducking_opt_out(&self) -> Result<()> {
+        let _com = Com::init()?;
+        capture::opt_out_of_ducking(&enumerator()?)
+    }
+
+    fn play_cue(&self, cue: Cue) {
+        cue::play(cue);
+    }
+
     /// Playback and capture devices.
-    pub fn devices(&self) -> Result<Vec<AudioDevice>> {
+    fn devices(&self) -> Result<Vec<AudioDevice>> {
         let _com = Com::init()?;
         let enumerator = enumerator()?;
         let mut list = Vec::new();
@@ -93,20 +129,11 @@ impl WinAudio {
     }
 
     /// Makes a device the default for the given roles.
-    pub fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()> {
-        if id.0.contains('\0') {
-            return Err(PlatformError::NotFound);
-        }
+    fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()> {
+        let _com = Com::init()?;
+        active_device(&enumerator()?, id)?;
         let wide: Vec<u16> = id.0.encode_utf16().chain([0]).collect();
         let id = PCWSTR(wide.as_ptr());
-        let _com = Com::init()?;
-        let enumerator = enumerator()?;
-        // SAFETY: the enumerator is alive and `id` is NUL-terminated and outlives the call.
-        let device = unsafe { enumerator.GetDevice(id) }.map_err(lookup_error)?;
-        // SAFETY: the device is alive.
-        if unsafe { device.GetState() }.map_err(from_hresult)? != DEVICE_STATE_ACTIVE {
-            return Err(PlatformError::NotFound);
-        }
         let wanted = [roles.console, roles.multimedia, roles.communications];
         if !wanted.contains(&true) {
             return Ok(());
@@ -152,6 +179,21 @@ impl Drop for Com {
             unsafe { CoUninitialize() };
         }
     }
+}
+
+/// The active endpoint with this id; anything else is `NotFound`.
+fn active_device(e: &IMMDeviceEnumerator, id: &DeviceId) -> Result<IMMDevice> {
+    if id.0.contains('\0') {
+        return Err(PlatformError::NotFound);
+    }
+    let wide: Vec<u16> = id.0.encode_utf16().chain([0]).collect();
+    // SAFETY: the enumerator is alive and `wide` is NUL-terminated and outlives the call.
+    let device = unsafe { e.GetDevice(PCWSTR(wide.as_ptr())) }.map_err(lookup_error)?;
+    // SAFETY: the device is alive.
+    if unsafe { device.GetState() }.map_err(from_hresult)? != DEVICE_STATE_ACTIVE {
+        return Err(PlatformError::NotFound);
+    }
+    Ok(device)
 }
 
 fn enumerator() -> Result<IMMDeviceEnumerator> {

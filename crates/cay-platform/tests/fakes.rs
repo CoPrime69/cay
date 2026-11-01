@@ -295,17 +295,17 @@ fn overlay_keeps_the_last_badges() {
 fn audio_mic_yields_injected_frames_with_the_scripted_aec() {
     let (p, f) = setup();
     f.audio.state().aec = AecStatus::Off;
-    let (mic, aec) = p.audio.open_mic(true, None).unwrap();
+    let (mic, aec) = p.audio.open_mic(true, MicSource::Default).unwrap();
     assert_eq!(aec, AecStatus::Off);
     f.audio.state().mic.send([3; FRAME_SAMPLES]);
     assert_eq!(mic.frames.try_recv().unwrap()[0], 3);
-    assert_eq!(f.audio.log.calls(), ["open_mic(true, None)"]);
+    assert_eq!(f.audio.log.calls(), ["open_mic(true, Default)"]);
 }
 
 #[test]
 fn audio_dropping_the_stream_closes_the_mic() {
     let (p, f) = setup();
-    let (mic, _) = p.audio.open_mic(true, None).unwrap();
+    let (mic, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
     assert_eq!(f.audio.open_mics(), 1);
     drop(mic);
     assert_eq!(f.audio.open_mics(), 0);
@@ -315,15 +315,15 @@ fn audio_dropping_the_stream_closes_the_mic() {
 fn audio_a_failed_open_mic_opens_nothing() {
     let (p, f) = setup();
     f.audio.log.fail_next("open_mic", PlatformError::Busy);
-    assert!(p.audio.open_mic(true, None).is_err());
+    assert!(p.audio.open_mic(true, MicSource::Default).is_err());
     assert_eq!(f.audio.open_mics(), 0);
 }
 
 #[test]
 fn audio_open_mics_share_one_frame_queue() {
     let (p, f) = setup();
-    let (a, _) = p.audio.open_mic(true, None).unwrap();
-    let (b, _) = p.audio.open_mic(true, None).unwrap();
+    let (a, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
+    let (b, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
     f.audio.state().mic.send([1; FRAME_SAMPLES]);
     let got = [a.frames.try_recv().is_ok(), b.frames.try_recv().is_ok()];
     assert_eq!(got.iter().filter(|&&r| r).count(), 1);
@@ -973,4 +973,13 @@ fn session_emits_injected_events() {
         .events
         .send(SessionEvent::RemoteDesktop(true));
     assert_eq!(rx.try_recv(), Ok(SessionEvent::RemoteDesktop(true)));
+}
+
+#[test]
+fn audio_device_changes_arrive_on_their_channel() {
+    let (p, f) = setup();
+    let changes = p.audio.device_changes().unwrap();
+    assert!(changes.try_recv().is_err());
+    f.audio.state().changes.send(());
+    assert!(changes.try_recv().is_ok());
 }

@@ -1,12 +1,16 @@
-//! `WinAudio`'s device list and default-device switch on the real OS. Only the ignored test
-//! changes a default, and it puts every role back even when it fails.
+//! `WinAudio` on the real OS. Only the ignored tests change a default, and they put every role
+//! back even when they fail. Capture tests read a few hundred ms from the microphone, check the
+//! count and discard it: nothing is written anywhere, and no device setting changes.
 
 #![cfg(windows)]
 
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cay_platform::{AudioDevice, DeviceId, PlatformError, Roles};
+use cay_platform::{
+    AecStatus, Audio, AudioDevice, DeviceId, FRAME_SAMPLES, MicSource, MicStream, PlatformError,
+    Roles,
+};
 use cay_platform_windows::audio::WinAudio;
 use windows::Win32::Foundation::{S_FALSE, S_OK};
 use windows::Win32::Media::Audio::{
@@ -30,7 +34,7 @@ const ALL_ROLES: Roles = Roles {
 };
 
 fn devices() -> Vec<AudioDevice> {
-    WinAudio.devices().unwrap()
+    WinAudio::default().devices().unwrap()
 }
 
 /// Reads one role off a device's `default_for`.
@@ -93,7 +97,7 @@ fn each_role_has_exactly_one_default_per_direction() {
 
 #[test]
 fn every_listed_id_is_accepted_and_others_are_not_found() {
-    let audio = WinAudio;
+    let audio = WinAudio::default();
     for d in audio.devices().unwrap() {
         // No roles: the id is looked up and nothing changes.
         assert_eq!(audio.set_default(&d.id, NO_ROLES), Ok(()), "{:?}", d.id);
@@ -140,7 +144,7 @@ fn works_on_a_thread_already_in_a_single_threaded_apartment_and_leaves_it_there(
 #[test]
 fn leaves_a_thread_without_com_as_it_found_it() {
     thread::spawn(|| {
-        let audio = WinAudio;
+        let audio = WinAudio::default();
         audio.devices().unwrap();
         let unknown = DeviceId("not an endpoint".into());
         assert_eq!(
@@ -207,7 +211,7 @@ fn an_endpoint_that_is_not_active_is_not_found() {
         return;
     };
     assert_eq!(
-        WinAudio.set_default(&id, NO_ROLES),
+        WinAudio::default().set_default(&id, NO_ROLES),
         Err(PlatformError::NotFound)
     );
 }
@@ -217,7 +221,7 @@ struct Restore(Vec<(DeviceId, Roles)>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let audio = WinAudio;
+        let audio = WinAudio::default();
         for (id, role) in &self.0 {
             if let Err(e) = audio.set_default(id, *role) {
                 eprintln!("could not restore {role:?} to {id:?}: {e}");
@@ -242,7 +246,7 @@ fn playback_defaults(list: &[AudioDevice]) -> Vec<(DeviceId, Roles)> {
 #[test]
 #[ignore = "calls IPolicyConfig on the default playback device"]
 fn setting_each_playback_role_to_its_current_default_succeeds_and_moves_nothing() {
-    let audio = WinAudio;
+    let audio = WinAudio::default();
     let before = audio.devices().unwrap();
     let original = playback_defaults(&before);
     let _restore = Restore(original.clone());
@@ -259,7 +263,7 @@ fn setting_each_playback_role_to_its_current_default_succeeds_and_moves_nothing(
 #[test]
 #[ignore = "changes the default playback device; needs two active playback endpoints"]
 fn switches_the_default_playback_device_and_back_ten_times() {
-    let audio = WinAudio;
+    let audio = WinAudio::default();
     let list = audio.devices().unwrap();
     let playback: Vec<_> = list.iter().filter(|d| d.output).collect();
     let original = playback_defaults(&list);
@@ -291,4 +295,131 @@ fn switches_the_default_playback_device_and_back_ten_times() {
         times[times.len() - 1]
     );
     assert_eq!(passed, 10);
+}
+
+/// Opens a microphone, or says why this machine cannot: hosted runners have no capture device,
+/// and the Windows privacy switch can refuse.
+fn open_or_skip(want_aec: bool, source: MicSource) -> Option<(MicStream, AecStatus)> {
+    match WinAudio::default().open_mic(want_aec, source) {
+        Ok(open) => Some(open),
+        Err(PlatformError::NotFound | PlatformError::Denied | PlatformError::Busy) => {
+            println!("no usable capture device here; nothing to check");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Reads and discards ten frames; `Frame`'s type already fixes their size.
+fn read_ten_frames(mic: &MicStream) {
+    let start = Instant::now();
+    for _ in 0..10 {
+        let frame = mic.frames.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(frame.len(), FRAME_SAMPLES);
+    }
+    println!("10 frames in {:?}", start.elapsed());
+}
+
+#[test]
+fn captures_whole_frames_at_about_the_real_rate_and_closes_on_drop() {
+    for (want_aec, source) in [
+        (true, MicSource::Default),
+        (true, MicSource::Communications),
+        (false, MicSource::Default),
+    ] {
+        let start = Instant::now();
+        let Some((mic, aec)) = open_or_skip(want_aec, source) else {
+            return;
+        };
+        println!("opened in {:?}, echo cancellation {aec:?}", start.elapsed());
+        read_ten_frames(&mic);
+        let frames = mic.frames.clone();
+        let closing = Instant::now();
+        drop(mic);
+        assert!(closing.elapsed() < Duration::from_millis(500));
+        // Closed: the thread is gone, so what is queued drains and the channel disconnects.
+        while frames.try_recv().is_ok() {}
+        assert_eq!(
+            frames.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        );
+    }
+}
+
+#[test]
+fn opens_a_listed_capture_device_by_id() {
+    let list = devices();
+    let Some(mic) = list.iter().find(|d| !d.output && !d.loopback) else {
+        println!("no capture device on this PC; nothing to check");
+        return;
+    };
+    if let Some((stream, _)) = open_or_skip(true, MicSource::Device(mic.id.clone())) {
+        read_ten_frames(&stream);
+    }
+}
+
+#[test]
+fn a_device_that_is_not_there_is_not_found() {
+    let audio = WinAudio::default();
+    for id in ["", "not an endpoint", "x\0y"] {
+        let source = MicSource::Device(DeviceId(id.into()));
+        assert_eq!(
+            audio.open_mic(true, source).map(|_| ()).unwrap_err(),
+            PlatformError::NotFound,
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn a_playback_device_is_not_a_microphone() {
+    let list = devices();
+    let Some(out) = list.iter().find(|d| d.output) else {
+        return;
+    };
+    let got = WinAudio::default().open_mic(true, MicSource::Device(out.id.clone()));
+    assert_eq!(got.map(|_| ()).unwrap_err(), PlatformError::NotFound);
+}
+
+#[test]
+fn a_microphone_debug_prints_no_samples() {
+    if let Some((mic, _)) = open_or_skip(true, MicSource::Default) {
+        assert_eq!(format!("{mic:?}"), "MicStream { .. }");
+    }
+}
+
+#[test]
+fn device_changes_registers_and_unregisters_cleanly() {
+    let audio = WinAudio::default();
+    let a = audio.device_changes().unwrap();
+    let b = audio.device_changes().unwrap();
+    assert!(a.same_channel(&b));
+    drop(audio);
+    // The thread and its sink are gone, so the channel has no sender left.
+    assert_eq!(
+        a.try_recv(),
+        Err(crossbeam_channel::TryRecvError::Disconnected)
+    );
+}
+
+#[test]
+fn the_ducking_opt_out_is_accepted_or_there_is_no_device() {
+    match WinAudio::default().set_ducking_opt_out() {
+        Ok(()) | Err(PlatformError::NotFound) => {}
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Plays each cue through the speakers, once; run by hand to hear them.
+#[test]
+#[ignore = "makes sound"]
+fn plays_every_cue() {
+    use cay_platform::Cue::*;
+    let audio = WinAudio::default();
+    for cue in [Listen, Heard, Done, NeedsYou, Stop] {
+        let start = Instant::now();
+        audio.play_cue(cue);
+        println!("{cue:?}: returned in {:?}", start.elapsed());
+        thread::sleep(Duration::from_millis(400));
+    }
 }

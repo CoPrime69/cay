@@ -308,6 +308,8 @@ pub struct AudioState {
     pub aec: AecStatus,
     /// Frames sent here go to the open microphones, which share one queue as `events()` receivers do.
     pub mic: Channel<Frame>,
+    /// Sends here reach `device_changes` receivers.
+    pub changes: Channel<()>,
     open_mics: usize,
 }
 
@@ -317,6 +319,7 @@ impl Default for AudioState {
             devices: Vec::new(),
             aec: AecStatus::On,
             mic: Channel::default(),
+            changes: Channel::default(),
             open_mics: 0,
         }
     }
@@ -345,14 +348,20 @@ impl FakeAudio {
 }
 
 impl Audio for FakeAudio {
-    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)> {
-        self.log.act("open_mic", format!("{want_aec}, {dev:?}"))?;
+    fn open_mic(&self, want_aec: bool, source: MicSource) -> Result<(MicStream, AecStatus)> {
+        self.log
+            .act("open_mic", format!("{want_aec}, {source:?}"))?;
         let mut s = self.state();
         s.open_mics += 1;
         let capture = FakeCapture {
             state: Arc::clone(&self.state),
         };
         Ok((MicStream::new(s.mic.receiver(), capture), s.aec))
+    }
+
+    fn device_changes(&self) -> Result<Receiver<()>> {
+        self.log.query("device_changes")?;
+        Ok(self.state().changes.receiver())
     }
 
     fn devices(&self) -> Result<Vec<AudioDevice>> {
