@@ -276,7 +276,12 @@ mod tests {
             b"\xffhello".to_vec()
         );
         write_frame(&mut cay.writer, b"{\"t\":\"page.read\"}").unwrap();
-        assert_eq!(b.next(), b"{\"t\":\"page.read\"}".to_vec());
+        // A hello that beat the connection was answered `cay_down` and then replayed.
+        let mut reply = b.next();
+        if reply == CAY_DOWN {
+            reply = b.next();
+        }
+        assert_eq!(reply, b"{\"t\":\"page.read\"}".to_vec());
     }
 
     #[test]
