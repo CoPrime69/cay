@@ -153,7 +153,8 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
   `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
-  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. A column ending in `_enc` is a BLOB for
+  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. `goal_steps` has no `uid`, so the associated data that seals its
+  `result_enc` binds to the goal's `uid` followed by `n` as 8 little-endian bytes. A column ending in `_enc` is a BLOB for
   values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; the backend exists, no column is written through it yet); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
@@ -175,11 +176,12 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   (a use, for the counts alias snapping orders by) work on those columns. Both open paths set
   `secure_delete`, and a delete is followed by a write-ahead log truncate. `alias_delete` also takes
   the id out of `episodes`, because SQLite can give a later alias the same id.
-  `forget_everything` empties those tables, `episodes`, saved tasks (they hold the user's plans and
+  `forget_everything` empties those tables, the personal tables (memories before the entities they
+  point at, all in one transaction), `episodes`, saved tasks (they hold the user's plans and
   cards) and the latency and undo logs, vacuums, and truncates the write-ahead log; update state, the
   schema version and the state history stay, and hold no user text. It fails with
-  `DbError::LogInUse` while another connection holds the log, and may be called again. When envelope
-  encryption is wired it deletes both key credentials first (ADR-0025), and the action log joins it
+  `DbError::LogInUse` while another connection holds the log, and may be called again. The first
+  change that writes a sealed value makes it delete both key credentials first (ADR-0025), and the action log joins it
   when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
   set is saved, and the setting (learn, ask first, off) decides the rest; `places` are written in
   every mode.

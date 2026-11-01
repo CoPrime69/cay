@@ -801,6 +801,74 @@ mod tests {
         assert!(e.is_err());
     }
 
+    const PERSONAL_TABLES: &[&str] = &[
+        "agenda",
+        "agenda_deps",
+        "entities",
+        "goal_steps",
+        "goals",
+        "grants",
+        "memories",
+        "memory_audit",
+        "outcome_notes",
+    ];
+
+    fn rows(mem: &Memory, table: &str) -> i64 {
+        null_count(mem, &format!("SELECT count(*) FROM {table}"))
+    }
+
+    #[test]
+    fn forgetting_empties_every_personal_table() {
+        let mem = linked_rows();
+        mem.conn
+            .execute_batch(
+                "INSERT INTO grants (uid, scope_hash, scope_enc, mode, context, created)
+                     VALUES (x'0b', x'01', x'00', 'read', 'goal', 1);
+                 INSERT INTO memory_audit (ts, tbl, row_uid, op, source)
+                     VALUES (1, 'memories', x'05', 'create', 'you');
+                 UPDATE memories SET supersedes = id;",
+            )
+            .unwrap();
+        for table in PERSONAL_TABLES {
+            assert!(rows(&mem, table) > 0, "{table} starts empty");
+        }
+        mem.forget_everything().unwrap();
+        for table in PERSONAL_TABLES {
+            assert_eq!(rows(&mem, table), 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn forgetting_deletes_memories_before_the_entities_they_point_at() {
+        let mem = linked_rows();
+        assert_eq!(pragma(&mem.conn, "foreign_keys"), 1);
+        // The order matters: this entity refuses to go while its memory is there.
+        assert!(mem.conn.execute("DELETE FROM entities", []).is_err());
+        mem.forget_everything().unwrap();
+        assert_eq!(pragma(&mem.conn, "foreign_keys"), 1);
+        assert_eq!(rows(&mem, "memories"), 0);
+        assert_eq!(rows(&mem, "entities"), 0);
+        let dangling = "SELECT count(*) FROM pragma_foreign_key_check";
+        assert_eq!(null_count(&mem, dangling), 0);
+    }
+
+    #[test]
+    fn a_forget_that_fails_midway_keeps_every_row() {
+        let mem = linked_rows();
+        // The last delete fails, after all the personal tables have gone.
+        mem.conn
+            .execute_batch(
+                "INSERT INTO tasks VALUES (1, 'held', x'00', 0, x'00', '[]', 1, 1);
+                 CREATE TEMP TRIGGER stop BEFORE DELETE ON tasks
+                     BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+            )
+            .unwrap();
+        assert!(mem.forget_everything().is_err());
+        for table in ["memories", "entities", "goals", "goal_steps", "agenda"] {
+            assert!(rows(&mem, table) > 0, "{table} was emptied");
+        }
+    }
+
     #[test]
     fn uids_and_grant_keys_are_unique() {
         let mem = linked_rows();

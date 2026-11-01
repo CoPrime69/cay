@@ -274,15 +274,19 @@ impl Memory {
         Ok(rows)
     }
 
-    /// "Forget everything": empties facts, aliases, places, triggers, episodes, saved tasks and the
-    /// latency and undo logs, then vacuums and truncates the write-ahead log so no old page stays in
+    /// "Forget everything": empties the personal tables, facts, aliases, places, triggers, episodes,
+    /// saved tasks and the latency and undo logs in one transaction, memories before the entities
+    /// they point at, then vacuums and truncates the write-ahead log so no old page stays in
     /// either file. The schema version, update state and state history stay; none holds user text.
     /// An error may come after the rows went, so the caller must not claim it worked and may call
     /// again: [`DbError::LogInUse`] means old pages remain until a reader ends.
     pub fn forget_everything(&self) -> Result<(), DbError> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
-            "DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
+            "DELETE FROM agenda_deps; DELETE FROM goal_steps; DELETE FROM memories;
+             DELETE FROM outcome_notes; DELETE FROM agenda; DELETE FROM grants;
+             DELETE FROM memory_audit; DELETE FROM entities; DELETE FROM goals;
+             DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
              DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;
              DELETE FROM tasks;",
         )?;
