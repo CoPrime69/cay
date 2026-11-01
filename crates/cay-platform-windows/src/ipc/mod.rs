@@ -27,8 +27,9 @@ use windows_sys::Win32::Security::Authorization::{
     SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetSecurityDescriptorOwner, GetTokenInformation, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -347,14 +348,13 @@ fn is_listeners(sddl: &str, sid: &str) -> bool {
 
 /// A kernel object's owner and mandatory label, in SDDL. The handle needs `READ_CONTROL`.
 fn owner_and_label(handle: HANDLE) -> Result<String> {
-    const WANTED: u32 = OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: the handle is valid, the out-pointer is valid and unwanted ones are null.
     let code = unsafe {
         GetSecurityInfo(
             handle,
             SE_KERNEL_OBJECT,
-            WANTED,
+            OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
@@ -365,25 +365,36 @@ fn owner_and_label(handle: HANDLE) -> Result<String> {
     if code != 0 {
         return Err(from_win32(code));
     }
+    let result = describe(sd);
+    // SAFETY: frees the block GetSecurityInfo allocated, once, after its last use.
+    unsafe { LocalFree(sd) };
+    result
+}
+
+/// A descriptor's owner and label, in SDDL. Only the label goes through the SDDL conversion, which
+/// writes some owners as aliases, such as `LA` for the built-in Administrator, unlike `user_sid`.
+fn describe(sd: PSECURITY_DESCRIPTOR) -> Result<String> {
+    let (mut owner, mut defaulted): (PSID, i32) = (ptr::null_mut(), 0);
+    // SAFETY: `sd` is valid and both out-pointers are; `owner` points into `sd`, which outlives it.
+    if unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) } == 0 {
+        return Err(last_error());
+    }
     let mut text = ptr::null_mut();
     // SAFETY: `sd` is valid; `text` receives a block freed in `take_wide`; the length is optional.
     let ok = unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             sd,
             SDDL_REVISION_1,
-            WANTED,
+            LABEL_SECURITY_INFORMATION,
             &mut text,
             ptr::null_mut(),
         )
     };
-    let result = if ok == 0 {
-        Err(last_error())
-    } else {
-        Ok(take_wide(text))
-    };
-    // SAFETY: frees the block GetSecurityInfo allocated, once, after its last use.
-    unsafe { LocalFree(sd) };
-    result
+    if ok == 0 {
+        return Err(last_error());
+    }
+    let label = take_wide(text);
+    Ok(format!("O:{}{label}", sid_string(owner)?))
 }
 
 /// A manual-reset event. Overlapped calls reset the one they are given.

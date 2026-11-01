@@ -191,6 +191,29 @@ fn a_created_pipe_shows_the_owner_and_label_connect_expects() {
     assert!(is_listeners("O:S-1-1S:AI(ML;;NWNRNX;;;ME)", "S-1-1"));
 }
 
+/// SDDL writes the built-in Administrator as `LA`; a user on that account must still match their pipe.
+#[test]
+fn the_owner_reads_as_its_sid_even_where_sddl_has_an_alias() {
+    let sid = user_sid().unwrap();
+    let admin = format!("{}-500", sid.rsplit_once('-').unwrap().0);
+    let text = wide(&format!("O:{admin}S:{LABEL}"));
+    let mut sd = ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated, `sd` is a valid out-pointer and the size is optional.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0);
+    let got = describe(sd).unwrap();
+    // SAFETY: frees the block the conversion allocated, once, after its last use.
+    unsafe { LocalFree(sd) };
+    assert!(is_listeners(&got, &admin), "{got}");
+}
+
 /// What `connect` compares: an object someone else owns does not read as the user's.
 #[test]
 fn a_system_file_does_not_read_as_owned_by_the_user() {
