@@ -245,6 +245,10 @@ en = [
   "isko hindi mein likho", "isme kya kami hai", "isko saaf likho",
 ]
 
+[pools.web_address]
+en = ["github.com", "docs.rs", "wikipedia.org", "news.ycombinator.com", "example.com/pricing", "weather.com", "rust-lang.org", "archive.org"]
+"hi-Latn" = ["flipkart.com", "irctc.co.in", "hindi.example.com", "zomato.com", "swiggy.com", "ndtv.com", "indiatimes.com", "example.in/daam"]
+
 [pools.web_query]
 en = [
   "best mechanical keyboards under 5000", "weather in Pune tomorrow", "how to center a div",
@@ -872,3 +876,11 @@ en = [
   "insta DM ki reel {to:contact} ko bhejo", "meri latest DM reel {to:contact} ko forward karo",
   "{to:contact} ko DM wali reel bhejo",
 ]
+
+[templates."web.open"]
+en = ["go to {url:web_address}", "take me to {url:web_address}", "visit {url:web_address}"]
+"hi-Latn" = ["{url:web_address} pe jao", "{url:web_address} pe le chalo", "{url:web_address} site pe jao"]
+
+[templates."page.read"]
+en = ["read this page", "what can I click here", "list what is on this page"]
+"hi-Latn" = ["is page ko padho", "yahan kya click kar sakta hoon", "is page pe kya kya hai"]

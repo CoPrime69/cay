@@ -18,7 +18,7 @@ Name the file after the id: `skills/<id>.toml`. Copy a neighbour and change it.
 | `phrases` | Exact L0 phrases. Only for a skill with no required arguments. |
 | `patterns` | L0 slot patterns, such as `switch audio to {device}`. Each `{slot}` must be an argument, and every brace must belong to a slot. |
 | `route` | `skill`, `extension`, `uia`, `vision` or `composite`. |
-| `site` | The origin; required for `extension`, not allowed for any other route. |
+| `site` | The origin; required for `extension`, not allowed for any other route. `*` for a generic skill that works on any page, under Chrome's per-site grants. |
 | `side_effect` | The class (below). Plain skills only; a composite's class is computed from its steps. |
 | `undo` | `none`, `log` or `custom`. |
 | `timeout_ms` | The whole `run()`, above 0; default 8000. |

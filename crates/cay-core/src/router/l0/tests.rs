@@ -428,6 +428,10 @@ const ROUTED: &[Routed] = &[
 
 /// Every manifest example that L0 leaves to the model, and why.
 const MISSED: &[(&str, &str)] = &[
+    ("go to github.com", "no pattern: the model routes it"),
+    ("github.com pe jao", "no pattern: the model routes it"),
+    ("read this page", "no phrase: the model routes it"),
+    ("is page ko padho", "no phrase: the model routes it"),
     (
         "open assignment 3 in classroom on my college profile",
         "\"open {app}\": an unsaved name of 8 words",
@@ -1201,7 +1205,7 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
         .map(|&b| char::from(b))
         .filter(|c| !used.contains(c));
     for n in 0.. {
-        if files.len() == 50 {
+        if files.len() >= 50 {
             break;
         }
         let id = format!("synthetic.s{n}");
@@ -1210,7 +1214,7 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
         files.push((id, text));
     }
     let set = temp_set("cost", &files);
-    assert_eq!(set.len(), 50);
+    assert!(set.len() >= 50);
     let kinds = cay_skill_api::manifest::ALIAS_KINDS;
     let rows = (0..500usize)
         .map(|i| {

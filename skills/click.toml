@@ -1,12 +1,12 @@
-# Class runtime: the classifier picks each click's class from its element.
+# Class runtime: the classifier picks each click's class from its element. Today the list comes from a page, and a
+# DOM click needs its tab and no real input; a desktop list adds `input` when its reader lands.
 id          = "click"
 short       = "c"
 summary     = "Click an element by its id in the current list"
 examples    = ["click send", "projects pe click karo"]
 route       = "skill"
 side_effect = "runtime"
-locks       = ["input"]
-needs_foreground = true
+locks       = ["tab:{profile}/{tab}"]
 languages   = ["en", "hi-Latn"]
 
 [args]

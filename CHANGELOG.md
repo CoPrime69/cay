@@ -9,4 +9,6 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- The Chrome extension: Cay can read a page's controls and click, type and scroll by element, on any site you grant.
+- First browser skills: open a web address, read a page, click an element.
 - Repository scaffold: workspace, crate skeletons, contributor files.

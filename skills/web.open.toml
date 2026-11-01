@@ -1,0 +1,17 @@
+# Read: opening a page in a new background tab changes nothing the user has. The address must be the
+# user's own words; the skill refuses any other. site "*": any page, under Chrome's per-site grants.
+id          = "web.open"
+short       = "G"
+summary     = "Open a web address in a new background tab"
+examples    = ["go to github.com", "github.com pe jao"]
+route       = "extension"
+site        = "*"
+side_effect = "read"
+timeout_ms  = 12000
+languages   = ["en", "hi-Latn"]
+
+[args]
+url = { kind = "span", description = "the web address" }
+
+[verify]
+kind = "custom"   # the tab is listed

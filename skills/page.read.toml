@@ -1,0 +1,17 @@
+# Read: lists the visible controls of a tab. Its output is page text, so a later line sees it only as that
+# line's output, never as the user's words.
+id          = "page.read"
+short       = "J"
+summary     = "List the controls on the page in front, or in the tab an earlier step opened"
+examples    = ["read this page", "is page ko padho"]
+route       = "extension"
+site        = "*"
+side_effect = "read"
+locks       = ["tab:{profile}/{tab}"]
+languages   = ["en", "hi-Latn"]
+
+[args]
+tab = { kind = "ref", optional = true, description = "the tab an earlier step opened" }
+
+[verify]
+kind = "custom"   # the reply is the result

@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod display;
 pub mod fs;
+pub mod web;
 
 #[cfg(test)]
 mod test_support;

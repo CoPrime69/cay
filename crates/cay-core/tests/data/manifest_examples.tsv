@@ -102,3 +102,7 @@ youtube.like	like this video		Y
 youtube.like	is video ko like karo		Y
 youtube.play	play the latest episode of the show with the guest on youtube		y|2-10
 youtube.play	youtube pe us show ka latest episode chalao		y|3-7
+web.open	go to github.com		G|3
+web.open	github.com pe jao		G|1
+page.read	read this page		J
+page.read	is page ko padho		J
