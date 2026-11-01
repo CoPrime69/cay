@@ -8,6 +8,8 @@
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
+pub mod files;
+#[cfg(windows)]
 mod process;
 
 #[cfg(windows)]

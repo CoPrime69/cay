@@ -1,0 +1,414 @@
+//! `WinFiles` on the real OS, in temporary folders. Every item a test recycles is restored before
+//! the test ends (see `Scratch`), so no test leaves anything in the user's Recycle Bin.
+
+#![cfg(windows)]
+
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, process, ptr, thread};
+
+use cay_platform::{Files, PlatformError, RecycleReceipt};
+use cay_platform_windows::files::WinFiles;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, IShellItem, IShellItem2,
+    KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+};
+use windows_core::{GUID, Interface};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+/// `ERROR_FILE_TOO_LARGE`: an over-quota recycle.
+const TOO_LARGE: PlatformError = PlatformError::Os(223);
+/// `ERROR_ALREADY_EXISTS`: a restore onto a taken path.
+const EXISTS: PlatformError = PlatformError::Os(183);
+/// The stop bar: the current item finishes or rolls back within this of a stop.
+const STOP_BAR: Duration = Duration::from_secs(1);
+
+fn never() -> impl FnMut() -> bool {
+    || false
+}
+
+/// A temporary folder whose recycled items are restored, and which is then removed, on drop.
+struct Scratch {
+    dir: PathBuf,
+    receipts: Vec<RecycleReceipt>,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = env::temp_dir().join(format!("cay-files-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch {
+            dir,
+            receipts: Vec::new(),
+        }
+    }
+
+    fn file(&self, name: &str, body: &str) -> PathBuf {
+        let p = self.dir.join(name);
+        fs::write(&p, body).unwrap();
+        p
+    }
+
+    /// Recycles `paths`, keeping the receipt so drop restores it if the test does not.
+    fn recycle(
+        &mut self,
+        paths: &[PathBuf],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<RecycleReceipt, PlatformError> {
+        let r = WinFiles.recycle(paths, stop)?;
+        self.receipts.push(r.clone());
+        Ok(r)
+    }
+
+    /// Restores a receipt this scratch recycled and forgets it.
+    fn restore(&mut self, r: &RecycleReceipt) -> Result<(), PlatformError> {
+        WinFiles.restore(r)?;
+        self.receipts.retain(|k| k != r);
+        Ok(())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for r in &self.receipts {
+            let _ = WinFiles.restore(r);
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Whether the Recycle Bin holds an item deleted from `path`, read through the shell
+/// independently of `WinFiles`.
+fn in_bin(path: &Path) -> bool {
+    const DISPLACED: GUID = GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);
+    const FROM: PROPERTYKEY = PROPERTYKEY {
+        fmtid: DISPLACED,
+        pid: 2,
+    };
+    const NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+        pid: 10,
+    };
+    let want = path.to_string_lossy().to_lowercase();
+    thread::spawn(move || {
+        // SAFETY: a new thread, uninitialised below after every COM object is released.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .unwrap();
+        let found = (|| {
+            let read = |item: &IShellItem2, key: &PROPERTYKEY| {
+                // SAFETY: the item is alive; the string is freed after copying.
+                let p = unsafe { item.GetString(key) }.ok()?;
+                // SAFETY: GetString returned a NUL-terminated string from the task allocator.
+                let s = unsafe { p.to_string() }.ok();
+                // SAFETY: as above; not used after this.
+                unsafe { CoTaskMemFree(Some(p.0 as _)) };
+                s
+            };
+            // SAFETY: COM is initialised on this thread.
+            let bin: IShellItem =
+                unsafe { SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None) }
+                    .unwrap();
+            // SAFETY: the Bin item is alive.
+            let all: IEnumShellItems = unsafe { bin.BindToHandler(None, &BHID_EnumItems) }.unwrap();
+            loop {
+                let mut one = [None];
+                let mut got = 0;
+                // SAFETY: the enumerator is alive.
+                let _ = unsafe { all.Next(&mut one, Some(&mut got)) };
+                let Some(item) = one[0].take() else {
+                    return false;
+                };
+                let item: IShellItem2 = item.cast().unwrap();
+                let (Some(from), Some(name)) = (read(&item, &FROM), read(&item, &NAME)) else {
+                    continue;
+                };
+                let from = from.strip_prefix(r"\\?\").unwrap_or(&from).to_owned();
+                if Path::new(&from).join(name).to_string_lossy().to_lowercase() == want {
+                    return true;
+                }
+            }
+        })();
+        // SAFETY: paired with CoInitializeEx above; every COM object is released.
+        unsafe { CoUninitialize() };
+        found
+    })
+    .join()
+    .unwrap()
+}
+
+/// Makes `path` a sparse file of `len` bytes, so it takes no disk space.
+fn sparse(path: &Path, len: u64) {
+    let f = File::create(path).unwrap();
+    let mut returned = 0u32;
+    // SAFETY: the handle is open for writing; the control takes no buffers.
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            0,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "FSCTL_SET_SPARSE failed");
+    f.set_len(len).unwrap();
+}
+
+#[test]
+fn recycles_a_file_and_restores_it() {
+    let mut s = Scratch::new("file");
+    let a = s.file("a.txt", "hello");
+    let r = s.recycle(std::slice::from_ref(&a), &mut never()).unwrap();
+    assert_eq!(r.items.len(), 1);
+    assert_eq!(r.items[0].0, a);
+    assert_eq!(r.size, 5);
+    assert!(!a.exists());
+    assert!(in_bin(&a));
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "hello");
+    assert!(!in_bin(&a));
+}
+
+#[test]
+fn recycles_a_folder_and_restores_it() {
+    let mut s = Scratch::new("folder");
+    let d = s.dir.join("notes");
+    fs::create_dir_all(d.join("sub")).unwrap();
+    fs::write(d.join("one.txt"), "1").unwrap();
+    fs::write(d.join("sub").join("two.txt"), "22").unwrap();
+    let r = s.recycle(std::slice::from_ref(&d), &mut never()).unwrap();
+    assert_eq!(r.items[0].0, d);
+    assert_eq!(r.size, 3);
+    assert!(!d.exists());
+    assert!(in_bin(&d));
+    s.restore(&r).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.join("sub").join("two.txt")).unwrap(),
+        "22"
+    );
+}
+
+#[test]
+fn refuses_items_over_the_quota_and_deletes_nothing() {
+    let s = Scratch::new("quota");
+    let quota = WinFiles.bin_quota(&s.dir).unwrap();
+    assert!(quota > 0, "this volume deletes outright");
+    // One item over the quota.
+    let big = s.dir.join("big.bin");
+    sparse(&big, quota + (1 << 20));
+    assert_eq!(
+        WinFiles.recycle(std::slice::from_ref(&big), &mut never()),
+        Err(TOO_LARGE)
+    );
+    assert!(big.exists());
+    // Two items that fit alone but not together: the second would push the first out.
+    let (x, y) = (s.dir.join("x.bin"), s.dir.join("y.bin"));
+    sparse(&x, quota / 2 + (1 << 20));
+    sparse(&y, quota / 2 + (1 << 20));
+    assert_eq!(
+        WinFiles.recycle(&[x.clone(), y.clone()], &mut never()),
+        Err(TOO_LARGE)
+    );
+    assert!(x.exists() && y.exists());
+    assert!(!in_bin(&big) && !in_bin(&x));
+}
+
+#[test]
+fn a_stop_before_the_first_item_recycles_nothing() {
+    let mut s = Scratch::new("stop-first");
+    let a = s.file("a.txt", "a");
+    let r = s.recycle(std::slice::from_ref(&a), &mut || true).unwrap();
+    assert!(r.items.is_empty());
+    assert!(a.exists());
+}
+
+#[test]
+fn restore_of_an_item_not_in_the_bin_is_not_found() {
+    let s = Scratch::new("missing");
+    let r = RecycleReceipt {
+        items: vec![(s.dir.join("never.txt"), SystemTime::now())],
+        size: 0,
+    };
+    assert_eq!(WinFiles.restore(&r), Err(PlatformError::NotFound));
+}
+
+/// The undelete-restore measurement: recycle and restore a file 10 times; each must come back
+/// with its contents.
+#[test]
+fn restore_by_undelete_ten_times() {
+    let mut s = Scratch::new("undelete");
+    let mut passed = 0;
+    let mut times = Vec::new();
+    for i in 0..10 {
+        let body = format!("run {i}");
+        let a = s.file("undo.txt", &body);
+        let r = s.recycle(std::slice::from_ref(&a), &mut never()).unwrap();
+        assert!(!a.exists());
+        let t = Instant::now();
+        let restored = s.restore(&r);
+        times.push(t.elapsed());
+        if restored.is_ok() && fs::read_to_string(&a).ok().as_deref() == Some(body.as_str()) {
+            passed += 1;
+        }
+    }
+    times.sort();
+    println!(
+        "undelete restore: {passed}/10, median {:?}, max {:?}",
+        times[4], times[9]
+    );
+    assert_eq!(passed, 10);
+}
+
+/// The cancel measurement on one many-file folder: a stop at several points while the shell
+/// works on it ends the call within the bar, and the folder is either wholly in place or wholly
+/// in the Bin.
+#[test]
+fn a_stop_mid_folder_returns_within_the_bar() {
+    const FILES: usize = 3000;
+    let mut s = Scratch::new("cancel-folder");
+    for delay_ms in [300, 600, 900, 1200, 1500] {
+        let d = s.dir.join(format!("many-{delay_ms}"));
+        fs::create_dir_all(&d).unwrap();
+        for i in 0..FILES {
+            fs::write(d.join(format!("f{i}.txt")), "x").unwrap();
+        }
+        let start = Instant::now();
+        let mut stopped_at = None;
+        let r = s
+            .recycle(std::slice::from_ref(&d), &mut || {
+                if start.elapsed() >= Duration::from_millis(delay_ms) {
+                    stopped_at.get_or_insert_with(Instant::now);
+                }
+                stopped_at.is_some()
+            })
+            .unwrap();
+        let returned = Instant::now();
+        let left = (0..FILES)
+            .filter(|i| d.join(format!("f{i}.txt")).exists())
+            .count();
+        let after = stopped_at.map(|stop| returned - stop);
+        println!(
+            "folder stop at {delay_ms} ms: returned {after:?} after the stop, {} in the Bin, {left}/{FILES} files on disk",
+            r.items.len()
+        );
+        if r.items.is_empty() {
+            assert_eq!(left, FILES);
+            // Stopped before the folder started moving: the shell gives up at its next step.
+            if let Some(after) = after {
+                assert!(after <= STOP_BAR);
+            }
+        } else {
+            // Stopped while it moved: the shell gives no step to stop at, so it finishes.
+            assert_eq!(left, 0);
+            assert!(in_bin(&d));
+            s.restore(&r).unwrap();
+            assert_eq!(fs::read_dir(&d).unwrap().count(), FILES);
+        }
+    }
+}
+
+/// The cancel measurement on many separate files: a stop once the first file is gone starts no
+/// further file, and every file is either in the receipt and gone or untouched.
+#[test]
+fn a_stop_mid_batch_starts_no_new_item() {
+    const FILES: usize = 200;
+    let mut s = Scratch::new("cancel-batch");
+    let paths: Vec<PathBuf> = (0..FILES)
+        .map(|i| s.file(&format!("m{i}.txt"), "x"))
+        .collect();
+    let first = paths[0].clone();
+    let mut stopped_at = None;
+    let r = s
+        .recycle(&paths, &mut || {
+            if stopped_at.is_none() && !first.exists() {
+                stopped_at = Some(Instant::now());
+            }
+            stopped_at.is_some()
+        })
+        .unwrap();
+    let returned = Instant::now();
+    let stop = stopped_at.expect("the first file never left");
+    println!(
+        "batch stop: returned {:?} after the stop, {}/{FILES} files recycled",
+        returned - stop,
+        r.items.len()
+    );
+    assert!(returned - stop <= STOP_BAR);
+    assert!(!r.items.is_empty() && r.items.len() < FILES);
+    for p in &paths {
+        let moved = r.items.iter().any(|(q, _)| q == p);
+        assert_eq!(p.exists(), !moved, "{}", p.display());
+    }
+    s.restore(&r).unwrap();
+    assert!(paths.iter().all(|p| p.exists()));
+}
+
+#[test]
+fn recycles_and_restores_a_long_path() {
+    let mut s = Scratch::new("long");
+    let mut d = s.dir.clone();
+    for i in 0..8 {
+        d.push(format!("a-folder-name-long-enough-to-pass-max-path-{i}"));
+    }
+    fs::create_dir_all(&d).unwrap();
+    let leaf = d.join("leaf.txt");
+    fs::write(&leaf, "deep").unwrap();
+    assert!(leaf.as_os_str().len() > 260);
+    let r = s
+        .recycle(std::slice::from_ref(&leaf), &mut never())
+        .unwrap();
+    assert_eq!(r.items[0].0, leaf);
+    assert!(!leaf.exists());
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(&leaf).unwrap(), "deep");
+}
+
+#[test]
+fn a_locked_file_fails_and_nothing_moves() {
+    let mut s = Scratch::new("locked");
+    let free = s.file("free.txt", "free");
+    let held = s.file("held.txt", "held");
+    // No sharing at all, as an editor holding the file open would.
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap();
+    let e = s
+        .recycle(&[free.clone(), held.clone()], &mut never())
+        .unwrap_err();
+    drop(lock);
+    println!("locked file: {e:?}");
+    assert_eq!(e, PlatformError::Busy);
+    assert_eq!(fs::read_to_string(&free).unwrap(), "free");
+    assert_eq!(fs::read_to_string(&held).unwrap(), "held");
+    assert!(!in_bin(&free));
+}
+
+#[test]
+fn a_restore_onto_a_taken_name_refuses_and_keeps_both() {
+    let mut s = Scratch::new("clash");
+    let a = s.file("a.txt", "old");
+    let r = s.recycle(std::slice::from_ref(&a), &mut never()).unwrap();
+    fs::write(&a, "new").unwrap();
+    assert_eq!(s.restore(&r), Err(EXISTS));
+    assert_eq!(fs::read_to_string(&a).unwrap(), "new");
+    assert!(in_bin(&a));
+    // The test's own file, deleted so the original can come back.
+    fs::remove_file(&a).unwrap();
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "old");
+}
