@@ -1297,13 +1297,19 @@ mod launching {
 
     const GIB: u64 = 1 << 30;
 
+    /// What one wake launched, and how it looked from outside.
+    struct Woken {
+        launched: Vec<LaunchSpec>,
+        /// Each child's client, as `Debug` prints it.
+        clients: Vec<(Child, Option<String>)>,
+        /// The `Authorization` header the router's client sent.
+        auth: String,
+        /// The fake's record of every call.
+        calls: String,
+    }
+
     /// A platform with a free GPU, and a driver launching real lines for every child.
-    fn wake() -> (
-        fakes::Fakes,
-        Vec<LaunchSpec>,
-        Vec<(Child, Option<String>)>,
-        String,
-    ) {
+    fn wake() -> Woken {
         let (p, f) = fakes::platform();
         let adapter = Adapter {
             luid: 1,
@@ -1374,8 +1380,12 @@ mod launching {
         conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .unwrap();
         call.join().unwrap().unwrap();
-        let calls = f.processes.log.calls().join("\n");
-        (f, launched, clients, format!("{auth}\n{calls}"))
+        Woken {
+            launched,
+            clients,
+            auth,
+            calls: f.processes.log.calls().join(" "),
+        }
     }
 
     fn port_of(l: &LaunchSpec) -> u16 {
@@ -1392,8 +1402,12 @@ mod launching {
 
     #[test]
     fn a_launched_server_gets_a_key_its_client_presents_and_nothing_leaks_it() {
-        let (_f, launched, clients, log) = wake();
-        let (auth, calls) = log.split_once('\n').unwrap();
+        let Woken {
+            launched,
+            clients,
+            auth,
+            calls,
+        } = wake();
         assert_eq!(launched.len(), 3);
         let key = key_of(&launched[0]).unwrap();
         // 32 bytes in base64.
@@ -1415,7 +1429,9 @@ mod launching {
 
     #[test]
     fn each_server_has_its_own_key_and_port_and_the_speech_worker_neither() {
-        let (_f, launched, clients, _) = wake();
+        let Woken {
+            launched, clients, ..
+        } = wake();
         let servers: Vec<_> = launched.iter().filter(|l| key_of(l).is_some()).collect();
         assert_eq!(servers.len(), 2);
         assert_ne!(key_of(servers[0]), key_of(servers[1]));
