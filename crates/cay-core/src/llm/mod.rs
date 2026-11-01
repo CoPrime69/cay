@@ -127,7 +127,7 @@ pub enum LlmError {
     /// The prompt does not fit the child's context.
     ContextExceeded { prompt_tokens: u32, n_ctx: u32 },
     /// The response is not in llama-server's format; `len` is the offending event's length in
-    /// bytes.
+    /// bytes, or 0 when the HTTP itself is wrong.
     Malformed { len: usize },
     /// The connection failed, or closed before the response ended.
     Io(io::ErrorKind),
@@ -438,7 +438,8 @@ fn ureq_error(e: ureq::Error) -> LlmError {
         ureq::Error::Timeout(ureq::Timeout::Connect) => LlmError::ConnectTimeout,
         ureq::Error::Timeout(_) => LlmError::Deadline,
         ureq::Error::Io(e) => LlmError::Io(e.kind()),
-        _ => LlmError::Io(io::ErrorKind::Other),
+        // Something answered, so the connection isn't what failed.
+        _ => LlmError::Malformed { len: 0 },
     }
 }
 

@@ -40,7 +40,7 @@ jobs:
       - run: cargo clippy --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench --all-targets --all-features -- -D warnings
 
   # Proves the OS-free crates build and pass their tests without Windows (not Linux support);
-  # lint-linux lints the same crates.
+  # lint-linux lints the same crates except cay-skills, which clippy-windows lints.
   test-portable:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench --all-features
+      - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench -p cay-skills --all-features
 
   clippy-windows:
     runs-on: windows-2025

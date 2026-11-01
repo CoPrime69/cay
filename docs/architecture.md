@@ -45,7 +45,9 @@ renamed with `MoveFileExW(…, MOVEFILE_WRITE_THROUGH)` and never with `MOVEFILE
 On `ERROR_ALREADY_EXISTS` the rename tries `name (2)`, `name (3)` and so on, so an existing file is
 never overwritten and a stopped or failed write leaves no half file under the real name. At start,
 Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
-the same staging and rename, with replace allowed because they are Cay's.
+the same staging and rename, with replace allowed because they are Cay's. `fs.mkdir` follows the
+rule for a folder: an empty `.<name>.cay-partial` folder, then the rename. An empty leftover is
+reused, and a cancel or a failed rename removes it.
 
 ## 4. Skill manifests
 
@@ -342,7 +344,12 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
-- **Files** (`files`, `WinFiles`). Shell COM through the `windows` crate, on a new
+- **Files** (`files`, `WinFiles`). `create_dir`, `dir_is_empty` and `remove_staging_dir` use the
+  file system directly, and `rename_no_replace` is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and
+  never `MOVEFILE_REPLACE_EXISTING`, so a taken name is `Busy`. `remove_staging_dir` is the one
+  permanent delete and refuses a link and any name not ending in `.cay-partial`. `clean_name` holds Windows'
+  name rules: the `\\?\` prefix would otherwise let a device name or a trailing dot through. The rest is
+  shell COM through the `windows` crate, on a new
   single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
   whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
   0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the
@@ -857,3 +864,37 @@ decides nothing here.
   `run` fails the line, and nothing retries it), and ending or folding a card when it expires
   (`on_reply` only stops counting it). A composite line fails with a plain message until expansion
   lands.
+
+## 15. GPU queue
+
+`cay-core::gpu` is the one sender of every GPU request, one at a time across all children. It is
+pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Cancel`, `Finished`,
+`DeadlineMissed`) and reports each stream's end. `gpu::run` drives one stream through the
+`Transport` seam, which `ChildClient` implements.
+
+| Priority | Calls |
+| --- | --- |
+| `P1Newest` | `FinalTranscript`, `CapDecode`, `Route`, `Clarify`, the newest command's `Draft` |
+| `P2TaskStep` | `Click`, `T16Step`, `VisionStep`, `Score` |
+| `P3OlderDraft` | An older `Draft`, `Plan`, `Extract` |
+| `P4Partial` | `Partial`, `Speculative`, `SlotBuild` |
+
+- **Abort.** A request more urgent than the active one cancels it once, by dropping the connection.
+  `Draft`, `T16Step`, `Click` and `Plan` go back to their original place in line and start again
+  with `resumed`, re-reading their suffix; any other kind ends as `Aborted`. An explicit `abort` or
+  `abort_all` ends a request for good.
+- **Image encode.** Between `encode_started` and `encode_finished` the active vision step is never
+  cancelled; a request or abort that waited takes effect when the encode ends.
+- **Staleness.** A new `Partial` replaces one waiting for the same child, and one that waited longer
+  than `PARTIAL_CADENCE` (500 ms, est.) is `Dropped`, not run. No other kind goes stale.
+- **Locks.** A request carries its step's `HeldLocks`. One without the shared `model` lock, or
+  holding `input`, ends as `NoLock` unsent, so nothing passes through the queue without the
+  scheduler's grant. The queue is the only caller of `gpu::run` and `ChildClient::stream` by
+  convention, which the driver's code has to keep.
+- **Deadlines and children.** No deadline is under `MIN_DEADLINE` (2 s). `tick` reports a miss once,
+  and `next_wake` is `None` while idle; `active_deadline` is the floored deadline to stream with.
+  `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
+  `child_up`. A lost connection doesn't prove the child died, so on `ChildGone` the driver probes
+  `/health` and calls `child_up` once it answers.
+- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
+  speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.
