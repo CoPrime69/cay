@@ -253,6 +253,8 @@ struct Step {
     side_effect: bool,
     /// Given a grant other than `model`'s, so it may have acted.
     acted: bool,
+    /// `acted` when the step showed its card; a mismatch on re-verify undoes only the grant after it.
+    acted_before_card: bool,
     /// Running time left before the step times out.
     left: Duration,
 }
@@ -361,6 +363,7 @@ impl Scheduler {
                 open: s.may_have_run.then_some(Step {
                     side_effect: true,
                     acted: true,
+                    acted_before_card: true,
                     left: Duration::ZERO,
                 }),
                 card: s.card,
@@ -506,6 +509,7 @@ impl Scheduler {
                 t.open = Some(Step {
                     side_effect,
                     acted: false,
+                    acted_before_card: false,
                     left: timeout,
                 });
                 t.steps_since_ok += 1;
@@ -556,6 +560,9 @@ impl Scheduler {
                     return Err(SchedError::WrongState);
                 }
                 t.card = Some(card);
+                if let Some(s) = &mut t.open {
+                    s.acted_before_card = s.acted;
+                }
                 self.wait_card(task, card, now, out);
             }
             SchedCmd::CardConfirmed { task, locks } => {
@@ -571,7 +578,7 @@ impl Scheduler {
                 let t = self.active(task)?;
                 let card = t.card.ok_or(SchedError::WrongState)?;
                 if let Some(s) = &mut t.open {
-                    s.acted = false;
+                    s.acted = s.acted_before_card;
                 }
                 self.wait_card(task, card, now, out);
             }

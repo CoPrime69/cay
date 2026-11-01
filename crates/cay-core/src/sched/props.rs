@@ -183,6 +183,8 @@ struct World {
     /// Each worker's next step index and its open step (index, side effect).
     next: Vec<(TaskId, usize)>,
     open: Vec<(TaskId, usize, bool)>,
+    /// Whether each card-waiting step had acted before it showed its card.
+    before_card: Vec<(TaskId, bool)>,
     newest: Option<TaskId>,
     /// The `input` holder and when it last got `input`.
     input: Option<(TaskId, Instant)>,
@@ -270,6 +272,19 @@ fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 w.open.push((*task, i, *side_effect));
             }
             SchedCmd::StepEnded { task } => w.open.retain(|(id, ..)| id != task),
+            SchedCmd::CardWait { task, .. } => {
+                let i = w.open.iter().find(|(id, ..)| id == task).map(|o| o.1);
+                let acted = i.is_some_and(|i| w.acted.contains(&(*task, i)));
+                w.before_card.retain(|(id, _)| id != task);
+                w.before_card.push((*task, acted));
+            }
+            // A mismatch means the worker re-verified and did not act on the grant after the card.
+            SchedCmd::CardMismatch { task } => {
+                let before = w.before_card.iter().any(|&(id, a)| id == *task && a);
+                if !before && let Some(&(_, i, _)) = w.open.iter().find(|(id, ..)| id == task) {
+                    w.acted.retain(|&a| a != (*task, i));
+                }
+            }
             _ => {}
         }
         let mut wake = None;

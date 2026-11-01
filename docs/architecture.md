@@ -453,7 +453,8 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   game. Starting a game takes `input` back from every other task.
 - **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
   once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
-  card is shown again and the locks are released. Locks and cards belong to an open step: a worker
+  card is shown again and the locks are released, and a grant the step had before its card
+  still marks it as possibly acted. Locks and cards belong to an open step: a worker
   asks for neither before it has said which step it is on, so every grant is counted against a step.
 - **Limits.** A step fails when it has run for its timeout; time spent waiting for locks, the user
   or a card does not count. A loop task asks "keep going?" after 15 steps or 60 s of running time,

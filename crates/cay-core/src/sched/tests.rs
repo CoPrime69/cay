@@ -516,3 +516,28 @@ fn a_parked_loop_is_asked_once_however_many_steps_it_opens() {
     let ev = h.step(1, false);
     assert!(ev.is_empty(), "asked once: {ev:?}");
 }
+
+#[test]
+fn a_mismatch_keeps_the_mark_of_a_grant_before_the_card() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.need(1, &[Lock::Input, win(1)]); // acts before it shows the card, e.g. types the draft
+    h.cmd(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(6),
+    });
+    h.cmd(SchedCmd::CardConfirmed {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    h.cmd(SchedCmd::CardMismatch { task: t(1) });
+    let row = h.s.snapshot().pop().unwrap();
+    assert!(row.may_have_run, "the grant before the card may have acted");
+    let mut s = Scheduler::restore(h.s.snapshot());
+    let mut out = Vec::new();
+    s.handle(SchedCmd::Resume(t(1)), h.now, &mut out).unwrap();
+    assert!(
+        started(&out).is_empty(),
+        "the step is never run a second time"
+    );
+}

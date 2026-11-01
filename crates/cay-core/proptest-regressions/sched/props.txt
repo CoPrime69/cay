@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f0b1cf1d73be0e168336d390303572cfa25bf0dc3ab3d27a7486fd811b0a0711 # shrinks to ops = [Cmd(Submit { task: TaskId(0), spec: TaskSpec { origin: Trigger, kind: Plain, after: None } }), Cmd(StepStarted { task: TaskId(0), timeout: 1ms, side_effect: true }), Cmd(CardWait { task: TaskId(0), card: CardId(0) }), Cmd(CardConfirmed { task: TaskId(0), locks: [] }), Cmd(CardMismatch { task: TaskId(0) }), Crash(Index(9223372036854775808)), Cmd(Resume(TaskId(0)))]
