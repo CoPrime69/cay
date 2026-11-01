@@ -241,6 +241,7 @@ fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
         let pre_held: Vec<(TaskId, Vec<Lock>)> =
             all.iter().map(|&id| (id, s.held_by(id))).collect();
         let pre_input = s.holder(&Lock::Input);
+        let running_before = s.running();
         let mut out = Vec::new();
         if s.handle(cmd.clone(), now, &mut out).is_err() {
             prop_assert!(out.is_empty(), "a refused command emits nothing");
@@ -349,7 +350,14 @@ fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 );
             }
         }
-        prop_assert!(s.running() <= MAX_RUNNING);
+        // Only a user's answer may go above the cap, and nothing starts from the queue up there.
+        let answered = matches!(cmd, SchedCmd::CardConfirmed { .. } | SchedCmd::KeepGoing(_));
+        if !answered {
+            prop_assert!(s.running() <= running_before.max(MAX_RUNNING));
+        }
+        if out.iter().any(|e| matches!(e, SchedEvent::Start { .. })) {
+            prop_assert!(s.running() <= MAX_RUNNING + usize::from(answered));
+        }
 
         // (3) `input` comes back within one batch, and the scheduler asks to be woken for it.
         let holder = s.holder(&Lock::Input);

@@ -680,6 +680,11 @@ show a chip state, ask the user, write or delete a task row). It does no I/O and
 it asks to be called back with `WakeAt` only while something waits on time, so an idle Cay has no
 scheduler wakeups. The figures below live here; the code names each as a constant.
 
+- **Slots.** The 4 counts tasks that are running or waiting for locks. A task waiting on a card or
+  parked at its limit holds no slot, so four waiting send cards never stall the queue. When the user
+  confirms a card or says "keep going", that task runs at once even if 4 are already running, since
+  their answer never waits behind other work; queued tasks start only below 4, so the count comes
+  back down.
 - **Tasks.** Up to 4 run at once; the rest wait in a queue that can be reordered, have a task
   cancelled or moved to the front. "After that" makes a task wait until the earlier one is done;
   if that one failed or stopped, the scheduler asks once before starting it. A failure does not
