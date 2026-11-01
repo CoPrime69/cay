@@ -8,6 +8,8 @@ fn main() -> ExitCode {
         Some("eval") => cay_bench::eval::run(&args).map(|report| (report, true)),
         Some("personal") => cay_bench::personal::run(&args).map(|report| (report, true)),
         Some("size") => cay_bench::size::run(&args).map(|o| (o.report, o.pass)),
+        #[cfg(windows)]
+        Some("s28") => cay_bench::s28::run(&args).map(|o| (o.report, o.pass)),
         _ => cay_bench::eval_text::run(&args).map(|report| (report, true)),
     };
     match result {
