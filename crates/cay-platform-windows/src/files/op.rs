@@ -31,7 +31,8 @@ pub(super) struct Item {
 /// set the sink refuses the next item or progress step, and what moved so far is returned. The
 /// sink also refuses an item the shell is about to destroy rather than recycle, which ends the
 /// operation with `Unsupported`. Any failure other than a stop, or an end without a stop before
-/// every item reached the Bin, puts back what moved and returns the error.
+/// every item reached the Bin, puts back what moved and returns the error, or the put-back's own
+/// error when that fails.
 pub(super) fn recycle(items: &[Item], stop: Arc<AtomicBool>) -> Result<Vec<(usize, SystemTime)>> {
     // SAFETY: COM is initialised on this thread (`on_sta`); the result is an owned interface.
     let op: IFileOperation =
@@ -72,14 +73,14 @@ pub(super) fn recycle(items: &[Item], stop: Arc<AtomicBool>) -> Result<Vec<(usiz
     let moved = sink.moved.take();
     let stopped = stop.load(Ordering::Relaxed);
     if let Err(e) = verdict(done, stopped, sink.refused.get(), moved.len(), items.len()) {
-        // An error leaves every path where it was; one that cannot be put back stays in the
-        // Bin, so nothing is lost.
+        // An error leaves every path where it was. One that cannot be put back stays in the
+        // Bin, so nothing is lost, and the call fails with why it could not, not with `e`.
         let back: Vec<_> = moved
             .iter()
             .map(|&(i, at)| (items[i].path.clone(), at))
             .collect();
         if !back.is_empty() {
-            let _ = bin::restore(&back);
+            bin::restore(&back)?;
         }
         return Err(e);
     }

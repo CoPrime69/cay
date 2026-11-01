@@ -6,6 +6,7 @@ mod quota;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,8 +18,9 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::Foundation::ERROR_FILE_TOO_LARGE;
+use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 
-use crate::error::{from_hresult, from_io, from_win32};
+use crate::error::{from_hresult, from_io, from_win32, last_error};
 
 /// How often a running recycle asks the caller's `stop` (est.).
 const POLL: Duration = Duration::from_millis(10);
@@ -38,9 +40,11 @@ const POLL: Duration = Duration::from_millis(10);
 ///   nuke warning is the last guard: for an item over the quota the shell asks "permanently
 ///   delete it?" in a dialog even with no other UI, which blocks the call, `stop` included, until
 ///   answered. A failure other than a stop puts back the items already recycled, so an error
-///   leaves every path where it was (an item that cannot be put back stays in the Bin), and so
-///   does an end without a stop before every item reached the Bin. Each receipt time is when the
-///   shell started moving the item.
+///   leaves every path where it was, and so does an end without a stop before every item reached
+///   the Bin. When an item cannot be put back it stays in the Bin and the call fails with
+///   `restore`'s error for it (`NotFound`, `Os(ERROR_ALREADY_EXISTS)`, ...) instead of the first
+///   failure. Each receipt path is the long form, every 8.3 short name expanded, since the Bin
+///   records that form; each receipt time is when the shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
 ///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)) whose `$I` record
 ///   gives the item's whole original path, since a shown name may hide its extension;
@@ -70,7 +74,12 @@ impl Files for WinFiles {
         let mut items = Vec::with_capacity(paths.len());
         let mut volumes = Vec::with_capacity(paths.len());
         for p in paths {
-            let path = plain(&std::path::absolute(p).map_err(|e| from_io(&e))?);
+            let path = std::path::absolute(p).map_err(|e| from_io(&e))?;
+            // Checked again in the long form, since a short name can spell the Bin folder too.
+            if in_recycle_bin(&path) {
+                return Err(PlatformError::Unsupported);
+            }
+            let path = long(&path)?;
             if in_recycle_bin(&path) {
                 return Err(PlatformError::Unsupported);
             }
@@ -217,6 +226,27 @@ impl Drop for Apartment {
         // SAFETY: CoInitializeEx succeeded on this thread, and every COM object made on it was
         // released before this guard drops.
         unsafe { CoUninitialize() }
+    }
+}
+
+/// An existing `path`, plain, with every 8.3 short name in it expanded: the form the Bin's `$I`
+/// records keep, so a receipt that keeps it matches them.
+fn long(path: &Path) -> Result<PathBuf> {
+    let wide: Vec<u16> = verbatim(path)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut buf = vec![0u16; wide.len()];
+    loop {
+        // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` units.
+        let n = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        match n as usize {
+            0 => return Err(last_error()),
+            // Too small: `n` is the size needed, NUL included.
+            n if n >= buf.len() => buf.resize(n, 0),
+            n => return Ok(plain(Path::new(&OsString::from_wide(&buf[..n])))),
+        }
     }
 }
 

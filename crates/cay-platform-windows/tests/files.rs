@@ -3,7 +3,9 @@
 
 #![cfg(windows)]
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use windows::Win32::UI::Shell::{
     KF_FLAG_DEFAULT, SHGetKnownFolderItem,
 };
 use windows_core::{GUID, Interface};
+use windows_sys::Win32::Storage::FileSystem::{GetLongPathNameW, GetShortPathNameW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 
@@ -43,7 +46,8 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let dir = env::temp_dir().join(format!("cay-files-{name}-{}", process::id()));
+        // The long form, as the Bin records paths: a runner's `%TEMP%` may be an 8.3 short path.
+        let dir = long(&env::temp_dir()).join(format!("cay-files-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Scratch {
@@ -84,6 +88,31 @@ impl Drop for Scratch {
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// An existing `path` with each component in its long form, or in its 8.3 short form.
+fn path_form(path: &Path, long: bool) -> PathBuf {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` units.
+    let n = unsafe {
+        let f = if long {
+            GetLongPathNameW
+        } else {
+            GetShortPathNameW
+        };
+        f(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+    } as usize;
+    assert!(n > 0 && n < buf.len(), "{}", path.display());
+    PathBuf::from(OsString::from_wide(&buf[..n]))
+}
+
+fn long(path: &Path) -> PathBuf {
+    path_form(path, true)
+}
+
+fn short(path: &Path) -> PathBuf {
+    path_form(path, false)
 }
 
 /// Whether the Recycle Bin holds an item deleted from `path`, read through the shell
@@ -519,4 +548,52 @@ fn a_restore_onto_a_taken_name_refuses_and_keeps_both() {
     fs::remove_file(&a).unwrap();
     s.restore(&r).unwrap();
     assert_eq!(fs::read_to_string(&a).unwrap(), "old");
+}
+
+/// The 8.3 short form of `path`, or `None` (and a note) when its volume makes no short names.
+fn short_or_skip(path: &Path) -> Option<PathBuf> {
+    let s = short(path);
+    if s == path {
+        println!("no 8.3 short names here; skipped");
+        return None;
+    }
+    Some(s)
+}
+
+#[test]
+fn a_short_path_is_recorded_by_its_long_form() {
+    // A runner's `%TEMP%` is such a path; the Bin's records keep the long one.
+    let mut s = Scratch::new("short-name");
+    let a = s.file("a-long-file-name.txt", "a");
+    let Some(given) = short_or_skip(&a) else {
+        return;
+    };
+    let r = s.recycle(&[given], &mut never()).unwrap();
+    assert_eq!(r.items[0].0, a);
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(records(&a), 0);
+}
+
+#[test]
+fn a_locked_file_behind_a_short_path_fails_and_nothing_moves() {
+    let mut s = Scratch::new("short-locked");
+    let free = s.file("free-long-name.txt", "free");
+    let held = s.file("held-long-name.txt", "held");
+    let (Some(free_given), Some(held_given)) = (short_or_skip(&free), short_or_skip(&held)) else {
+        return;
+    };
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap();
+    let e = s
+        .recycle(&[free_given, held_given], &mut never())
+        .unwrap_err();
+    drop(lock);
+    assert_eq!(e, PlatformError::Busy);
+    assert_eq!(fs::read_to_string(&free).unwrap(), "free");
+    assert!(!in_bin(&free));
+    assert_eq!(records(&free), 0);
 }
