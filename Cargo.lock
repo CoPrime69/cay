@@ -48,6 +48,7 @@ name = "cay-core"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "cay-platform",
  "cay-skill-api",
  "log",
  "proptest",

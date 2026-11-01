@@ -183,7 +183,10 @@ code maps like the code), the rest are `Os(code)`.
   `LaunchSpec`'s `Debug` shows only the variable names. Inheritance is off unless the spec gives
   a stdin pipe, and then `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` names only that pipe. A `.bat` or
   `.cmd` file is refused, since cmd.exe would reparse its arguments. An `unbound` child has no
-  job and outlives its handle; only the crash relaunch helper is started that way.
+  job and outlives its handle; only the crash relaunch helper is started that way. It is also
+  created with `CREATE_BREAKAWAY_FROM_JOB`, so it leaves any job Cay itself runs in; a job that
+  forbids breakaway refuses that, and the child then starts inside it, which still outlives Cay
+  because Cay never holds that job's handle.
 - **Exit watches.** `watch_exit` parks one thread on the process handle, so a watch costs no
   wakeups; the receiver fires at exit, at once for a pid no process has, and disconnects when the
   process cannot be watched.
@@ -197,6 +200,36 @@ code maps like the code), the rest are `Os(code)`.
   Windows loaded the counter names; later reads took under 1 ms. So the first `memory` call
   belongs off every gated path, for example once while Cay starts. `Memory::trim` empties a
   working set and `Memory::set_priority` sets the memory priority.
+- **Crashes** (`crash`, `WinCrash`). `Crash::install` excludes the executable from Windows
+  Error Reporting for the current user (`WerAddExcludedApplication`, one idempotent registry
+  value), then installs a panic hook and `SetUnhandledExceptionFilter`, and parks one crash
+  thread on an event. A crashed thread only hands its exception pointers to that thread and
+  waits for it, at most 10 s (est.), so a crash on a broken heap or an overflowed stack cannot
+  hang the process; the crash thread's own work allocates, so a crash that leaves the heap lock
+  held ends at that bound without a dump. The crash thread writes a
+  `MiniDumpNormal | MiniDumpWithThreadInfo` dump (stacks, threads and modules, no heap; a stack
+  can still hold fragments of what its thread was working on) to `<dump_dir>\<utc>.dmp`, starts
+  the relaunch helper, deletes all but the newest `keep` dumps, then runs the core's history
+  hook into `<utc>.history.txt` beside the dump; what that hook writes is the core's to keep
+  free of user text. Each step that fails is skipped, never retried. A panic then ends with
+  `TerminateProcess` and the exit code `abort` gives, not with `abort` itself: `__fastfail`
+  skips the filter and goes to the system's reporting service, which ignores the per-user
+  exclusion. A release build does not run the default panic hook, which could block on stderr
+  and print user text; a debug build runs it after the dump. A native fault ends with its
+  exception code through the filter, which no report sees either. `install` covers only the
+  running executable: the machine-wide exclusion and the children's executables are the
+  installer's. Linking dbghelp.dll and wer.dll costs every start of an executable that uses
+  this backend their load, 5 to 8 ms and 1.5 to 3 ms on the baseline laptop (`LoadLibraryW`,
+  warm file cache, 8 runs); the parked thread reserves 1 MiB of stack and commits a few pages.
+- **Relaunch guard.** With `RelaunchPolicy::Guarded` the crash starts `cay.exe --relaunch <pid>`
+  unbound (see Children) at most three times in ten minutes. The guard runs in the crashing
+  process, not in the helper, so a crash past the limit starts no process at all. The times are
+  recorded in `relaunch.json`, a file of its own that only the crash path writes, replaced whole
+  through `.relaunch.json.cay-partial` (see Write rule) before the helper starts; Cay's other
+  state stays out of it, since every relaunch rewrites it. When the record cannot be written,
+  or three relaunches already fall in the window, nothing starts and Cay stays down until the
+  next logon; past the limit the crash also leaves an empty `<dump_dir>\LOOP` for the next start
+  to report and remove. A record that does not parse counts as empty and is rewritten.
 - **GPU adapters** (`gpu`, `WinGpu`). `adapters` lists DXGI's adapters (`EnumAdapters1`) with
   each one's LUID, name and dedicated VRAM, the software adapter (WARP) included, so the list is
   never empty. DXGI cannot tell an integrated GPU from a discrete one, so DXCore's `IsIntegrated`
@@ -281,7 +314,117 @@ request decides that.
   llama-server's. One ignored test runs against a real server:
   `CAY_LLAMA_TEST_URL=http://127.0.0.1:<port>` and, if the server has a key, `CAY_LLAMA_TEST_KEY`.
 
-## 9. Route lines
+## 9. Model lifecycle
+
+`cay-core::model` decides which model children run, on which tier, and when they load, trim,
+unload and step down. `Machine` is a state machine with no I/O: it takes events (a hotkey-down or
+tap, a command done, pending cards, the 1 s tick, a game started or ended, a load finished or
+failed, a spill, a child that exited or hung, a VRAM or memory reading, a component installed or
+removed, a vision task started or finished, suspend, end of session and a GPU driver reset) and
+returns commands (read the VRAM budget, check memory, spawn, kill, trim, untrim, show a status
+line, a state change with its reason, refuse vision). `Driver` runs the commands on `Processes`,
+`Gpu` and `Memory`, answers each reading at once and holds every `ChildHandle`, so a child lives
+exactly as long as the machine wants it. The caller supplies each child's launch line, which the
+driver leaves bound to Cay (the launch default, see "Windows backend"); one input runs at most a
+fixed number of events, so a cascade of readings and failed launches always ends. Health probes,
+the offload line, spill detection and game detection are not here: they arrive as events.
+
+- **States.** Dormant (no children, no timer), Warming, Active and Trim on a tier, game mode with
+  its pair unloaded, loading or loaded, and Vision. Warming and a loading pair become ready only
+  once nothing is loading and the RAM check has passed.
+- **Tiers.** Chosen at each warming from the discrete adapter with the most VRAM: tier 1 (the
+  router and Srota on the GPU) when the free budget holds both with the margin, else tier 2 (the
+  small router and Srota on the GPU), else CPU mode (the small router on the CPU). A usable GPU is
+  a discrete adapter whose budget holds tier 2 with the margin; without one, CPU mode always runs.
+  The VRAM figures, the margin and the cap live in `ModelCfg::default()`. While the models are up
+  the tier only steps down, one tier at a time, on a failed load, a partial offload, a spill or
+  the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
+  tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
+- **Speech.** Hinglish through Srota on both GPU tiers. English only, through Moonshine inside
+  `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, Srota
+  runs on the CPU unless the user turns `srota_on_cpu` off (it is on by default, since Hinglish
+  is the default), else Moonshine; if Srota fails to load there, Moonshine takes over until the
+  next warming.
+- **RAM cap.** Once nothing is loading after a spawn, the driver sums private commit minus
+  dedicated and shared GPU memory over `cay.exe` and its children, all from `Processes::memory`
+  ("Windows backend", Memory, says why the GPU figures are subtracted and when they read 0). A
+  process that is gone counts 0; one whose memory cannot be read for another reason counts as
+  over the cap, so an unknown figure never passes. Over the cap the machine takes one step and
+  checks again until the sum fits: one tier down; in CPU mode, Srota gives way to Moonshine;
+  below that every child is unloaded. A vision task gives the router back and the game-mode pair
+  unloads. The island says "memory limit: slower mode".
+- **Idle.** No command running and no pending card for 60 s trims the children's working sets
+  and lowers their memory priority; nothing is unloaded, and the next command restores the
+  priority. After `dormant_after` (5 min by default) every child is killed. A pending card holds
+  off idleness for at most 30 min. `Machine::needs_tick` is false while Dormant, so the
+  coordinator runs no timer then.
+- **Games.** A game start kills every child at once, the GPU ones included, from any state. A
+  command during the game loads the pair (the small router on the CPU and Moonshine) at below
+  normal priority; the pair unloads 60 s after the last command. The GPU models stay off until the
+  last game ends plus 30 s, then the machine goes Dormant. A suspend or driver reset during a game
+  stays in game mode.
+- **Vision.** Only from Active on tier 1, when the vision model is installed and the budget holds
+  it in the router's place with the margin; otherwise the request is refused and the task goes on
+  without it. When the task ends, fails to load or trips the cap, the router comes back.
+- **Supervision.** A child that exits or hangs is dropped and respawned on the next use; one that
+  fails while loading counts as a failed load. When every child is gone the machine goes Dormant.
+  Suspend, end of session and a GPU driver reset kill every child.
+- **Not installed.** Every model is optional. A state skips a component that is not installed
+  and the island names it: with no router only rule commands run, and with no speech model
+  commands are typed. Removing a component kills its child (the router steps the tier down,
+  Srota switches speech to English only); a newly installed one is used from the next warming or
+  game-mode load.
+
+## 10. Hotkey
+
+`cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
+It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
+runs and is tested without the OS. Its timings are constants there: `HOLD_THRESHOLD` (250 ms),
+`DOUBLE_TAP_WINDOW` (300 ms, counted from the tap's release) and `SESSION_SILENCE_DEFAULT` (20 s,
+the default of the session's silence setting). The release arrives as an input, since
+`Hotkeys::events` reports a chord's up as well as its down, so the machine never polls for it.
+
+| What you do | What happens |
+| --- | --- |
+| Hold for at least `HOLD_THRESHOLD`, speak, release | Push-to-talk; the release ends the utterance |
+| Tap | The text box opens; capture keeps running until `DOUBLE_TAP_WINDOW` passes, then stops and the buffered audio is dropped |
+| Tap twice within `DOUBLE_TAP_WINDOW` | Voice session, until "done" / "bas" / "that's all", the silence limit or the hotkey |
+| Tap while a card or question shows | The island takes focus so the keyboard can answer it |
+| Hotkey during a session | Ends the session |
+| Esc while the island shows (the text box, or the pill while listening) and the mic is open | The capture is cancelled; nothing is routed |
+| Emergency-stop hotkey, in any state | Everything stops; back to Idle |
+
+States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
+key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
+release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
+press gets the next utterance id, which is the speech worker's `utt`, and a final transcript is
+paired with the utterance it names. Utterances are routed in press order: one whose final comes
+early waits for the earlier finals, so a key pressed again while a final is still decoding starts
+a new utterance and both are routed in press order. The caller sends one final for every
+finalised utterance, even an empty or failed one, since later utterances wait for it; a
+final for an utterance the machine no longer awaits, such as one finalised before an emergency
+stop or a cancelled capture, routes nothing. In Typing,
+Enter routes the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing
+or Finalising starts a new press.
+
+- **Clarifications.** An utterance whose press began while the island had a question open is
+  routed as the answer to that question, even if the question closes before its transcript is ready.
+- **Games.** While a fullscreen game is in front, key-down captures without warming the models
+  (the command runs in game mode), and a tap opens nothing, because typing needs the island:
+  commands are spoken, by push-to-talk or a double-tap session.
+- **Esc.** Esc cancels a voice capture while the listening pill shows. The pill never takes
+  focus, so Cay registers Esc through the `Hotkeys` trait only while the pill is listening and
+  unregisters it the moment the pill closes; no other key becomes global, and Esc, Enter and
+  digits otherwise reach Cay only while the island has focus. In Idle and Finalising, Esc does
+  nothing here.
+- **Wakeups.** `next_wake` says when to send the next tick: the hold threshold, the double-tap
+  window or the silence limit. Idle, Holding, Typing and Finalising have no timer, so an idle Cay
+  never wakes for the hotkey.
+- **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
+  inside a session belongs to the speech worker. The machine is told only that a session ended by
+  voice, that speech was heard (for the silence limit) and that a final transcript is ready.
+
+## 11. Route lines
 
 The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
 that constrains its output for each request from the manifests (sent in llama-server's `grammar`
