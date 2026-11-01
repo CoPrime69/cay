@@ -210,6 +210,10 @@ impl fmt::Debug for Badge {
     }
 }
 
+/// What the name of a file or folder ends in while it is being written (docs/architecture.md, "Write
+/// rule").
+pub const STAGING_SUFFIX: &str = ".cay-partial";
+
 /// An audio endpoint's stable id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub String);
@@ -237,6 +241,19 @@ pub struct Roles {
     pub communications: bool,
 }
 
+/// Which microphone to open. `Default` and `Communications` follow Windows' role defaults as they
+/// change, and are looked up again at each open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MicSource {
+    /// The default capture device, unless playing through a Bluetooth headset, where the backend
+    /// prefers another microphone so the headset keeps its stereo profile.
+    Default,
+    /// The default communications capture device.
+    Communications,
+    /// This capture device; `NotFound` when it is gone.
+    Device(DeviceId),
+}
+
 /// Samples in one microphone frame: 20 ms at 16 kHz.
 pub const FRAME_SAMPLES: usize = 320;
 
@@ -244,7 +261,7 @@ pub const FRAME_SAMPLES: usize = 320;
 pub type Frame = [i16; FRAME_SAMPLES];
 
 /// An open microphone; frames arrive on the `audio` thread's channel. Dropping it closes the
-/// microphone.
+/// microphone. `frames` disconnects when the microphone is lost, for example unplugged.
 pub struct MicStream {
     pub frames: Receiver<Frame>,
     _capture: Box<dyn Send>,
@@ -528,15 +545,13 @@ pub enum Acl {
     CurrentUser,
 }
 
-/// A byte stream over a pipe connection.
-pub trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
-
-/// One pipe connection.
+/// One pipe connection, in two halves so one thread can read while another writes. Dropping the
+/// writer ends a read blocked on the reader.
 pub struct Conn {
     /// Backend id, for `client_image`.
     pub id: u64,
-    pub stream: Box<dyn Stream>,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
 }
 
 impl fmt::Debug for Conn {

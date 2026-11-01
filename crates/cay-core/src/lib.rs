@@ -2,6 +2,8 @@
 
 pub mod classifier;
 pub mod exec;
+pub mod ext;
+pub mod gpu;
 pub mod grammar;
 pub mod input;
 pub mod llm;

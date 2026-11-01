@@ -45,7 +45,9 @@ renamed with `MoveFileExW(…, MOVEFILE_WRITE_THROUGH)` and never with `MOVEFILE
 On `ERROR_ALREADY_EXISTS` the rename tries `name (2)`, `name (3)` and so on, so an existing file is
 never overwritten and a stopped or failed write leaves no half file under the real name. At start,
 Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
-the same staging and rename, with replace allowed because they are Cay's.
+the same staging and rename, with replace allowed because they are Cay's. `fs.mkdir` follows the
+rule for a folder: an empty `.<name>.cay-partial` folder, then the rename. An empty leftover is
+reused, and a cancel or a failed rename removes it.
 
 ## 4. Skill manifests
 
@@ -100,8 +102,8 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
 
 ## 5. Platform boundary
 
-`cay-platform` is the only way the core and the skills reach the OS. It holds traits and plain
-types and nothing else: no window handle, COM type or HRESULT appears in a signature, and the
+`cay-platform` is the only way the core and the skills reach the OS. It holds traits, plain
+types and the bridge pipe's frame format and nothing else: no window handle, COM type or HRESULT appears in a signature, and the
 crate has no `unsafe` code. `cay-platform-windows` implements the traits; `main.rs` boxes each
 implementation into one `Platform` value and hands it to the core.
 
@@ -342,7 +344,12 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
-- **Files** (`files`, `WinFiles`). Shell COM through the `windows` crate, on a new
+- **Files** (`files`, `WinFiles`). `create_dir`, `dir_is_empty` and `remove_staging_dir` use the
+  file system directly, and `rename_no_replace` is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and
+  never `MOVEFILE_REPLACE_EXISTING`, so a taken name is `Busy`. `remove_staging_dir` is the one
+  permanent delete and refuses a link and any name not ending in `.cay-partial`. `clean_name` holds Windows'
+  name rules: the `\\?\` prefix would otherwise let a device name or a trailing dot through. The rest is
+  shell COM through the `windows` crate, on a new
   single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
   whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
   0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the
@@ -406,7 +413,57 @@ code maps like the code), the rest are `Os(code)`.
   build, the first call in a process the slowest, and setting one role 32 to 36 ms in a debug
   build. Neither is on the key-down path: the microphone opens on the chosen device's id, or on
   the default, without listing the devices.
-  The microphone, ducking and cue methods come with capture, when `WinAudio` implements `Audio`.
+- **Microphone** (`audio::capture`). `open_mic` takes a `MicSource`: the Windows default, the
+  Windows communications device (both looked up again at each open, so a moved default is followed)
+  or one device by id, which must be an active capture endpoint. It runs event-driven shared-mode
+  WASAPI on an `audio` thread of its own, asking Windows to convert to 16 kHz mono i16, and cuts
+  packets into 20 ms frames. With `want_aec` the stream takes the communications category, so a
+  driver's echo cancellation can run, and the status reports the effect from
+  `IAudioEffectsManager`: on or off, or unknown before Windows 11. While the default playback device
+  is on Bluetooth and the default source's microphone is too, `MicSource::Default` takes the first
+  other microphone that is not a loopback input, if there is one, so the headset keeps its stereo
+  profile; the other two sources are the user's explicit choice and are honoured. The queue holds
+  one second and drops the oldest frame rather than block. When the device fails, the thread ends
+  and `frames` disconnects; the wait is timed (200 ms), because a removed device may never signal.
+  Dropping the `MicStream` stops the stream and joins the thread. A device held exclusively is
+  `Busy`, one that left is `NotFound`, and the Windows privacy switch is `Denied`. Samples go only
+  into the queue: no log, no `Debug`, no disk. The crate's capture tests read a few hundred ms and
+  discard it. On the baseline laptop an open took 102 to 117 ms in a debug build.
+  This uses Core Audio through `windows` rather than the `wasapi` crate: its
+  `read_from_device_to_deque` calls `unwrap()` on `ReleaseBuffer`, which with `panic = "abort"` would
+  end `cay.exe` if a microphone left at that moment; its `read_from_device` does not, but the
+  communications category, the effects query and ducking need these same interfaces anyway.
+- **Ducking.** Every `open_mic` also opts out of Windows' ducking, and `set_ducking_opt_out` does
+  the same alone. The preference exists only on a playback session (on a capture one Windows
+  answers `AUDCLNT_E_WRONG_ENDPOINT_TYPE`), so it is set on this process's session on the default
+  communications playback device. A failure there never costs the microphone.
+- **Device changes** (`audio::notify`). The first `device_changes` call registers an
+  `IMMNotificationClient` from a parked thread, which keeps it and its apartment alive with no
+  wakeups. The sink only pushes one coalesced signal, for a device added, removed, changing state
+  or a default moving, and ignores property changes such as volume. Dropping `WinAudio` unregisters.
+- **Cues** (`audio::cue`). The five cues are synthesised once, on the first cue played (about
+  23 KB), and played with `PlaySoundW` (`SND_MEMORY | SND_ASYNC | SND_NODEFAULT`) on the default
+  device, without waiting; a new cue replaces one still playing. Muting is the caller's.
+- **Pipes** (`ipc`, `WinIpc`). The pipe is `\\.\pipe\<name>-<user SID>`, so the core names it
+  without knowing a SID; a name is letters, digits, `.`, `_` and `-`. It is created with a security
+  descriptor owned by the current user, a protected DACL with one allow entry for that user and a
+  medium mandatory label refusing lower-integrity readers and writers (a browser sandbox of the same
+  user cannot open it), `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a name already there is `Busy` rather
+  than joined, and `PIPE_REJECT_REMOTE_CLIENTS`. The next instance exists before a connected one is
+  handed on, so the name is never free for another process while the listener lives. `connect`
+  refuses a pipe the current user does not own, in case another account took the name first, or one
+  without that label, which a same-user process at low integrity cannot give the pipe it creates, and
+  opens with `SECURITY_ANONYMOUS`, so a server cannot act as the client. Each `Conn` has a reader
+  and a writer on one overlapped handle, because synchronous I/O on a handle waits in turn and a
+  blocked read would hold up every write. Dropping the writer ends a blocked read. A write waits at
+  most 2 s (est.) for a peer that has stopped reading, then is `TimedOut`, so a hung bridge cannot
+  stall its writer. The peer's image is read when the connection is made, not when asked, which
+  leaves a pid less time to be reused; a process that hands on a connected handle and exits at once
+  can still get past it, which is same-user software. At most 16 connections wait to be taken; past
+  that a client is dropped. Tests cut down the test's own token so the kernel applies the checks:
+  with the user SID disabled, as another user would look, and at low integrity, every open is
+  denied. The crate's `ipc` feature builds this and `process_info` alone, without the `windows`
+  crate.
 - **Display** (`display`, `WinDisplay`). The `Display` trait has two pairs of calls. A
   `Topology` is opaque bytes only the backend can read, so it cannot name the mode a user asks
   for or the mode a verify step checks; `mode` and `set_mode` do that, and `topology` and
@@ -457,7 +514,35 @@ code maps like the code), the rest are `Os(code)`.
   ignored, so `SetStateAsync` from an unpackaged executable has not been run yet. The Native Wifi fallback (`WlanDisconnect` and the profile's auto-connect)
   is not built; it comes only if that hand run finds the radios API refused.
 
-## 8. Model server client
+## 8. Bridge
+
+`cay-bridge` is Chrome's native-messaging host, one per profile. Both hops carry the same frames,
+`cay_platform::frame`: a 4-byte little-endian length (Chrome's native-endian on every target Cay
+builds for) and at most 64 KiB, read as it arrives, so a length alone reserves nothing. An empty,
+oversized or cut-off frame is an error, never a panic or a short message.
+
+- **Relay.** It reads lengths only; a frame's bytes pass unchanged, so a bug here cannot act on a
+  page. It exits unless its parent's image is named `chrome.exe`, or its parent is `cmd.exe` and
+  that one's parent is, each created before its child (a later process can reuse a dead parent's
+  pid). Chrome starts a host through `cmd.exe` unless a policy or trial makes the start direct, and
+  both must work. A file can take that name, so this stops accidents, not same-user software. It
+  connects only to a pipe served from its own folder, so a process holding the name while `cay.exe`
+  is down gets no frame, and its backoff restarts only after `cay.exe` has sent a frame. It exits when
+  stdin closes, and on a bad frame from Chrome, whose stream cannot be resynchronised. A release
+  build idle on a closed pipe held about 1 MB of private memory on the baseline laptop.
+- **`cay.exe` down.** It reconnects after 1, 2, 4, 8, 16, then every 30 s, and a message it cannot
+  deliver is answered with `{"v":1,"id":0,"t":"error","code":"cay_down","msg_len":0}`. The id is 0
+  because the relay does not read ids; `cay.exe` is the requester for actions, so after a loss the
+  only request of the extension's that can wait is its `hello`.
+- **Hello.** The relay keeps the port's first frame, which is the `hello`, unread, and sends it
+  first on every new connection, because `cay.exe` admits nothing before a hello. Other messages
+  are not kept.
+- **Admission** (`cay-core::ext::admit`). `cay.exe` drops a connection whose client image is not
+  under its install folder, or is unreadable, before reading from it; then one whose first frame is
+  not a valid `hello` of protocol version 1 for a Chrome profile that exists. The handshake's
+  version rule and replies, sessions and requests come with the rest of `ext`.
+
+## 9. Model server client
 
 `cay-core::llm` is the blocking HTTP client `cay.exe` uses to talk to its `llama-server` children,
 over `ureq` with a hand-written server-sent-events reader. It never retries; whoever sends the
@@ -514,7 +599,7 @@ request decides that.
   llama-server's. One ignored test runs against a real server:
   `CAY_LLAMA_TEST_URL=http://127.0.0.1:<port>` and, if the server has a key, `CAY_LLAMA_TEST_KEY`.
 
-## 9. Model lifecycle
+## 10. Model lifecycle
 
 `cay-core::model` decides which model children run, on which tier, and when they load, trim,
 unload and step down. `Machine` is a state machine with no I/O: it takes events (a hotkey-down or
@@ -569,13 +654,25 @@ the offload line, spill detection and game detection are not here: they arrive a
 - **Supervision.** A child that exits or hangs is dropped and respawned on the next use; one that
   fails while loading counts as a failed load. When every child is gone the machine goes Dormant.
   Suspend, end of session and a GPU driver reset kill every child.
+- **Launching a server** (`flags`). `flags_for` is the one table of `llama-server` arguments, one
+  row per child, and refuses a row missing its device, projector or slot folder. Layers are placed
+  explicitly on the GPU, with `-lm mmap` on every child; the CPU router and CPU Srota take `-lm mmap`
+  because the cap holds on the CPU only with it, and CPU Srota adds `--no-warmup` for the same reason.
+  KV stays q8_0 on the routers. Game mode is `-t 4 --prio -1`; other CPU children use the cores less
+  two, between 2 and 6. `Driver` adds what changes per launch: a free loopback port and a new
+  32-byte key from `Crypto::random`, the key in `LLAMA_API_KEY` only, never on the command line, and
+  keeps a `ChildClient` with both until the child is killed (`Driver::client`). `LaunchSpec`,
+  `ApiKey` and the client print no key. The port is free when chosen, not reserved; a child that
+  loses it fails to start, which counts as a failed load; until its exit is seen, the client could
+  send the key to whatever took the port, a local process winning a race of milliseconds. Reading the child's offload line needs
+  output capture on `LaunchSpec`, which comes next.
 - **Not installed.** Every model is optional. A state skips a component that is not installed
   and the island names it: with no router only rule commands run, and with no speech model
   commands are typed. Removing a component kills its child (the router steps the tier down,
   Srota switches speech to English only); a newly installed one is used from the next warming or
   game-mode load.
 
-## 10. Hotkey
+## 11. Hotkey
 
 `cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
 It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
@@ -626,7 +723,7 @@ or Finalising starts a new press.
   inside a session belongs to the speech worker. The machine is told only that a session ended by
   voice, that speech was heard (for the silence limit) and that a final transcript is ready.
 
-## 11. Route lines
+## 12. Route lines
 
 The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
 that constrains its output for each request from the manifests (sent in llama-server's `grammar`
@@ -685,7 +782,7 @@ grammar lets the model emit only lines the parser reads.
   they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
   grammars to a real llama-server through `llm::ChildClient`.
 
-## 12. Rules router
+## 13. Rules router
 
 `cay-core::router::l0` routes an utterance without the model when a fixed table decides it;
 otherwise it returns `Miss` and the model router takes the utterance unchanged. `Rules::new` builds
@@ -763,7 +860,7 @@ over the synthetic command set (docs/evals.md).
   At this size (hundreds of short names) it is no faster: matching one name against 56 aliases takes
   35 to 100 µs with either. The edit distance needs no dependency and no `unsafe`.
 
-## 13. Scheduler
+## 14. Scheduler
 
 `cay-core::sched` decides which tasks run and which step holds which lock. It is pure logic: the
 coordinator passes each `SchedCmd` with the current time to `Scheduler::handle` and carries out the
@@ -817,7 +914,7 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
   each started worker.
 
-## 14. Executor
+## 15. Executor
 
 `cay-core::exec` decides what supervision a step gets and whether its arguments may be used, and
 runs the steps. The decisions are pure: no I/O and no clock. A model fills slots in a plan; it
@@ -897,3 +994,37 @@ decides nothing here.
   the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
   `run` fails the line, and nothing retries it), and ending or folding a card when it expires
   (`on_reply` only stops counting it).
+
+## 16. GPU queue
+
+`cay-core::gpu` is the one sender of every GPU request, one at a time across all children. It is
+pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Cancel`, `Finished`,
+`DeadlineMissed`) and reports each stream's end. `gpu::run` drives one stream through the
+`Transport` seam, which `ChildClient` implements.
+
+| Priority | Calls |
+| --- | --- |
+| `P1Newest` | `FinalTranscript`, `CapDecode`, `Route`, `Clarify`, the newest command's `Draft` |
+| `P2TaskStep` | `Click`, `T16Step`, `VisionStep`, `Score` |
+| `P3OlderDraft` | An older `Draft`, `Plan`, `Extract` |
+| `P4Partial` | `Partial`, `Speculative`, `SlotBuild` |
+
+- **Abort.** A request more urgent than the active one cancels it once, by dropping the connection.
+  `Draft`, `T16Step`, `Click` and `Plan` go back to their original place in line and start again
+  with `resumed`, re-reading their suffix; any other kind ends as `Aborted`. An explicit `abort` or
+  `abort_all` ends a request for good.
+- **Image encode.** Between `encode_started` and `encode_finished` the active vision step is never
+  cancelled; a request or abort that waited takes effect when the encode ends.
+- **Staleness.** A new `Partial` replaces one waiting for the same child, and one that waited longer
+  than `PARTIAL_CADENCE` (500 ms, est.) is `Dropped`, not run. No other kind goes stale.
+- **Locks.** A request carries its step's `HeldLocks`. One without the shared `model` lock, or
+  holding `input`, ends as `NoLock` unsent, so nothing passes through the queue without the
+  scheduler's grant. The queue is the only caller of `gpu::run` and `ChildClient::stream` by
+  convention, which the driver's code has to keep.
+- **Deadlines and children.** No deadline is under `MIN_DEADLINE` (2 s). `tick` reports a miss once,
+  and `next_wake` is `None` while idle; `active_deadline` is the floored deadline to stream with.
+  `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
+  `child_up`. A lost connection doesn't prove the child died, so on `ChildGone` the driver probes
+  `/health` and calls `child_up` once it answers.
+- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
+  speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.

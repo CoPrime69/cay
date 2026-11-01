@@ -1,0 +1,709 @@
+# Island specification
+
+The island is the small window at the top of the screen that Cay shows on every command. This
+document is what a builder of the Direct2D island works from: its anatomy, states, transitions,
+sizes, timings, cards, copy, panels, settings, tray and first run.
+
+**A pre-version.** The look is provisional: UI requirements develop through testing, so island code
+doesn't wait for a design sign-off. It starts plain and keeps its look behind a thin drawing layer, so
+a later redesign doesn't touch behaviour. The safety behaviour (send gate, `arm_delay`, typing through
+a card, the Esc rule) is not provisional.
+
+**One home per number.** Every size is in [Sizes](#sizes) and every timing in [Timings](#timings);
+the rest of this document uses their names. Type and border sizes are in [Type and colour](#type-and-colour). Sound lengths are in [Sounds](#sounds) and setting
+defaults in [Settings](#settings). The hotkey's own constants (`HOLD_THRESHOLD`,
+`DOUBLE_TAP_WINDOW`, `SESSION_SILENCE_DEFAULT`) live in `docs/architecture.md`, section "Hotkey",
+and the stop's limit (`STOP_DEADLINE`) in section "Scheduler". Every figure here is a design value,
+marked (est.), until the island is built and measured.
+
+**Not fixed here.** Corner radii, shadows, padding, button and row heights and icon drawings are
+not numbered in this document; they belong to the drawing layer.
+
+**Where the code goes.** The state machine, scenes and input are platform-free and live in
+`cay-app`; the window, drawing, animation and accessibility provider live in
+`cay-platform-windows`, behind the `Overlay` trait. All of it runs on the UI thread, which never
+does file, network or pipe I/O and never waits on a worker.
+
+## Sizes
+
+All sizes are at 100% DPI and scale with the monitor's DPI (PerMonitorV2). Height is not scaled
+with the screen's resolution.
+
+| Name | What | Value |
+| --- | --- | --- |
+| `top_margin` | Gap between the screen's top edge (or a top-docked taskbar) and the island | 12 px (est.) |
+| `titlebar_zone` | The foreground window's top edge within this of the screen top moves the island | 48 px (est.) |
+| `titlebar_gap` | Gap below that window's top strip when the island moves | 8 px (est.) |
+| `island_width` | The island's one width, in every state | 420 px (est.) |
+| `island_height_max` | The height the island grows to with its content | 360 px (est.) |
+| `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
+| `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
+| `mic_menu_width` | Mic menu width | 280 px (est.) |
+| `mic_menu_rows` | Rows before the mic menu scrolls | 8 (est.) |
+| `unknown_strip` | Height of the screenshot strip on an unknown-effect card | 160 px (est.) |
+| `chip_height` | Chip row height | 28 px (est.) |
+| `chip_width` | Task chip width, by label | 96–160 px (est.) |
+| `chips_max` | Task chips shown before the rest collapse into "+{n} queued" | 4 (est.) |
+| `tray_dot` | The dot on the tray icon while a game is in front | 6 × 6 px (est.) |
+| `badge` | Overlay badge | 20 × 20 px (est.) |
+| `badges_max` | Overlay badges at once | 60 (est.) |
+| `panel` | Each panel window | 480 × 560 px (est.) |
+| `text_scale_max` | Windows text scaling honoured up to | 150% (est.) |
+| `hc_border` | Border in a high-contrast theme | 2 px (est.) |
+
+Text scaling applies to type and to whatever holds one line of it: a chip's height and width
+limits grow with the text scale. `island_width` and `island_height_max` do not grow; past
+`island_height_max`, the text scrolls inside the island.
+
+## Timings
+
+| Name | What | Value |
+| --- | --- | --- |
+| `first_frame` | Key-down to first frame, device alive | 30 ms (est.) |
+| `first_frame_dormant` | The same while Dormant, device released; the hotkey's sound cue covers it | 80 ms (est.) |
+| `device_recreate` | Re-creating the Direct2D device | 40 ms (est.) |
+| `device_release` | Hidden this long on battery, the device is released | 10 min (est.) |
+| `hint_delay` | Thinking shows its stage hint after | 400 ms (est.) |
+| `arm_delay` | A new or edited card counts replies only after | 300 ms (est.) |
+| `question_park` | An unanswered question parks after | 20 s (est.) |
+| `send_fold` | A send card folds to a chip after | 10 min (est.) |
+| `yes_expiry` | A "yes" card expires after | 10 min (est.) |
+| `done_hide` | Done hides after, with no pointer over it | 3 s (est.) |
+| `undo_window` | Undo stays available for | 30 s (est.) |
+| `error_hide` | Error hides after, with no pointer over it | 8 s (est.) |
+| `chip_done_fade` | A done chip fades after | 10 s (est.) |
+| `mic_using_line` | "Using {name}" shows for | 2 s (est.) |
+| `mic_menu_open` | Opening the mic menu takes under | 50 ms (est.) |
+| `mic_reopen` | The capture stream reopens on a new device in | 150 ms (est.) |
+| `show_spring` | The island popping up and its height changing: spring, damping 0.8, from scale 0.92 to 1.0 with a fade | 180–220 ms (est.) |
+| `hide_fade` | Hide fades out over | 120 ms (est.) |
+| `content_delay` | A card's content fades in after the height starts | 60 ms (est.) |
+| `chip_slide` | Chips slide in from the left, staggered 30 ms | 120 ms (est.) |
+| `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s (est.) |
+| `waveform_rate` | The 12 bars redraw at 60 fps on AC, 30 on battery, 15 with reduced motion | 60 / 30 / 15 fps (est.) |
+| `tick_draw` | Stroke-draw of a verified step's tick | 160 ms (est.) |
+| `reduced_fade` | The cross-fade that replaces every spring with reduced motion | 90 ms (est.) |
+| `reduced_dots` | The "…" that replaces the shimmer with reduced motion cycles every | 500 ms (est.) |
+| `first_run_total` | First run, without downloads, under | 4 min (est.) |
+
+## Anatomy
+
+- **Window.** A topmost, tool-style Win32 window with `WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
+  WS_EX_NOACTIVATE` by default, with a DirectComposition visual tree and a Direct2D surface
+  (`WS_EX_NOREDIRECTIONBITMAP`, not `UpdateLayeredWindow`, so Cay draws its own translucent fill).
+  No caption, no taskbar button.
+- **Placement.** Top centre of the foreground window's monitor, `top_margin` below the top edge or
+  a top-docked taskbar. It never covers the foreground window's title bar controls: if that
+  window's top edge is within `titlebar_zone` of the screen top, the island shifts to `titlebar_gap`
+  below the window's top strip. Settings can move it to top right.
+- **Monitors.** The island follows the foreground window's monitor at hotkey-down and stays there
+  for the task. A display change or a resume re-anchors it within one frame.
+- **Z-order.** Above everything but a fullscreen game and Windows' own flyouts; badges below the
+  island; both below a UAC prompt, by Windows' rule. While visible, the island re-asserts
+  `HWND_TOPMOST` with `SWP_NOACTIVATE` when another topmost window goes above it, never during a
+  fullscreen game.
+- **Island.** One window, `island_width` wide in every state, that pops up. Its height follows its
+  content, growing as speech gets longer, up to `island_height_max`; past that the text scrolls inside
+  it. A live transcript keeps its newest words in view and is never cut with "…".
+- **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
+  left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). A push-to-talk hold shows the
+  glyph without the chevron, since the hand stays on the key.
+- **Card.** The island showing Question, Confirm, Progress, Done or Error. A long message scrolls in
+  the card and never grows it past `island_height_max`.
+- **App icons.** Cards always show the app's icon. Cay keeps a local icon list on the PC, read from each
+  installed app at run time, and ships no brand logos. A website uses the site's own icon through the
+  extension, and anything without an icon gets a letter tile. A skill names its app; the island reads
+  the list.
+- **Chip row.** Below the island or card, or alone at the top of the screen when the island is hidden
+  and tasks remain.
+- **Overlay badges.** Rounded squares of `badge` size, each with one symbol, in a separate
+  click-through window spanning the target window's monitor; at most `badges_max`, nearest the
+  focus first; hidden on any key or click outside the island.
+
+## States
+
+Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen but the tray icon.
+
+| State | Entry | Shows | Accepts | Exit |
+| --- | --- | --- | --- | --- |
+| Hidden | Start; Done or Error timing out; Esc; a click outside while idle | Nothing; the tray icon only | Hotkey, tray | To Listening, Typing or a panel |
+| Listening | Hotkey down; session start | Island: mic glyph, live waveform, live transcript with the committed part solid and the tail dimmed; a small "session" tag in a session | Speech; Esc (see [Esc](#esc-while-the-island-listens)); the stop hotkey | Key up after a hold, or end of turn in a session: Thinking. A tap: Typing, unless a second tap starts a session. Esc or stop: Hidden |
+| Typing | A tap of the hotkey; clicking the Listening island; tray "Open Cay" | Island: mic glyph and chevron, a text field with the placeholder, a send glyph | Typing; Enter; Esc; ↑ for the last command | Enter on non-empty text: Thinking. Esc or lost focus: Hidden |
+| Thinking | A final transcript, or Enter | Island with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
+| Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
+| Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
+| Progress | A step runs | Card: one line per step, a tick as each verifies, a spinner on the current one, lock waits named ("waiting: you're typing"), a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
+| Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; Esc; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
+| Error | A step failed, a precondition failed, a platform refusal | Card: one plain sentence, at most one action, "Show details" expanding to the error code and the step | The action; Esc; a new command | `error_hide` with no pointer over it: Hidden; the chip stays "failed" until dismissed |
+
+```mermaid
+stateDiagram-v2
+  [*] --> Hidden
+  Hidden --> Listening: hotkey down, session start
+  Hidden --> Typing: tray Open Cay
+  Listening --> Thinking: key up, end of turn
+  Listening --> Typing: a tap, or a click on the island
+  Listening --> Hidden: Esc, stop
+  Typing --> Thinking: Enter
+  Typing --> Hidden: Esc, focus lost
+  Thinking --> Progress: plan with no gate
+  Thinking --> Question: low margin, missing argument, vague
+  Thinking --> Confirm: a gated step
+  Thinking --> Hidden: Esc before any step
+  Question --> Thinking: a number chosen
+  Question --> Question: Chat about this
+  Question --> Hidden: Esc, question_park
+  Confirm --> Progress: the card's reply
+  Confirm --> Done: cancel
+  Confirm --> Hidden: send_fold
+  Progress --> Done: last verify, stop
+  Progress --> Error: a failure
+  Progress --> Confirm: a gate
+  Done --> Hidden: done_hide
+  Done --> Progress: Undo
+  Error --> Hidden: error_hide
+```
+
+| From | Event | Guard | Action | To |
+| --- | --- | --- | --- | --- |
+| Hidden | Hotkey down, session start | Not withheld for a game | Show the island; "listen" cue; record the previous window | Listening |
+| Hidden | Tray "Open Cay" | | Activate the window; open the text field | Typing |
+| Listening | Final transcript | | Shimmer; transcript | Thinking |
+| Listening | Stop hotkey, Esc | | Hide; "stop" cue on the stop | Hidden |
+| Listening | A tap's release | "Tap opens text" on | Open the text field and take focus at once; capture runs until `DOUBLE_TAP_WINDOW` passes | Typing |
+| Listening | A tap's release | "Tap opens text" off | Hide when `DOUBLE_TAP_WINDOW` passes with no second tap | Hidden |
+| Typing | A second tap within `DOUBLE_TAP_WINDOW` | | Close the text field; show the waveform; "listen" cue | Listening (session) |
+| Typing | Enter | Text not empty | Route the text; return focus to the target | Thinking |
+| Typing | Esc, focus lost | | Hide; return focus | Hidden |
+| Thinking | A card, question or step arrives | | Render it | Confirm, Question or Progress |
+| Question | A number by voice or key, a click | | Answer | Thinking |
+| Question | "Chat about this" | Rounds left (see [Chat sub-state](#chat-sub-state)) | Text field under the question | Question |
+| Question | `question_park` | | Park the task; chip "needs you" | Hidden |
+| Confirm | The card's reply | Armed; full text shown | Confirm | Progress |
+| Confirm | "no", Esc, Cancel | | Cancel the task | Done |
+| Confirm | `send_fold` | Send card | Fold to a chip reading "1 message waiting" | Hidden, chip stays |
+| Confirm | `yes_expiry` | "Yes" card | The task ends with "not done" | Done |
+| Progress | Every step verified | | Tick; Undo if the class allows; "done" cue | Done |
+| Progress | A step failed | | One sentence, optional action, "Show details" | Error |
+| Done | `done_hide` with no pointer; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
+| Done | Undo | Within `undo_window` | Undo as a step | Progress |
+| Error | `error_hide` with no pointer | | Hide; chip stays "failed" | Hidden |
+| Any | A fullscreen game comes to the front | | Withhold the window; tray dot; cards queue; "needs you" cue once | Same state, withheld |
+| Any | Emergency stop hotkey | | Every task stops; "stop" cue | Hidden, or Done with "Stopped" if a card was showing |
+
+A new state cancels the running animation and starts from the current visual values. No state ever
+blocks input while it animates.
+
+### Focus
+
+The island never steals focus. `Listening`, `Thinking`, `Progress`, `Done` and `Error` never activate
+the window. Typing and the panels take focus when they open, using the foreground right the hotkey
+press granted. Question and Confirm show without taking focus, so typing in another app can never
+confirm a card; they take focus only on a hotkey tap or a click into them. A tap while a card or
+question shows brings the island forward with focus, so a keyboard-only user can answer any card
+after one tap. A click on the Thinking island gives it focus without changing the state.
+
+When the island stops needing focus, focus goes back to the window that had it before the hotkey,
+after checking that window still exists. Cay always acts on the last foreign foreground window, and
+each task keeps its own target window.
+
+### Esc while the island listens
+
+Esc cancels a voice capture while the Listening island shows, even though another app has focus. Cay
+registers Esc as a temporary hotkey when the island opens and releases it the moment the island closes.
+No other key ever becomes global, Esc is registered in no other state, and Enter, Esc and digits
+otherwise work only while the island has focus. If another app already holds Esc, the island shows
+without it, and the capture ends by its release, the hotkey or the emergency stop. See
+`docs/architecture.md`, section "Hotkey".
+
+### Chat sub-state
+
+A question is always a numbered list with the recommended option marked and "Chat about this" last.
+Picking a number answers it. "Chat about this" opens a text field under the question, keeping the
+question as context: what you then type or say is routed as a clarification of that question, not
+as a new command. The router gets the original transcript, the question and your reply in one
+prompt, and returns either a resolved line for the same skill or another question. At most two
+rounds; the third ends with "I'll leave this one with you" and the task is cancelled, with nothing
+done. This is the only place Cay accepts free text about a pending task. A question from an
+unseen-app task shows the steps taken as dimmed lines above it.
+
+### Mic menu
+
+A sub-state of Typing and of Listening in a session. The chevron opens a menu below the island,
+`mic_menu_width` wide and scrolling past `mic_menu_rows` rows:
+
+1. **Windows default · {name}** and **Windows communications device · {name}**. These follow
+   Windows' role defaults as they change, so plugging in a headset moves them.
+2. A divider, then every present physical capture device by its Windows name. A tick marks the
+   active entry, whichever row it is.
+3. **Loopback inputs** ("Stereo Mix", "What U Hear", "Wave Out Mix", virtual audio cables), found by
+   the endpoint's form factor and a name list, are hidden because they would turn media or game
+   audio into commands. A last row, "Show all inputs", reveals them, each labelled "records PC
+   audio". Picking one shows a one-line warning on the row and needs a second click.
+4. A divider, then the **Hold to talk** toggle, on by default. On: press and hold the mic glyph to
+   talk and release to send, like holding the hotkey. Off: a click on the glyph starts a voice
+   session and a second click ends it. The hotkey keeps all three of its gestures either way.
+
+The list is built from the capture devices the audio thread already tracks, so opening it does no
+device I/O on the UI thread and takes under `mic_menu_open`. The choice is the same setting as
+Settings, Voice, Microphone, and applies at once: the capture stream reopens on the new device in
+`mic_reopen`, the transcript so far is kept, echo cancellation is re-queried, a session keeps
+running, and the island shows "Using {name}" for `mic_using_line`. If the chosen device disappears,
+Cay falls back to the Windows default and says "{name} disconnected. Using {default}." Esc or a
+click outside closes the menu with no change. The menu takes keyboard focus like Typing does and
+returns it on close.
+
+### First frame
+
+Within `first_frame` of key-down. The Direct2D device stays alive on AC (on the integrated GPU on a
+hybrid laptop, so the discrete GPU never wakes for it) and is released after `device_release` on
+battery; re-creating it takes `device_recreate`. While Dormant the device is released and the first
+frame may take up to `first_frame_dormant`.
+
+## Stop
+
+The emergency stop hotkey and the island's stop button stop every task, running or queued, with no
+model involved, inside `STOP_DEADLINE`. Work in flight winds down separately. A file operation
+already moving a folder cannot be cut short: no new item starts after `STOP_DEADLINE`, the current
+one finishes however long it takes, and the Progress line says "finishing the current file" until
+it does. The card then shows "Stopped", and Undo is offered for whatever already happened. A zip
+stops at its next block, `git` is terminated and HTTP is dropped at once. A spoken "stop" or "ruko"
+is best effort, because it needs a transcript first.
+
+## Cards
+
+A card can be answered only by voice, by clicking it, or by keyboard while the island has focus. A
+reply counts only after `arm_delay`, and an Enter already held or auto-repeating when the card
+appeared is ignored. A spoken reply counts only if the whole utterance comes from the closed reply
+vocabulary, at most four words, so "yes, and tell Riya too" is a new command. Which card a reply
+applies to is decided by the card layer; see `docs/architecture.md`, section "Rules router".
+
+On a send card, the Send button or Enter counts as "send it" only once the full text has shown:
+the whole text has been drawn and, if the body scrolls, scrolled to its end. With the Confirmations
+setting off, they do nothing, and only a spoken or typed "send it" sends. "Yes" never confirms a
+send; Cay says which reply the card needs. In a voice session a bare "yes" confirms nothing, and a
+destructive, public or unknown-effect card needs its own verb ("delete it"), which a numbered
+confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works.
+
+- **Message cards** (WhatsApp, Instagram, a prompt to a chat or coding assistant): app icon, account
+  or profile in grey, recipient in bold, the full text in the body, "Send it" (or "Bhej do" when the
+  command was in Hinglish, judged by the transcript's script share), "Cancel". The text is editable
+  by clicking; an edit re-arms `arm_delay`. Message text enters the site's editor only after "send
+  it", so a stray Enter cannot send it and a cancelled draft leaves nothing.
+- **Email cards:** To (the exact address), Subject, a scrollable body; "Send it", "Make it shorter",
+  "More formal", "Cancel". The redraft buttons re-run the draft request and stream into the same
+  card.
+- **Delete and destructive cards:** the paths with sizes, the total, the Recycle Bin note, "Delete
+  it", "Cancel".
+- **Public cards:** what will be public ("Make repo X public", "Like this video"), the verb button,
+  "Cancel".
+- **Unknown-effect cards:** the element's role and name, a screenshot strip of its surroundings
+  (`unknown_strip` tall; local, dropped after), "Click it" or "Send it" with the form's filled fields
+  listed, "Cancel".
+- **Plan preview:** a Confirm card shown when a plan has a step that writes to an account, deletes,
+  makes something public or sends; a step that types personal values into a page; a handoff; or more
+  than five steps. It lists the numbered steps in the body, with "Yes" and "Cancel". Approving it
+  does not approve any later step: each consequential step still gets its own card. See
+  `docs/adr/0022-goals-and-agenda.md`.
+- **Numbered confirms:** with two or more cards pending, one surface holds them all under the header
+  "{n} waiting · say the number", each with its number in a circle at the top left and its own
+  buttons, in a list that scrolls inside `island_height_max`, ending with "Cancel all". A number answers
+  that card; a number that does not fit its card confirms nothing. "Cancel all" stops every task
+  behind the list at that step, with nothing sent, deleted or posted.
+- **Undo receipts:** a Done card's second line, with the Undo button. Undo stays available for
+  `undo_window`: on the card while it shows, then on the done chip until that fades, then in the
+  Activity panel. After that the line stays in Activity.
+- **Lines added by the personal layer:** "added after reading {site}" on a consequential step of a
+  goal that read a page, "using: {memories} · edit" listing the memories a step used, and "from
+  {site}" beside values from a page. See `docs/adr/0021-personal-memory.md` and
+  `docs/adr/0023-permissions-and-autonomy.md`.
+
+## Chips
+
+- **Task chips.** With more than one task, one chip per task, up to `chips_max`, each `chip_width`
+  wide and `chip_height` tall, with a stop glyph and its state: running (spinner); waiting for
+  something ("waiting: you're typing", "waiting: game", "queued"), named on the chip's second line;
+  needs you (amber dot, "needs you"); done (tick, fades after `chip_done_fade`); failed (red dot,
+  "failed", the one-sentence reason on hover). Clicking a chip opens its card or progress. Chips
+  reorder by dragging or by voice ("do the zip first"). A fifth task shows "+1 queued".
+- **Labels.** A chip's label is the skill's summary, or the recipient for a send ("→ Mom ❤"). A long
+  label wraps to two lines, then steps down one type size, and only past that is it shortened, at a
+  word boundary, with the full label in the tooltip and the accessible name. Never a mid-word "…".
+  A single word too long for the chip breaks across its lines instead.
+- **Status chip.** Left of the task chips, only when something is off normal, on one line, as wide as
+  its text: "GPU busy: slower mode" whenever the VRAM check picked a lower tier or a vision task
+  makes routed commands wait; "game mode", offering "this isn't a game" (which adds the process to
+  the deny-list); "no mic" when capture failed; "Chrome not connected" when a browser task needs a
+  profile with no bridge; "update ready" after a staged update (clicking it restarts Cay to update).
+  Hovering explains in one sentence; clicking any other status opens the relevant setting.
+- **Pending chip.** "{n} waiting on you": overdue items, a goal waiting on you, a memory to confirm.
+  It shows only when you open Cay and is never a toast.
+
+## Motion
+
+Animations are DirectComposition animations on the visual tree (transform, opacity, clip), and run
+on the composition thread, so the UI thread never waits on one. Direct2D redraws only on content
+change, never per animation frame. The values are in [Timings](#timings).
+
+**Reduced motion.** When Windows' "Animation effects" is off (`SPI_GETCLIENTAREAANIMATION`), every
+spring becomes `reduced_fade`, the shimmer becomes a static "…" cycling at `reduced_dots`, the
+waveform drops to its reduced rate, and chips appear without sliding. A setting overrides this in
+either direction.
+
+## Sounds
+
+Five short cues, 16-bit PCM in the executable, played with `PlaySound` and `SND_ASYNC |
+SND_NODEFAULT` on the default device, never ducking others. Volume follows the system. A setting
+mutes them or keeps only the two safety cues, Stop and Needs you.
+
+| Cue | When | Sound |
+| --- | --- | --- |
+| Listen | Hotkey down, session start | A short rising two-note, 120 ms (est.), soft |
+| Heard | End of speech | A single soft tick, 60 ms (est.) |
+| Done | A task's last step verified | A short falling two-note, 150 ms (est.) |
+| Needs you | A card is waiting or a question appeared while the island was not in front | A soft double tick, 180 ms (est.), repeated once after 10 s (est.) if unanswered, never more |
+| Stop | The emergency stop fired | A low single tone, 200 ms (est.), slightly louder |
+
+No sound on errors, on Hidden or on chips. Needs you is the only cue that plays while a fullscreen
+game is in front.
+
+## Type and colour
+
+- **Type.** Segoe UI Variable through DirectWrite: Text 14 px for body and transcripts, Small 12 px
+  for grey metadata, Display 16 px semibold for card titles, Small semibold 11 px for overlay ids.
+  Nirmala UI is the fallback if a page name contains Devanagari. The uncommitted tail of a transcript
+  is at 60% opacity and is also told apart by weight.
+- **Colour.** Windows' light or dark mode and accent colour (`UISettings.GetColorValue`), re-read on
+  `WM_SETTINGCHANGE`. The island is the system's background colour at 92% opacity with a 1 px border at
+  12% contrast, and text is the system's foreground colour. The recommended option's dot, the Send
+  button and ticks use the accent. "Needs you" is amber (#C8A000 light, #E6C14A dark), and failed is
+  red (#C42B1C light, #FF99A4 dark). Every text and background pair meets 4.5:1 and the dimmed tail
+  meets 3:1, so amber and red colour dots, never text: #C8A000 on the light background reaches only
+  about 2.2:1. Each dot also has a text label.
+- **High contrast.** When a high-contrast theme is active (`SPI_GETHIGHCONTRAST`), the island uses
+  only the theme's system colours, drops transparency and the shimmer, and draws an `hc_border`
+  border. Badges use highlight on highlight text.
+- **Focus rings** show only after keyboard navigation.
+
+## Keyboard
+
+| Where | Key | Does |
+| --- | --- | --- |
+| Global | Ctrl+Alt+Space, changeable | The command hotkey; see `docs/architecture.md`, section "Hotkey" |
+| Global | Ctrl+Alt+Shift+Backspace, changeable | The emergency stop |
+| Global, only while the Listening island shows | Esc | Cancels the capture |
+| Focused | Enter | Answers the card with its reply, once armed and the full text has shown |
+| Focused | Esc | Cancels the card or hides the island |
+| Focused | 1–9 | Pick an option or a numbered card |
+| Focused | Tab | Moves between the text field, the buttons and the chips |
+| Focused | Space | Activates a button |
+| Focused | ↑ in the text field | Recalls the last command |
+| Focused | Ctrl+Z in a text field | The field's own undo |
+| Focused | F6 | Cycles between the card and the chip row |
+| Focused | Ctrl+, | Opens settings |
+| Focused | Ctrl+L | Opens "What Cay knows" |
+| Mic menu | Alt+M, or Tab to the chevron and Space, Enter or ↓ | Opens it |
+| Mic menu | ↑ ↓ | Move |
+| Mic menu | Enter, Space | Pick a device or flip Hold to talk |
+| Mic menu | Esc | Closes it and returns focus |
+
+## Accessibility
+
+- **Provider.** `cay-platform-windows` implements `IRawElementProviderSimple`, `Fragment` and
+  `FragmentRoot`. The island is a `Pane` named "Cay". The transcript is a `Text` element with
+  `LiveSetting = Assertive` while listening and `Polite` for progress. Each card is a `Group` named by
+  its title. Options and chips are `ListItem`s with `SelectionItem` and `Invoke`. Buttons are `Button`
+  with `Invoke`, and the text field is `Edit` with `Value`. Every state change raises
+  `UIA_LiveRegionChangedEventId` once, so Narrator says "Cay: WhatsApp to Mom, send it?" without
+  reading the whole card.
+- **Mic menu.** The chevron is a `Button` with `ExpandCollapse`, named "Choose microphone, current:
+  {name}". The menu is a `Menu` of `MenuItem`s with `SelectionItem`; a loopback row is named "{name},
+  records PC audio"; the toggle is a `Button` with `Toggle`, named "Hold to talk". A change raises one
+  live-region event, "Microphone: {name}".
+- **Names.** Every control has a name that reads as a sentence; icons are decorative and have none.
+  Each overlay badge exposes a `Text` element with its id and target ("a, Send button").
+- **Voice-only use.** Every card can be answered by voice and every question by number. The stop is
+  a hotkey and a word.
+- **Testing.** The UIA tree of every state is dumped and compared in CI. Narrator is checked by hand.
+  Accessibility Insights' FastPass runs on the island once per milestone.
+
+## Panels
+
+Each panel is a window of `panel` size with the same look, opened from the tray menu, a keyboard
+shortcut or a status chip.
+
+- **What Cay knows** (Ctrl+L): tabs for Facts, Names (negatives shown as "not → "), Places, Triggers,
+  Chains, Memories (with source, "why do you know this?" and items to confirm), People, Projects and
+  History (outcome notes). Each row is editable inline and deletable. A search box; a footer with the
+  learning mode and "Forget everything", a two-step confirm whose second step names what is wiped.
+- **Activity:** the action log per task, newest first, each row with its steps, classes, gates,
+  answers, timings and undo receipts. A filter by day and app; "Export" writes CSV to a path you
+  choose. Nothing in it is message text.
+- **Goals:** each goal's steps, state and next step, with continue, pause and drop.
+- **Agenda:** today, upcoming, recurring and done.
+- **Timing:** the last 100 commands as a table (path, state, tier, backend, input mode, time to
+  action) and the p50 and p95 per path over 7 and 30 days, with amber markers where a path's p95
+  crosses its bar; a state strip of the last 24 h; a "Diagnostics" button that runs `cay doctor` and
+  offers the bundle.
+
+## Settings
+
+One settings window (Ctrl+,), grouped, of `panel` size. Every setting has a one-line description and
+its default. Settings are stored in `%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential
+Manager.
+
+| Group | Setting | Default |
+| --- | --- | --- |
+| Hotkeys | Command hotkey; emergency stop; "tap opens text" | See [Keyboard](#keyboard); see [Keyboard](#keyboard); on |
+| Voice | Microphone (also set from the mic menu; one setting); hold to talk; show loopback inputs; echo cancellation (auto / off); session mode (double-tap toggles, auto-end on silence); partial transcript shown; Hinglish verbs on buttons; Hinglish on a PC without a usable GPU (only shown on such PCs) | Windows default; on; off; auto; on, `SESSION_SILENCE_DEFAULT`; on; on; on |
+| Memory | Learning mode (learn / ask first / off); episodes kept (days); outcome notes and how long they are kept; review of memories unused for 12 months | learn; 30; on, 180 days; on |
+| Confirmations | Card buttons count as "send it"; arm delay | on; `arm_delay` |
+| Pace | Action pace (instant / visible / slow / custom); pause between on-screen steps (custom: 0 to 2 s); typing speed (instant / human-like); "slow down" and "speed up" by voice | instant; 0 s; instant; on |
+| Models | Components, each with purpose, size, source and state, to add, resume or remove; vision fallback; backend (auto / CUDA / Vulkan / CPU); go dormant after (minutes) | as chosen at first run; off; auto; 5 |
+| Games | Deny-list of processes that are never games; game detection | the built-in list; on |
+| Island | Position (top centre / top right); sounds (all / safety only / none); reduced motion (follow Windows / on / off); high contrast (follow Windows); accent (Windows / Cay / custom) | top centre; all; follow; follow; Windows |
+| Browser | Connected profiles and extension versions; granted sites with "forget"; open the store listing | read-only list |
+| Accounts | GitHub token (set / replace / remove, expiry shown); Notion token; where projects go | unset; unset; asked at first run |
+| Updates | Check for updates; "check now" with "Update now" beside it when one is found; channel | on; none; stable |
+| Privacy | Export memory; delete crash dumps; open the data folder; "Forget everything" | none |
+| Permissions | Granted sources (calendar, Gmail, folders, sites) per mode, with revoke | none granted |
+| Notifications | Daily brief (off / time); quiet hours; Cay's own toasts per day | off; 23:00–08:00; 6 |
+| Advanced | Thread counts for CPU mode; slot files; trace logging (dev builds only); `cay doctor` | auto; on; off |
+
+**Pace.** How fast Cay acts on screen. **Instant** adds no delay, and every latency bar is measured
+at Instant. **Visible** pauses 400 ms (est.) between on-screen steps, highlights the target for that
+pause before a click, and types about 25 characters a second (est.). **Slow** pauses 1 s (est.)
+between steps and types about 10 characters a second (est.). **Custom** sets the pause and the typing
+speed separately. Pace touches only steps you can see; background work always runs at full speed.
+It never touches safety timing: the stop, `arm_delay` and "send it" behave the same at every pace,
+and the target is re-checked just before acting. During a pause the task chip shows "pace: visible".
+"Slow down" and "speed up" change it by voice, with no model call.
+
+## Tray
+
+Right-click: Open Cay (Typing); Start a session; What Cay knows; Activity; Goals; Agenda; Timing;
+Settings; Pause Cay (hotkeys off, children unloaded, icon dimmed; "Resume"); About (version, SHAs,
+licences); Quit. Left-click: Open Cay. When an update is found, the menu gains "Update to {version}".
+
+The icon has four looks, all solid, since outlines break up at 16 px: idle (muted colour), active
+(accent colour), game mode (controller glyph), paused (reduced opacity). Hovering shows the state
+and tier ("Cay · active · tier 1").
+
+The island is the only notification for anything that can wait for it. Windows toasts are used for
+"update ready" and "Cay restarted after a crash", which can happen with no island open, and for
+reminders and the daily brief under the notification rules in `docs/adr/0023-permissions-and-autonomy.md`.
+
+## First run
+
+Users run the installer and nothing else; everything else happens in a guided setup inside the app.
+Nine screens in one window of `panel` size, under `first_run_total` without downloads. **The app is
+locked behind this setup:** the global hotkey and the island do not start until a router and a speech
+engine for the mode the user chose are installed and verified. Until then Cay is only this window
+and its tray icon. Screens 1 to 3 are required; downloads run in the background while the user goes
+through the rest, which can be skipped.
+
+1. **Welcome:** three sentences on what Cay does; the hotkey shown; "Cay runs entirely on this PC.
+   Nothing you say or see leaves it."
+2. **Hardware check:** the GPU found through DXGI (name, VRAM) or none, and what that means; RAM; the
+   Smart App Control state if on; the download total for the next screen.
+3. **Downloads:** one main button, **Recommended**, with the total size shown above it. Cay picks the
+   set from the detected hardware: the GPU backend, router and Hinglish speech model when there is a
+   usable GPU, the CPU pack when there is not, and vision off. One click starts it, so nobody has to
+   decide anything to get a working Cay. A secondary **Customise** link opens the full list: every
+   backend, model and pack with its purpose, size and source and a tick box, the required ones marked;
+   any optional one can be skipped (no vision, CPU only, English only). On a PC without a usable GPU,
+   Recommended includes Hinglish on the CPU with "slower" stated beside it, and Customise can turn it
+   off. The same list is in Settings, Models. Each component has a progress bar and resumes across
+   restarts and network drops. Every file's hash is verified when it finishes; a mismatch re-downloads
+   that file once, then names it with a retry button.
+4. **Hotkeys:** try the command hotkey and the stop; conflicts named from the known list (AltGr+Space
+   too, when an installed layout types with it); change either here.
+5. **Microphone and voice:** pick the mic; a five-second test with the live transcript; echo
+   cancellation availability; a one-line note on Hinglish romanisation.
+6. **Memory:** the learning-mode choice with its explanation, the default marked. What Cay remembers
+   (statements, people, projects, commitments, short outcome notes) and never remembers (what you said
+   word for word, except what you ask it to remember with "remember that …"; page text; secrets), and
+   the outcome-notes switch. Data-source grants are asked at first use, not here.
+7. **Chrome:** profiles found, by email; "Add Cay to Chrome" per profile, each a Web Store click; "later"
+   skips it, and browser tasks will ask.
+8. **Accounts (optional):** GitHub token, Notion token, where projects go; each "set up now" or "later".
+9. **Done:** shown only when the required components are installed and verified, otherwise "Waiting for
+   {component}: {n} MB left" with its progress. Then the hotkey and the island start. Three example
+   commands; the tray icon pointed out; a "Cay starts with Windows" toggle, on by default.
+
+First run never asks for a password, never pre-selects a paid or public action, and writes nothing
+until a screen is completed. Re-running it is a settings button.
+
+## Game mode
+
+While a fullscreen game is in front the island is withheld: no window is created over the game. The
+hotkey still works; a key-down captures, and a tap opens nothing because typing needs the island.
+Listening and Thinking show only as a `tray_dot` dot on the tray icon. Rule commands run and show
+nothing. A routed command's result is queued as a card that appears when the game loses the foreground,
+and the Needs you cue plays once so you know a card waits. A confirm card is never shown over a game,
+so nothing is ever confirmed by a game's keystroke. In a borderless-window game the same applies if
+game detection says game; "this isn't a game" on the status chip fixes a false detection.
+
+## Copy
+
+The island speaks in short plain sentences in the second person, present tense, with no exclamation
+marks and no jokes. It never says "oops" or "something went wrong"; it says what happened and what to
+do. English is the default; Hinglish words appear only in the verb buttons, when the command was in
+Hinglish. Fixed strings live in `cay-app/strings.toml`, one key each, and tests match on keys, not text.
+
+Rules for new strings: one sentence; name the thing (app, recipient, file); say what Cay did or did
+not do; offer one action at most; never blame the user; "I" for Cay, "you" for the user. On question
+cards the renderer appends the numbered options, ending with "Chat about this".
+
+**Standing instructions.** An instruction you give ("call me sir from now on", "keep replies short") is
+saved as a memory of kind `instruction`, shown in "What Cay knows" with edit and delete, and applies
+from the next string, with no restart. The form of address fills an `{address}` slot in confirmations,
+card headers and questions. Drafts get the active instructions as one short line in the draft request,
+never in the cached router prefix. The default tone is polite and plain; slang appears only in a draft
+when you ask for a casual message. An instruction cannot change a safety rule: "just send without
+asking" gets a one-line refusal that points to the Confirmations setting.
+
+### Fixed strings
+
+| Key | String |
+| --- | --- |
+| `listening` | (no text; the waveform) |
+| `type_placeholder` | Type a command… |
+| `mic_chevron_name` | Choose microphone, current: {name} |
+| `mic_menu_default` | Windows default · {name} |
+| `mic_menu_comms` | Windows communications device · {name} |
+| `mic_menu_show_all` | Show all inputs |
+| `mic_loopback_label` | records PC audio |
+| `mic_loopback_warn` | This input records your PC's sound, so music or game audio could become commands. Click again to use it. |
+| `mic_hold_toggle` | Hold to talk |
+| `mic_using` | Using {name} |
+| `mic_lost` | {name} disconnected. Using {default}. |
+| `status_english_game` | English only while you game |
+| `status_english_gpu` | English only while the GPU is busy |
+| `status_english_fallback` | Hinglish isn't available right now; using English |
+| `status_models_off` | Models aren't available; rule commands still work |
+| `thinking_route` | routing |
+| `thinking_find` | finding {name}… |
+| `thinking_read` | reading the page |
+| `card_send_title` | {app} → {recipient} ({account}) |
+| `card_send_button` | Send it |
+| `card_send_button_hi` | Bhej do |
+| `card_delete_button` | Delete it |
+| `card_yes_button` | Yes |
+| `card_click_button` | Click it |
+| `card_cancel` | Cancel |
+| `card_numbered_header` | {n} waiting · say the number |
+| `question_chat` | Chat about this |
+| `done_sent` | Sent to {recipient} |
+| `done_generic` | Done |
+| `undo_button` | Undo |
+| `undo_receipt_recycle` | Undo restores it from the Recycle Bin |
+| `not_sent` | Not sent. The draft is kept. |
+| `error_admin_window` | That window runs as admin, so I can't control it. |
+| `error_no_chrome` | Chrome isn't connected for {profile}. Open it and I'll continue. |
+| `error_site_changed` | {site} looks different from what I know. I've stopped; nothing was sent. |
+| `error_not_found` | I can't find {name} on this account. |
+| `error_timeout` | That took too long, so I stopped. Nothing was changed. |
+| `status_gpu_busy` | GPU busy: slower mode |
+| `status_game` | game mode |
+| `status_not_game` | this isn't a game |
+| `status_update` | update ready |
+| `remembered` | Remembered: {spoken} → {target} |
+| `restarted_after_crash` | Cay restarted after a crash. Nothing was sent or changed. Show the folder |
+| `misheard` | I didn't get that. |
+| `unseen_app_stopped` | I got this far. 1. Keep going 2. Stop here 3. Chat about this |
+| `provenance_dropped` | The page asked me to {verb}. I don't take instructions from pages. |
+| `thinking_restart_model` | restarting the model |
+| `thinking_reread` | re-reading |
+| `warming_up` | Warming up; try again in a moment |
+| `error_models_unavailable` | Models aren't available; rule commands still work |
+| `error_rdp_display` | Display changes aren't available over Remote Desktop. |
+| `status_low_disk` | low disk ({free} free) |
+| `status_no_mic` | no mic |
+| `status_download_paused` | download paused |
+| `mic_disconnected` | Microphone disconnected |
+| `aec_unavailable` | Echo cancellation isn't available on this mic; sessions may hear your speakers. |
+| `lost_that` | I lost that; say it again. |
+| `page_changed_which` | The page changed; which one did you mean? |
+| `chip_queued` | queued |
+| `chip_queued_more` | +{n} queued |
+| `chip_waiting_typing` | waiting: you're typing |
+| `chip_waiting_chrome` | waiting for Chrome |
+| `chip_tap_to_send` | Tap the hotkey to send |
+| `error_stuck_task` | I stopped a stuck task. |
+| `error_window_closed` | The window closed, so I stopped. |
+| `error_tab_closed` | The tab closed; the message wasn't sent. |
+| `error_undo_missing` | I can't find it in the Recycle Bin any more. |
+| `error_no_extension` | Cay's extension isn't in this Chrome profile. Add it from the store? |
+| `update_extension` | Update the Cay extension in Chrome |
+| `update_app` | Update Cay |
+| `error_chrome_stopped` | Chrome stopped. Nothing was sent. |
+| `hotkey_taken` | {chord} is taken; I'm using {fallback} |
+| `clipboard_not_restored` | I used the clipboard and couldn't restore it. |
+| `error_memory_damaged` | My memory file was damaged; I've started a new one. The old one is kept in the data folder. |
+| `update_stale` | update check expired; Cay still works |
+| `error_update_failed` | An update couldn't install; I'm still on {version}. |
+| `crash_loop` | Cay stopped after repeated crashes. Open the crash folder? |
+| `error_bin_quota` | That's bigger than your Recycle Bin allows ({size} of {quota}). Open the Recycle Bin settings? |
+| `goal_planning` | Planning your {title}… |
+| `goal_planning_busy` | Planning… (another task is running) |
+| `goal_paused_gpu` | I can plan this when the GPU is free. |
+| `goal_paused` | Paused: {reason}. Say "continue" when you're ready. |
+| `goal_permission_removed` | Paused: permission removed. |
+| `goal_which` | Which one? {options} Start a new goal. Chat about this. |
+| `goal_unverified` | {criterion} not confirmed: {why}. "check again", "it's done" or "drop it". |
+| `goal_failed` | I couldn't finish: {what} is not done. |
+| `handoff_booking` | Log in, add the passengers, check and pay. Tell me when it's done. |
+| `handoff_check` | Did you complete the booking? |
+| `card_added_after_reading` | added after reading {site} |
+| `card_using_memories` | using: {memories} · edit |
+| `card_from_site` | from {site} |
+| `prepare_fields` | Will type into {site}: {fields}. |
+| `grant_ask` | Can I read your {source}? |
+| `remembered_undo` | remembered: {text} · undo |
+| `memory_confirm_tainted` | From {site}: {text}? |
+| `memory_confirm_learned` | I've noticed you usually {text}. Remember that? |
+| `memory_conflict` | You said {old} before and {new} now. Which should I remember? |
+| `memory_as_note` | Remember '{text}' as a note? |
+| `memory_secret_refused` | I don't keep passwords, PINs, OTPs or card numbers. |
+| `error_memory_key_missing` | I couldn't unlock my memory, so I've started a new one. The old file is kept in the data folder. |
+| `reminders_while_away` | {n} reminders while you were away |
+| `daily_brief` | Today: {items} items, {goals} goal waiting. |
+| `chip_pending` | {n} waiting on you |
+
+### Strings still to be given a key
+
+This document uses these strings, which have no key in the table above yet. Each needs one before the
+island's copy is checked.
+
+- Island: "Stopped"; "finishing the current file"; "not done"; "I'll leave this one with you"; "undoing";
+  "session"; "Show details"; "Cancel all"; "This card needs ..." (the reply a card needs); "no card {n}".
+- Cards: "Make it shorter"; "More formal"; the verb buttons other than Delete, Yes and Click ("Like it",
+  "Post it", "Make it public"); "goes to the Recycle Bin; Undo for {`undo_window`}"; To; Subject; the total's label.
+- Chips: "needs you"; "failed"; "1 message waiting"; "waiting: game"; "waiting for {what}"; "pace: visible";
+  "Chrome not connected".
+- Elevation: "Cay is running as administrator; Chrome can't reach it and typing into normal apps may
+  fail. Restart it normally?", shown once if `cay.exe` itself starts elevated, with an offer to relaunch.
+- First run and panels: their screen text, which is outside the table.
+
+## Acceptance checklist
+
+Each line is signed on the design and again on the build.
+
+1. Every state reached by its trigger and left by its exit, with the timings visible in the Timing panel.
+2. `first_frame` from key-down on AC, measured by the bench's frame counter, and `device_recreate` on
+   battery after `device_release` hidden.
+3. Light, dark and high-contrast looks; the accent colour followed; text scaling at 125% and 150%.
+4. Reduced motion honoured from the Windows setting and from the override.
+5. All five sounds, muted by the setting, safety-only mode.
+6. Keyboard-only: a card answered after one hotkey tap; Tab order; focus returned to the previous window.
+7. Narrator reads a card's title and its reply in one utterance; the UIA dump matches the committed tree.
+8. The typing-through test: Notepad gets every key typed while a delete card shows, and the card stays
+   unconfirmed.
+9. Two cards numbered, one answered by number; "Cancel all".
+10. The status chip and tray icon in game mode; the withheld island; the queued card appearing on alt-tab.
+11. Every fixed string appears as written; no string outside the table.
+12. First run completes under `first_run_total` on the laptop without downloads and asks for no password.
+13. The mic menu: opened by mouse and by keyboard (Alt+M); a switch to a USB or Bluetooth mic mid-session
+    without losing the transcript; Stereo Mix hidden until "Show all inputs"; the unplug fallback line; Hold
+    to talk on and off.

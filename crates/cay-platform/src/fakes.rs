@@ -4,7 +4,7 @@
 //! public fields are the values its queries return. Clones share both, so a test keeps a handle
 //! while the `Platform` owns the boxed copy. Events are injected with [`Channel::send`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -337,6 +337,8 @@ pub struct AudioState {
     pub aec: AecStatus,
     /// Frames sent here go to the open microphones, which share one queue as `events()` receivers do.
     pub mic: Channel<Frame>,
+    /// Sends here reach `device_changes` receivers.
+    pub changes: Channel<()>,
     open_mics: usize,
 }
 
@@ -346,6 +348,7 @@ impl Default for AudioState {
             devices: Vec::new(),
             aec: AecStatus::On,
             mic: Channel::default(),
+            changes: Channel::default(),
             open_mics: 0,
         }
     }
@@ -363,7 +366,8 @@ impl Drop for FakeCapture {
 }
 
 /// Fake [`Audio`]: a microphone fed with injected frames, scripted devices whose default roles
-/// `set_default` moves, recorded cues.
+/// `set_default` moves one at a time, recorded cues. `set_default.console`, `.multimedia` and
+/// `.communications` script a refusal of that role alone, which leaves the roles before it moved.
 pub type FakeAudio = Fake<AudioState>;
 
 impl FakeAudio {
@@ -374,14 +378,20 @@ impl FakeAudio {
 }
 
 impl Audio for FakeAudio {
-    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)> {
-        self.log.act("open_mic", format!("{want_aec}, {dev:?}"))?;
+    fn open_mic(&self, want_aec: bool, source: MicSource) -> Result<(MicStream, AecStatus)> {
+        self.log
+            .act("open_mic", format!("{want_aec}, {source:?}"))?;
         let mut s = self.state();
         s.open_mics += 1;
         let capture = FakeCapture {
             state: Arc::clone(&self.state),
         };
         Ok((MicStream::new(s.mic.receiver(), capture), s.aec))
+    }
+
+    fn device_changes(&self) -> Result<Receiver<()>> {
+        self.log.query("device_changes")?;
+        Ok(self.state().changes.receiver())
     }
 
     fn devices(&self) -> Result<Vec<AudioDevice>> {
@@ -399,18 +409,21 @@ impl Audio for FakeAudio {
             .ok_or(PlatformError::NotFound)?
             .output;
         // Only the roles given move; a switch that misses one leaves it on the old device.
-        for d in s.devices.iter_mut().filter(|d| d.output == output) {
-            let is = d.id == *id;
-            let r = &mut d.default_for;
-            if roles.console {
-                r.console = is;
+        let mut set = |method: &'static str, role: fn(&mut Roles) -> &mut bool| {
+            self.log.query(method)?;
+            for d in s.devices.iter_mut().filter(|d| d.output == output) {
+                *role(&mut d.default_for) = d.id == *id;
             }
-            if roles.multimedia {
-                r.multimedia = is;
-            }
-            if roles.communications {
-                r.communications = is;
-            }
+            Ok(())
+        };
+        if roles.console {
+            set("set_default.console", |r| &mut r.console)?;
+        }
+        if roles.multimedia {
+            set("set_default.multimedia", |r| &mut r.multimedia)?;
+        }
+        if roles.communications {
+            set("set_default.communications", |r| &mut r.communications)?;
         }
         Ok(())
     }
@@ -530,6 +543,8 @@ impl Gpu for FakeGpu {
 pub struct ProcessesState {
     pub procs: Vec<ProcInfo>,
     pub memory: HashMap<u32, MemInfo>,
+    /// Every launch line, secrets included, for tests that must check them.
+    pub launched: Vec<LaunchSpec>,
     /// Pids of launched children whose `ChildHandle` was dropped while they ran, in order.
     pub killed: Vec<u32>,
     next_pid: u32,
@@ -584,6 +599,7 @@ impl Processes for FakeProcesses {
     fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle> {
         self.log.act("launch", format!("{spec:?}"))?;
         let mut s = self.state();
+        s.launched.push(spec.clone());
         s.next_pid += 1;
         let pid = s.next_pid;
         // The OS reuses pids: this is a new process, not the one that exited.
@@ -663,17 +679,24 @@ pub struct FilesState {
     pub bin: Vec<PathBuf>,
     /// The Recycle Bin's size limit per volume root; an absent volume is `NotFound`.
     pub quotas: HashMap<PathBuf, u64>,
+    /// Folders that exist; a path's children are the folders whose parent it is.
+    pub dirs: BTreeSet<PathBuf>,
 }
 
-/// Fake [`Files`]: a Recycle Bin as a list of paths, `stop` asked before each one; nothing on
-/// disk changes.
+/// Fake [`Files`]: a Recycle Bin as a list of paths, `stop` asked before each one, and a set of
+/// folders that a recycle takes out and a restore puts back; nothing on disk changes.
 pub type FakeFiles = Fake<FilesState>;
 
 impl Files for FakeFiles {
     fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt> {
         self.log.act("recycle", format!("{paths:?}"))?;
         let moved: Vec<PathBuf> = paths.iter().take_while(|_| !stop()).cloned().collect();
-        self.state().bin.extend_from_slice(&moved);
+        let mut s = self.state();
+        s.bin.extend_from_slice(&moved);
+        for p in &moved {
+            s.dirs.remove(p);
+        }
+        drop(s);
         let now = SystemTime::now();
         Ok(RecycleReceipt {
             items: moved.into_iter().map(|p| (p, now)).collect(),
@@ -683,9 +706,9 @@ impl Files for FakeFiles {
 
     fn restore(&self, r: &RecycleReceipt) -> Result<()> {
         self.log.act("restore", format!("{:?}", r.items))?;
-        self.state()
-            .bin
-            .retain(|p| !r.items.iter().any(|(q, _)| q == p));
+        let mut s = self.state();
+        s.bin.retain(|p| !r.items.iter().any(|(q, _)| q == p));
+        s.dirs.extend(r.items.iter().map(|(p, _)| p.clone()));
         Ok(())
     }
 
@@ -696,6 +719,68 @@ impl Files for FakeFiles {
             .get(vol)
             .copied()
             .ok_or(PlatformError::NotFound)
+    }
+
+    fn create_dir(&self, path: &Path) -> Result<()> {
+        self.log.act("create_dir", format!("{path:?}"))?;
+        let mut s = self.state();
+        if s.dirs.contains(path) {
+            return Err(PlatformError::Busy);
+        }
+        if !path.parent().is_some_and(|p| s.dirs.contains(p)) {
+            return Err(PlatformError::NotFound);
+        }
+        s.dirs.insert(path.to_path_buf());
+        Ok(())
+    }
+
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()> {
+        self.log
+            .act("rename_no_replace", format!("{from:?}, {to:?}"))?;
+        let mut s = self.state();
+        if s.dirs.contains(to) {
+            return Err(PlatformError::Busy);
+        }
+        if !s.dirs.remove(from) {
+            return Err(PlatformError::NotFound);
+        }
+        s.dirs.insert(to.to_path_buf());
+        Ok(())
+    }
+
+    fn dir_is_empty(&self, path: &Path) -> Result<bool> {
+        self.log.query("dir_is_empty")?;
+        let s = self.state();
+        if !s.dirs.contains(path) {
+            return Err(PlatformError::NotFound);
+        }
+        Ok(!s.dirs.iter().any(|d| d.parent() == Some(path)))
+    }
+
+    fn remove_staging_dir(&self, path: &Path) -> Result<()> {
+        self.log.act("remove_staging_dir", format!("{path:?}"))?;
+        if !path.to_string_lossy().ends_with(STAGING_SUFFIX) {
+            return Err(PlatformError::Denied);
+        }
+        let mut s = self.state();
+        if !s.dirs.contains(path) {
+            return Err(PlatformError::NotFound);
+        }
+        if s.dirs.iter().any(|d| d.parent() == Some(path)) {
+            return Err(PlatformError::Busy);
+        }
+        s.dirs.remove(path);
+        Ok(())
+    }
+
+    /// Only separators and control characters; the backends hold the real OS's rules.
+    fn clean_name(&self, raw: &str) -> Option<String> {
+        let kept: String = raw
+            .chars()
+            .filter(|c| !c.is_control() && !"/\\".contains(*c))
+            .collect();
+        let name = kept.trim();
+        (!name.is_empty()).then(|| name.to_string())
     }
 }
 
@@ -979,26 +1064,41 @@ pub struct IpcState {
     next_id: u64,
 }
 
-/// One end of an in-memory duplex pipe; reads end when the other end drops.
-struct Pipe {
-    tx: Sender<Vec<u8>>,
+/// The read half of an in-memory pipe; reads end when the other side's writer or this side's
+/// writer drops.
+struct PipeReader {
     rx: Receiver<Vec<u8>>,
+    own_writer: Receiver<()>,
     buf: VecDeque<u8>,
 }
 
-impl Read for Pipe {
+impl Read for PipeReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.buf.is_empty() {
-            match self.rx.recv() {
-                Ok(bytes) => self.buf.extend(bytes),
-                Err(_) => return Ok(0),
+            let next = match self.rx.try_recv() {
+                Ok(bytes) => Some(bytes),
+                Err(_) => crossbeam_channel::select! {
+                    recv(self.rx) -> got => got.ok(),
+                    // Only ever disconnects: the writer sends nothing on it.
+                    recv(self.own_writer) -> _ => None,
+                },
+            };
+            match next {
+                Some(bytes) => self.buf.extend(bytes),
+                None => return Ok(0),
             }
         }
         self.buf.read(out)
     }
 }
 
-impl Write for Pipe {
+/// The write half of an in-memory pipe.
+struct PipeWriter {
+    tx: Sender<Vec<u8>>,
+    _alive: Sender<()>,
+}
+
+impl Write for PipeWriter {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         if !b.is_empty() {
             self.tx
@@ -1010,6 +1110,20 @@ impl Write for Pipe {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// One end of a pipe, as a `Conn`.
+fn pipe_end(id: u64, tx: Sender<Vec<u8>>, rx: Receiver<Vec<u8>>) -> Conn {
+    let (alive, own_writer) = bounded(0);
+    Conn {
+        id,
+        reader: Box::new(PipeReader {
+            rx,
+            own_writer,
+            buf: VecDeque::new(),
+        }),
+        writer: Box::new(PipeWriter { tx, _alive: alive }),
     }
 }
 
@@ -1058,26 +1172,10 @@ impl Ipc for FakeIpc {
         let id = s.next_id;
         let (to_server, from_client) = unbounded();
         let (to_client, from_server) = unbounded();
-        let server = Pipe {
-            tx: to_client,
-            rx: from_client,
-            buf: VecDeque::new(),
-        };
-        let client = Pipe {
-            tx: to_server,
-            rx: from_server,
-            buf: VecDeque::new(),
-        };
         listener
-            .send(Conn {
-                id,
-                stream: Box::new(server),
-            })
+            .send(pipe_end(id, to_client, from_client))
             .map_err(|_| PlatformError::NotFound)?;
-        Ok(Conn {
-            id,
-            stream: Box::new(client),
-        })
+        Ok(pipe_end(id, to_server, from_server))
     }
 
     fn client_image(&self, _c: &Conn) -> Result<PathBuf> {

@@ -5,50 +5,56 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod audio;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod crash;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod crypto;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod display;
 #[cfg(windows)]
 mod error;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod files;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod gpu;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod hotkeys;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod input;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ipc"))]
+mod ipc;
+#[cfg(all(windows, feature = "full"))]
 mod pdh;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod process;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "process_info"))]
+pub mod process_info;
+#[cfg(all(windows, feature = "full"))]
 mod radios;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod secrets;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod windows;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use crypto::WinCrypto;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use display::WinDisplay;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use gpu::WinGpu;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use hotkeys::WinHotkeys;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use input::WinInput;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ipc"))]
+pub use ipc::WinIpc;
+#[cfg(all(windows, feature = "full"))]
 pub use process::{WinMemory, WinProcesses};
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use radios::WinRadios;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use secrets::WinSecrets;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use windows::WinWindows;
