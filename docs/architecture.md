@@ -374,3 +374,52 @@ the offload line, spill detection and game detection are not here: they arrive a
   commands are typed. Removing a component kills its child (the router steps the tier down,
   Srota switches speech to English only); a newly installed one is used from the next warming or
   game-mode load.
+
+## 10. Hotkey
+
+`cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
+It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
+runs and is tested without the OS. Its timings are constants there: `HOLD_THRESHOLD` (250 ms),
+`DOUBLE_TAP_WINDOW` (300 ms, counted from the tap's release) and `SESSION_SILENCE_DEFAULT` (20 s,
+the default of the session's silence setting). The release arrives as an input, since
+`Hotkeys::events` reports a chord's up as well as its down, so the machine never polls for it.
+
+| What you do | What happens |
+| --- | --- |
+| Hold for at least `HOLD_THRESHOLD`, speak, release | Push-to-talk; the release ends the utterance |
+| Tap | The text box opens; capture keeps running until `DOUBLE_TAP_WINDOW` passes, then stops and the buffered audio is dropped |
+| Tap twice within `DOUBLE_TAP_WINDOW` | Voice session, until "done" / "bas" / "that's all", the silence limit or the hotkey |
+| Tap while a card or question shows | The island takes focus so the keyboard can answer it |
+| Hotkey during a session | Ends the session |
+| Esc while the island shows (the text box, or the pill while listening) and the mic is open | The capture is cancelled; nothing is routed |
+| Emergency-stop hotkey, in any state | Everything stops; back to Idle |
+
+States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
+key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
+release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
+press gets the next utterance id, which is the speech worker's `utt`, and a final transcript is
+paired with the utterance it names. Utterances are routed in press order: one whose final comes
+early waits for the earlier finals, so a key pressed again while a final is still decoding starts
+a new utterance and both are routed in press order. The caller sends one final for every
+finalised utterance, even an empty or failed one, since later utterances wait for it; a
+final for an utterance the machine no longer awaits, such as one finalised before an emergency
+stop or a cancelled capture, routes nothing. In Typing,
+Enter routes the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing
+or Finalising starts a new press.
+
+- **Clarifications.** An utterance whose press began while the island had a question open is
+  routed as the answer to that question, even if the question closes before its transcript is ready.
+- **Games.** While a fullscreen game is in front, key-down captures without warming the models
+  (the command runs in game mode), and a tap opens nothing, because typing needs the island:
+  commands are spoken, by push-to-talk or a double-tap session.
+- **Esc.** Esc cancels a voice capture while the listening pill shows. The pill never takes
+  focus, so Cay registers Esc through the `Hotkeys` trait only while the pill is listening and
+  unregisters it the moment the pill closes; no other key becomes global, and Esc, Enter and
+  digits otherwise reach Cay only while the island has focus. In Idle and Finalising, Esc does
+  nothing here.
+- **Wakeups.** `next_wake` says when to send the next tick: the hold threshold, the double-tap
+  window or the silence limit. Idle, Holding, Typing and Finalising have no timer, so an idle Cay
+  never wakes for the hotkey.
+- **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
+  inside a session belongs to the speech worker. The machine is told only that a session ended by
+  voice, that speech was heard (for the silence limit) and that a final transcript is ready.
