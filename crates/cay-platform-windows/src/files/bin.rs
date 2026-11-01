@@ -136,18 +136,17 @@ fn original(entry: &IShellItem) -> Option<String> {
 }
 
 /// The path in a version 2 `$I` record, as Windows 10 and later write it: the path from byte 28,
-/// after the version, size, deletion time and the path's length.
+/// after the version, size, deletion time and the path's length, up to its NUL.
 fn recorded_path(record: &[u8]) -> Option<String> {
     if record.get(..8)? != 2u64.to_le_bytes() {
         return None;
     }
-    let units: Vec<u16> = record
-        .get(28..)?
-        .as_chunks::<2>()
-        .0
+    let units = record.get(28..)?.as_chunks::<2>().0;
+    // A record cut short has lost the NUL, and a cut path could name a sibling.
+    let end = units.iter().position(|&c| c == [0, 0])?;
+    let units: Vec<u16> = units[..end]
         .iter()
         .map(|&c| u16::from_le_bytes(c))
-        .take_while(|&u| u != 0)
         .collect();
     String::from_utf16(&units).ok()
 }
@@ -370,6 +369,11 @@ mod tests {
         }
         assert_eq!(recorded_path(&record(1, r"C:\Docs\report.pdf")), None);
         assert_eq!(recorded_path(&record(2, r"C:\Docs\report.pdf")[..20]), None);
+        // Cut short anywhere in the path, `C:\Docs\report.pdf` must not read as `C:\Docs\report`.
+        let whole = record(2, r"C:\Docs\report.pdf");
+        for n in 28..whole.len() {
+            assert_eq!(recorded_path(&whole[..n]), None, "cut at {n}");
+        }
     }
 
     #[test]
