@@ -266,11 +266,7 @@ mod tests {
     }
 
     fn table(rows: &[(i64, &str)]) -> Aliases {
-        let lex = Lexicon::parse(
-            "bhaai	bhai
-",
-        )
-        .unwrap();
+        let lex = Lexicon::parse("bhaai\tbhai\n").unwrap();
         Aliases::new(
             rows.iter()
                 .map(|&(id, s)| alias(id, "whatsapp_chat", s))
@@ -280,11 +276,7 @@ mod tests {
     }
 
     fn snap(t: &Aliases, said: &str) -> Snap {
-        let lex = Lexicon::parse(
-            "bhaai	bhai
-",
-        )
-        .unwrap();
+        let lex = Lexicon::parse("bhaai\tbhai\n").unwrap();
         let w = normalise(said, &lex);
         let w: Vec<&str> = w.iter().map(String::as_str).collect();
         t.snap(&w, "whatsapp_chat")

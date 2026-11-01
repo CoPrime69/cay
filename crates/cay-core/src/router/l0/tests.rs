@@ -769,7 +769,12 @@ fn value_words_map_to_the_enum_values_they_name() {
 #[test]
 fn a_slot_never_splits_a_word_as_said() {
     // "google:best" and "wifi-off" are one word as said, so no slot may take part of either.
-    for text in ["google:best keyboards", "wifi-off"] {
+    // "Mom,ko" is one word too, so the chat cannot end inside it before the fixed word "ko".
+    for text in [
+        "google:best keyboards",
+        "wifi-off",
+        "Mom,ko whatsapp pe bolo hi",
+    ] {
         assert_eq!(go(text), L0Result::Miss, "{text:?}");
     }
     // "mom,hi" is one word: the chat is all of it or none of it, never "mom" with "hi" sent.
