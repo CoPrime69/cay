@@ -101,6 +101,7 @@ impl Skill for Topology {
             Err(e @ (PlatformError::Unsupported | PlatformError::NotFound)) => {
                 return Err(explained(e));
             }
+            Err(e @ PlatformError::Denied) => return Err(e.into()),
             // Some drivers report a failure for a change that happened. Read it back, never retry.
             Err(_) if display.mode() == Ok(mode) => {}
             Err(_) => return Err(SkillError::Verify(UserText(UNCHANGED.into()))),
@@ -139,6 +140,10 @@ impl Skill for Topology {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use cay_platform::Display;
+
     use super::*;
     use crate::test_support::{World, args, said};
 
@@ -256,6 +261,67 @@ mod tests {
         assert!(matches!(
             Topology.undo(&UndoRecord::CreatedPath("x".into()), &w.ctx()),
             Err(SkillError::Precondition(_))
+        ));
+    }
+
+    /// A driver the fake cannot be: it changes the mode and then reports a failure, and it puts back a
+    /// layout that differs from the one it was given.
+    struct Odd(Mutex<DisplayMode>);
+
+    impl Display for Odd {
+        fn topology(&self) -> cay_platform::Result<cay_platform::Topology> {
+            Ok(cay_platform::Topology(vec![*self.0.lock().unwrap() as u8]))
+        }
+        fn set_topology(&self, _: cay_platform::Topology) -> cay_platform::Result<()> {
+            *self.0.lock().unwrap() = DisplayMode::Clone;
+            Ok(())
+        }
+        fn mode(&self) -> cay_platform::Result<DisplayMode> {
+            Ok(*self.0.lock().unwrap())
+        }
+        fn set_mode(&self, m: DisplayMode) -> cay_platform::Result<()> {
+            *self.0.lock().unwrap() = m;
+            Err(PlatformError::Os(31))
+        }
+    }
+
+    fn odd() -> World {
+        let mut w = World::new();
+        w.platform.display = Box::new(Odd(Mutex::new(DisplayMode::Internal)));
+        w
+    }
+
+    #[test]
+    fn a_failure_after_the_change_happened_counts_as_done_and_keeps_its_undo() {
+        let w = odd();
+        let out = Topology.run(&mode("extend"), &w.ctx()).unwrap();
+        assert_eq!(
+            out.undo,
+            Some(UndoRecord::Topology(vec![DisplayMode::Internal as u8]))
+        );
+        assert!(matches!(Topology.verify(&out, &w.ctx()), Ok(Verified::Yes)));
+    }
+
+    #[test]
+    fn undo_says_so_when_windows_adjusted_the_layout() {
+        let w = odd();
+        let rec = UndoRecord::Topology(vec![DisplayMode::Internal as u8]);
+        assert!(matches!(
+            Topology.undo(&rec, &w.ctx()),
+            Err(SkillError::Verify(_))
+        ));
+    }
+
+    #[test]
+    fn a_refused_switch_stays_a_refusal() {
+        let w = World::new();
+        w.fakes
+            .display
+            .log
+            .fail_next("set_mode", PlatformError::Denied);
+        assert!(matches!(
+            Topology.run(&mode("extend"), &w.ctx()),
+            Err(SkillError::Platform(PlatformError::Denied))
         ));
     }
 }

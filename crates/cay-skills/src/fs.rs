@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use cay_platform::{KnownFolder, PlatformError};
+use cay_platform::{KnownFolder, PlatformError, STAGING_SUFFIX};
 use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::manifest::Manifest;
@@ -23,34 +23,12 @@ fn fail(text: String) -> SkillError {
     SkillError::Precondition(UserText(text))
 }
 
-/// `raw` as a single folder name Windows accepts: reserved and control characters stripped, surrounding
-/// spaces and trailing dots trimmed. `None` when nothing is left or the result is a device name such as
-/// `CON`. A result is never a path, so a name cannot leave its parent.
-pub(crate) fn clean_name(raw: &str) -> Option<String> {
-    let kept: String = raw
-        .chars()
-        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
-        .collect();
-    let name = kept
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-        .to_string();
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    (!name.is_empty() && !device).then_some(name)
-}
-
-fn name_arg(args: &Args) -> Result<String, SkillError> {
+fn name_arg(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
     let raw = args.text("name").unwrap_or_default();
-    clean_name(raw).ok_or_else(|| fail(format!("\"{raw}\" can't be a folder name.")))
+    ctx.platform
+        .files
+        .clean_name(raw)
+        .ok_or_else(|| fail(format!("\"{raw}\" can't be a folder name.")))
 }
 
 /// The folder asked for, else the saved projects folder, else the Desktop.
@@ -106,7 +84,7 @@ impl Skill for Mkdir {
     }
 
     fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
-        name_arg(args)?;
+        name_arg(args, ctx)?;
         parent_ready(&parent(args, ctx)?, ctx)?;
         Ok(Precheck {
             ok: true,
@@ -118,7 +96,7 @@ impl Skill for Mkdir {
     }
 
     fn preview(&self, args: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
-        let name = name_arg(args)?;
+        let name = name_arg(args, ctx)?;
         Ok(Preview {
             title: UserText(format!("Create {name}")),
             lines: vec![PreviewLine::Kv(
@@ -132,10 +110,10 @@ impl Skill for Mkdir {
     }
 
     fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
-        let name = name_arg(args)?;
+        let name = name_arg(args, ctx)?;
         let parent = parent(args, ctx)?;
         let files = &ctx.platform.files;
-        let staging = parent.join(format!(".{name}.cay-partial"));
+        let staging = parent.join(format!(".{name}{STAGING_SUFFIX}"));
         if ctx.cancel.is_cancelled() {
             return Err(SkillError::Cancelled);
         }
@@ -146,7 +124,7 @@ impl Skill for Mkdir {
         }
         for n in 1..=LAST_SUFFIX {
             if ctx.cancel.is_cancelled() {
-                let _ = files.remove_empty_dir(&staging);
+                let _ = files.remove_staging_dir(&staging);
                 return Err(SkillError::Cancelled);
             }
             let path = parent.join(numbered(&name, n));
@@ -162,12 +140,12 @@ impl Skill for Mkdir {
                 }
                 Err(PlatformError::Busy) => {}
                 Err(e) => {
-                    let _ = files.remove_empty_dir(&staging);
+                    let _ = files.remove_staging_dir(&staging);
                     return Err(e.into());
                 }
             }
         }
-        let _ = files.remove_empty_dir(&staging);
+        let _ = files.remove_staging_dir(&staging);
         Err(fail(format!("Too many folders are called {name}.")))
     }
 
@@ -211,11 +189,11 @@ impl Skill for Mkdir {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Component;
-
+    use cay_platform::fakes::FakeFiles;
+    use cay_platform::{Files, RecycleReceipt};
     use cay_skill_api::args::ArgProvenance;
     use cay_skill_api::ids::AliasId;
-    use proptest::prelude::*;
+    use cay_skill_api::skill::CancelToken;
 
     use super::*;
     use crate::test_support::{World, args, said};
@@ -252,7 +230,7 @@ mod tests {
     fn check_and_preview_change_nothing() {
         let w = world();
         Mkdir.check(&named("bot"), &w.ctx()).unwrap();
-        let p = Mkdir.preview(&named("b<o>t"), &w.ctx()).unwrap();
+        let p = Mkdir.preview(&named("b/o/t"), &w.ctx()).unwrap();
         assert_eq!(p.title, UserText("Create bot".into()));
         assert_eq!(p.class, ActionClass::LocalUndoable);
         assert!(w.fakes.files.log.calls().is_empty());
@@ -440,30 +418,75 @@ mod tests {
     }
 
     #[test]
-    fn bad_names_are_cleaned_or_refused() {
-        assert_eq!(clean_name("  we<ather> bot. "), Some("weather bot".into()));
-        assert_eq!(clean_name("..\\..\\win"), Some("....win".into()));
-        for bad in [
-            "", "   ", "...", "<>", "con", "CON.txt", "lpt1", "Com9.x", "nul ",
-        ] {
-            assert_eq!(clean_name(bad), None, "{bad:?}");
-        }
-        assert_eq!(clean_name("console"), Some("console".into()));
-        assert_eq!(clean_name("a\u{7}b\n"), Some("ab".into()));
+    fn a_name_the_platform_refuses_stops_every_step() {
+        let w = world();
+        assert!(matches!(
+            Mkdir.check(&named("//"), &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        assert!(matches!(
+            Mkdir.run(&named("//"), &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        assert!(w.fakes.files.log.calls().is_empty());
     }
 
-    proptest! {
-        #[test]
-        fn a_clean_name_is_one_legal_component_and_stays_clean(raw in any::<String>()) {
-            if let Some(n) = clean_name(&raw) {
-                prop_assert!(!n.is_empty());
-                prop_assert!(!n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
-                prop_assert!(!n.ends_with(|c: char| c == '.' || c.is_whitespace()));
-                let parts: Vec<_> = Path::new(&n).components().collect();
-                prop_assert_eq!(parts.len(), 1);
-                prop_assert!(matches!(parts[0], Component::Normal(_)));
-                prop_assert_eq!(clean_name(&n), Some(n));
-            }
+    /// Cancels the task as soon as the staging folder exists.
+    struct CancelOnCreate(FakeFiles, CancelToken);
+
+    impl Files for CancelOnCreate {
+        fn recycle(
+            &self,
+            paths: &[PathBuf],
+            stop: &mut dyn FnMut() -> bool,
+        ) -> cay_platform::Result<RecycleReceipt> {
+            self.0.recycle(paths, stop)
         }
+        fn restore(&self, r: &RecycleReceipt) -> cay_platform::Result<()> {
+            self.0.restore(r)
+        }
+        fn bin_quota(&self, vol: &Path) -> cay_platform::Result<u64> {
+            self.0.bin_quota(vol)
+        }
+        fn create_dir(&self, path: &Path) -> cay_platform::Result<()> {
+            self.1.cancel();
+            self.0.create_dir(path)
+        }
+        fn rename_no_replace(&self, from: &Path, to: &Path) -> cay_platform::Result<()> {
+            self.0.rename_no_replace(from, to)
+        }
+        fn dir_is_empty(&self, path: &Path) -> cay_platform::Result<bool> {
+            self.0.dir_is_empty(path)
+        }
+        fn remove_staging_dir(&self, path: &Path) -> cay_platform::Result<()> {
+            self.0.remove_staging_dir(path)
+        }
+        fn clean_name(&self, raw: &str) -> Option<String> {
+            self.0.clean_name(raw)
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_staging_removes_the_staging_folder() {
+        let mut w = world();
+        w.platform.files = Box::new(CancelOnCreate(w.fakes.files.clone(), w.cancel.clone()));
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Cancelled)
+        ));
+        assert!(!has(&w, &under(".bot.cay-partial")));
+        assert!(!has(&w, &under("bot")));
+    }
+
+    #[test]
+    fn undo_answers_cancelled_when_the_recycle_was_stopped() {
+        let w = world();
+        let rec = Mkdir.run(&named("bot"), &w.ctx()).unwrap().undo.unwrap();
+        w.cancel.cancel();
+        assert!(matches!(
+            Mkdir.undo(&rec, &w.ctx()),
+            Err(SkillError::Cancelled)
+        ));
+        assert!(has(&w, &under("bot")));
     }
 }

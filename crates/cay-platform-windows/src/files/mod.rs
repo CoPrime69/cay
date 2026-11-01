@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, panic, thread};
 
-use cay_platform::{Files, PlatformError, RecycleReceipt, Result};
+use cay_platform::{Files, PlatformError, RecycleReceipt, Result, STAGING_SUFFIX};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -168,13 +168,54 @@ impl Files for WinFiles {
         }
     }
 
-    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+    fn remove_staging_dir(&self, path: &Path) -> Result<()> {
+        if !path.to_string_lossy().ends_with(STAGING_SUFFIX) {
+            return Err(PlatformError::Denied);
+        }
         let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
         fs::remove_dir(path).map_err(|e| match e.raw_os_error() {
             Some(c) if c as u32 == ERROR_DIR_NOT_EMPTY => PlatformError::Busy,
             _ => from_io(&e),
         })
     }
+
+    fn clean_name(&self, raw: &str) -> Option<String> {
+        clean_name(raw)
+    }
+}
+
+/// The longest name [`clean_name`] returns, in UTF-16 units: NTFS's 255 less the staging name's dot and
+/// [`STAGING_SUFFIX`].
+const NAME_MAX: usize = 255 - 1 - STAGING_SUFFIX.len();
+
+/// Reserved and control characters stripped, surrounding spaces and trailing dots trimmed. `None` when
+/// nothing is left, the name is too long, or it is a device name such as `CON`. The `\\?\` prefix on
+/// Cay's paths would let those through, leaving something Explorer can neither open nor delete.
+fn clean_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
+        .collect();
+    let name = kept
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = name.split('.').next().unwrap_or("").trim().to_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    let device = numbered
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        );
+    let fits = name.encode_utf16().count() <= NAME_MAX;
+    (!name.is_empty() && !device && fits).then(|| name.to_string())
 }
 
 fn is_taken(code: u32) -> bool {
@@ -343,7 +384,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folders_are_created_renamed_without_replacing_and_removed_only_when_empty() {
+    fn folders_are_created_renamed_without_replacing_and_only_staging_is_removed() {
         let root = std::env::temp_dir().join(format!("cay-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let files = WinFiles;
@@ -359,19 +400,77 @@ mod tests {
         fs::write(b.join("keep"), "x").unwrap();
         assert_eq!(files.dir_is_empty(&a), Ok(true));
         assert_eq!(files.dir_is_empty(&b), Ok(false));
+        let c = root.join("c.cay-partial");
+        assert_eq!(files.dir_is_empty(&c), Err(PlatformError::NotFound));
         assert_eq!(
-            files.dir_is_empty(&root.join("c")),
+            files.dir_is_empty(&b.join("keep")),
             Err(PlatformError::NotFound)
         );
         assert_eq!(files.rename_no_replace(&a, &b), Err(PlatformError::Busy));
-        assert!(b.join("keep").exists() && a.exists());
-        let c = root.join("c");
+        assert_eq!(
+            files.rename_no_replace(&a, &b.join("keep")),
+            Err(PlatformError::Busy)
+        );
+        assert_eq!(fs::read(b.join("keep")).unwrap(), b"x");
+        assert!(a.exists());
+        assert_eq!(
+            files.rename_no_replace(&root.join("gone"), &root.join("d")),
+            Err(PlatformError::NotFound)
+        );
         files.rename_no_replace(&a, &c).unwrap();
         assert!(c.is_dir() && !a.exists());
-        assert_eq!(files.remove_empty_dir(&b), Err(PlatformError::Busy));
-        files.remove_empty_dir(&c).unwrap();
-        assert_eq!(files.remove_empty_dir(&c), Err(PlatformError::NotFound));
+        fs::write(c.join("x"), "x").unwrap();
+        assert_eq!(files.remove_staging_dir(&c), Err(PlatformError::Busy));
+        fs::remove_file(c.join("x")).unwrap();
+        files.create_dir(&a).unwrap();
+        assert_eq!(files.remove_staging_dir(&a), Err(PlatformError::Denied));
+        assert!(a.exists());
+        files.remove_staging_dir(&c).unwrap();
+        assert_eq!(files.remove_staging_dir(&c), Err(PlatformError::NotFound));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bad_names_are_cleaned_or_refused() {
+        assert_eq!(clean_name("  we<ather> bot. "), Some("weather bot".into()));
+        assert_eq!(clean_name("..\\..\\win"), Some("....win".into()));
+        assert_eq!(clean_name("a\u{7}b\n"), Some("ab".into()));
+        assert_eq!(clean_name("console"), Some("console".into()));
+        assert_eq!(clean_name("comma"), Some("comma".into()));
+        for bad in [
+            "",
+            "   ",
+            "...",
+            "<>",
+            "con",
+            "CON.txt",
+            "lpt1",
+            "Com9.x",
+            "nul ",
+            "COM\u{b9}",
+            "conin$",
+        ] {
+            assert_eq!(clean_name(bad), None, "{bad:?}");
+        }
+        assert!(clean_name(&"a".repeat(NAME_MAX)).is_some());
+        assert_eq!(clean_name(&"a".repeat(NAME_MAX + 1)), None);
+        // Counted the way NTFS counts: an emoji is two units.
+        assert_eq!(clean_name(&"\u{1F600}".repeat(NAME_MAX / 2 + 1)), None);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_clean_name_is_one_legal_component_and_stays_clean(raw in proptest::prelude::any::<String>()) {
+            if let Some(n) = clean_name(&raw) {
+                proptest::prop_assert!(!n.is_empty());
+                proptest::prop_assert!(!n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
+                proptest::prop_assert!(!n.ends_with(|c: char| c == '.' || c.is_whitespace()));
+                let parts: Vec<_> = Path::new(&n).components().collect();
+                proptest::prop_assert_eq!(parts.len(), 1);
+                proptest::prop_assert!(matches!(parts[0], Component::Normal(_)));
+                proptest::prop_assert_eq!(clean_name(&n), Some(n));
+            }
+        }
     }
 
     #[test]

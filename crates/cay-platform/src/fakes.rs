@@ -712,8 +712,11 @@ impl Files for FakeFiles {
         Ok(!s.dirs.iter().any(|d| d.parent() == Some(path)))
     }
 
-    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
-        self.log.act("remove_empty_dir", format!("{path:?}"))?;
+    fn remove_staging_dir(&self, path: &Path) -> Result<()> {
+        self.log.act("remove_staging_dir", format!("{path:?}"))?;
+        if !path.to_string_lossy().ends_with(STAGING_SUFFIX) {
+            return Err(PlatformError::Denied);
+        }
         let mut s = self.state();
         if !s.dirs.contains(path) {
             return Err(PlatformError::NotFound);
@@ -723,6 +726,16 @@ impl Files for FakeFiles {
         }
         s.dirs.remove(path);
         Ok(())
+    }
+
+    /// Only separators and control characters; the backends hold the real OS's rules.
+    fn clean_name(&self, raw: &str) -> Option<String> {
+        let kept: String = raw
+            .chars()
+            .filter(|c| !c.is_control() && !"/\\".contains(*c))
+            .collect();
+        let name = kept.trim();
+        (!name.is_empty()).then(|| name.to_string())
     }
 }
 

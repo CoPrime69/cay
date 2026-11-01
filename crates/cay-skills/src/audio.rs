@@ -161,8 +161,7 @@ impl Skill for SwitchOutput {
             _ => return Err(fail("I can't undo that here.".into())),
         };
         let one = Roles::default();
-        // A role that had no default before has nothing to go back to.
-        for (id, roles) in [
+        let roles = [
             (
                 console,
                 Roles {
@@ -184,14 +183,18 @@ impl Skill for SwitchOutput {
                     ..one
                 },
             ),
-        ] {
-            if !id.is_empty() {
-                ctx.platform
-                    .audio
-                    .set_default(&DeviceId(id.clone()), roles)?;
+        ];
+        // Every role is tried, so one that fails doesn't leave the others on the new device. A role
+        // that had no default before has nothing to go back to.
+        let mut first_error = None;
+        for (id, role) in roles {
+            if !id.is_empty()
+                && let Err(e) = ctx.platform.audio.set_default(&DeviceId(id.clone()), role)
+            {
+                first_error.get_or_insert(e);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), |e| Err(e.into()))
     }
 }
 
@@ -373,5 +376,25 @@ mod tests {
         };
         SwitchOutput.undo(&rec, &w.ctx()).unwrap();
         assert_eq!(w.fakes.audio.log.calls().len(), 1);
+    }
+
+    #[test]
+    fn undo_tries_every_role_and_reports_the_first_failure() {
+        let w = world();
+        w.fakes
+            .audio
+            .log
+            .fail_next("set_default", PlatformError::NotFound);
+        let rec = UndoRecord::AudioDefault {
+            console: "gone".into(),
+            multimedia: "hp".into(),
+            communications: "hp".into(),
+        };
+        assert!(matches!(
+            SwitchOutput.undo(&rec, &w.ctx()),
+            Err(SkillError::Platform(PlatformError::NotFound))
+        ));
+        let r = defaults(&w, "hp");
+        assert!(r.multimedia && r.communications);
     }
 }

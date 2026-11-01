@@ -49,6 +49,7 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
