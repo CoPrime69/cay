@@ -1,7 +1,7 @@
 //! Platform traits, plain types and the bridge pipe's frame format (docs/architecture.md, "Platform boundary"). No OS types
 //! appear in any signature; each trait has an in-memory fake behind the `fakes` feature.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod error;
 mod frame;

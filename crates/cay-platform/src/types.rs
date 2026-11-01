@@ -9,7 +9,8 @@ use std::time::SystemTime;
 
 use crossbeam_channel::Receiver;
 
-use crate::error::PlatformError;
+use crate::error::{PlatformError, Result};
+use crate::traits::Crypto;
 
 /// Which OS features this machine has, so the core asks instead of using `cfg` checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -577,6 +578,73 @@ pub struct Secret(pub Vec<u8>);
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(..)")
+    }
+}
+
+/// Overwrites bytes that held a secret, in writes the compiler may not drop.
+#[allow(unsafe_code)]
+pub fn wipe(b: &mut [u8]) {
+    for x in b {
+        // SAFETY: `x` is a valid, exclusive reference to one byte.
+        unsafe { std::ptr::write_volatile(x, 0) };
+    }
+}
+
+/// The 256-bit key that seals the store's values. It is boxed so a move leaves no copy behind,
+/// wiped on drop, and neither printable nor cloneable. On disk it exists only wrapped for the
+/// current user.
+///
+/// ```compile_fail
+/// fn cloneable<T: Clone>() {}
+/// cloneable::<cay_platform::DataKey>();
+/// ```
+pub struct DataKey(Box<[u8; 32]>);
+
+impl DataKey {
+    /// A new random key.
+    pub fn generate(c: &dyn Crypto) -> Self {
+        let mut key = Box::new([0u8; 32]);
+        c.random(&mut key[..]);
+        Self(key)
+    }
+
+    /// The key encrypted for the current user, to keep in the credential store.
+    pub fn wrap(&self, c: &dyn Crypto) -> Result<Secret> {
+        c.protect(&self.0[..]).map(Secret)
+    }
+
+    /// The key from [`DataKey::wrap`]'s bytes. `Denied` when they do not open for this user or
+    /// do not hold a key of the right length.
+    pub fn from_wrapped(c: &dyn Crypto, wrapped: &Secret) -> Result<Self> {
+        let mut plain = c.unprotect(&wrapped.0)?;
+        let mut key = Box::new([0u8; 32]);
+        let fits = plain.len() == key.len();
+        if fits {
+            key.copy_from_slice(&plain);
+        }
+        wipe(&mut plain);
+        if fits {
+            Ok(Self(key))
+        } else {
+            Err(PlatformError::Denied)
+        }
+    }
+
+    /// The raw key, for a [`Crypto`] backend only.
+    pub fn expose_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Drop for DataKey {
+    fn drop(&mut self) {
+        wipe(&mut self.0[..]);
+    }
+}
+
+impl fmt::Debug for DataKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DataKey(..)")
     }
 }
 
