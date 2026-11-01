@@ -18,7 +18,7 @@ pub enum PlatformError {
     Busy,
     /// Any other OS failure, as its numeric code (HRESULT or Win32 error); never a path or a name.
     Os(i64),
-    /// A call that needs the `input` lock ran without its proof; raised only in debug builds.
+    /// A call that needs the `input` lock ran without it; raised in every build.
     NoLock,
     /// The caller stopped the call partway, for example `type_text`'s `between` hook on a stop
     /// or when the user starts typing.

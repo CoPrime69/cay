@@ -5,6 +5,7 @@
 
 mod error;
 mod frame;
+mod lock;
 mod traits;
 mod types;
 
@@ -14,6 +15,7 @@ pub mod fakes;
 pub use crossbeam_channel::Receiver;
 pub use error::{PlatformError, Result};
 pub use frame::{BRIDGE_PIPE, FrameError, MAX_FRAME, read_frame, write_frame};
+pub use lock::{HeldLocks, Lock};
 pub use traits::*;
 pub use types::*;
 

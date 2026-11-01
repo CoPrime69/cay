@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-/// A top-level window, as the platform layer names it.
-pub use cay_platform::WindowId;
+/// A top-level window, a Chrome profile and a Chrome tab, as the platform layer names them.
+pub use cay_platform::{ProfileId, TabId, WindowId};
 
 /// The router's one-symbol skill and element ids.
 pub const ID_ALPHABET: &[u8; 62] =
@@ -46,14 +46,6 @@ pub struct AliasId(pub i64);
 /// A saved trigger that starts a task without a command.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct TriggerId(pub i64);
-
-/// A Chrome profile, by its folder name (`Profile 2`).
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct ProfileId(pub Arc<str>);
-
-/// A Chrome tab within one profile.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct TabId(pub i64);
 
 /// The version of an element list; it moves on every page change, so an action on an old list is refused.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]

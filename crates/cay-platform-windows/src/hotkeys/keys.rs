@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 
 /// A chord as `RegisterHotKey` takes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Keys {
+pub(crate) struct Keys {
     /// `MOD_*` flags, without `MOD_NOREPEAT`.
     pub mods: HOT_KEY_MODIFIERS,
     pub vk: VIRTUAL_KEY,
