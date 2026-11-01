@@ -90,10 +90,14 @@ pub trait Audio: Send + Sync {
 
 /// Display topology.
 pub trait Display: Send + Sync {
-    /// The current topology.
+    /// The current topology, exactly enough to put it back with `set_topology`.
     fn topology(&self) -> Result<Topology>;
-    /// Applies a topology.
+    /// Restores a topology that `topology` returned.
     fn set_topology(&self, t: Topology) -> Result<()>;
+    /// Which of the four modes the current topology is.
+    fn mode(&self) -> Result<DisplayMode>;
+    /// Switches to a mode, as Win+P does; `NotFound` when a display the mode needs is not connected.
+    fn set_mode(&self, m: DisplayMode) -> Result<()>;
 }
 
 /// GPU adapters, VRAM budget and game signals.
