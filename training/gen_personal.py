@@ -212,10 +212,11 @@ class Entities:
 
     def pick(self, pool, lang, split, rng, avoid=()):
         """(words, entity id) from a pool, for a slot in a row of this split, and not one of `avoid`."""
-        while True:
+        for _ in range(ATTEMPTS):
             text, eid = self._pick(pool, lang, split, rng)
             if text not in avoid:
                 return text, eid
+        raise GenError(f"{split}: the pool {pool} has nothing but {sorted(avoid)}")
 
     def _pick(self, pool, lang, split, rng):
         if pool == PERSON_POOL:

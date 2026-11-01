@@ -8,6 +8,7 @@ import contextlib
 import copy
 import io
 import json
+import random
 import re
 import tempfile
 import tomllib
@@ -451,6 +452,13 @@ class ValidationTest(unittest.TestCase):
         change(doc)
         with self.assertRaisesRegex(commands.GenError, message):
             gen.make_inputs(doc, INPUTS.settings, INPUTS.commands)
+
+    def test_a_pool_with_nothing_left_for_a_slot_is_refused_and_does_not_hang(self):
+        entities = gen.split_entities(INPUTS)
+        names = INPUTS.pools["city"]["all"]
+        every = [names[i] for i in entities.own[("city", "all")]["dev"]]
+        with self.assertRaisesRegex(commands.GenError, "city"):
+            entities.pick("city", "en", "dev", random.Random(0), avoid=every)
 
     def test_loads_as_committed(self):
         gen.make_inputs(tomllib.loads(gen.PERSONAL.read_text(encoding="utf-8")), INPUTS.settings, INPUTS.commands)

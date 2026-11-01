@@ -444,14 +444,17 @@ code maps like the code), the rest are `Os(code)`.
   `StateChanged` or at a last read after 5 s (est.). Already in that state is `Ok`; only disabled
   radios is `Denied`; access turned off in Settings is `NeedsConsent`, any other refusal `Denied`;
   no new state in time is `Os(ERROR_TIMEOUT)`, and the switch may still land, so the caller reads
-  the state and does not retry. Radios already switched stay switched when a later one fails.
-  Every call runs on a thread of its own with no apartment, and the caller waits at most 15 s
-  (est.), so any thread may call and a stuck OS call parks that one thread and no worker. On the
+  the state and does not retry. Radios already switched stay switched when a later one fails, and
+  once the caller has stopped waiting no further radio starts to move.
+  Every call runs on a thread of its own in the process's multithreaded apartment, and the caller
+  waits at most 15 s (est.), so any thread may call and a stuck OS call parks that one thread and no
+  worker. The first call adds a reference that keeps that apartment alive for the rest of the
+  process: the `windows` crate caches the radios class's factory, and the last thread leaving the
+  apartment would otherwise unload the class under it, so the next call crashes. On the
   baseline laptop, with a debug build, a read took 19 to 57 ms the first time in a process and 1
   to 23 ms after that; `RequestAccessAsync` from an unpackaged, unsigned test executable answers
-  `Allowed` without a prompt. The default tests never move a radio, and
-  `switching_is_read_back_and_undone` is ignored, so `SetStateAsync` from an unpackaged executable
-  has not been run yet. The Native Wifi fallback (`WlanDisconnect` and the profile's auto-connect)
+  `Allowed` without a prompt. The default tests only read; every test that calls a switch is
+  ignored, so `SetStateAsync` from an unpackaged executable has not been run yet. The Native Wifi fallback (`WlanDisconnect` and the profile's auto-connect)
   is not built; it comes only if that hand run finds the radios API refused.
 
 ## 8. Model server client

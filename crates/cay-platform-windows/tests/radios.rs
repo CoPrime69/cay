@@ -1,6 +1,5 @@
 //! `WinRadios` on the real OS. The default tests only read; builders and CI need their network, so
-//! the one test that switches a radio is ignored and must be run by hand on a machine that can
-//! lose it.
+//! every test that calls a switch is ignored and must be run by hand on a machine that can lose it.
 
 #![cfg(windows)]
 
@@ -57,7 +56,8 @@ fn reading_works_from_a_thread_in_a_single_threaded_apartment() {
     assert_eq!(on_sta, on_this_thread);
 }
 
-/// Asks a radio for the state it is already in, so nothing moves whatever the code does.
+/// Asks a radio for the state a read reports. On a machine with two adapters, one on and one off,
+/// that moves the second, and a bug in the switch could move either, so this is never a default test.
 fn asks_for_the_current_state(
     name: &str,
     read: impl Fn() -> Result<RadioState, PlatformError>,
@@ -74,7 +74,8 @@ fn asks_for_the_current_state(
 }
 
 #[test]
-fn asking_for_the_current_state_succeeds_and_moves_nothing() {
+#[ignore = "calls the real switches, which a bug or a second adapter can turn into a real move; run by hand"]
+fn asking_for_the_current_state_succeeds() {
     asks_for_the_current_state(
         "wifi",
         || WinRadios.wifi_state(),

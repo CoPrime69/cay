@@ -89,7 +89,7 @@ Each rate is followed by its count and denominator; `latin_share` is the hypothe
 ## Scoring the rules router
 
 ```
-cargo run -p cay-bench -- eval --split dev [--subset 100] [--data <file.jsonl>]
+cargo run -p cay-bench -- eval --split dev [--subset 100]
 ```
 
 It rebuilds the split with `training/gen_commands.py` (the data is not committed, docs/training.md) in a
@@ -102,10 +102,16 @@ temporary folder, stops if the result differs from `evals/router/commands.lock.j
 - `exact_match` is exact matches out of all rows, `precision` out of the rows the rules decided, and `miss` the rows
   left for the model router. Each `wrong <template id> <n>` line names a template the rules decided wrongly, and never
   the words. A reply, badge or list pick on a command row counts as wrong.
-- `--subset N` takes N evenly spaced rows, so the same ones come back every run and both languages are in them.
-- `--data <file>` scores that file as given and says it was not checked against the lock. A row whose `split` is not
-  the one asked for stops the run, so the test file cannot be scored as dev.
+- `--subset N` takes N rows, the same ones every run: every template's first row before any template's second, with the
+  languages in turn, so a small subset still reaches nearly every skill.
+- A row whose `split` is not the one asked for stops the run, so test rows cannot be scored as dev.
 - **The test split** is for measuring bars. `--split test` needs `--gate`; do not use it while working on the router.
+
+Read the numbers with the data in mind. The set is built to test the model router on wording it has not seen: the split
+holds templates out, most templates are paraphrases no manifest lists, most rows have a carrier word around the command
+("please", "zara"), and some skills have no phrases or patterns at all. The rules match only what a manifest lists, so
+`exact_match` and `miss` say how much the rules cover, which is speed and not accuracy: a miss just goes to the model
+router. `precision` is the figure that counts against them, because nothing catches a wrong plan the rules decide.
 
 There is no pass or fail here: the rules have no accuracy bar of their own, so the command exits 0 whatever it
 measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.

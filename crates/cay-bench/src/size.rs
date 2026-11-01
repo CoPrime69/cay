@@ -286,6 +286,19 @@ mod tests {
     }
 
     #[test]
+    fn only_update_moves_the_baseline() {
+        let f = Folder::new("still");
+        let text = line(1000);
+        let base = f.baseline(&text);
+        for bytes in [900, 1050, 2000] {
+            let exe = f.exe(bytes);
+            size(&["--exe", &exe, "--baseline", &base]).unwrap();
+            size(&["--exe", &exe, "--baseline", &base, "--size-ok"]).unwrap();
+            assert_eq!(fs::read_to_string(&base).unwrap(), text, "{bytes}");
+        }
+    }
+
+    #[test]
     fn update_records_this_platform_and_keeps_the_others() {
         let f = Folder::new("update");
         let exe = f.exe(1234);

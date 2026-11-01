@@ -19,8 +19,7 @@ use serde::Deserialize;
 use crate::dataset::{self, repo_root};
 use crate::metrics::Share;
 
-pub const USAGE: &str =
-    "usage: cay-bench eval --split <dev|test> [--subset <n>] [--data <file.jsonl>] [--gate]";
+pub const USAGE: &str = "usage: cay-bench eval --split <dev|test> [--subset <n>] [--gate]";
 
 /// One line of a split's `.jsonl` file (docs/training.md, "Rows").
 #[derive(Debug, Clone, Deserialize)]
@@ -71,11 +70,35 @@ pub struct Report {
     pub wrong_templates: BTreeMap<String, usize>,
 }
 
-/// The indexes to score: all of them, or `subset` evenly spaced ones, so the same subset comes back
-/// every run and both languages (each a block of the file) are represented.
-pub fn pick(len: usize, subset: Option<usize>) -> Vec<usize> {
-    let n = subset.map_or(len, |n| n.min(len));
-    (0..n).map(|i| i * len / n).collect()
+/// The indexes to score, in file order: all of them, or `subset` chosen so the same ones come back
+/// every run: every template's first row before any template's second, with the languages in turn.
+/// Even spacing will not do: the rows go round the skills, so a spacing that shares a factor with the
+/// number of skills lands on the same few.
+pub fn pick(rows: &[Row], subset: Option<usize>) -> Vec<usize> {
+    let Some(n) = subset else {
+        return (0..rows.len()).collect();
+    };
+    let mut of_template = BTreeMap::new();
+    let mut of_language = BTreeMap::new();
+    let mut order: Vec<(usize, usize, usize)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let rank = *of_template
+                .entry(row.template_id.as_str())
+                .and_modify(|seen| *seen += 1)
+                .or_insert(0usize);
+            let turn = *of_language
+                .entry((row.lang.as_str(), rank))
+                .and_modify(|seen| *seen += 1)
+                .or_insert(0usize);
+            (rank, turn, i)
+        })
+        .collect();
+    order.sort_unstable();
+    let mut picked: Vec<usize> = order.into_iter().take(n).map(|(.., i)| i).collect();
+    picked.sort_unstable();
+    picked
 }
 
 /// What the rules make of one row, against its expected line read by the model router's own parser.
@@ -158,8 +181,8 @@ fn same_plan(a: &Plan, b: &Plan) -> bool {
         && a.lines.iter().zip(&b.lines).all(same_line)
 }
 
-/// Scores the subset of `rows`. Fails on a row of another split, so the test file cannot be passed
-/// off as dev.
+/// Scores the subset of `rows`. Fails on a row of another split, so test rows cannot be passed off as
+/// dev.
 pub fn evaluate(
     rows: &[Row],
     split: &str,
@@ -181,7 +204,7 @@ pub fn evaluate(
         by_lang: BTreeMap::new(),
         wrong_templates: BTreeMap::new(),
     };
-    for i in pick(rows.len(), subset) {
+    for i in pick(rows, subset) {
         let row = &rows[i];
         let verdict = score(row, set, rules)?;
         report.all.add(verdict);
@@ -203,7 +226,6 @@ pub fn evaluate(
 struct Options {
     split: String,
     subset: Option<usize>,
-    data: Option<String>,
     gate: bool,
 }
 
@@ -212,7 +234,7 @@ fn parse_args(args: &[String]) -> Option<Options> {
     if command != "eval" {
         return None;
     }
-    let (mut split, mut subset, mut data, mut gate) = (None, None, None, false);
+    let (mut split, mut subset, mut gate) = (None, None, false);
     while let Some((flag, tail)) = rest.split_first() {
         rest = tail;
         if flag == "--gate" && !gate {
@@ -226,14 +248,12 @@ fn parse_args(args: &[String]) -> Option<Options> {
             "--subset" if subset.is_none() => {
                 subset = Some(value.parse().ok().filter(|&n: &usize| n > 0)?);
             }
-            "--data" if data.is_none() => data = Some(value.clone()),
             _ => return None,
         }
     }
     Some(Options {
         split: split?,
         subset,
-        data,
         gate,
     })
 }
@@ -242,13 +262,7 @@ fn parse_args(args: &[String]) -> Option<Options> {
 pub fn run(args: &[String]) -> Result<String, String> {
     let options = parse_args(args).ok_or(USAGE)?;
     dataset::check_split(&options.split, options.gate)?;
-    let (rows, data) = match &options.data {
-        Some(path) => (
-            std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-            format!("{path} (not checked against the lock)"),
-        ),
-        None => dataset::router_split(&options.split)?,
-    };
+    let (rows, data) = dataset::router_split(&options.split)?;
     let root = repo_root();
     let set = ManifestSet::load_dir(&root.join("skills")).map_err(|e| e.to_string())?;
     let lexicon_path = root.join("evals/lexicon.tsv");
@@ -317,6 +331,7 @@ impl fmt::Display for Report {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::OnceLock;
 
     use proptest::prelude::*;
@@ -488,7 +503,7 @@ mod tests {
 
     #[test]
     fn evaluate_refuses_a_row_of_another_split() {
-        // Passing the test file with --split dev must not put test rows in the day-to-day loop.
+        // A generator that mixed up its splits must not put test rows in the day-to-day loop.
         let mut r = row("turn wifi off", "w|off");
         r.split = "test".into();
         let e = evaluate(&[r], "dev", None, "here", skills(), rules()).unwrap_err();
@@ -593,54 +608,83 @@ mod tests {
         assert!(e.contains("--gate"), "{e}");
     }
 
-    #[test]
-    fn a_data_file_is_scored_as_given_and_named_in_the_report() {
-        let dir = std::env::temp_dir().join(format!("cay-bench-eval-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("dev.jsonl");
-        let line = r#"{"words":["turn","wifi","off"],"expected_line":"w|off","lang":"en","template_id":"t","elements":[],"split":"dev"}"#;
-        std::fs::write(&path, format!("{line}\n{line}\n")).unwrap();
-        let path_text = path.to_str().unwrap();
-        let text = run(&args(&["eval", "--split", "dev", "--data", path_text])).unwrap();
-        assert!(text.contains("rows         2"), "{text}");
-        assert!(text.contains(path_text), "{text}");
-        assert!(text.contains("not checked"), "{text}");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_missing_data_file_is_an_error_naming_it() {
-        let e = run(&args(&[
-            "eval",
-            "--split",
-            "dev",
-            "--data",
-            "no-such.jsonl",
-        ]))
-        .unwrap_err();
-        assert!(e.contains("no-such.jsonl"), "{e}");
+    /// `per_language` rows in each language, going round `templates` templates of its own.
+    fn rows_of(per_language: usize, templates: usize) -> Vec<Row> {
+        ["en", "hi-Latn"]
+            .iter()
+            .flat_map(|lang| {
+                (0..per_language).map(move |i| {
+                    let mut r = row("turn wifi off", "w|off");
+                    r.lang = lang.to_string();
+                    r.template_id = format!("t{}/{lang}/00", i % templates);
+                    r
+                })
+            })
+            .collect()
     }
 
     proptest! {
         #[test]
-        fn a_subset_is_the_right_size_in_order_and_in_range(len in 0usize..3000, n in 1usize..3000) {
-            let picked = pick(len, Some(n));
-            prop_assert_eq!(picked.len(), n.min(len));
+        fn a_subset_is_the_right_size_in_order_and_in_range(
+            len in 1usize..500,
+            templates in 1usize..60,
+            n in 1usize..1500,
+        ) {
+            let rows = rows_of(len, templates);
+            let picked = pick(&rows, Some(n));
+            prop_assert_eq!(picked.len(), n.min(rows.len()));
             prop_assert!(picked.windows(2).all(|w| w[0] < w[1]));
-            prop_assert!(picked.iter().all(|&i| i < len));
+            prop_assert!(picked.iter().all(|&i| i < rows.len()));
         }
 
         #[test]
-        fn a_subset_takes_both_halves_evenly(half in 1usize..2000, n in 1usize..2000) {
-            // The rows of a language are one block, so even spacing keeps the languages balanced.
-            let picked = pick(half * 2, Some(n));
-            let first = picked.iter().filter(|&&i| i < half).count();
-            prop_assert!(first.abs_diff(picked.len() - first) <= 1);
+        fn a_subset_takes_the_languages_in_turn(
+            len in 1usize..500,
+            templates in 1usize..60,
+            n in 1usize..1000,
+        ) {
+            let rows = rows_of(len, templates);
+            let picked = pick(&rows, Some(n));
+            let en = picked.iter().filter(|&&i| rows[i].lang == "en").count();
+            prop_assert!(en.abs_diff(picked.len() - en) <= 1);
+        }
+
+        #[test]
+        fn a_subset_takes_no_template_twice_before_taking_every_template_once(
+            len in 1usize..500,
+            templates in 1usize..60,
+            n in 1usize..1000,
+        ) {
+            let rows = rows_of(len, templates);
+            let all: BTreeSet<&str> = rows.iter().map(|r| r.template_id.as_str()).collect();
+            let picked = pick(&rows, Some(n));
+            let distinct: BTreeSet<&str> =
+                picked.iter().map(|&i| rows[i].template_id.as_str()).collect();
+            prop_assert_eq!(distinct.len(), picked.len().min(all.len()));
         }
     }
 
     #[test]
     fn no_subset_takes_every_row() {
-        assert_eq!(pick(3, None), [0, 1, 2]);
+        assert_eq!(pick(&rows_of(2, 1), None), [0, 1, 2, 3]);
+    }
+
+    /// The real data goes round its skills, so a badly chosen subset reaches only a few of them.
+    #[test]
+    fn a_dev_subset_of_a_hundred_reaches_nearly_every_skill_in_both_languages() {
+        let (text, _) = dataset::router_split("dev").unwrap();
+        let rows: Vec<Row> = dataset::parse_jsonl(&text).unwrap();
+        let skill = |r: &Row| r.template_id.split('/').next().unwrap().to_string();
+        let every: BTreeSet<String> = rows.iter().map(skill).collect();
+        let picked = pick(&rows, Some(100));
+        let reached: BTreeSet<String> = picked.iter().map(|&i| skill(&rows[i])).collect();
+        assert!(
+            reached.len() * 10 >= every.len() * 9,
+            "{} of {} skills",
+            reached.len(),
+            every.len()
+        );
+        let en = picked.iter().filter(|&&i| rows[i].lang == "en").count();
+        assert_eq!(en, 50);
     }
 }

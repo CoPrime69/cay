@@ -2,13 +2,15 @@
 
 mod logic;
 
+use std::sync::OnceLock;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cay_platform::{PlatformError, RadioState, Radios, Result};
 use crossbeam_channel::{Sender, bounded};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState as OsState};
 use windows::Foundation::TypedEventHandler;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::core::IInspectable;
 use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
 
@@ -33,11 +35,13 @@ const CALL_LIMIT: Duration = Duration::from_secs(15);
 ///   `StateChanged` signals. Already there is `Ok` with no OS call that changes anything; only
 ///   disabled radios is `Denied`; access the user turned off in Settings is `NeedsConsent`, any
 ///   other refusal `Denied`; no new state in time is `Os(ERROR_TIMEOUT)`, with the switch possibly
-///   still landing, so the caller reads the state and never retries a switch on its own.
-/// - Every call runs on a thread of its own, with no apartment, and the caller waits at most
-///   [`CALL_LIMIT`]. So any thread may call, a single-threaded apartment included, and a stuck OS
-///   call costs one parked thread and never a worker. The WinRT objects live and die on that
-///   thread, and the `StateChanged` handler only pushes a message on a channel.
+///   still landing, so the caller reads the state and never retries a switch on its own. Once the
+///   caller has stopped waiting, no further radio starts to move.
+/// - Every call runs on a thread of its own in the process's multithreaded apartment, which stays
+///   alive from the first call on ([`keep_mta`]), and the caller waits at most [`CALL_LIMIT`]. So
+///   any thread may call, a single-threaded apartment included, and a stuck OS call costs one parked
+///   thread and never a worker. The WinRT objects live and die on that thread, and the
+///   `StateChanged` handler only pushes a message on a channel.
 #[derive(Debug, Default)]
 pub struct WinRadios;
 
@@ -64,13 +68,27 @@ fn read(kind: RadioKind) -> Result<RadioState> {
 }
 
 fn switch(kind: RadioKind, on: bool) -> Result<()> {
+    let give_up = Instant::now() + CALL_LIMIT;
     on_own_thread(CALL_LIMIT, move || {
-        logic::switch(&radios_of(kind)?, on, request_access, CONFIRM_WAIT)
+        logic::switch(&radios_of(kind)?, on, request_access, CONFIRM_WAIT, give_up)
     })
 }
 
-/// Runs `call` on a new thread and waits up to `limit` for its result. A thread with no apartment
-/// joins the process's multithreaded one when `windows` first activates a WinRT class.
+/// Keeps the process's multithreaded apartment alive from now on, so a thread with no apartment is
+/// in it. Without this, the last thread leaving that apartment unloads the radios class while the
+/// `windows` crate still caches its factory, and the next call jumps into the unloaded library. The
+/// cookie is never given back, on purpose.
+fn keep_mta() -> Result<()> {
+    static KEPT: OnceLock<Result<()>> = OnceLock::new();
+    *KEPT.get_or_init(|| {
+        // SAFETY: no preconditions; it only adds a reference to the apartment.
+        unsafe { CoIncrementMTAUsage() }
+            .map(|_| ())
+            .map_err(from_hresult)
+    })
+}
+
+/// Runs `call` on a new thread in the multithreaded apartment and waits up to `limit` for its result.
 fn on_own_thread<T: Send + 'static>(
     limit: Duration,
     call: impl FnOnce() -> Result<T> + Send + 'static,
@@ -80,7 +98,7 @@ fn on_own_thread<T: Send + 'static>(
         .name("radios".into())
         .spawn(move || {
             // The caller may have stopped waiting.
-            let _ = done.send(call());
+            let _ = done.send(keep_mta().and_then(|()| call()));
         })
         .map_err(|e| from_io(&e))?;
     result.recv_timeout(limit).unwrap_or(Err(TIMED_OUT))
@@ -190,7 +208,7 @@ mod tests {
     /// The real OS. Asking for access moves no radio; a machine with no radios API refuses.
     #[test]
     fn asking_the_os_for_access_changes_no_state() {
-        let before = logic::read(&radios_of(RadioKind::WiFi).unwrap_or_default());
+        let before = read(RadioKind::WiFi);
         let answer = on_own_thread(CALL_LIMIT, request_access);
         println!("access: {answer:?}");
         assert!(
@@ -203,10 +221,7 @@ mod tests {
             ),
             "{answer:?}"
         );
-        assert_eq!(
-            logic::read(&radios_of(RadioKind::WiFi).unwrap_or_default()),
-            before
-        );
+        assert_eq!(read(RadioKind::WiFi), before);
     }
 
     #[test]

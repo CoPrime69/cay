@@ -195,6 +195,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn data_that_differs_from_the_committed_lock_stops_the_run() {
+        let dir = std::env::temp_dir().join(format!("cay-bench-lock-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let script = dir.join("other_data.py");
+        std::fs::write(
+            &script,
+            "import pathlib, sys\npathlib.Path(sys.argv[4]).write_text('{}')\n",
+        )
+        .unwrap();
+        let committed = dir.join("committed.json");
+        std::fs::write(&committed, LOCK).unwrap();
+        let files = ["dev.jsonl".to_string()];
+        let e = generate_in(&script, &committed, &dir.join("out"), &files).unwrap_err();
+        assert!(e.contains("differs"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Runs the real generator: the same committed inputs give the same report, and the data's hash
     /// is the committed one.
     #[test]

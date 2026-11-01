@@ -34,12 +34,14 @@ pub(super) fn read<R: OsRadio>(radios: &[R]) -> Result<RadioState> {
 /// Turns every radio of one kind on or off and waits up to `wait` per radio for it to report the
 /// new state. A radio already there or disabled is left alone; `access` runs only when one will
 /// move. `Denied` when all are disabled. On an error the radios already switched stay switched:
-/// nothing is retried or rolled back, and the caller's verify reads the state.
+/// nothing is retried or rolled back, and the caller's verify reads the state. At `give_up` the
+/// caller has stopped waiting, so from then on no further radio starts to move.
 pub(super) fn switch<R: OsRadio>(
     radios: &[R],
     on: bool,
     access: impl FnOnce() -> Result<()>,
     wait: Duration,
+    give_up: Instant,
 ) -> Result<()> {
     let want = if on { RadioState::On } else { RadioState::Off };
     let mut movable = Vec::with_capacity(radios.len());
@@ -59,9 +61,12 @@ pub(super) fn switch<R: OsRadio>(
         };
     }
     access()?;
-    movable
-        .iter()
-        .try_for_each(|r| move_one(*r, on, want, wait))
+    movable.iter().try_for_each(|r| {
+        if Instant::now() >= give_up {
+            return Err(TIMED_OUT);
+        }
+        move_one(*r, on, want, wait)
+    })
 }
 
 /// Watches first, so a change that lands right after `set` is not missed.
@@ -153,6 +158,10 @@ mod tests {
         Ok(())
     }
 
+    fn later() -> Instant {
+        Instant::now() + LONG
+    }
+
     #[test]
     fn reading_no_radio_is_not_found() {
         assert_eq!(read::<Scripted>(&[]), Err(PlatformError::NotFound));
@@ -186,6 +195,7 @@ mod tests {
                 Ok(())
             },
             LONG,
+            later(),
         );
         assert_eq!(got, Err(PlatformError::NotFound));
         assert!(!asked.get());
@@ -204,6 +214,7 @@ mod tests {
                     Ok(())
                 },
                 LONG,
+                later(),
             );
             assert_eq!(got, Ok(()));
             assert!(!asked.get());
@@ -215,7 +226,7 @@ mod tests {
     fn a_disabled_radio_is_denied_with_no_os_call() {
         for on in [true, false] {
             let r = radio(RadioState::Disabled);
-            let got = switch(std::slice::from_ref(&r), on, allowed, LONG);
+            let got = switch(std::slice::from_ref(&r), on, allowed, LONG, later());
             assert_eq!(got, Err(PlatformError::Denied));
             assert!(r.calls.borrow().is_empty());
             assert_eq!(r.state.get(), RadioState::Disabled);
@@ -230,6 +241,7 @@ mod tests {
             false,
             || Err(PlatformError::NeedsConsent),
             LONG,
+            later(),
         );
         assert_eq!(got, Err(PlatformError::NeedsConsent));
         assert!(r.calls.borrow().is_empty());
@@ -239,7 +251,7 @@ mod tests {
     #[test]
     fn switching_watches_before_it_sets_and_stops_watching_after() {
         let r = radio(RadioState::On);
-        let got = switch(std::slice::from_ref(&r), false, allowed, LONG);
+        let got = switch(std::slice::from_ref(&r), false, allowed, LONG, later());
         assert_eq!(got, Ok(()));
         assert_eq!(r.state.get(), RadioState::Off);
         assert_eq!(*r.calls.borrow(), ["watch", "set", "unwatch"]);
@@ -253,7 +265,7 @@ mod tests {
             radio(RadioState::Off),
             radio(RadioState::On),
         ];
-        assert_eq!(switch(&rs, false, allowed, LONG), Ok(()));
+        assert_eq!(switch(&rs, false, allowed, LONG, later()), Ok(()));
         assert_eq!(read(&rs), Ok(RadioState::Off));
         assert_eq!(rs[1].state.get(), RadioState::Disabled);
         assert!(rs[1].calls.borrow().is_empty());
@@ -265,7 +277,7 @@ mod tests {
     fn a_refused_set_comes_back_as_is_and_the_watcher_is_removed() {
         let mut r = radio(RadioState::Off);
         r.set_fails = Some(PlatformError::Denied);
-        let got = switch(std::slice::from_ref(&r), true, allowed, LONG);
+        let got = switch(std::slice::from_ref(&r), true, allowed, LONG, later());
         assert_eq!(got, Err(PlatformError::Denied));
         assert_eq!(*r.calls.borrow(), ["watch", "set", "unwatch"]);
     }
@@ -276,7 +288,10 @@ mod tests {
         let mut second = radio(RadioState::On);
         second.set_fails = Some(PlatformError::Busy);
         let rs = [radio(RadioState::On), second];
-        assert_eq!(switch(&rs, false, allowed, LONG), Err(PlatformError::Busy));
+        assert_eq!(
+            switch(&rs, false, allowed, LONG, later()),
+            Err(PlatformError::Busy)
+        );
         assert_eq!(rs[0].state.get(), RadioState::Off);
     }
 
@@ -285,7 +300,7 @@ mod tests {
         let mut r = radio(RadioState::On);
         r.stuck = true;
         let wait = Duration::from_millis(20);
-        let got = switch(std::slice::from_ref(&r), false, allowed, wait);
+        let got = switch(std::slice::from_ref(&r), false, allowed, wait, later());
         assert_eq!(got, Err(TIMED_OUT));
         assert_eq!(*r.calls.borrow(), ["watch", "set", "unwatch"]);
     }
@@ -295,8 +310,23 @@ mod tests {
         let mut r = radio(RadioState::On);
         r.silent = true;
         let wait = Duration::from_millis(5);
-        let got = switch(std::slice::from_ref(&r), false, allowed, wait);
+        let got = switch(std::slice::from_ref(&r), false, allowed, wait, later());
         assert_eq!(got, Ok(()));
+    }
+
+    #[test]
+    fn at_the_callers_limit_no_radio_is_touched() {
+        let r = radio(RadioState::On);
+        let got = switch(
+            std::slice::from_ref(&r),
+            false,
+            allowed,
+            LONG,
+            Instant::now(),
+        );
+        assert_eq!(got, Err(TIMED_OUT));
+        assert!(r.calls.borrow().is_empty());
+        assert_eq!(r.state.get(), RadioState::On);
     }
 
     /// A radio whose state moves on another thread some time after `set`, as a driver's does.
@@ -327,13 +357,27 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_radio_past_the_callers_limit_stops_the_next_one_from_starting() {
+        let late = || Late {
+            state: Arc::new(Mutex::new(RadioState::Off)),
+            watcher: RefCell::default(),
+        };
+        let rs = [late(), late()];
+        // The first radio takes 20 ms to move, so the limit has passed before the second one's turn.
+        let give_up = Instant::now() + Duration::from_millis(1);
+        let got = switch(&rs, true, allowed, LONG, give_up);
+        assert_eq!(got, Err(TIMED_OUT));
+        assert_eq!(*rs[1].state.lock().unwrap(), RadioState::Off);
+    }
+
+    #[test]
     fn the_wait_ends_on_the_change_event_and_not_at_the_limit() {
         let r = Late {
             state: Arc::new(Mutex::new(RadioState::Off)),
             watcher: RefCell::default(),
         };
         let t = Instant::now();
-        let got = switch(std::slice::from_ref(&r), true, allowed, LONG);
+        let got = switch(std::slice::from_ref(&r), true, allowed, LONG, later());
         assert_eq!(got, Ok(()));
         assert!(t.elapsed() < LONG / 2);
     }
