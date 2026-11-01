@@ -158,40 +158,51 @@ fn leaves_a_thread_without_com_as_it_found_it() {
     .unwrap();
 }
 
-/// The id of an endpoint that is disabled, unplugged or not present, if this PC has one.
-fn inactive_endpoint() -> Option<DeviceId> {
+/// Every endpoint Core Audio knows, read without `WinAudio`: its id and whether it is active.
+fn all_endpoints() -> Vec<(DeviceId, bool)> {
     // SAFETY: balanced by the CoUninitialize below; every COM object is dropped before it.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .unwrap();
-    let id = (|| {
+    let list = (|| -> windows::core::Result<Vec<_>> {
         // SAFETY: COM is initialised; each call gets valid constants or an index below the count.
         unsafe {
             let e: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
-            let all = e
-                .EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))
-                .ok()?;
-            for i in 0..all.GetCount().ok()? {
-                let d = all.Item(i).ok()?;
-                if d.GetState().ok()? != DEVICE_STATE_ACTIVE {
-                    let p = d.GetId().ok()?;
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+            let all = e.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))?;
+            (0..all.GetCount()?)
+                .map(|i| {
+                    let d = all.Item(i)?;
+                    let p = d.GetId()?;
                     let id = String::from_utf16_lossy(p.as_wide());
                     CoTaskMemFree(Some(p.0 as *const _));
-                    return Some(DeviceId(id));
-                }
-            }
-            None
+                    Ok((DeviceId(id), d.GetState()? == DEVICE_STATE_ACTIVE))
+                })
+                .collect()
         }
-    })();
+    })()
+    .map_err(|e| e.code());
     // SAFETY: balances the CoInitializeEx above.
     unsafe { CoUninitialize() };
-    id
+    list.unwrap()
+}
+
+#[test]
+fn lists_every_active_endpoint_and_no_other() {
+    let mut want: Vec<_> = all_endpoints()
+        .into_iter()
+        .filter_map(|(id, active)| active.then_some(id))
+        .collect();
+    let mut got: Vec<_> = devices().into_iter().map(|d| d.id).collect();
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(got, want);
 }
 
 #[test]
 fn an_endpoint_that_is_not_active_is_not_found() {
-    let Some(id) = inactive_endpoint() else {
+    let inactive = all_endpoints().into_iter().find(|(_, active)| !active);
+    let Some((id, _)) = inactive else {
         println!("no inactive endpoint on this PC; nothing to check");
         return;
     };
