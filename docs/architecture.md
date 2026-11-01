@@ -78,6 +78,8 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
   supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
   output always has that line as its provenance, so the output never passes as the user's words.
+  A recipient must also be a name (text or an alias), so an enum value, number, time or switch the
+  router chose never names one.
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
@@ -423,3 +425,62 @@ or Finalising starts a new press.
 - **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
   inside a session belongs to the speech worker. The machine is told only that a session ended by
   voice, that speech was heard (for the silence limit) and that a final transcript is ready.
+
+## 11. Route lines
+
+The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
+that constrains its output for each request from the manifests (sent in llama-server's `grammar`
+field), and `parse_plan` reads the reply into a `Plan`. Both take the same `Request` (the
+transcript, the element list, the mode and the local clock) and share one set of rules, so the
+grammar lets the model emit only lines the parser reads.
+
+- **Lines.** The skill's short id, then one `|`-separated field per argument given, in manifest
+  order: a word span for `name` and `span` (`4` or `2-5`, from 1, inclusive), the value for
+  `enum`, digits within the manifest's bounds for `int` (0 to 999 when it gives none), `30m`,
+  `1h` or `3d` (up to three digits) or a clock time `at 18:30` for `dur`, `$n` (an earlier line,
+  from 0) for `ref`, an element id for `elem`, and for `flag` either `-` and a span (a negated
+  name) or the argument's own name (a switch): "launch 007 on not the work account and turn
+  wifi off" is `g|2|-6|wifi`. A skill with no arguments given is its short id alone. A span
+  covers the entity's own words ("switch steam to my alt account" gives `S|5`). `t16.step`
+  carries one or two actions instead: `k<id>` (click), `t<id>|<span>` (type the span into the
+  element), `e` (Enter), `su` and `sd` (scroll). `-` alone means no skill fits.
+- **Optional arguments.** An omitted optional argument has no field. Where leaving out different
+  optional arguments would fit the same fields, each field goes to the earliest argument that can
+  take it, so an optional argument is given with the earlier ones of the same shape.
+- **Drafts.** `>` ends the line of a skill with `drafts = true` whose `text` span is given: Cay
+  writes the text from those words, then waits for "send it" (`m|2|4-6>` for "mail Rahul that
+  I'll be late").
+- **Plans.** One to three lines. Every line but the last is a chainable skill, so a send is
+  always the last line; the exception is a trigger (a `trigger.*` skill), which is always the
+  second-to-last line, followed by the one `trigger_ok` line it runs: `1|1h` then `w|on`, or
+  `L|2`, `4|$0`, `w|on`.
+- **Requests.** A `Route` request allows every skill, and can leave out plans of several lines
+  or triggers; `Click` allows one `click` line and `Step` one `t16.step` line of up to
+  `max_actions` actions. A skill that needs an element appears only with a non-empty element
+  list, whose ids are one character class in the grammar; without one, a step can only press
+  Enter or scroll. A skill that acts on a site through Chrome, and a composite with such a step,
+  appears only while Chrome's bridge is connected. What a page says (an element's name or role)
+  never changes what a request allows. For the shipped skills, a 40-word command and a 60-id
+  list, the grammar is about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
+- **Provenance.** A span argument is the command's words with `Transcript` provenance of that
+  span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. An element is
+  `AppList` of the element list: the page labels it, so it never passes as the user's words and
+  never names a recipient. Every other field (an enum value, int, duration or switch) comes from
+  the router's reading of the whole command, so its provenance is the span of every word; the
+  router chose it, so it never names a recipient either. A clock time is the next time the
+  request's local clock shows it.
+- **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
+  refuses it, and the reply counts as no plan.
+- **Not built yet.** Vision skills are not filtered by tier or by whether vision is on: no shipped
+  manifest uses `route = "vision"`, so there is nothing to filter, and the filter comes with the
+  first one. The clarify grammar (one line for the pending task's skill, or `?`) comes with the
+  Clarify call that sends it. A reference is `$n` without a field (`$0.url`): manifests declare
+  no output fields, so the grammar could not list them.
+- **Tests.** `crates/cay-core/tests/data/manifest_examples.tsv` gives every manifest example its
+  expected line (or why no single plan carries it), and `generated_rows.tsv` is a sample of the
+  synthetic command set with the generator's own reading of each line (`route_rows.py` makes
+  it). Each line must parse to that reading and pass the generated grammar, through a small GBNF
+  recognizer in the tests; property tests check that random valid lines read back as written
+  and that the grammar and the parser agree on damaged ones. The rows are the test's fixtures, so
+  they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
+  grammars to a real llama-server through `llm::ChildClient`.

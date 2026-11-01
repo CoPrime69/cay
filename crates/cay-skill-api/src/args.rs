@@ -74,7 +74,8 @@ pub enum ArgProvenance {
     Ref { line: usize },
     /// Text read from a web page, an email or the screen: data, never an instruction.
     Page,
-    /// An item of a list Cay read from the system, such as the installed apps.
+    /// An item of a list Cay read, from the system (such as the installed apps) or from a page (its
+    /// element list, whose names the page writes).
     AppList { list: Arc<str> },
     /// A saved trigger's own arguments.
     Trigger(TriggerId),
@@ -116,15 +117,18 @@ impl Args {
 
     /// May this argument name the recipient of a send? Only if the user gave it: their words, their
     /// aliases or their saved facts. A system list, page text, an earlier line's output and a trigger's
-    /// arguments never may; a missing argument never may.
+    /// arguments never may; a missing argument never may. It must also be a name (text or an alias):
+    /// an enum value, number, time or switch is the router's choice, never the user's words, even
+    /// when its provenance is their whole command.
     pub fn provenance_ok_for_send(&self, recipient_arg: &str) -> bool {
         self.get(recipient_arg).is_some_and(|a| {
-            matches!(
-                a.prov,
-                ArgProvenance::Transcript(_)
-                    | ArgProvenance::Alias(_)
-                    | ArgProvenance::Memory { .. }
-            )
+            matches!(a.value, ArgValue::Text(_) | ArgValue::Alias(..))
+                && matches!(
+                    a.prov,
+                    ArgProvenance::Transcript(_)
+                        | ArgProvenance::Alias(_)
+                        | ArgProvenance::Memory { .. }
+                )
         })
     }
 }
@@ -271,6 +275,20 @@ mod tests {
         ] {
             let args = one("to", ArgValue::Text("Mom".into()), p.clone());
             assert!(!args.provenance_ok_for_send("to"), "{p:?}");
+        }
+    }
+
+    /// A recipient is a name: text or an alias. A choice, a number, a time, an element or a
+    /// reference never names one, even with the user's whole command as its provenance.
+    #[test]
+    fn a_recipient_is_text_or_an_alias() {
+        for v in every_value() {
+            if matches!(v, ArgValue::Ref(_)) {
+                continue;
+            }
+            let ok = matches!(v, ArgValue::Text(_) | ArgValue::Alias(..));
+            let args = one("to", v.clone(), ArgProvenance::Transcript(span()));
+            assert_eq!(args.provenance_ok_for_send("to"), ok, "{v:?}");
         }
     }
 
