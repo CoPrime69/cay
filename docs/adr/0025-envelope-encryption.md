@@ -1,6 +1,6 @@
 # ADR-0025: Envelope encryption for the store: a DPAPI-wrapped data key in Credential Manager and AES-256-GCM per column
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-01
 - Deciders: CoPrime69
 - Spike: none; tested by unit tests on the fakes and the M6 other-user test
