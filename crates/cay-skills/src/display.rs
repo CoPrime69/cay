@@ -61,6 +61,7 @@ impl Skill for Topology {
         wanted(args)?;
         ctx.platform.display.mode().map_err(explained)?;
         Ok(Precheck {
+            target: None,
             ok: true,
             warnings: Vec::new(),
             locks: Vec::new(),

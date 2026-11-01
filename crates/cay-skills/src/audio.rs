@@ -135,6 +135,7 @@ impl Skill for SwitchOutput {
         }
         device(args, ctx)?;
         Ok(Precheck {
+            target: None,
             ok: true,
             warnings: Vec::new(),
             locks: Vec::new(),

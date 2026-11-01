@@ -87,6 +87,7 @@ impl Skill for Mkdir {
         name_arg(args, ctx)?;
         parent_ready(&parent(args, ctx)?, ctx)?;
         Ok(Precheck {
+            target: None,
             ok: true,
             warnings: Vec::new(),
             locks: Vec::new(),
