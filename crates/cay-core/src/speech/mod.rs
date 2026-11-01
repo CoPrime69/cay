@@ -8,17 +8,16 @@ const FRAME_SAMPLES: usize = 160;
 /// Mel frames in one of its chunks.
 const CHUNK_FRAMES: usize = 100;
 
-/// Cuts a window that overruns a whole number of chunks by at most one mel frame back to
-/// (100k - 1) x 160 samples. llama.cpp's preprocessor keeps n/160 + 1 mel frames and zero-pads them
-/// to whole chunks of 100, so a window of whole seconds would otherwise gain a chunk of padding,
-/// which changes some transcripts. Any other window is left alone: cutting it to that length
-/// would lose up to a second of what the user said.
+/// Cuts a window whose extra mel frame would start a chunk of padding back to (100k - 1) x 160
+/// samples, losing at most 319 samples. llama.cpp's preprocessor keeps n/160 + 1 mel frames and
+/// zero-pads them to whole chunks of 100, so a window of whole seconds would otherwise gain a chunk
+/// of nothing but padding, which changes some transcripts. Any other window is left alone: its last
+/// chunk holds speech, and cutting back to that length would lose up to a second of what the user
+/// said.
 pub fn trim_window(samples: &[i16]) -> &[i16] {
-    let chunk = CHUNK_FRAMES * FRAME_SAMPLES;
-    let k = (samples.len() + FRAME_SAMPLES) / chunk;
-    let target = (k * chunk).saturating_sub(FRAME_SAMPLES);
-    if k > 0 && samples.len() - target <= FRAME_SAMPLES {
-        &samples[..target]
+    let frames = samples.len() / FRAME_SAMPLES;
+    if frames > 0 && frames.is_multiple_of(CHUNK_FRAMES) {
+        &samples[..(frames - 1) * FRAME_SAMPLES]
     } else {
         samples
     }
@@ -34,8 +33,9 @@ mod tests {
             (16_000, 15_840),
             (160_000, 159_840),
             (15_840, 15_840),
-            (15_900, 15_840),
-            (16_001, 16_001),
+            (15_999, 15_999),
+            (16_159, 15_840),
+            (16_160, 16_160),
             (15_839, 15_839),
             (24_000, 24_000),
             (0, 0),
@@ -50,6 +50,17 @@ mod tests {
         for k in 1..30 {
             let n = trim_window(&vec![0; k * 16_000]).len();
             assert_eq!(n / 160 + 1, k * 100);
+        }
+    }
+
+    /// n/160 + 1 mel frames: no result starts a chunk with its last frame, and a cut is small.
+    #[test]
+    fn no_length_keeps_a_chunk_of_only_padding_or_loses_two_mel_frames() {
+        let window = vec![0; 80_000];
+        for n in 160..window.len() {
+            let got = trim_window(&window[..n]).len();
+            assert_ne!((got / 160 + 1) % 100, 1, "{n}");
+            assert!(n - got < 320, "{n}");
         }
     }
 

@@ -1337,7 +1337,14 @@ mod launching {
                 device: Some("CUDA0".into()),
                 cores: 16,
             };
-            server_line(s, &files).unwrap_or_default()
+            if s.kind == Child::Stt {
+                LaunchSpec {
+                    exe: PathBuf::from("cay-stt.exe"),
+                    ..LaunchSpec::default()
+                }
+            } else {
+                server_line(s, &files).unwrap()
+            }
         };
         let installed = [
             Component::Router,

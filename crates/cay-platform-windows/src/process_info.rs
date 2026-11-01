@@ -66,8 +66,8 @@ fn created(process: *mut std::ffi::c_void) -> Result<u64> {
     Ok(u64::from(at.dwHighDateTime) << 32 | u64::from(at.dwLowDateTime))
 }
 
-/// The pid of the process that started this one, by the process list.
-fn parent_pid() -> Result<u32> {
+/// The pid of the process that started `child`, by the process list.
+fn parent_pid(child: u32) -> Result<u32> {
     // SAFETY: no preconditions; failure returns INVALID_HANDLE_VALUE, checked next.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
@@ -78,12 +78,10 @@ fn parent_pid() -> Result<u32> {
     // SAFETY: plain data, so all zeros is valid; `dwSize` is set next.
     let mut entry: PROCESSENTRY32W = unsafe { mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    // SAFETY: no preconditions.
-    let me = unsafe { GetCurrentProcessId() };
     // SAFETY: the snapshot is valid and `entry.dwSize` is set.
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
     while more != 0 {
-        if entry.th32ProcessID == me {
+        if entry.th32ProcessID == child {
             return Ok(entry.th32ParentProcessID);
         }
         // SAFETY: as above.
@@ -92,18 +90,37 @@ fn parent_pid() -> Result<u32> {
     Err(PlatformError::NotFound)
 }
 
-/// The image of the process that started this one. Windows records only the parent's pid, which a
-/// later process can reuse once the parent exits, so a holder of that pid younger than this
-/// process is not the parent and is `NotFound`.
-pub fn parent_image() -> Result<PathBuf> {
-    let pid = parent_pid()?;
-    let parent = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    // SAFETY: the pseudo-handle needs no closing and is always valid.
-    let me = unsafe { GetCurrentProcess() };
-    if created(parent.as_raw_handle())? > created(me)? {
-        return Err(PlatformError::NotFound);
-    }
-    // The handle above keeps the pid from being reused while the image is read.
+/// The images of the processes that started this one, nearest first, at most `depth`. Windows
+/// records only a parent's pid, which a later process can reuse once the parent exits, so the walk
+/// stops at a holder of that pid younger than its child, or at any process it cannot read.
+pub fn ancestors(depth: usize) -> Vec<PathBuf> {
+    let mut images = Vec::new();
     let mut buf = vec![0u16; 32 * 1024];
-    image_path(pid, &mut buf).ok_or(PlatformError::Denied)
+    // SAFETY: no preconditions.
+    let mut child = unsafe { GetCurrentProcessId() };
+    // SAFETY: the pseudo-handle needs no closing and is always valid.
+    let Ok(mut child_created) = created(unsafe { GetCurrentProcess() }) else {
+        return images;
+    };
+    while images.len() < depth {
+        let Ok(pid) = parent_pid(child) else {
+            break;
+        };
+        let Ok(parent) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+            break;
+        };
+        let Ok(at) = created(parent.as_raw_handle()) else {
+            break;
+        };
+        if at > child_created {
+            break;
+        }
+        // The handle above keeps the pid from being reused while the image is read.
+        let Some(image) = image_path(pid, &mut buf) else {
+            break;
+        };
+        images.push(image);
+        (child, child_created) = (pid, at);
+    }
+    images
 }

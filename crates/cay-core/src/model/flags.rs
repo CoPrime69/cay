@@ -24,7 +24,8 @@ pub struct ServerFiles {
     pub slot_dir: Option<PathBuf>,
     /// The `--list-devices` name of the chosen adapter; required on the GPU.
     pub device: Option<String>,
-    /// Logical CPU cores, for the thread count on the CPU.
+    /// Physical CPU cores, for the thread count on the CPU: its spinning threads do badly on shared
+    /// cores.
     pub cores: usize,
 }
 
@@ -49,11 +50,8 @@ pub fn flags_for(spec: &ChildSpec, files: &ServerFiles) -> Option<Vec<OsString>>
         }
         Placement::Cpu => {
             a.words("-ngl 0 --fit off -lm mmap");
-            let threads = if game_mode {
-                4
-            } else {
-                cpu_threads(files.cores)
-            };
+            let threads = cpu_threads(files.cores);
+            let threads = if game_mode { threads.min(4) } else { threads };
             a.text("-t", &threads.to_string());
         }
     }
@@ -88,7 +86,8 @@ pub fn flags_for(spec: &ChildSpec, files: &ServerFiles) -> Option<Vec<OsString>>
     Some(a.0)
 }
 
-/// A child's launch line without its port and key, which `Driver` adds at each launch.
+/// A child's launch line without its port and key, which `Driver` adds at each launch. `None` means
+/// this child cannot start: count it as a failed load, never launch a default in its place.
 pub fn server_line(spec: &ChildSpec, files: &ServerFiles) -> Option<LaunchSpec> {
     Some(LaunchSpec {
         exe: files.exe.clone(),
@@ -196,6 +195,16 @@ mod tests {
         ));
         assert!(got.contains(" --prio -1 "), "{got}");
         assert!(got.contains(" -t 4 "), "{got}");
+        let mut few = files();
+        few.cores = 4;
+        let s = spec(
+            Child::SmallRouter,
+            Placement::Cpu,
+            ProcPriority::BelowNormal,
+        );
+        let args = flags_for(&s, &few).unwrap();
+        let at = args.iter().position(|a| a == "-t").unwrap();
+        assert_eq!(args[at + 1], "2", "game mode never takes more than usual");
     }
 
     #[test]

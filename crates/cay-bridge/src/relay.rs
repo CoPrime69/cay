@@ -2,11 +2,12 @@
 //! bug here cannot act on a page.
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use cay_platform::{BRIDGE_PIPE, FrameError, Ipc, read_frame, write_frame};
+use cay_platform::{BRIDGE_PIPE, Conn, FrameError, Ipc, in_folder, read_frame, write_frame};
 
 /// Told to the extension when a message cannot reach `cay.exe`. It has id 0 because the relay
 /// never reads a message's own id.
@@ -49,9 +50,11 @@ impl<W: Write> Link<W> {
 }
 
 /// Relays until Chrome closes stdin (`Ok`) or sends a frame that must be refused (`Err`). Either
-/// ends the process, which ends the connection.
+/// ends the process, which ends the connection. Only a server whose image is in `cay_folder` gets
+/// a frame.
 pub fn run<W: Write + Send + 'static>(
     ipc: Arc<dyn Ipc>,
+    cay_folder: PathBuf,
     mut chrome_in: impl Read,
     chrome_out: W,
 ) -> Result<(), FrameError> {
@@ -61,7 +64,7 @@ pub fn run<W: Write + Send + 'static>(
         chrome: Mutex::new(chrome_out),
     });
     let other = Arc::clone(&link);
-    thread::spawn(move || from_cay(&*ipc, &other));
+    thread::spawn(move || from_cay(&*ipc, &cay_folder, &other));
     let end = loop {
         match read_frame(&mut chrome_in) {
             Ok(Some(frame)) => {
@@ -97,15 +100,23 @@ fn forward<W>(link: &Link<W>, frame: Vec<u8>) -> bool {
     sent
 }
 
-/// Keeps a connection to `cay.exe` and copies its frames to Chrome.
-fn from_cay<W: Write>(ipc: &dyn Ipc, link: &Link<W>) {
+/// A connection to the pipe, if the process serving it is from `cay.exe`'s install. Another process
+/// can hold the name while `cay.exe` is not running; it must not get the hello or anything after it.
+fn connect(ipc: &dyn Ipc, cay_folder: &Path) -> Option<Conn> {
+    let conn = ipc.connect(BRIDGE_PIPE).ok()?;
+    let image = ipc.client_image(&conn).ok()?;
+    in_folder(&image, cay_folder).then_some(conn)
+}
+
+/// Keeps a connection to `cay.exe` and copies its frames to Chrome. The backoff restarts only once
+/// `cay.exe` has sent a frame, so one that drops this bridge each time is not retried each second.
+fn from_cay<W: Write>(ipc: &dyn Ipc, cay_folder: &Path, link: &Link<W>) {
     let mut attempt = 0;
     loop {
-        if let Ok(conn) = ipc.connect(BRIDGE_PIPE) {
-            attempt = 0;
+        if let Some(conn) = connect(ipc, cay_folder) {
             let mut reader = conn.reader;
             let mut writer = conn.writer;
-            {
+            let replayed = {
                 let mut state = link.state();
                 if state.done {
                     return;
@@ -117,16 +128,21 @@ fn from_cay<W: Write>(ipc: &dyn Ipc, link: &Link<W>) {
                 if replayed {
                     state.to_cay = Some(writer);
                 }
-            }
-            // A frame `cay.exe` should never send, like one over the limit, is a lost connection.
-            while let Ok(Some(frame)) = read_frame(&mut reader) {
-                if link.tell_chrome(&frame).is_err() {
+                replayed
+            };
+            // A failed replay is a lost connection: a peer that stopped reading might never close.
+            if replayed {
+                // A frame `cay.exe` should never send, like one over the limit, ends it too.
+                while let Ok(Some(frame)) = read_frame(&mut reader) {
+                    attempt = 0;
+                    if link.tell_chrome(&frame).is_err() {
+                        return;
+                    }
+                }
+                link.state().to_cay = None;
+                if link.tell_chrome(CAY_DOWN).is_err() {
                     return;
                 }
-            }
-            link.state().to_cay = None;
-            if link.tell_chrome(CAY_DOWN).is_err() {
-                return;
             }
         }
         let state = link.state();
@@ -156,6 +172,7 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(5);
+    const FOLDER: &str = "C:/Cay";
 
     /// Chrome's end of stdin: a pipe a test can write to and close.
     struct ChromeIn(mpsc::Receiver<Vec<u8>>, Vec<u8>);
@@ -204,7 +221,12 @@ mod tests {
             let (done_tx, done) = mpsc::channel();
             let ipc: Arc<dyn Ipc> = Arc::new(ipc.clone());
             thread::spawn(move || {
-                let end = run(ipc, ChromeIn(stdin, Vec::new()), ChromeOut(stdout));
+                let end = run(
+                    ipc,
+                    FOLDER.into(),
+                    ChromeIn(stdin, Vec::new()),
+                    ChromeOut(stdout),
+                );
                 let _ = done_tx.send(end);
             });
             Self {
@@ -226,6 +248,7 @@ mod tests {
     }
 
     fn listen(ipc: &FakeIpc) -> Listener {
+        ipc.state().client_image = PathBuf::from("C:/Cay/cay.exe");
         ipc.listen(BRIDGE_PIPE, Acl::CurrentUser).unwrap()
     }
 
@@ -352,5 +375,118 @@ mod tests {
             .write_all(&(MAX_FRAME as u32 + 1).to_le_bytes())
             .unwrap();
         assert_eq!(b.next(), CAY_DOWN.to_vec());
+    }
+
+    #[test]
+    fn a_server_from_outside_cays_folder_gets_nothing() {
+        let ipc = FakeIpc::default();
+        let l = listen(&ipc);
+        ipc.state().client_image = PathBuf::from("C:/Temp/cay.exe");
+        let b = Bridge::start(&ipc);
+        let mut squatter = take(&l);
+        b.send(b"hello");
+        assert_eq!(b.next(), CAY_DOWN.to_vec());
+        assert_eq!(read_frame(&mut squatter.reader), Ok(None));
+    }
+
+    /// Counts connections. With `silent` each one reads forever and refuses writes, like a live peer
+    /// that stopped reading; otherwise each ends at once with nothing sent.
+    struct Scripted {
+        connects: Arc<Mutex<u32>>,
+        silent: bool,
+    }
+
+    struct Stuck;
+
+    impl Read for Stuck {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            loop {
+                thread::park();
+            }
+        }
+    }
+
+    struct Refusing;
+
+    impl Write for Refusing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Ipc for Scripted {
+        fn listen(&self, _: &str, _: Acl) -> cay_platform::Result<Listener> {
+            Err(cay_platform::PlatformError::Unsupported)
+        }
+
+        fn connect(&self, _: &str) -> cay_platform::Result<Conn> {
+            let mut connects = self.connects.lock().unwrap();
+            *connects += 1;
+            // With `silent` the first attempt fails, so the relay already holds the hello at the next.
+            if self.silent && *connects == 1 {
+                return Err(cay_platform::PlatformError::NotFound);
+            }
+            let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = if self.silent {
+                (Box::new(Stuck), Box::new(Refusing))
+            } else {
+                (Box::new(io::empty()), Box::new(io::sink()))
+            };
+            Ok(Conn {
+                id: 0,
+                reader,
+                writer,
+            })
+        }
+
+        fn client_image(&self, _: &Conn) -> cay_platform::Result<PathBuf> {
+            Ok(PathBuf::from("C:/Cay/cay.exe"))
+        }
+    }
+
+    /// How many connections a bridge makes in the time given.
+    fn connects_within(watch: Duration, silent: bool, hello: bool) -> u32 {
+        let connects = Arc::new(Mutex::new(0));
+        let ipc = Arc::new(Scripted {
+            connects: Arc::clone(&connects),
+            silent,
+        });
+        let (to_stdin, stdin) = mpsc::channel();
+        let (stdout, _from_stdout) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = run(
+                ipc,
+                FOLDER.into(),
+                ChromeIn(stdin, Vec::new()),
+                ChromeOut(stdout),
+            );
+        });
+        if hello {
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, b"hello").unwrap();
+            to_stdin.send(bytes).unwrap();
+        }
+        thread::sleep(watch);
+        let n = *connects.lock().unwrap();
+        drop(to_stdin);
+        n
+    }
+
+    /// Waiting on the reads of a peer that took no hello would stop the bridge reconnecting for as
+    /// long as that process lives.
+    #[test]
+    fn a_failed_replay_goes_on_to_reconnect() {
+        // Tries at 0, 1 and 3 s; stuck on the second connection's reads there would be no third.
+        let connects = connects_within(Duration::from_millis(3500), true, true);
+        assert!(connects >= 3, "{connects}");
+    }
+
+    /// Connecting at 0, 1 and 3 s; reset by the connection alone it would be 0, 1 and 2 s, then 3.
+    #[test]
+    fn a_server_that_drops_each_connection_unanswered_backs_off() {
+        let connects = connects_within(Duration::from_millis(2500), false, false);
+        assert!(connects <= 2, "{connects}");
     }
 }

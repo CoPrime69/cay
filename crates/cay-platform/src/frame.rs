@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 /// The largest frame either side reads or writes. The largest message is an element list of about
 /// 8 KB and the extension refuses a reply over 16 KB, so this leaves room without letting a peer
@@ -12,6 +13,18 @@ pub const MAX_FRAME: usize = 64 * 1024;
 
 /// The bridge pipe's name, as given to `Ipc::listen` and `Ipc::connect`.
 pub const BRIDGE_PIPE: &str = "cay";
+
+/// Whether a process image lies inside a folder, each end of the bridge's check on the other. Windows
+/// paths ignore case, and a path's case depends on how it was reached. An empty folder holds nothing.
+pub fn in_folder(image: &Path, folder: &Path) -> bool {
+    let parts = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let (image, folder) = (parts(image), parts(folder));
+    !folder.is_empty() && image.len() > folder.len() && image.starts_with(&folder)
+}
 
 /// Why a frame was refused. It carries lengths only, never frame content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +229,26 @@ mod tests {
         let mut c = Count(0);
         write_frame(&mut c, b"abc").unwrap();
         assert_eq!(c.0, 1);
+    }
+
+    #[test]
+    fn an_image_is_in_a_folder_only_strictly_below_it_whatever_the_case() {
+        let dir = Path::new("C:/Program Files/Cay");
+        for yes in [
+            "C:/Program Files/Cay/a.exe",
+            "c:/program files/CAY/bin/a.exe",
+        ] {
+            assert!(in_folder(Path::new(yes), dir), "{yes}");
+        }
+        for no in [
+            "C:/Program Files/Cay",
+            "C:/Program Files/Cay2/a.exe",
+            "D:/Cay/a.exe",
+            "",
+        ] {
+            assert!(!in_folder(Path::new(no), dir), "{no}");
+        }
+        assert!(!in_folder(Path::new("a.exe"), Path::new("")));
     }
 
     #[test]

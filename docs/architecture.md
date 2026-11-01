@@ -422,9 +422,10 @@ code maps like the code), the rest are `Os(code)`.
   `Busy`, one that left is `NotFound`, and the Windows privacy switch is `Denied`. Samples go only
   into the queue: no log, no `Debug`, no disk. The crate's capture tests read a few hundred ms and
   discard it. On the baseline laptop an open took 102 to 117 ms in a debug build.
-  This uses Core Audio through `windows` rather than the `wasapi` crate, whose capture read calls
-  `unwrap()` on `ReleaseBuffer`: with `panic = "abort"`, a microphone unplugged at that moment would
-  end `cay.exe`.
+  This uses Core Audio through `windows` rather than the `wasapi` crate: its
+  `read_from_device_to_deque` calls `unwrap()` on `ReleaseBuffer`, which with `panic = "abort"` would
+  end `cay.exe` if a microphone left at that moment; its `read_from_device` does not, but the
+  communications category, the effects query and ducking need these same interfaces anyway.
 - **Ducking.** Every `open_mic` also opts out of Windows' ducking, and `set_ducking_opt_out` does
   the same alone. The preference exists only on a playback session (on a capture one Windows
   answers `AUDCLNT_E_WRONG_ENDPOINT_TYPE`), so it is set on this process's session on the default
@@ -443,7 +444,8 @@ code maps like the code), the rest are `Os(code)`.
   user cannot open it), `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a name already there is `Busy` rather
   than joined, and `PIPE_REJECT_REMOTE_CLIENTS`. The next instance exists before a connected one is
   handed on, so the name is never free for another process while the listener lives. `connect`
-  refuses a pipe the current user does not own, in case another account took the name first, and
+  refuses a pipe the current user does not own, in case another account took the name first, or one
+  without that label, which a same-user process at low integrity cannot give the pipe it creates, and
   opens with `SECURITY_ANONYMOUS`, so a server cannot act as the client. Each `Conn` has a reader
   and a writer on one overlapped handle, because synchronous I/O on a handle waits in turn and a
   blocked read would hold up every write. Dropping the writer ends a blocked read. A write waits at
@@ -491,9 +493,12 @@ builds for) and at most 64 KiB, read as it arrives, so a length alone reserves n
 oversized or cut-off frame is an error, never a panic or a short message.
 
 - **Relay.** It reads lengths only; a frame's bytes pass unchanged, so a bug here cannot act on a
-  page. It exits unless its parent's image is named `chrome.exe` and was created before it (a later
-  process can reuse a dead parent's pid). This assumes Chrome starts the host directly, its current
-  default, so a PC whose policy forces the older start through `cmd.exe` is refused. It exits when
+  page. It exits unless its parent's image is named `chrome.exe`, or its parent is `cmd.exe` and
+  that one's parent is, each created before its child (a later process can reuse a dead parent's
+  pid). Chrome starts a host through `cmd.exe` unless a policy or trial makes the start direct, and
+  both must work. A file can take that name, so this stops accidents, not same-user software. It
+  connects only to a pipe served from its own folder, so a process holding the name while `cay.exe`
+  is down gets no frame, and its backoff restarts only after `cay.exe` has sent a frame. It exits when
   stdin closes, and on a bad frame from Chrome, whose stream cannot be resynchronised. A release
   build idle on a closed pipe held about 1 MB of private memory on the baseline laptop.
 - **`cay.exe` down.** It reconnects after 1, 2, 4, 8, 16, then every 30 s, and a message it cannot
@@ -629,7 +634,8 @@ the offload line, spill detection and game detection are not here: they arrive a
   32-byte key from `Crypto::random`, the key in `LLAMA_API_KEY` only, never on the command line, and
   keeps a `ChildClient` with both until the child is killed (`Driver::client`). `LaunchSpec`,
   `ApiKey` and the client print no key. The port is free when chosen, not reserved; a child that
-  loses it fails to start, which counts as a failed load. Reading the child's offload line needs
+  loses it fails to start, which counts as a failed load; until its exit is seen, the client could
+  send the key to whatever took the port, a local process winning a race of milliseconds. Reading the child's offload line needs
   output capture on `LaunchSpec`, which comes next.
 - **Not installed.** Every model is optional. A state skips a component that is not installed
   and the island names it: with no router only rule commands run, and with no speech model

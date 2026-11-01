@@ -5,7 +5,7 @@
 use std::fmt;
 use std::path::Path;
 
-use cay_platform::{Conn, FrameError, Ipc, read_frame};
+use cay_platform::{Conn, FrameError, Ipc, in_folder, read_frame};
 use serde::Deserialize;
 
 /// The wire protocol version this build speaks.
@@ -65,7 +65,7 @@ pub fn admit(
     let image = ipc
         .client_image(&conn)
         .map_err(|_| Refused::ForeignClient)?;
-    if !image.starts_with(install_dir) || image == install_dir {
+    if !in_folder(&image, install_dir) {
         return Err(Refused::ForeignClient);
     }
     let frame = read_frame(&mut conn.reader)
@@ -150,6 +150,22 @@ mod tests {
                 "{image}"
             );
         }
+    }
+
+    #[test]
+    fn a_path_in_another_case_is_the_same_folder_and_an_empty_folder_admits_nobody() {
+        let (ipc, l) = setup("c:/cay/CAY-BRIDGE.EXE");
+        let mut client = ipc.connect(BRIDGE_PIPE).unwrap();
+        write_frame(&mut client.writer, HELLO).unwrap();
+        let conn = l.incoming.try_recv().unwrap();
+        assert!(admit(&ipc, conn, Path::new(DIR), |_| true).is_ok());
+        let (ipc, l) = setup(BRIDGE);
+        let _client = ipc.connect(BRIDGE_PIPE).unwrap();
+        let conn = l.incoming.try_recv().unwrap();
+        assert_eq!(
+            admit(&ipc, conn, Path::new(""), |_| true).map(|_| ()),
+            Err(Refused::ForeignClient)
+        );
     }
 
     #[test]

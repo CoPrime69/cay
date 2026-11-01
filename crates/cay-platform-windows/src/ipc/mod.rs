@@ -22,12 +22,13 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -65,8 +66,9 @@ const LONGEST_NAME: usize = 64;
 ///   allows only that user, labelled so a lower-integrity process of that user cannot open it even
 ///   to read; `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a pipe already there is `Busy` rather than
 ///   joined; and `PIPE_REJECT_REMOTE_CLIENTS`.
-/// - `connect` refuses (`Denied`) a pipe the current user does not own, and tells the server it may
-///   not impersonate this client.
+/// - `connect` refuses (`Denied`) a pipe the current user does not own or that lacks `listen`'s label,
+///   which a lower-integrity process cannot set, and tells the server it may not impersonate this
+///   client.
 /// - Dropping a `Conn`'s writer ends a read blocked on its reader; the handle closes with both.
 #[derive(Default)]
 pub struct WinIpc {
@@ -147,7 +149,7 @@ impl Ipc for WinIpc {
     fn connect(&self, name: &str) -> Result<Conn> {
         let path = pipe_path(name)?;
         let handle = open_client(&path, GENERIC_READ | GENERIC_WRITE)?;
-        if owner_sid(handle.as_raw_handle())? != user_sid()? {
+        if !is_listeners(&owner_and_label(handle.as_raw_handle())?, &user_sid()?) {
             return Err(PlatformError::Denied);
         }
         let mut pid = 0;
@@ -211,10 +213,14 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// A medium mandatory label refusing lower-integrity processes. A process can only give an object a
+/// label up to its own integrity.
+const LABEL: &str = "(ML;;NWNRNX;;;ME)";
+
 /// Owner the user; a protected DACL with one allow-all entry for the user; a medium mandatory label
 /// that refuses lower-integrity processes reading, writing and executing.
 fn security_descriptor(sid: &str) -> String {
-    format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNRNX;;;ME)")
+    format!("O:{sid}D:P(A;;GA;;;{sid})S:{LABEL}")
 }
 
 /// Message pipe written as whole frames, read as a byte stream; `Read` then needs no handling of a
@@ -313,8 +319,13 @@ fn sid_string(sid: PSID) -> Result<String> {
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(last_error());
     }
+    Ok(take_wide(text))
+}
+
+/// Copies a NUL-terminated string Windows allocated, and frees it.
+fn take_wide(text: *mut u16) -> String {
     let mut len = 0;
-    // SAFETY: the conversion returned a NUL-terminated string.
+    // SAFETY: the caller's API returned a NUL-terminated string.
     let s = unsafe {
         while *text.add(len) != 0 {
             len += 1;
@@ -323,19 +334,28 @@ fn sid_string(sid: PSID) -> Result<String> {
     };
     // SAFETY: frees that block, once, after its last read.
     unsafe { LocalFree(text.cast()) };
-    Ok(s)
+    s
 }
 
-/// The SID that owns a kernel object, as a string. The handle needs `READ_CONTROL`.
-fn owner_sid(handle: HANDLE) -> Result<String> {
-    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (ptr::null_mut(), ptr::null_mut());
-    // SAFETY: the handle is valid, the out-pointers are valid and unwanted ones are null.
+/// Whether an object's owner and label, as `owner_and_label` reads them, are those `listen` sets.
+/// Windows may add flags between `S:` and the entry, such as `AI`.
+fn is_listeners(sddl: &str, sid: &str) -> bool {
+    sddl.strip_prefix(&format!("O:{sid}S:"))
+        .and_then(|rest| rest.strip_suffix(LABEL))
+        .is_some_and(|flags| !flags.contains('('))
+}
+
+/// A kernel object's owner and mandatory label, in SDDL. The handle needs `READ_CONTROL`.
+fn owner_and_label(handle: HANDLE) -> Result<String> {
+    const WANTED: u32 = OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is valid, the out-pointer is valid and unwanted ones are null.
     let code = unsafe {
         GetSecurityInfo(
             handle,
             SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
+            WANTED,
+            ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
@@ -345,10 +365,25 @@ fn owner_sid(handle: HANDLE) -> Result<String> {
     if code != 0 {
         return Err(from_win32(code));
     }
-    let s = sid_string(owner);
-    // SAFETY: `owner` points into `sd`, not read past here; freed once.
+    let mut text = ptr::null_mut();
+    // SAFETY: `sd` is valid; `text` receives a block freed in `take_wide`; the length is optional.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            WANTED,
+            &mut text,
+            ptr::null_mut(),
+        )
+    };
+    let result = if ok == 0 {
+        Err(last_error())
+    } else {
+        Ok(take_wide(text))
+    };
+    // SAFETY: frees the block GetSecurityInfo allocated, once, after its last use.
     unsafe { LocalFree(sd) };
-    s
+    result
 }
 
 /// A manual-reset event. Overlapped calls reset the one they are given.

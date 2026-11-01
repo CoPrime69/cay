@@ -173,19 +173,33 @@ fn the_descriptor_is_owned_by_and_allows_only_the_user_and_is_labelled() {
 }
 
 #[test]
-fn a_created_pipe_is_owned_by_the_current_user() {
+fn a_created_pipe_shows_the_owner_and_label_connect_expects() {
     let ipc = WinIpc::default();
     let n = name();
     let _l = ipc.listen(&n, Acl::CurrentUser).unwrap();
     let h = open_client(&pipe_path(&n).unwrap(), GENERIC_READ).unwrap();
-    assert_eq!(owner_sid(h.as_raw_handle()), user_sid());
+    let sddl = owner_and_label(h.as_raw_handle()).unwrap();
+    assert!(is_listeners(&sddl, &user_sid().unwrap()), "{sddl}");
+    for other in [
+        "O:S-1-5-18S:(ML;;NWNRNX;;;ME)",
+        "O:S-1-1S:(ML;;NW;;;LW)",
+        "O:S-1-1",
+        "O:S-1-1S:(ML;;NW;;;LW)(ML;;NWNRNX;;;ME)",
+    ] {
+        assert!(!is_listeners(other, "S-1-1"), "{other}");
+    }
+    assert!(is_listeners("O:S-1-1S:AI(ML;;NWNRNX;;;ME)", "S-1-1"));
 }
 
 /// What `connect` compares: an object someone else owns does not read as the user's.
 #[test]
 fn a_system_file_does_not_read_as_owned_by_the_user() {
     let f = File::open(r"C:\Windows\System32\kernel32.dll").unwrap();
-    assert_ne!(owner_sid(f.as_raw_handle()).unwrap(), user_sid().unwrap());
+    assert!(
+        !owner_and_label(f.as_raw_handle())
+            .unwrap()
+            .starts_with(&format!("O:{}", user_sid().unwrap()))
+    );
 }
 
 /// Runs `f` on a thread impersonating the current user's token after `change`, reverting after.
@@ -311,65 +325,87 @@ fn a_token_without_the_users_sid_is_denied() {
     );
 }
 
+/// A copy of `own` at low integrity.
+fn low_integrity(own: HANDLE) -> HANDLE {
+    let mut dup = ptr::null_mut();
+    // SAFETY: valid token and out-pointer.
+    let ok = unsafe {
+        DuplicateTokenEx(
+            own,
+            TOKEN_ALL_ACCESS as TOKEN_ACCESS_MASK,
+            ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &mut dup,
+        )
+    };
+    assert_ne!(ok, 0);
+    let mut sid = [0u64; 12];
+    let mut size = size_of_val(&sid) as u32;
+    // SAFETY: the buffer holds `size` bytes; no domain SID is needed for this one.
+    let ok = unsafe {
+        CreateWellKnownSid(
+            WinLowLabelSid,
+            ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    assert_ne!(ok, 0);
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: sid.as_mut_ptr().cast(),
+            Attributes: SE_GROUP_INTEGRITY as u32,
+        },
+    };
+    // SAFETY: the token is ours; `label` and its SID outlive the call.
+    let ok = unsafe {
+        SetTokenInformation(
+            dup,
+            TokenIntegrityLevel,
+            (&raw const label).cast(),
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+        )
+    };
+    assert_ne!(ok, 0);
+    dup
+}
+
 #[test]
 fn a_low_integrity_process_of_the_same_user_cannot_even_read() {
     let ipc = WinIpc::default();
     let n = name();
     let _l = ipc.listen(&n, Acl::CurrentUser).unwrap();
     let path = pipe_path(&n).unwrap();
-    as_token(
-        |own| {
-            let mut dup = ptr::null_mut();
-            // SAFETY: valid token and out-pointer.
-            let ok = unsafe {
-                DuplicateTokenEx(
-                    own,
-                    TOKEN_ALL_ACCESS as TOKEN_ACCESS_MASK,
-                    ptr::null(),
-                    SecurityImpersonation,
-                    TokenImpersonation,
-                    &mut dup,
-                )
-            };
-            assert_ne!(ok, 0);
-            let mut sid = [0u64; 12];
-            let mut size = size_of_val(&sid) as u32;
-            // SAFETY: the buffer holds `size` bytes; no domain SID is needed for this one.
-            let ok = unsafe {
-                CreateWellKnownSid(
-                    WinLowLabelSid,
-                    ptr::null_mut(),
-                    sid.as_mut_ptr().cast(),
-                    &mut size,
-                )
-            };
-            assert_ne!(ok, 0);
-            let label = TOKEN_MANDATORY_LABEL {
-                Label: SID_AND_ATTRIBUTES {
-                    Sid: sid.as_mut_ptr().cast(),
-                    Attributes: SE_GROUP_INTEGRITY as u32,
-                },
-            };
-            // SAFETY: the token is ours; `label` and its SID outlive the call.
-            let ok = unsafe {
-                SetTokenInformation(
-                    dup,
-                    TokenIntegrityLevel,
-                    (&raw const label).cast(),
-                    size_of::<TOKEN_MANDATORY_LABEL>() as u32,
-                )
-            };
-            assert_ne!(ok, 0);
-            dup
-        },
-        || {
-            for access in [GENERIC_READ, GENERIC_WRITE] {
-                assert_eq!(
-                    open_client(&path, access).map(|_| ()).unwrap_err(),
-                    PlatformError::Denied
-                );
-            }
-        },
+    as_token(low_integrity, || {
+        for access in [GENERIC_READ, GENERIC_WRITE] {
+            assert_eq!(
+                open_client(&path, access).map(|_| ()).unwrap_err(),
+                PlatformError::Denied
+            );
+        }
+    });
+}
+
+/// A process of the same user at low integrity takes the name first: its pipe has the right owner,
+/// but it cannot give it `listen`'s label.
+#[test]
+fn a_pipe_taken_first_at_low_integrity_is_refused_by_a_client() {
+    let ipc = WinIpc::default();
+    let n = name();
+    let path = pipe_path(&n).unwrap();
+    let plain = wide(&format!("O:{0}D:(A;;GA;;;{0})", user_sid().unwrap()));
+    let squatter = std::sync::Mutex::new(None);
+    as_token(low_integrity, || {
+        *squatter.lock().unwrap() = Some(create_instance(&path, &plain, true).unwrap());
+    });
+    assert_eq!(
+        ipc.connect(&n).map(|_| ()).unwrap_err(),
+        PlatformError::Denied
+    );
+    assert_eq!(
+        ipc.listen(&n, Acl::CurrentUser).map(|_| ()).unwrap_err(),
+        PlatformError::Busy
     );
 }
 
@@ -429,7 +465,9 @@ fn a_server_cannot_impersonate_a_connected_client() {
 
 #[test]
 fn the_parent_of_this_process_can_be_read() {
-    let image = process_info::parent_image().unwrap();
-    assert!(image.is_absolute(), "{image:?}");
-    assert_ne!(image, std::env::current_exe().unwrap());
+    let images = process_info::ancestors(1);
+    assert_eq!(images.len(), 1);
+    assert!(images[0].is_absolute(), "{:?}", images[0]);
+    assert_ne!(images[0], std::env::current_exe().unwrap());
+    assert!(process_info::ancestors(0).is_empty());
 }
