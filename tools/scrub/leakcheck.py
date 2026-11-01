@@ -15,8 +15,8 @@ Findings, one per line on stderr as `<line>:<col> <where>: <kind>`:
   Reported by its line in the deny list, never by the term;
 - active: a script, frame, object, embed, link or base element, an `on*` handler, a `javascript:` URL, a
   resource (`src`, `srcset`, CSS `url()` or `@import`) that is not a `data:` URI, or a `//` host in CSS
-  (`image-set()`, or a `url()` written with escapes), or a `<` in a `<style>` inside `<svg>` or `<math>`, where
-  the browser reads it as a tag.
+  (`image-set()`, or a `url()` written with escapes), or a `<` that opens a tag in a `<style>` (the browser
+  reads tags in a `<style>` inside `<svg>` or `<math>`, and ends a `<style>` at `</style x>`).
 Exit code 1 when anything is found.
 """
 
@@ -41,9 +41,8 @@ GEOMETRY_ATTRS = frozenset({
     "d", "points", "viewbox", "transform", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
     "width", "height", "stroke-width", "stroke-dasharray", "offset", "opacity", "fill-opacity",
 })
-# Inside these a <style> holds markup, not raw text: `<svg><style><img onerror=...>` builds an img element, and
-# character references in it are decoded.
-FOREIGN = frozenset({"svg", "math"})
+# Where the browser would open a tag: in a <style> inside svg or math, or after a </style x> the parser misses.
+TAG_OPEN = re.compile(r"<(?=[a-z/!?])", re.IGNORECASE)
 ACTIVE_TAGS = frozenset({"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "base"})
 CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)|//", re.IGNORECASE)
 
@@ -91,7 +90,6 @@ class _Fields(HTMLParser):
         self.fields = []  # (line, col, where, value, numbers_are_layout)
         self.active = []
         self._css = False
-        self._foreign = 0  # depth of open svg and math elements
 
     def _field(self, where, value, layout=False):
         line, col = self.getpos()
@@ -119,23 +117,21 @@ class _Fields(HTMLParser):
                     or (name == "style" and CSS_RESOURCE.search(value)):
                 self._active(where)
         self._css = tag == "style"
-        self._foreign += tag in FOREIGN
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
         self._css = False
-        self._foreign -= tag in FOREIGN
 
     def handle_endtag(self, tag):
         self._css = False
-        if tag in FOREIGN:
-            self._foreign = max(0, self._foreign - 1)
 
     def handle_data(self, data):
         if self._css:
-            css = html.unescape(data) if self._foreign else data
+            # Read as inside svg or math, where character references are decoded: a stray </math> keeps the
+            # browser in svg, so the parser cannot always tell.
+            css = html.unescape(data)
             self._field("<style>", css, layout=True)
-            if CSS_RESOURCE.search(css) or (self._foreign and "<" in data):
+            if CSS_RESOURCE.search(css) or TAG_OPEN.search(data):
                 self._active("<style>")
         else:
             self._field("text", data)

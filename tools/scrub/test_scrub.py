@@ -188,6 +188,23 @@ class RemovalTest(unittest.TestCase):
         self.assertNotIn("acme", out)
         self.assertEqual(find_leaks(out, []), [])
 
+    def test_no_tag_opens_in_a_style_whatever_the_parser_thinks_encloses_it(self):
+        # After a stray </math> or </svg> the browser is still inside svg or math, and it ends a style at
+        # </style x>, which Python's parser does not: a < that would open a tag becomes the CSS escape \3c.
+        for page in ["<svg></math><style><IMG src=x onerror=alert(1)></style></svg>",
+                     "<math></svg><style><script>alert(2)</script></style></math>",
+                     "<style>.a{}</style x><img src=x onerror=alert(3)><style>.c{}</style>"]:
+            with self.subTest(page=page):
+                out = scrub(page)
+                self.assertNotIn("<img", out.lower())
+                self.assertNotIn("<script", out)
+                self.assertEqual(find_leaks(out, []), [])
+        page = "<style>.a::after{content:'<b>'}</style x>@media (width < 600px){.a>.b{}}</style>"
+        self.assertEqual(scrub(page), page.replace("<b>", "\\3c b>").replace("</style x>", "\\3c /style x>"))
+        # Character references there are left for the leak check, which reads them as inside svg and fails.
+        out = scrub("<svg></math><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>")
+        self.assertEqual([leak.kind for leak in find_leaks(out, [])], ["active"])
+
     def test_nested_dropped_elements_are_dropped_whole(self):
         out = scrub("<noscript><noscript>a</noscript>Kavo</noscript><p>Send</p>", KEEP)
         self.assertEqual(out, "<p>Send</p>")

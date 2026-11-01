@@ -59,6 +59,7 @@ What happens to the page:
 | Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed |
 | Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
 | A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged |
+| A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</style x>` the parser does not end the style at) | the CSS escape `\3c `, so no tag opens wherever the browser places the style; `<` in a media range (`width < 600px`) is kept |
 | `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
 
 Stand-ins keep the shape of what they replace: the same length, letter case and position of digits, and
@@ -77,8 +78,9 @@ same fixture; the same name on two different pages may get two different stand-i
 Before anything is written, the result goes through `tools/scrub/leakcheck.py`. It fails on an email
 outside the reserved example domains, 8 or more digits in a phone-like run that does not start with `000`
 (CSS and SVG geometry are not checked for this), an absolute URL whose path or query holds an id, any term
-of the deny list, and any script, handler, frame or external resource left in the page, including a `<` in a
-`<style>` inside `<svg>` or `<math>`. Re-check a fixture
+of the deny list, and any script, handler, frame or external resource left in the page, including a `<` that opens a
+tag in a `<style>`; it reads every `<style>` with character references decoded, as the browser does inside
+`<svg>` or `<math>`, since a stray `</math>` can keep the browser there. Re-check a fixture
 on its own with:
 
 ```
@@ -121,5 +123,5 @@ python -m unittest discover -s tools/scrub -p "test_*.py"
 
 The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
 consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, words kept for
-inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML), the leak check's findings, and a property test over 300 random pages that no 4-character
+inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML, after a stray end tag, or after `</style x>`), the leak check's findings, and a property test over 300 random pages that no 4-character
 substring of a personal token survives.

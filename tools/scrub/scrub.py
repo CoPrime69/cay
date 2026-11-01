@@ -35,10 +35,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from leakcheck import EMAIL, FOREIGN, GEOMETRY_ATTRS, PHONE, URL, find_leaks, load_deny
+from leakcheck import EMAIL, GEOMETRY_ATTRS, PHONE, TAG_OPEN, URL, find_leaks, load_deny
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DENY = HERE.parents[1] / "fixtures-private" / "deny.txt"
+# Inside these a <style> holds markup, not raw text: `<svg><style><img onerror=...>` builds an img element, and
+# character references in it are decoded.
+FOREIGN = frozenset({"svg", "math"})
 PLACEHOLDER_IMAGE = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
 SITE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
@@ -451,6 +454,7 @@ class _Collector(HTMLParser):
             return
         if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
             css, pieces, pos = neutralise_css(html.unescape(data) if self.foreign else data), [], 0
+            css = TAG_OPEN.sub(r"\\3c ", css)  # no tag opens where the parser misplaces svg or a </style x>
             for selector in CSS_SELECTOR.finditer(css):
                 self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))
                 pieces += [css[pos:selector.start()], *self._ids(selector.group(), names=False)]

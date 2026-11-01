@@ -142,6 +142,18 @@ class ActiveContentTest(unittest.TestCase):
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), [])
 
+    def test_a_tag_in_any_style_whatever_the_parser_thinks_encloses_it(self):
+        # After a stray </math> or </svg> the browser is still inside svg or math, and it ends a style at
+        # </style x>, which Python's parser does not; character references are read as inside svg.
+        for page in ["<svg></math><style><IMG src=x onerror=alert(1)></style></svg>",
+                     "<math></svg><style><script>alert(2)</script></style></math>",
+                     "<style>.a{}</style x><img src=x onerror=alert(3)><style>.c{}</style>",
+                     "<svg></math><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>"]:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["active"])
+        self.assertEqual(kinds('<svg></math><style>[data-u="asha&#64;mailbox.acme"]{}</style></svg>'), ["email"])
+        self.assertEqual(kinds("<style>@media (400px <= width<600px){.a::after{content:'<'}}</style>"), [])
+
 
 class CliTest(unittest.TestCase):
     def run_cli(self, page, deny=None):
