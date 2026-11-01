@@ -217,6 +217,45 @@ class RemovalTest(unittest.TestCase):
         page = "<style><!--\n@media (400px<width) and (width<calc(900px)){.a{}}\n--></style>"
         self.assertEqual(scrub(page), "<style> \n@media (400px< width) and (width< calc(900px)){.a{}}\n--></style>")
 
+    def test_css_escapes_that_hide_a_resource_or_an_id_are_decoded(self):
+        for page in [r"<style>.a{background:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)}</style>",
+                     r'<style>.a{background-image:image-set("https:\2f\2f cdn.acme/u/34028236684/a.png" 1x)}</style>',
+                     r'<style>@\69mport "https:\2f\2f cdn.acme/u/34028236684/a.css";.a{}</style>',
+                     r'<div style="background:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)"></div>',
+                     r"<svg><style>.a{fill:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)}</style></svg>"]:
+            with self.subTest(page=page):
+                out = scrub(page)
+                self.assertNotIn("acme", out)
+                self.assertNotIn("34028236684", out)
+                self.assertEqual(find_leaks(out, []), [])
+        # An id written with escapes, as CSS.escape writes one that starts with a digit, follows its element.
+        out = scrub(r'<div id="123e4567-e89b-12d3-a456-426614174000"></div><style>#\31 23e4567-e89b-12d3-a456-'
+                    r"426614174000{color:red}</style>")
+        stand_in = Tags(out).attrs[0]["id"]
+        self.assertIn(f"<style>#{stand_in}{{color:red}}</style>", out)
+        # A decoded backslash stays escaped, so the browser does not decode the result a second time.
+        out = scrub(r"<style>.a{background:\75 rl(a.png)}.b{x:\5c 75 rl(b.png)}</style>")
+        self.assertEqual(find_leaks(out, []), [])
+        self.assertIn(r".b{x:\\75 rl(b.png)}", out)
+
+    def test_css_escapes_that_hide_nothing_are_kept(self):
+        # Decoding them would break the rule: `.md:flex` selects nothing.
+        page = r"<style>.md\:flex{display:flex}.w-1\/2{width:50%}.\32xl\:p-4{}.i::before{content:'\e900'}</style>"
+        self.assertEqual(scrub(page), page)
+        page = page.replace("{}", "{background:url(a.png)}")
+        self.assertEqual(scrub(page), page.replace("url(a.png)", "none"))
+
+    def test_css_in_a_cdata_section_of_an_svg_style_still_applies(self):
+        # Inside svg the browser reads <![CDATA[ ... ]]> as text, without decoding character references in it.
+        out = scrub("<svg><style><![CDATA[ .st0>.a{fill:red} .b::after{content:'&lt;'} ]]></style></svg>")
+        self.assertEqual(out, "<svg><style> .st0&gt;.a{fill:red} .b::after{content:'&amp;lt;'} </style></svg>")
+        self.assertEqual(scrub("<svg><style><![CDATA[ .a>.b{fill:red} </style></svg>"),  # read to the end
+                         "<svg><style> .a&gt;.b{fill:red} </style></svg>")
+        out = scrub("<svg><style><![CDATA[ <img src=x onerror=alert(1)> ]]>&lt;img src=x onerror=alert(2)&gt;"
+                    "</style></svg>")
+        self.assertNotRegex(out, r"<(?!/?s(?:vg|tyle)>)")
+        self.assertEqual(find_leaks(out, []), [])
+
     def test_nested_dropped_elements_are_dropped_whole(self):
         out = scrub("<noscript><noscript>a</noscript>Kavo</noscript><p>Send</p>", KEEP)
         self.assertEqual(out, "<p>Send</p>")

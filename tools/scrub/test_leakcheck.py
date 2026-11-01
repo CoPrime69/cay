@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from leakcheck import find_leaks, load_deny
+from leakcheck import css_unescape, find_leaks, load_deny
 
 SCRIPT = str(Path(__file__).with_name("leakcheck.py"))
 
@@ -153,6 +153,38 @@ class ActiveContentTest(unittest.TestCase):
                 self.assertEqual(kinds(page), ["active"])
         self.assertEqual(kinds('<svg></math><style>[data-u="asha&#64;mailbox.acme"]{}</style></svg>'), ["email"])
         self.assertEqual(kinds("<style>@media (400px <= width<600px){.a::after{content:'<'}}</style>"), [])
+
+    def test_css_escapes_are_decoded_before_anything_is_matched(self):
+        for page in [r"<style>.a{background:\75 rl(https:\2f\2f cdn.acme/a.png)}</style>",
+                     r'<style>.a{background-image:image-set("https:\2f\2f cdn.acme/a.png" 1x)}</style>',
+                     r'<style>@\69mport "https:\2f\2f cdn.acme/a.css";</style>',
+                     r'<div style="background:\75 rl(a.png)"></div>',
+                     r"<svg><style>.a{background:\&#55;5 rl(a.png)}</style></svg>"]:  # the reference is read first
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["active"])
+        self.assertEqual(kinds(r'<style>[data-u="asha\40 mailbox.acme"]{}</style>'), ["email"])
+        self.assertEqual(kinds(r'<div style="--u:asha\40 mailbox.acme"></div>'), ["email"])
+        self.assertEqual(kinds(r"<style>.md\:flex{display:flex}.a::after{content:'\e900'}.b{x:\\75 rl(a.png)}</style>"),
+                         [])
+
+    def test_css_unescape_follows_css_syntax(self):
+        # \ and 1 to 6 hex digits with one optional whitespace, or \ and any other character but a newline;
+        # zero, surrogates and code points past U+10FFFF become U+FFFD; a decoded backslash stays escaped.
+        self.assertEqual(css_unescape("\\75 rl(\\2f\\2F h\\0 x\\D800 y\\110000 z\\10ffffA"
+                                      "\\41\r\nB\\31  2\\5c\\\\\\\"\\\n!"),
+                         "url(//h\ufffdx\ufffdy\ufffdz\U0010ffffAAB1 2\\\\\\\\\"\\\n!")
+
+    def test_a_self_closing_style_opens_a_style(self):
+        # The HTML parser ignores the / in <style/>, so what follows is CSS up to </style>, tags and all.
+        for page in ["<style/>.a{background:url(https://cdn.acme/a.png)}</style>",
+                     "<style/><b></b>.a{background:url(https://cdn.acme/a.png)}</style>"]:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["active"])
+        self.assertEqual(kinds("<style/>.a{z-index:2147483647}</style><p>call 07700900123</p>"), ["phone"])
+        # Python's parser drops a style still open at the end of the page; the browser reads it to the end.
+        for page in ["<style>.a{background:url(https://cdn.acme/a.png)}", "<svg><style/></svg><p>call 07700900123</p>"]:
+            with self.subTest(page=page):
+                self.assertEqual(kinds(page), ["active"])
 
 
 class CliTest(unittest.TestCase):

@@ -56,9 +56,9 @@ What happens to the page:
 | A word of 4 or more characters in any of the kept attributes above, except ARIA state, that the page shows as text or in a text attribute (`data-user="asha"` next to the text `@asha`) | replaced with that word's stand-in, unless it is a word of the keep list or of a selector in an inline `<style>` (`.hidden`, `[data-state="open"]`, `#chat-asha`): those are UI words, kept so the page's own CSS still applies; ids, emails and phone numbers inside are still replaced, and a styled word in the deny list fails the leak check |
 | Text nodes, `alt`, `title`, `placeholder`, `aria-label`, `value`, and any other attribute with free text | replaced, unless the whole value is in the keep list |
 | Links | scheme and host dropped; path segments, query keys and values and the fragment replaced unless in the keep list; `mailto:` and `tel:` get synthetic addresses and numbers; `javascript:` and other schemes become `#` |
-| Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed |
+| Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed; CSS escapes are decoded first when they hide one of these or an id (`\75 rl(`, `https:\2f\2f`, `#\31 23e4567-...`), and kept otherwise, since selectors such as `.md\:flex` need them |
 | Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
-| A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged |
+| A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged, and CSS wrapped in `<![CDATA[ ... ]]>` is unwrapped with its character references left as written, as the browser reads it |
 | A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</style x>` the parser does not end the style at) | in a CSS string the escape `\3c `, elsewhere followed by a space (`400px< width`), so no tag opens wherever the browser places the style and the CSS still applies; `<` in a media range (`width < 600px`) is kept, and the `<!--` old pages wrap their CSS in becomes a space |
 | `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
 
@@ -80,7 +80,10 @@ outside the reserved example domains, 8 or more digits in a phone-like run that 
 (CSS and SVG geometry are not checked for this), an absolute URL whose path or query holds an id, any term
 of the deny list, and any script, handler, frame or external resource left in the page, including a `<` that opens a
 tag in a `<style>`; it reads every `<style>` with character references decoded, as the browser does inside
-`<svg>` or `<math>`, since a stray `</math>` can keep the browser there. Re-check a fixture
+`<svg>` or `<math>`, since a stray `</math>` can keep the browser there, and all CSS with its escapes decoded.
+It reads a `<style/>` as opening a style up to `</style>` (or the end of the page), as the browser does
+outside `<svg>` and `<math>`, so a page with one fails when markup or a resource follows it; inside `<svg>`,
+where `<style/>` is empty, write `<style></style>` in the snapshot instead. Re-check a fixture
 on its own with:
 
 ```
@@ -123,5 +126,5 @@ python -m unittest discover -s tools/scrub -p "test_*.py"
 
 The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
 consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, words kept for
-inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML, after a stray end tag, or after `</style x>`), the leak check's findings, and a property test over 300 random pages that no 4-character
+inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML, after a stray end tag, or after `</style x>`), resources and ids hidden by CSS escapes, CSS in an SVG `<![CDATA[`, the leak check's findings, and a property test over 300 random pages that no 4-character
 substring of a personal token survives.

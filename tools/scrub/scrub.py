@@ -35,7 +35,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from leakcheck import EMAIL, GEOMETRY_ATTRS, PHONE, TAG_OPEN, URL, find_leaks, load_deny
+from leakcheck import CSS_RESOURCE, EMAIL, GEOMETRY_ATTRS, PHONE, TAG_OPEN, URL, css_unescape, find_leaks, load_deny
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DENY = HERE.parents[1] / "fixtures-private" / "deny.txt"
@@ -79,6 +79,7 @@ CSS_IMPORT = re.compile(r"@import[^;]*;?", re.IGNORECASE)
 CSS_STRING = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'"
 CSS_COMMENT = re.compile(rf"({CSS_STRING})|/\*.*?(?:\*/|$)", re.DOTALL)  # a string is matched to keep it whole
 CSS_SELECTOR = re.compile(r"[^{}]*(?=\{)")  # selectors and at-rule preludes
+CDATA = re.compile(r"<!\[CDATA\[(.*?)(?:]]>|$)", re.DOTALL)
 # A < that could open a tag: in a string it becomes the escape \3c, elsewhere it gets a space after it, which keeps
 # a range like `400px<width` valid; the <!-- old pages wrap their CSS in becomes a space, which CSS skips like it.
 CSS_TAG_OPEN = re.compile(rf"({CSS_STRING})|<!--|{TAG_OPEN.pattern}", re.IGNORECASE)
@@ -107,8 +108,26 @@ def load_keep(text):
 
 
 def neutralise_css(css):
+    # Escapes are decoded only when they hide a resource or an id (`\75 rl(`, `#\31 23e4567-...`): other CSS
+    # needs them (`.md\:flex`).
+    plain = css_unescape(css)
+    if CSS_RESOURCE.search(css_unescape(_strip_css(css))) or _id_list(plain) != _id_list(css):
+        css = plain
+    return _strip_css(css)
+
+
+def _strip_css(css):
     css = CSS_COMMENT.sub(lambda m: m.group(1) or "", css)
     return CSS_HOST.sub("", CSS_URL.sub("none", CSS_IMPORT.sub("", css)))
+
+
+def _id_list(text):
+    return [match.group() for match in ATTR_IDS.finditer(text)]
+
+
+def _markup_text(data):
+    """The text the browser reads in markup: character references decoded, except in CDATA sections."""
+    return "".join(part if i % 2 else html.unescape(part) for i, part in enumerate(CDATA.split(data)))
 
 
 def _no_tag_open(match):
@@ -462,7 +481,7 @@ class _Collector(HTMLParser):
         if self.drop:
             return
         if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
-            css, pieces, pos = neutralise_css(html.unescape(data) if self.foreign else data), [], 0
+            css, pieces, pos = neutralise_css(_markup_text(data) if self.foreign else data), [], 0
             css = CSS_TAG_OPEN.sub(_no_tag_open, css)  # no tag opens where the parser misplaces svg or a </style x>
             for selector in CSS_SELECTOR.finditer(css):
                 self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))

@@ -17,6 +17,9 @@ Findings, one per line on stderr as `<line>:<col> <where>: <kind>`:
   resource (`src`, `srcset`, CSS `url()` or `@import`) that is not a `data:` URI, or a `//` host in CSS
   (`image-set()`, or a `url()` written with escapes), or a `<` that opens a tag in a `<style>` (the browser
   reads tags in a `<style>` inside `<svg>` or `<math>`, and ends a `<style>` at `</style x>`).
+CSS, in a `<style>` or a `style` attribute, is checked with its escapes decoded (`\\75 rl(` is `url(`), and a
+`<style/>` opens a style up to `</style>`, as it does in the browser outside svg and math; a style still open
+at the end of the page is read to the end.
 Exit code 1 when anything is found.
 """
 
@@ -45,6 +48,17 @@ GEOMETRY_ATTRS = frozenset({
 TAG_OPEN = re.compile(r"<(?=[a-z/!?])", re.IGNORECASE)
 ACTIVE_TAGS = frozenset({"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "base"})
 CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)|//", re.IGNORECASE)
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f]))")
+
+
+def css_unescape(css):
+    """`css` with its escapes decoded as CSS Syntax reads them: `\\75 rl(` is `url(`, `\\2f` is `/`. A decoded
+    backslash stays `\\\\`, so the result decodes to itself."""
+    def char(match):
+        code = int(match.group(1), 16) if match.group(1) else ord(match.group(2))
+        c = chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\ufffd"
+        return "\\\\" if c == "\\" else c
+    return CSS_ESCAPE.sub(char, css)
 
 
 @dataclass(frozen=True)
@@ -91,6 +105,11 @@ class _Fields(HTMLParser):
         self.active = []
         self._css = False
 
+    def close(self):
+        super().close()
+        if self.rawdata:  # a style still open at the end of the page, which the parser drops and the browser reads
+            self.handle_data(self.rawdata)
+
     def _field(self, where, value, layout=False):
         line, col = self.getpos()
         self.fields.append((line, col, where, value, layout))
@@ -110,6 +129,8 @@ class _Fields(HTMLParser):
                 self._active(where)
             if value is None:
                 continue
+            if name == "style":
+                value = css_unescape(value)
             self._field(where, value, layout=name == "style" or name in GEOMETRY_ATTRS)
             lowered = value.strip().lower()
             if (name in ("src", "srcset", "poster") and not lowered.startswith("data:")) \
@@ -120,7 +141,10 @@ class _Fields(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        self._css = False
+        if tag == "style":  # the browser ignores the / and opens a style, which Python's parser does not
+            self.set_cdata_mode(tag)
+        else:
+            self._css = False
 
     def handle_endtag(self, tag):
         self._css = False
@@ -129,7 +153,7 @@ class _Fields(HTMLParser):
         if self._css:
             # Read as inside svg or math, where character references are decoded: a stray </math> keeps the
             # browser in svg, so the parser cannot always tell.
-            css = html.unescape(data)
+            css = css_unescape(html.unescape(data))
             self._field("<style>", css, layout=True)
             if CSS_RESOURCE.search(css) or TAG_OPEN.search(data):
                 self._active("<style>")
