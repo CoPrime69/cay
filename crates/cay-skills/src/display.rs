@@ -67,6 +67,7 @@ impl Skill for Topology {
             locks: Vec::new(),
             sizes: None,
             needs_foreground: false,
+            looked_at: None,
         })
     }
 

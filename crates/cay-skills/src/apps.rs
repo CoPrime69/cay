@@ -39,6 +39,7 @@ fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
         ArgProvenance::Transcript(_)
         | ArgProvenance::Alias(_)
         | ArgProvenance::Memory { .. }
+        | ArgProvenance::Manifest
         | ArgProvenance::Trigger(_) => {}
         ArgProvenance::Ref { .. } | ArgProvenance::Page | ArgProvenance::AppList { .. } => {
             return Err(fail("I can only open an app you named.".into()));
@@ -127,6 +128,7 @@ impl Skill for Launch {
     fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
         self.find(args, ctx)?;
         Ok(Precheck {
+            looked_at: None,
             target: None,
             ok: true,
             warnings: Vec::new(),

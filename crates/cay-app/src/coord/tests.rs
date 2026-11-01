@@ -118,6 +118,7 @@ impl Skill for Probe {
             compose_empty: true,
         });
         Ok(Precheck {
+            looked_at: None,
             ok: true,
             warnings: Vec::new(),
             locks: self.locks.clone(),

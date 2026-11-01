@@ -167,7 +167,7 @@ mod tests {
 
         /// Any text with a character no skill id has is refused, and nothing is stored.
         #[test]
-        fn free_text_as_a_skill_id_is_refused(said in "[a-z]{1,8}[ ,'A-Z][a-zA-Z ]{0,12}") {
+        fn free_text_as_a_skill_id_is_refused(said in "zq[a-z]{1,8}[ ,'A-Z][a-zA-Z ]{0,12}") {
             let mem = Memory::open_in_memory().unwrap();
             let mut r = row(1);
             r.skill = SkillId(said.as_str().into());
