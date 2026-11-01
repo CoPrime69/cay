@@ -689,7 +689,9 @@ bar in a release build and 100 ms in the debug build CI runs).
 - **Numbers.** A bare number picks from the pending numbered list (cards, numbered guesses or a
   question) if there is one, else the overlay badge, else it is a reply. "click 7" and "badge 7"
   always mean the badge; "option 7" always the list.
-- **Patterns.** A `{slot}` takes the words between fixed words. Every way of sharing the words
+- **Patterns.** `Manifest::validate` refuses a pattern that leaves out a required argument, has
+  a slot twice, or has an element, duration, output or flag slot, which the rules cannot fill.
+  A `{slot}` takes the words between fixed words. Every way of sharing the words
   between slots is tried; one way that fits the argument kinds is a hit, and with several, the one
   where every name snapped to an alias. Of two matching patterns the one with more fixed words
   wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
@@ -710,6 +712,10 @@ bar in a release build and 100 ms in the debug build CI runs).
 - **App-provided lists.** Audio devices, Steam accounts and other lists an app provides are not
   snapped in L0 yet: no such list reaches `Context`, so a name not saved as an alias stays as the
   words said and the skill matches it against the list.
+- **The bridge.** `Context::bridge` says Chrome's bridge is connected. Without it, a skill on a site,
+  or a composite with such a step, is a miss, by the same rule the grammar uses
+  (`grammar::needs_bridge`). The tables still choose first, so a refused skill never falls through
+  to a weaker pattern that also matched.
 - **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
   those words; a snapped name is the alias, with `Alias` provenance.
 - **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's

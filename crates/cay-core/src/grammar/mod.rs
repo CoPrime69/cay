@@ -149,12 +149,17 @@ fn admits(m: &Manifest, set: &ManifestSet, req: &Request) -> bool {
         Mode::Click => id == CLICK,
         Mode::Step { .. } => id == STEP,
     };
+    mode_ok && (!needs_list || has_list(req)) && (req.bridge || !needs_bridge(m, set))
+}
+
+/// Whether a skill acts on a site through Chrome, itself or through a composite's step, so it can
+/// run only with the bridge connected. The rules router asks the same question.
+pub(crate) fn needs_bridge(m: &Manifest, set: &ManifestSet) -> bool {
     let on_site = |m: &Manifest| m.route == Route::Extension;
-    let needs_bridge = on_site(m)
+    on_site(m)
         || m.steps
             .iter()
-            .any(|s| set.get(&s.skill.0).is_some_and(on_site));
-    mode_ok && (!needs_list || has_list(req)) && (req.bridge || !needs_bridge)
+            .any(|s| set.get(&s.skill.0).is_some_and(on_site))
 }
 
 fn max_actions(mode: Mode) -> u8 {
