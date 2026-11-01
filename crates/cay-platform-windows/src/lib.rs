@@ -10,6 +10,8 @@ pub mod audio;
 #[cfg(windows)]
 pub mod crash;
 #[cfg(windows)]
+mod display;
+#[cfg(windows)]
 mod error;
 #[cfg(windows)]
 mod gpu;
@@ -18,6 +20,8 @@ mod pdh;
 #[cfg(windows)]
 mod process;
 
+#[cfg(windows)]
+pub use display::WinDisplay;
 #[cfg(windows)]
 pub use gpu::WinGpu;
 #[cfg(windows)]

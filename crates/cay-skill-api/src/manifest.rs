@@ -280,6 +280,14 @@ pub enum ManifestError {
     BadArgName { id: String, arg: String },
     #[error("{id}: enum argument {arg} needs a non-empty values list")]
     EnumWithoutValues { id: String, arg: String },
+    #[error(
+        "{id}: enum argument {arg} has value {value:?}, which is empty or holds |, a newline or a final >"
+    )]
+    BadEnumValue {
+        id: String,
+        arg: String,
+        value: String,
+    },
     #[error("{id}: argument {arg} has values but is not an enum")]
     ValuesOnNonEnum { id: String, arg: String },
     #[error("{id}: int argument {arg} has min above max")]
@@ -471,7 +479,18 @@ impl Manifest {
             ArgKind::Enum if a.values.as_ref().is_none_or(Vec::is_empty) => {
                 return Err(E::EnumWithoutValues { id, arg });
             }
-            ArgKind::Enum => {}
+            ArgKind::Enum => {
+                // A route line splits at `|` and newlines, and a final `>` asks for a draft.
+                let bad =
+                    |v: &&String| v.is_empty() || v.contains(['|', '\n', '\r']) || v.ends_with('>');
+                if let Some(value) = a.values.iter().flatten().find(bad) {
+                    return Err(E::BadEnumValue {
+                        id,
+                        arg,
+                        value: value.clone(),
+                    });
+                }
+            }
             _ if a.values.is_some() => return Err(E::ValuesOnNonEnum { id, arg }),
             _ => {}
         }
@@ -1287,6 +1306,30 @@ args = { to = "$to", text = "$0.url" }
                 arg: "mode".into()
             }
         );
+    }
+
+    /// A route line splits fields at `|`, lines at newlines and ends a draft with `>`, so an enum
+    /// value cannot hold them, or be empty.
+    #[test]
+    fn enum_values_with_route_line_symbols_fail() {
+        for bad in ["", "a|b", "a\nb", "a\rb", "on>"] {
+            let m = with_arg(
+                "mode",
+                ArgSpec {
+                    values: Some(vec!["ok".into(), bad.into()]),
+                    ..arg(ArgKind::Enum)
+                },
+            );
+            assert_eq!(
+                err(&m),
+                ManifestError::BadEnumValue {
+                    id: id(),
+                    arg: "mode".into(),
+                    value: bad.into()
+                },
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

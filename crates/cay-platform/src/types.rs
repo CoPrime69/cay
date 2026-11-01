@@ -244,6 +244,19 @@ pub enum Cue {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topology(pub Vec<u8>);
 
+/// The four display modes Windows offers on Win+P.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Every display shows the same desktop.
+    Clone,
+    /// The desktop spans the displays.
+    Extend,
+    /// Only the built-in panel is on.
+    Internal,
+    /// Only the external displays are on.
+    External,
+}
+
 /// A GPU adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adapter {
