@@ -26,13 +26,16 @@ pub trait Hotkeys: Send + Sync {
 /// [`HeldLocks`] and returns `NoLock` without acting unless they hold `Lock::Input`, in every build.
 /// A send refused because a modifier key is down, the user's or anyone's, returns `Busy`: it would
 /// combine with what Cay presses, turning Enter into Ctrl+Enter. Nothing of that send went out.
+/// Only the key going up ends it: `release_all` touches no key but Cay's own.
 pub trait Input: Send + Sync {
     /// Types `s` in batches of at most 40 ms, calling `between` after each; an error from it,
     /// such as `Cancelled` on a stop, ends typing and is returned. `between` may give `input` up
     /// and take it back, so `locks` is checked once, on entry. Text with a control character is
     /// refused with an `Os` error before anything is typed, so text can never act as Enter or
     /// Tab; a line break is a separate `key` call. The first batch goes out before `between`
-    /// first runs, so the caller checks the foreground before this call too.
+    /// first runs, so the caller checks the foreground before this call too. An error after
+    /// `between` has run, `Busy` included, leaves the earlier batches typed, so the text is never
+    /// typed again on it; only `Busy` before `between` first runs means nothing went out.
     fn type_text(
         &self,
         locks: &HeldLocks,

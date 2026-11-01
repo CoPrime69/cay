@@ -32,7 +32,8 @@ use engine::{Engine, Event, Os, Press, Sent};
 /// Each press and its release go in one send, so nothing stays down between calls unless the OS
 /// cuts a send short; what that leaves down is released at once, and by `release_all` if that
 /// fails too. `Denied` means the OS refused the send: an elevated foreground window (UIPI) or the
-/// secure desktop. `Busy` means a modifier is down, so nothing was sent. UIPI can also drop input
+/// secure desktop. `Busy` means a modifier is down, so that send did not go out; earlier batches of
+/// a text stay typed. UIPI can also drop input
 /// with no error, so a caller checks the target's integrity first and verifies afterwards. The
 /// foreground check is the caller's, before each call and in `between` for typing: the first batch
 /// goes out before `between` first runs.

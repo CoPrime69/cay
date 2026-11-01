@@ -225,7 +225,9 @@ code maps like the code), the rest are `Os(code)`.
   user holds. A press still stuck is released before the next send, which is `Denied` and sends
   nothing if that fails. Any send while Ctrl, Alt, Shift or a Windows key is down, whoever holds it,
   is `Busy` and sends nothing, since it would combine with Cay's keys (Enter into Ctrl+Enter; the
-  hotkey's own modifiers count until they are let go). 0 from `SendInput` with no code or
+  hotkey's own modifiers count until they are let go, and only the key going up ends it). Earlier
+  batches of a text stay typed: `Busy` means nothing went out only before `between` first runs.
+  0 from `SendInput` with no code or
   `ERROR_ACCESS_DENIED` is `Denied`: an elevated foreground window (UIPI) or the secure desktop;
   any other code keeps its mapping. UIPI can also drop input with no error, so callers check the
   target's integrity first and verify afterwards. `last_input_age` reads `GetLastInputInfo`, which Cay's own input
