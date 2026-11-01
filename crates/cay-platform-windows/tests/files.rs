@@ -289,7 +289,7 @@ fn a_restore_the_shell_silently_refuses_fails_and_a_retry_works() {
     // A file where the original folder was: the verb reports success and moves nothing.
     fs::remove_dir(&sub).unwrap();
     fs::write(&sub, "in the way").unwrap();
-    assert!(WinFiles.restore(&r).is_err());
+    assert_eq!(WinFiles.restore(&r), Err(PlatformError::Os(1223)));
     assert!(in_bin(&f));
     fs::remove_file(&sub).unwrap();
     s.restore(&r).unwrap();

@@ -592,6 +592,20 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_aliases_id_leaves_a_longer_id_that_contains_it() {
+        let mem = Memory::open_in_memory().unwrap();
+        alias(&mem, 1, "folder", false);
+        mem.conn
+            .execute_batch(
+                "INSERT INTO episodes VALUES (1, 1, 's', '[1,11]', 'done', 1, 1, 1, 0, 0);",
+            )
+            .unwrap();
+        assert!(mem.alias_delete(AliasId(1)).unwrap());
+        let rows = mem.episodes_recent(1).unwrap();
+        assert_eq!(rows[0].1.alias_ids, [AliasId(11)]);
+    }
+
+    #[test]
     fn a_deleted_aliases_id_leaves_the_history_so_a_reused_id_names_nobody_old() {
         let mem = Memory::open_in_memory().unwrap();
         alias(&mem, 7, "folder", false);

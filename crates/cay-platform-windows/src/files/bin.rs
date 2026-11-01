@@ -371,7 +371,7 @@ mod tests {
         };
         let (done, end) = put_each(&targets, put);
         assert_eq!(done, 1);
-        assert!(end.is_err());
+        assert_eq!(end, Err(PlatformError::Os(1223)));
         fs::remove_dir_all(&dir).unwrap();
     }
 
