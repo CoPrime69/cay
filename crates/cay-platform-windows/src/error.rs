@@ -1,22 +1,23 @@
 //! Win32 error codes and COM `HRESULT`s to `PlatformError`.
 
 use cay_platform::PlatformError;
-use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, E_NOINTERFACE, E_NOTIMPL, REGDB_E_CLASSNOTREG,
+};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED};
 use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_CALL_NOT_IMPLEMENTED, ERROR_DIRECTORY,
     ERROR_ELEVATION_REQUIRED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION,
-    GetLastError,
+    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_PRIVILEGE_NOT_HELD,
+    ERROR_SHARING_VIOLATION, GetLastError,
 };
 
 /// Maps a Win32 error code; anything without a closer variant is `Os(code)`.
 pub(crate) fn from_win32(code: u32) -> PlatformError {
     match code {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_DIRECTORY => {
-            PlatformError::NotFound
-        }
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_DIRECTORY
+        | ERROR_NOT_FOUND => PlatformError::NotFound,
         ERROR_ACCESS_DENIED | ERROR_PRIVILEGE_NOT_HELD | ERROR_ELEVATION_REQUIRED => {
             PlatformError::Denied
         }
@@ -28,11 +29,16 @@ pub(crate) fn from_win32(code: u32) -> PlatformError {
 
 /// Maps an HRESULT, from a `windows-sys` call or a COM `windows::core::Error`: a wrapped Win32
 /// code (`0x8007xxxx`) as [`from_win32`] does, DXGI's not found and unsupported to their
-/// variants, anything else to `Os(hresult)`.
+/// variants, a COM class or interface this Windows build lacks to `Unsupported`, anything else
+/// to `Os(hresult)`.
 pub(crate) fn from_hresult(hr: impl Into<HRESULT>) -> PlatformError {
     match hr.into() {
         DXGI_ERROR_NOT_FOUND => PlatformError::NotFound,
-        DXGI_ERROR_UNSUPPORTED | E_NOTIMPL => PlatformError::Unsupported,
+        DXGI_ERROR_UNSUPPORTED
+        | E_NOTIMPL
+        | REGDB_E_CLASSNOTREG
+        | CLASS_E_CLASSNOTAVAILABLE
+        | E_NOINTERFACE => PlatformError::Unsupported,
         hr if (hr.0 as u32) >> 16 == 0x8007 => from_win32(hr.0 as u32 & 0xFFFF),
         hr => PlatformError::Os((hr.0 as u32).into()),
     }
@@ -50,7 +56,8 @@ pub(crate) fn last_error() -> PlatformError {
     from_win32(unsafe { GetLastError() })
 }
 
-/// An argument Windows would refuse: an interior NUL, or `=` in a variable name.
+/// An argument Windows would refuse: an interior NUL, `=` in a variable name, or a hotkey whose key
+/// no virtual-key code names.
 pub(crate) const INVALID: PlatformError = PlatformError::Os(ERROR_INVALID_PARAMETER as i64);
 
 #[cfg(test)]
@@ -61,6 +68,7 @@ mod tests {
     fn codes_map_to_their_variant() {
         assert_eq!(from_win32(ERROR_FILE_NOT_FOUND), PlatformError::NotFound);
         assert_eq!(from_win32(ERROR_DIRECTORY), PlatformError::NotFound);
+        assert_eq!(from_win32(ERROR_NOT_FOUND), PlatformError::NotFound);
         assert_eq!(from_win32(ERROR_ACCESS_DENIED), PlatformError::Denied);
         assert_eq!(from_win32(ERROR_ELEVATION_REQUIRED), PlatformError::Denied);
         assert_eq!(from_win32(ERROR_NOT_SUPPORTED), PlatformError::Unsupported);
@@ -85,6 +93,19 @@ mod tests {
             PlatformError::Denied
         );
         assert_eq!(from_hresult(E_FAIL), PlatformError::Os(0x8000_4005));
+        // E_NOTFOUND (0x80070490), as Core Audio returns for an unknown endpoint id.
+        assert_eq!(
+            from_hresult(HRESULT(0x8007_0490_u32 as i32)),
+            PlatformError::NotFound
+        );
+        // A COM class or interface this Windows build does not have.
+        for hr in [
+            REGDB_E_CLASSNOTREG,
+            CLASS_E_CLASSNOTAVAILABLE,
+            E_NOINTERFACE,
+        ] {
+            assert_eq!(map(hr), PlatformError::Unsupported, "{hr:?}");
+        }
         let missing = std::io::Error::from_raw_os_error(ERROR_PATH_NOT_FOUND as i32);
         assert_eq!(from_io(&missing), PlatformError::NotFound);
         assert_eq!(from_io(&std::io::Error::other("x")), PlatformError::Os(0));

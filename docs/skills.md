@@ -28,7 +28,7 @@ Name the file after the id: `skills/<id>.toml`. Copy a neighbour and change it.
 | `languages` | The examples' languages, such as `["en", "hi-Latn"]`; for the eval generator, not the runtime. |
 | `drafts` | May Cay write the text? Needs a `span` argument named `text` and `external_send`, so the text waits for "send it". |
 | `chainable` | May plan lines follow it? Default true for `read` and `local_write`; a send never. |
-| `[args]` | In route-line order, each a `kind` plus an optional `description`. `kind` is `span`, `name`, `enum` (needs `values`), `elem`, `int` (`min` ≤ `max`), `dur`, `ref` or `flag`; `optional = true` allowed. `snap` (on `name` only) is an alias table: `whatsapp_chat`, `instagram_thread`, `email`, `phone`, `steam_account`, `audio_device`, `folder`, `app`, `notion_page`. |
+| `[args]` | In route-line order, each a `kind` plus an optional `description`. `kind` is `span`, `name`, `enum` (needs `values`, none empty or holding `\|`, a newline or a final `>`, which route lines use), `elem`, `int` (`min` ≤ `max`), `dur`, `ref` or `flag`; `optional = true` allowed. `snap` (on `name` only) is an alias table: `whatsapp_chat`, `instagram_thread`, `email`, `phone`, `steam_account`, `audio_device`, `folder`, `app`, `notion_page`. |
 | `[verify]` | `kind` (`dom_contains`, `dom_attr`, `path_exists`, `path_gone`, `process_running`, `api_returns`, `topology`, `device_default`, `custom`) and an optional `arg`. Required for plain skills; not allowed on a composite, whose steps verify themselves. |
 | `[[steps]]` | Composites only: `skill` and `args`. A value is `$arg` (the composite's argument), `$n` or `$n.field` (the output of earlier step `n`, from 0), `alias:<name>`, or a literal; a literal for an `enum` argument must be one of its `values`. A step cannot be a composite. |
 
@@ -55,5 +55,7 @@ When unsure, pick the higher class.
   (`tests/skills.rs`). A new rule in `Manifest::validate` or `ManifestSet::new` gets a failing-case unit test
   in `manifest.rs`.
 - If a v1 task, chain or trigger needs the skill, add its id to `every_v1_skill_exists`.
-- Give each example an expected route line in `evals/router/expected.jsonl` once the grammar builder lands in
-  `cay-core`.
+- Give each example a row in `crates/cay-core/tests/data/manifest_examples.tsv`: the route line the router
+  should emit for it, or `none: <why>` when no single plan carries it. `cargo test -p cay-core --test grammar`
+  fails for an example without exactly one row, and checks that each line parses to the skill and passes the
+  generated grammar (docs/architecture.md, "Route lines").

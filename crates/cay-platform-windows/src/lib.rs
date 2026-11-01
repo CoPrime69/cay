@@ -6,17 +6,27 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+pub mod audio;
+#[cfg(windows)]
 pub mod crash;
+#[cfg(windows)]
+mod display;
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
 mod gpu;
+#[cfg(windows)]
+mod hotkeys;
 #[cfg(windows)]
 mod pdh;
 #[cfg(windows)]
 mod process;
 
 #[cfg(windows)]
+pub use display::WinDisplay;
+#[cfg(windows)]
 pub use gpu::WinGpu;
+#[cfg(windows)]
+pub use hotkeys::WinHotkeys;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};

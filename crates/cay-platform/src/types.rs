@@ -178,6 +178,10 @@ pub struct AudioDevice {
     pub output: bool,
     /// The roles this device is the default for.
     pub default_for: Roles,
+    /// A capture device that records what the PC plays (such as "Stereo Mix"), not a microphone;
+    /// never set on a playback device. Recognised from the endpoint's properties, so a loopback
+    /// device the backend does not recognise is reported as a microphone.
+    pub loopback: bool,
 }
 
 /// Which default-device roles to set.
@@ -239,6 +243,19 @@ pub enum Cue {
 /// A saved display configuration, opaque to everyone but the backend; undo records keep it as bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topology(pub Vec<u8>);
+
+/// The four display modes Windows offers on Win+P.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Every display shows the same desktop.
+    Clone,
+    /// The desktop spans the displays.
+    Extend,
+    /// Only the built-in panel is on.
+    Internal,
+    /// Only the external displays are on.
+    External,
+}
 
 /// A GPU adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
