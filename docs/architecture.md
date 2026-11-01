@@ -525,7 +525,7 @@ the offload line, spill detection and game detection are not here: they arrive a
   router and Srota on the GPU) when the free budget holds both with the margin, else tier 2 (the
   small router and Srota on the GPU), else CPU mode (the small router on the CPU). A usable GPU is
   a discrete adapter whose budget holds tier 2 with the margin; without one, CPU mode always runs.
-  The VRAM figures, the margin and the cap live in `ModelCfg::default()`. While the models are up
+  The VRAM figures, the margin and the caps live in `ModelCfg::default()`. While the models are up
   the tier only steps down, one tier at a time, on a failed load, a partial offload, a spill or
   the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
   tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
@@ -538,7 +538,9 @@ the offload line, spill detection and game detection are not here: they arrive a
   dedicated and shared GPU memory over `cay.exe` and its children, all from `Processes::memory`
   ("Windows backend", Memory, says why the GPU figures are subtracted and when they read 0). A
   process that is gone counts 0; one whose memory cannot be read for another reason counts as
-  over the cap, so an unknown figure never passes. Over the cap the machine takes one step and
+  over the cap, so an unknown figure never passes, whatever the cap. The cap is a value per state
+  (`RamCaps`), 2 GB in every state for now (ADR-0024): Warming and Trim share Active's, since they hold
+  its children. Over the cap the machine takes one step and
   checks again until the sum fits: one tier down; in CPU mode, Srota gives way to Moonshine;
   below that every child is unloaded. A vision task gives the router back and the game-mode pair
   unloads. The island says "memory limit: slower mode".

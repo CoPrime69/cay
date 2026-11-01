@@ -277,14 +277,48 @@ pub struct VramNeeds {
     pub vision: u32,
 }
 
+/// The RAM cap in each state, in MiB. Warming and Trim hold Active's children, so they share its
+/// value: a lower cap on either alone would never be checked again when they become Active.
+/// Dormant has no children and no check (its own much lower bar is a bench gate), so it reads
+/// Active's value too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamCaps {
+    pub active: u32,
+    pub game_mode: u32,
+    pub vision: u32,
+}
+
+impl RamCaps {
+    /// The same cap in every state.
+    pub const fn all(mib: u32) -> Self {
+        Self {
+            active: mib,
+            game_mode: mib,
+            vision: mib,
+        }
+    }
+
+    /// The cap that holds in `life`.
+    pub fn of(&self, life: Lifecycle) -> u32 {
+        match life {
+            Lifecycle::Dormant
+            | Lifecycle::Warming { .. }
+            | Lifecycle::Active { .. }
+            | Lifecycle::Trim { .. } => self.active,
+            Lifecycle::GameMode { .. } => self.game_mode,
+            Lifecycle::Vision { .. } => self.vision,
+        }
+    }
+}
+
 /// The machine's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelCfg {
     pub vram: VramNeeds,
     /// VRAM kept free beside the children, in MiB.
     pub margin_mib: u32,
-    /// The RAM cap for Cay and its models, in MiB.
-    pub cap_mib: u32,
+    /// The RAM cap for Cay and its models, per state.
+    pub caps: RamCaps,
     pub dormant_after: Duration,
     /// Whether Srota may run on the CPU on a PC without a usable GPU; otherwise speech there is
     /// English-only. On by default, since Hinglish is the default; the user can turn it off.
@@ -305,7 +339,7 @@ impl Default for ModelCfg {
                 vision: 2957,
             },
             margin_mib: 512,
-            cap_mib: 2048,
+            caps: RamCaps::all(2048),
             dormant_after: Duration::from_secs(5 * 60),
             srota_on_cpu: true,
         }

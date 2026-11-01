@@ -487,7 +487,8 @@ impl Machine {
             return;
         }
         self.awaiting = Awaiting::Nothing;
-        if commit_mib <= self.cfg.cap_mib {
+        // `u32::MAX` is the driver's figure for memory it could not read: over any cap.
+        if commit_mib < u32::MAX && commit_mib <= self.cfg.caps.of(self.life) {
             self.checked = true;
             return;
         }

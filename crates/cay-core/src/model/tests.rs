@@ -815,6 +815,103 @@ fn game_mode_over_the_cap_unloads_the_pair() {
     assert_eq!(lines(&out), [Line::MemoryLimit]);
 }
 
+// The cap per state
+
+/// Every state's cap at `open` except the one set by `f`.
+fn caps_with(open: u32, f: impl FnOnce(&mut RamCaps)) -> ModelCfg {
+    let mut caps = RamCaps::all(open);
+    f(&mut caps);
+    ModelCfg {
+        caps,
+        ..ModelCfg::default()
+    }
+}
+
+#[test]
+fn every_state_is_capped_at_2_gb_in_v1() {
+    let caps = ModelCfg::default().caps;
+    let tier = Tier::Gpu1;
+    for life in [
+        Lifecycle::Dormant,
+        Lifecycle::Warming { tier },
+        Lifecycle::Active { tier },
+        Lifecycle::Trim { tier },
+        Lifecycle::GameMode {
+            pair: PairState::Loaded,
+        },
+        Lifecycle::Vision {
+            task: TaskId(1),
+            prev: tier,
+        },
+    ] {
+        assert_eq!(caps.of(life), 2048, "{life:?}");
+    }
+}
+
+#[test]
+fn each_state_reads_its_own_cap() {
+    let caps = RamCaps {
+        active: 1,
+        game_mode: 2,
+        vision: 3,
+    };
+    let tier = Tier::Cpu;
+    assert_eq!(caps.of(Lifecycle::Warming { tier }), 1);
+    assert_eq!(caps.of(Lifecycle::Active { tier }), 1);
+    assert_eq!(caps.of(Lifecycle::Trim { tier }), 1);
+    assert_eq!(caps.of(Lifecycle::Dormant), 1);
+    let pair = PairState::Loading;
+    assert_eq!(caps.of(Lifecycle::GameMode { pair }), 2);
+    let task = TaskId(1);
+    assert_eq!(caps.of(Lifecycle::Vision { task, prev: tier }), 3);
+}
+
+#[test]
+fn the_vision_state_is_held_to_its_own_cap() {
+    let vision_up = |cfg| {
+        let mut t = T::with(cfg, &ALL);
+        t.warm(Some(ROOMY));
+        t.load(OK_MIB);
+        t.ev(Event::VisionRequested(TaskId(1)));
+        t.ev(Event::Vram(Some(ROOMY)));
+        t
+    };
+    let mut t = vision_up(caps_with(9000, |c| c.vision = 1500));
+    t.load(1501);
+    assert_eq!(t.m.state(), active(Tier::Gpu1));
+
+    let mut t = vision_up(caps_with(1500, |c| c.vision = 1800));
+    // Over Active's cap, under its own: the router's cap must not apply here.
+    t.load(1800);
+    assert!(matches!(t.m.state(), Lifecycle::Vision { .. }));
+}
+
+#[test]
+fn game_mode_is_held_to_its_own_cap() {
+    let pair_up = |cfg| {
+        let mut t = T::with(cfg, &ALL);
+        t.ev(Event::GameStarted { pid: 7 });
+        t.ev(Event::Wake(WakeReason::HotkeyDown));
+        t
+    };
+    let mut t = pair_up(caps_with(9000, |c| c.game_mode = 1200));
+    t.load(1201);
+    assert_eq!(t.m.state(), game(PairState::Unloaded));
+
+    let mut t = pair_up(caps_with(1000, |c| c.game_mode = 1200));
+    t.load(1200);
+    assert_eq!(t.m.state(), game(PairState::Loaded));
+}
+
+#[test]
+fn a_reading_that_cannot_be_trusted_never_passes_any_cap() {
+    let mut t = T::with(caps_with(u32::MAX, |_| ()), &ALL);
+    t.warm(Some(ROOMY));
+    let out = t.load(u32::MAX);
+    assert_eq!(lines(&out)[0], Line::MemoryLimit);
+    assert_ne!(t.m.state(), active(Tier::Gpu1));
+}
+
 // Resets, crashes and hangs
 
 #[test]
