@@ -164,6 +164,27 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   folder cannot be created or written, `Memory::open` returns an in-memory store with the full
   schema and says which (`Opened::InMemory(Fallback::Locked)` or `Fallback::Unwritable`); memory
   and undo then last until exit. A corrupt file is an error, not a fallback.
+- **What Cay knows.** `Memory::known` lists the plain columns of every `facts`, `aliases`, `places`
+  and `triggers` row, for the panel of that name. `fact_delete`, `alias_delete` and `alias_touch`
+  (a use, for the counts alias snapping orders by) work on those columns. Both open paths set
+  `secure_delete`, and a delete is followed by a write-ahead log truncate. `alias_delete` also takes
+  the id out of `episodes`, because SQLite can give a later alias the same id.
+  `forget_everything` empties those tables, `episodes`, saved tasks (they hold the user's plans and
+  cards) and the latency and undo logs, vacuums, and truncates the write-ahead log; update state, the
+  schema version and the state history stay, and hold no user text. It fails with
+  `DbError::LogInUse` while another connection holds the log, and may be called again. When envelope
+  encryption is wired it deletes both key credentials first (ADR-0025), and the action log joins it
+  when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
+  set is saved, and the setting (learn, ask first, off) decides the rest; `places` are written in
+  every mode.
+- **Sealed values are refused for now.** A fact's value and an alias's spoken form and target belong
+  in `_enc` columns, and nothing writes one until envelope encryption is wired (ADR-0025). Until
+  then `fact_set` and `alias_learn` fail with `DbError::NeedsSealing` and write nothing, so the
+  store holds no facts or aliases, and `known` shows no values and L0 gets no aliases from it.
+- **Action history.** `episodes` keeps one row per finished task: the skill id, alias ids, a fixed
+  outcome name, counts and timings, so no field can hold what the user said. A skill id that is not
+  dotted identifiers is refused. `episodes_prune` keeps the newest 500 rows of the last 30 days. The
+  per-step action log is a separate rotating file and is not built yet.
 - **Latency log.** One `latency_log` row per command: the block times (speech, rules, routing,
   dispatch), time to action, the path, state, tier, backend and input mode, and whether the turn
   was held, aborted or served by a speculative route. `LatencyRow` has no field that can hold
@@ -372,8 +393,13 @@ code maps like the code), the rest are `Os(code)`.
   so it is either in the Bin or still in place; any failure other than a stop, and an end without
   a stop before every item reached the Bin, puts back what already moved, so an error leaves
   every path where it was; an item that cannot be put back stays in the Bin, and the call then
-  fails with `restore`'s error for it rather than the first failure. The receipt keeps each path
-  in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
+  fails with `restore`'s error for it rather than the first failure. The failure is a
+  `RecycleError`, whose `left_in_bin` is a receipt of every item not put back, so the caller can
+  name them and `restore` them later; it is empty when every path is where it was. It lists what
+  was not put back, so an item the user has since removed from the Bin is listed too. The shell's
+  undelete can report success and move nothing (its original folder cannot be made), so `restore`
+  counts an item only once its path exists, and otherwise fails with `Os(ERROR_CANCELLED)`. The
+  receipt keeps each path in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
   exists), because the Bin's records keep that form and `restore` matches on it: a GitHub
   runner's `%TEMP%` is a short path. On the baseline laptop a stop while the shell was still scanning a
   3,000-file folder returned in 16 to 160 ms, and a stop between items of a 200-file batch in 35
@@ -806,7 +832,9 @@ over the synthetic command set (docs/evals.md).
 - **Numbers.** A bare number picks from the pending numbered list (cards, numbered guesses or a
   question) if there is one, else the overlay badge, else it is a reply. "click 7" and "badge 7"
   always mean the badge; "option 7" always the list.
-- **Patterns.** A `{slot}` takes the words between fixed words. Every way of sharing the words
+- **Patterns.** `Manifest::validate` refuses a pattern that leaves out a required argument, has
+  a slot twice, or has an element, duration, output or flag slot, which the rules cannot fill.
+  A `{slot}` takes the words between fixed words. Every way of sharing the words
   between slots is tried. If the words can only be shared one way and it fits the argument kinds,
   it is a hit; with several ways, the one where every name snapped to an alias, so refusing one
   split never leaves a wrong recipient as the only reading. When a command fits two patterns the
@@ -843,6 +871,10 @@ over the synthetic command set (docs/evals.md).
 - **App-provided lists.** Audio devices, Steam accounts and other lists an app provides are not
   snapped in L0 yet: no such list reaches `Context`, so a name not saved as an alias stays as the
   words said and the skill matches it against the list.
+- **The bridge.** `Context::bridge` says Chrome's bridge is connected. Without it, a skill on a site,
+  or a composite with such a step, is a miss, by the same rule the grammar uses
+  (`grammar::needs_bridge`). The tables still choose first, so a refused skill never falls through
+  to a weaker pattern that also matched.
 - **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
   those words; a snapped name is the alias, with `Alias` provenance.
 - **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's
@@ -851,9 +883,10 @@ over the synthetic command set (docs/evals.md).
   "Mannan" and "Manan" alike), and a name that matches only some of an alias's words ("Rahul"
   against "Rahul Bhai") scores less than a whole match. One alias above the threshold and clear of
   the next is the snap; two close ones are `Several`, which L0 turns into a miss, never a pick. The
-  thresholds are estimates until the dev split calibrates them. Ties are not broken by use counts
-  yet: alias rows carry none until the memory aliases table supplies them, so a near-tie is
-  `Several`.
+  thresholds are estimates until the dev split calibrates them. `Aliases::set_usage` takes the
+  counts `Memory::alias_usage` reads; they order close candidates, by uses and then by last use,
+  which decides who stays when the guesses are cut to three. A near-tie stays `Several` however
+  often one alias was used, so habit never picks a recipient.
 - **Why not `frizbee`.** It is a local-alignment scorer built for filtering long lists as you type:
   it ignores alias text the name does not cover, so a misheard "Rahool" scores alike against
   "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.
