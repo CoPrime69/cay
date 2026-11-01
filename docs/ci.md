@@ -96,7 +96,7 @@ The Rust toolchain comes from `rust-toolchain.toml` through the runner's own `ru
 | --- | --- | --- |
 | `cargo xwin check` of the Windows crates from Linux | not added while `windows-2025` builds them directly | the Windows jobs already compile them |
 | `ext-test` (Playwright), path-filtered | `extension/` | no extension yet. It must always start and exit green in seconds when its paths are unchanged, so it can be required |
-| `eval-router` (100 dev utterances through the model router), path-filtered | the model router's fine-tune and a CPU `llama-server` | no model to run yet; `cay-bench eval` (docs/evals.md) scores the rules router only, with no bar of its own. Same always-report rule as `ext-test` |
+| `eval-router` (100 dev utterances through the model router), path-filtered | the model router's fine-tune and a CPU `llama-server` | `cay-bench eval-router` (docs/evals.md) scores it on a machine with a model, but CI has no merged model to download yet. Same always-report rule as `ext-test` |
 | Size gate job (`cay-bench size`, docs/evals.md; `size-ok` label) | the first real code in `cay.exe` | the command and its baseline exist, but an empty `main` has no size to guard. The job must read the baseline from the base commit, or a PR could raise it and skip the label |
 | Import-table check on `cay-stt.exe` and `cay-bridge.exe` (no `ws2_32`, `winhttp`, `wininet`, `dnsapi`, `secur32`, `schannel`) and the `ureq`-only-in-`net` check | the first code in each binary | both binaries are empty |
 | Sharded nextest (`build-windows` + `nextest archive` + 3 `--partition` shards) | `test-windows` passing 4 min (est.) | nothing to shard; one job is cheaper |
