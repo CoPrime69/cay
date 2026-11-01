@@ -724,3 +724,34 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   GPU requests and extension actions are the coordinator's, which owns the platform, the GPU queue
   and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
   each started worker.
+
+## 14. GPU queue
+
+`cay-core::gpu` is the one sender of every GPU request, one at a time across all children. It is
+pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Cancel`, `Finished`,
+`DeadlineMissed`) and reports each stream's end. `gpu::run` drives one stream through the
+`Transport` seam, which `ChildClient` implements.
+
+| Priority | Calls |
+| --- | --- |
+| `P1Newest` | `FinalTranscript`, `CapDecode`, `Route`, `Clarify`, the newest command's `Draft` |
+| `P2TaskStep` | `Click`, `T16Step`, `VisionStep`, `Score` |
+| `P3OlderDraft` | An older `Draft`, `Plan`, `Extract` |
+| `P4Partial` | `Partial`, `Speculative`, `SlotBuild` |
+
+- **Abort.** A request more urgent than the active one cancels it once, by dropping the connection.
+  `Draft`, `T16Step`, `Click` and `Plan` go back to their original place in line and start again
+  with `resumed`, re-reading their suffix; any other kind ends as `Aborted`. An explicit `abort` or
+  `abort_all` ends a request for good.
+- **Image encode.** Between `encode_started` and `encode_finished` the active vision step is never
+  cancelled; a request or abort that waited takes effect when the encode ends.
+- **Staleness.** A new `Partial` replaces one waiting for the same child, and one that waited longer
+  than `PARTIAL_CADENCE` (500 ms, est.) is `Dropped`, not run. No other kind goes stale.
+- **Locks.** A request carries its step's `HeldLocks`. A task's request without the shared `model`
+  lock, or holding `input`, ends as `NoLock` unsent. The coordinator's own requests (transcripts,
+  routing) have no task and hold none.
+- **Deadlines and children.** No deadline is under `MIN_DEADLINE` (2 s). `tick` reports a miss once,
+  and `next_wake` is `None` while idle. `child_gone` ends a child's requests and refuses new ones until
+  `child_up`.
+- **Not here yet.** The coordinator and `http-<child>` threads that drive it, and Srota behind the
+  speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.

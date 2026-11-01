@@ -12,6 +12,7 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/cay-skill-api/src/lock.rs",
     "crates/cay-skill-api/src/skill.rs",
     "crates/cay-skill-api/tests/grant_callers.rs",
+    "crates/cay-core/src/gpu/tests.rs",
 ];
 const ALLOWED_DIR: &str = "crates/cay-core/src/sched/";
 
