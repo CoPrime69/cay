@@ -164,17 +164,37 @@ pub struct InputState {
 /// Fake [`Input`]: records what was typed, pressed and clicked; a whole string is one batch.
 pub type FakeInput = Fake<InputState>;
 
+/// What `Input` calls return without the `input` lock.
+fn need_input(locks: &HeldLocks) -> Result<()> {
+    if locks.holds(&Lock::Input) {
+        Ok(())
+    } else {
+        Err(PlatformError::NoLock)
+    }
+}
+
 impl Input for FakeInput {
-    fn type_text(&self, s: &str, between: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    fn type_text(
+        &self,
+        locks: &HeldLocks,
+        s: &str,
+        between: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        need_input(locks)?;
+        if s.chars().any(char::is_control) {
+            return Err(PlatformError::Os(87));
+        }
         self.log.act("type_text", format!("{s:?}"))?;
         between()
     }
 
-    fn key(&self, k: Key, mods: Mods) -> Result<()> {
+    fn key(&self, locks: &HeldLocks, k: Key, mods: Mods) -> Result<()> {
+        need_input(locks)?;
         self.log.act("key", format!("{k:?}, {mods:?}"))
     }
 
-    fn click(&self, p: Point, b: Button) -> Result<()> {
+    fn click(&self, locks: &HeldLocks, p: Point, b: Button) -> Result<()> {
+        need_input(locks)?;
         self.log.act("click", format!("{p:?}, {b:?}"))
     }
 

@@ -84,12 +84,13 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
 - **Locks.** Only the scheduler builds a `HeldLocks`, so the `&HeldLocks` in `Ctx` shows that the
-  scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
+  scheduler granted the step's locks. The type lives in `cay-platform`, because `Input` takes it
+  and returns `NoLock` unless it holds `input`; this crate re-exports it. Every lock is exclusive except `model`. Rust cannot limit a
   public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
   in the build, so neither can give only the scheduler a constructor. So the scheduler has one
   hidden constructor, `HeldLocks::scheduler_grant`, and `cay-skill-api`'s `grant_callers` test
-  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and this
-  crate's own tests) names it, or if a crate other than `cay-app` and `cay-bench` depends on
+  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and the
+  tests of this crate and of `Input`) names it, or if a crate other than `cay-app` and `cay-bench` depends on
   `cay-core`, whose scheduler could otherwise mint a grant.
 - **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
   The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
@@ -109,7 +110,7 @@ implementation into one `Platform` value and hands it to the core.
   secrets, crypto, IPC, shell, crash and session. Each is `Send + Sync`, because `Platform` moves
   to the coordinator thread and task workers share it by reference.
 - **Errors.** Every fallible call returns `PlatformError`: `Unsupported`, `NeedsConsent`,
-  `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (debug builds) and `Cancelled` (the caller
+  `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (every build) and `Cancelled` (the caller
   stopped the call, such as typing on a stop). The platform crate never retries; the caller maps
   the error to a message. `Os` carries only a numeric code, never a path or a name.
 - **User text.** The `Debug` of a type here that carries what the user saw or kept prints `..` or
@@ -206,6 +207,29 @@ code maps like the code), the rest are `Os(code)`.
   calls return `Os(ERROR_INVALID_WINDOW_HANDLE)` and the receivers disconnect; Windows refuses
   such posts from a process of lower integrity (UIPI). Dropping `WinHotkeys` frees every chord,
   ends the loop and joins the thread.
+- **Input** (`input`, `WinInput`). `type_text`, `key` and `click` take the step's `HeldLocks` and
+  return `NoLock` before touching the OS unless it holds `input`, in every build; `release_all`
+  and `last_input_age` need no lock, so a stop can always release. Typing uses `KEYEVENTF_UNICODE`
+  and calls `between` after each `SendInput`, cut on a character so a surrogate pair is never split.
+  One call cannot be interrupted, so 40 ms is held by measuring: a text starts at 16 characters a
+  batch (est.), and a batch that ran over shrinks the next ones to what fits, down to one character;
+  only a single event slower than 40 ms can overrun again. A control character refuses the whole text with
+  `Os(ERROR_INVALID_PARAMETER)` before anything is typed: a typed `\r` can act as Enter, and a page
+  could otherwise send a draft, so a line break is an explicit `key` call. `key` and `click` are one
+  `SendInput` each: modifiers, key and their reverse, or absolute move, press and release. A click
+  names the logical button, swapped when the user swapped the buttons, and a point off the virtual
+  desktop is refused instead of clamped. Keys carry a scan code, and navigation keys the extended flag,
+  or Shift+arrow stops selecting. Since each send is balanced, Cay holds a key only when the OS cuts a
+  send short. It then releases what went in at once, newest first; what that fails to release stays
+  for `release_all`, which waits for a send in flight, at most a batch, and never touches keys the
+  user holds. 0 from `SendInput` is `Denied`, whichever code comes with it or none: an elevated
+  foreground window (UIPI) or the secure desktop; UIPI can also drop input with no error, so callers
+  check the target's integrity first. `last_input_age` reads `GetLastInputInfo`, which Cay's own input
+  overwrites, so the tick is read before each send and any tick within 50 ms of a send counts as
+  Cay's, leaving the user's last real input. User input inside that window is missed by design, the hotkey and input
+  into the island are the caller's to discount, and the age wraps with the tick after 49.7 days. The
+  foreground check before a send is the executor's, in `between` for typing. Nothing typed reaches
+  a log or `Debug`: a pending unit prints as `..`.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children

@@ -69,8 +69,8 @@ pub(crate) fn last_error() -> PlatformError {
     from_win32(unsafe { GetLastError() })
 }
 
-/// An argument Windows would refuse: an interior NUL, `=` in a variable name, or a hotkey whose key
-/// no virtual-key code names.
+/// An argument Windows would refuse or Cay must not pass on: an interior NUL, `=` in a variable name,
+/// a key no virtual-key code names, a control character in typed text or a point off the desktop.
 pub(crate) const INVALID: PlatformError = PlatformError::Os(ERROR_INVALID_PARAMETER as i64);
 
 #[cfg(test)]

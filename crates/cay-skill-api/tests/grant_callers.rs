@@ -7,9 +7,13 @@ use std::path::{Path, PathBuf};
 
 const CONSTRUCTOR: &str = "scheduler_grant";
 
-/// Files that may name the constructor: its definition, this crate's own tests, and the scheduler.
+/// Files that may name the constructor: its definition, the tests of what checks the proof, this
+/// crate's own tests, and the scheduler.
 const ALLOWED_FILES: &[&str] = &[
-    "crates/cay-skill-api/src/lock.rs",
+    "crates/cay-platform/src/lock.rs",
+    "crates/cay-platform/tests/fakes.rs",
+    "crates/cay-platform-windows/src/input/tests.rs",
+    "crates/cay-platform-windows/tests/input.rs",
     "crates/cay-skill-api/src/skill.rs",
     "crates/cay-skill-api/tests/grant_callers.rs",
 ];

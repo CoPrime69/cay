@@ -20,6 +20,8 @@ mod gpu;
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]
+mod input;
+#[cfg(windows)]
 mod pdh;
 #[cfg(windows)]
 mod process;
@@ -30,5 +32,7 @@ pub use display::WinDisplay;
 pub use gpu::WinGpu;
 #[cfg(windows)]
 pub use hotkeys::WinHotkeys;
+#[cfg(windows)]
+pub use input::WinInput;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};

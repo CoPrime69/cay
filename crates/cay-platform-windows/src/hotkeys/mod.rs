@@ -1,6 +1,6 @@
 ﻿//! `Hotkeys` on Win32 (docs/architecture.md, "Windows backend").
 
-mod keys;
+pub(crate) mod keys;
 
 use std::collections::HashMap;
 use std::ptr;
