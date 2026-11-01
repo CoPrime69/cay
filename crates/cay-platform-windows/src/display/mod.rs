@@ -27,11 +27,15 @@ const QUERY_TRIES: usize = 3;
 ///   `set_topology` hands those back to `SetDisplayConfig` (`SDC_USE_SUPPLIED_DISPLAY_CONFIG`,
 ///   saved to the display database like any other change, and with `SDC_ALLOW_CHANGES` so
 ///   Windows may adjust a mode that no longer fits rather than refuse), so an undo or an
-///   auto-revert puts back the same displays, arrangement, resolution and refresh rate. Bytes
-///   it did not write are `Os(ERROR_INVALID_PARAMETER)`. Adapter ids change when Windows
-///   restarts, so a topology saved before a restart may no longer apply.
-/// - `mode` reads the active paths: only the built-in panel on is `Internal`, only external
-///   displays `External`, both showing one desktop `Clone`, otherwise `Extend`.
+///   auto-revert puts back the same displays, arrangement, resolution and refresh rate, or the
+///   nearest Windows can show; success does not say which, so a caller that needs the exact
+///   one compares `topology` afterwards. Bytes it did not write are
+///   `Os(ERROR_INVALID_PARAMETER)`. Adapter ids change when Windows restarts, so a topology
+///   saved before a restart may no longer apply.
+/// - `mode` reads all paths: only the built-in panel on is `Internal`; only external displays
+///   on is `External` when the panel is connected but off, or when one display is on; otherwise
+///   all showing one desktop is `Clone` and anything else `Extend`, so a PC with no panel and
+///   two monitors is `Clone` or `Extend`. `NotFound` when no display is on.
 /// - `set_mode` is Win+P: `SetDisplayConfig` with `SDC_APPLY` and the mode's `SDC_TOPOLOGY_*`
 ///   flag, which needs no admin. A mode whose displays are not connected (any mode but
 ///   `Internal` with only the panel) is `NotFound`, checked on all paths first.
@@ -81,9 +85,8 @@ impl Display for WinDisplay {
 
     fn mode(&self) -> Result<DisplayMode> {
         self.local()?;
-        query(QDC_ONLY_ACTIVE_PATHS)?
-            .mode()
-            .ok_or(PlatformError::NotFound)
+        // All paths, so a connected panel that is off is seen.
+        query(QDC_ALL_PATHS)?.mode().ok_or(PlatformError::NotFound)
     }
 
     fn set_mode(&self, m: DisplayMode) -> Result<()> {
@@ -212,7 +215,7 @@ mod tests {
         assert_eq!(check(ERROR_ACCESS_DENIED), Err(PlatformError::Denied));
         // A driver that is not WDDM.
         assert_eq!(check(ERROR_NOT_SUPPORTED), Err(PlatformError::Unsupported));
-        // What some drivers return for a mode they cannot set; the caller decides on a retry.
+        // What some drivers return for a mode they cannot set; it reaches the caller as it is.
         assert_eq!(check(ERROR_GEN_FAILURE), Err(PlatformError::Os(31)));
         assert_eq!(check(ERROR_INVALID_PARAMETER), Err(INVALID));
         // ERROR_BAD_CONFIGURATION: no workable modes for the paths given.

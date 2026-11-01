@@ -81,22 +81,26 @@ impl Config {
         })
     }
 
-    /// The mode of a config of active paths; `None` when no path is active.
+    /// The mode of a config of all paths (`QDC_ALL_PATHS`); `None` when no path is active.
     ///
-    /// Only internal panels on is `Internal`, only external displays on is `External`. With both
-    /// on it is `Clone` when every display shows the same desktop rectangle (its source mode's
-    /// position and size) and `Extend` otherwise, so a desktop shown on two displays and extended
-    /// onto a third is `Extend`.
+    /// Only internal panels on is `Internal`. Only external displays on is `External` when there
+    /// is one, or when a connected panel is off. Otherwise (both on, or several displays on a PC
+    /// with no panel) it is `Clone` when every display shows the same desktop rectangle (its
+    /// source mode's position and size) and `Extend` otherwise, so a desktop shown on two
+    /// displays and extended onto a third is `Extend`.
     pub fn mode(&self) -> Option<DisplayMode> {
         let active: Vec<_> = self.paths.iter().filter(|p| is_active(p)).collect();
         let internal = active
             .iter()
             .filter(|p| is_internal(p.targetInfo.outputTechnology))
             .count();
+        let panel_connected = self.paths.iter().any(|p| {
+            p.targetInfo.targetAvailable != 0 && is_internal(p.targetInfo.outputTechnology)
+        });
         Some(match internal {
             _ if active.is_empty() => return None,
             n if n == active.len() => DisplayMode::Internal,
-            0 => DisplayMode::External,
+            0 if panel_connected || active.len() == 1 => DisplayMode::External,
             _ => {
                 let desktops: Vec<_> = active.iter().map(|p| self.desktop(p)).collect();
                 if desktops[0].is_some() && desktops.iter().all(|d| *d == desktops[0]) {
@@ -181,6 +185,7 @@ fn from_bytes<T: Plain>(b: &[u8]) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Devices::Display::DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
 
     /// A fixture's bytes: hex digits, with `#` comments and whitespace ignored.
     fn fixture(text: &str) -> Config {
@@ -261,6 +266,56 @@ mod tests {
     fn a_path_without_a_source_mode_is_not_a_clone() {
         let mut c = fixture(CLONE);
         c.paths[1].sourceInfo.Anonymous.modeInfoIdx = u32::MAX;
+        assert_eq!(c.mode(), Some(DisplayMode::Extend));
+        // Both paths without a source mode, or both pointing at a target mode (mode 0).
+        for i in [u32::MAX, 0] {
+            for p in &mut c.paths {
+                p.sourceInfo.Anonymous.modeInfoIdx = i;
+            }
+            assert_eq!(c.mode(), Some(DisplayMode::Extend), "{i}");
+        }
+    }
+
+    #[test]
+    fn an_embedded_panel_is_internal() {
+        for t in [
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+        ] {
+            let mut c = fixture(INTERNAL);
+            c.paths[0].targetInfo.outputTechnology = t;
+            assert_eq!(c.mode(), Some(DisplayMode::Internal), "{t}");
+        }
+    }
+
+    #[test]
+    fn every_path_of_a_config_gives_the_mode_of_its_active_ones() {
+        assert_eq!(fixture(ALL_PATHS).mode(), Some(DisplayMode::External));
+    }
+
+    #[test]
+    fn a_pc_without_a_panel_is_clone_or_extend() {
+        for (text, panel, mode) in [
+            (CLONE, 1, DisplayMode::Clone),
+            (EXTEND, 0, DisplayMode::Extend),
+        ] {
+            let mut c = fixture(text);
+            c.paths[panel].targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
+            assert_eq!(c.mode(), Some(mode));
+        }
+    }
+
+    #[test]
+    fn a_laptop_with_its_panel_off_is_external() {
+        let mut c = fixture(EXTEND);
+        let mut panel = c.paths[0];
+        panel.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+        // Two monitors extended, and the panel connected but off.
+        c.paths[0].targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
+        c.paths.push(panel);
+        assert_eq!(c.mode(), Some(DisplayMode::External));
+        // A panel that is not connected (a closed lid) leaves the two monitors extended.
+        c.paths.last_mut().unwrap().targetInfo.targetAvailable = 0;
         assert_eq!(c.mode(), Some(DisplayMode::Extend));
     }
 
