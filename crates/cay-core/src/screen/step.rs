@@ -96,9 +96,9 @@ fn refuse(why: &str) -> Precheck {
 /// What the classifier reads. A form is what the tree can tell of one: Enter's box from the role and
 /// name, and a password anywhere on screen, except for plain navigation.
 fn looked_at(act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
-    let (role, name, id) = match (act, el) {
-        (Act::Scroll(_), _) | (_, None) => ("scrollbar", "scroll", ElemId(ShortId(0))),
-        (_, Some(e)) => (e.role.as_str(), e.name.as_str(), e.id),
+    let (role, name) = match (act, el) {
+        (Act::Scroll(_), _) | (_, None) => ("scrollbar", "scroll"),
+        (_, Some(e)) => (e.role.as_str(), e.name.as_str()),
     };
     let enter_lands_in = match (act, el) {
         (Act::Enter, Some(e)) if e.hints.search => Some(EnterBox::Search),
@@ -108,7 +108,9 @@ fn looked_at(act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
     let secret_field = read.secret_on_screen() && !is_navigation_role(role);
     LookedAt {
         element: Element {
-            id,
+            // A list numbers from the focus, so the id can move between reads; the re-check compares
+            // the role and the name, and the classifier reads no id.
+            id: ElemId(ShortId(0)),
             role: role.to_owned(),
             name: name.to_owned(),
         },
@@ -117,7 +119,6 @@ fn looked_at(act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
             secret_field,
             enter_lands_in,
         }),
-        site_has_adapter: false,
     }
 }
 
@@ -230,7 +231,7 @@ impl Skill for ScreenStep {
             }
         }
         let seen = looked_at(&act, element.as_ref(), &read);
-        let class = classify(&seen.element, seen.form.as_ref(), seen.site_has_adapter);
+        let class = classify(&seen.element, seen.form.as_ref());
         let chat = read_chat(&read.raw, None);
         let channel = self.screens.channel(read.title.as_str());
         let target = self.fingerprint(ctx, class, chat.as_ref(), &channel, &seen);

@@ -1320,6 +1320,18 @@ fn a_carrier_before_a_recipient_is_left_to_the_model() {
 }
 
 #[test]
+fn a_carrier_beside_a_public_name_is_left_to_the_model() {
+    // A repo's name goes public: "Abhi" and "Zara" may be part of it, at either end.
+    let t = |s: &str| route_with(s, &Aliases::empty(), Context::default());
+    assert_eq!(t("create a github repo called intern abhi"), L0Result::Miss);
+    assert_eq!(t("zara intern naam ka github repo banao"), L0Result::Miss);
+    assert!(matches!(
+        t("please create a github repo called intern"),
+        L0Result::Plan(_)
+    ));
+}
+
+#[test]
 fn a_slot_holding_a_clause_word_is_left_to_the_model() {
     for text in [
         "switch display to external at 3 pm",

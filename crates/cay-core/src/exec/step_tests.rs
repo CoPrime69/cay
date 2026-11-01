@@ -72,6 +72,9 @@ struct Fake {
     world: Arc<Mutex<String>>,
     /// The element a `runtime` skill reports.
     looked_at: Option<LookedAt>,
+    /// What the element has become by the time `check` looks again.
+    swaps_to: Option<LookedAt>,
+    swapped: AtomicBool,
     /// The text arguments `run` was given, as "name=value".
     ran_with: Arc<Mutex<Vec<String>>>,
 }
@@ -97,6 +100,8 @@ impl Fake {
             hold: None,
             world: Arc::default(),
             looked_at: None,
+            swaps_to: None,
+            swapped: AtomicBool::new(false),
             ran_with: Arc::default(),
         }
     }
@@ -155,6 +160,18 @@ impl Skill for Fake {
             Some(l) if holding => l.clone(),
             _ => self.locks.clone(),
         };
+        let looks = logged(&self.log)
+            .iter()
+            .filter(|l| l.starts_with("check"))
+            .count();
+        if looks > 1 && self.swaps_to.is_some() {
+            self.swapped.store(true, Ordering::Release);
+        }
+        let looked_at = if self.swapped.load(Ordering::Acquire) {
+            self.swaps_to.clone()
+        } else {
+            self.looked_at.clone()
+        };
         Ok(Precheck {
             ok: true,
             warnings: Vec::new(),
@@ -162,7 +179,7 @@ impl Skill for Fake {
             sizes: None,
             needs_foreground: false,
             target: self.live(ctx),
-            looked_at: self.looked_at.clone(),
+            looked_at,
         })
     }
     fn preview(&self, _: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
@@ -1310,7 +1327,6 @@ fn click_on(log: &Arc<Mutex<Vec<String>>>, name: &str, preview: Preview) -> Fake
             name: name.into(),
         },
         form: None,
-        site_has_adapter: false,
     });
     f
 }
@@ -1397,6 +1413,51 @@ fn a_plain_link_click_just_runs() {
     let ran = drive(&click_plan(), vec![Arc::new(f)], Vec::new());
     assert_eq!(ran.cards, 0);
     assert_eq!(ran.state, TaskState::Done, "{:?}", ran.events);
+}
+
+#[test]
+fn no_two_steps_of_any_two_tasks_share_a_card_id() {
+    let mut seen = std::collections::BTreeSet::new();
+    for task in 1..4 {
+        for step in 0..256 {
+            let id = crate::exec::step::card_id(TaskId(task), step);
+            assert!(seen.insert(id.0), "{task} {step}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_relabels_a_link_after_the_look_is_read_again_before_the_click() {
+    let log = Arc::default();
+    let mut f = click_on(&log, "Projects", plain_preview(C::Navigate));
+    if let Some(l) = &mut f.looked_at {
+        l.element.role = "link".into();
+    }
+    let mut pay = f.looked_at.clone().unwrap();
+    pay.element.name = "Pay now".into();
+    f.swaps_to = Some(pay);
+    let ran = drive(&click_plan(), vec![Arc::new(f)], Vec::new());
+    assert_ne!(ran.state, TaskState::Done, "{:?}", ran.events);
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
+}
+
+#[test]
+fn a_confirmed_click_on_an_element_that_became_something_else_asks_again() {
+    let log = Arc::default();
+    let mut f = click_on(&log, "Continue", plain_preview(C::Navigate));
+    let mut other = f.looked_at.clone().unwrap();
+    other.element.name = "Delete everything".into();
+    f.swaps_to = Some(other);
+    let ran = drive(
+        &click_plan(),
+        vec![Arc::new(f)],
+        vec![
+            Say::Answer(CardAnswer::Confirmed),
+            Say::Answer(CardAnswer::Declined),
+        ],
+    );
+    assert_eq!(ran.cards, 2);
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
 }
 
 #[test]

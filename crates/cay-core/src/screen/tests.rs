@@ -717,6 +717,39 @@ fn two_steps_that_change_nothing_ask() {
     assert!(r.verified[0].starts_with("Unknown"));
 }
 
+/// Picks an element, then the focus moves far from it, so the next read numbers the list differently.
+struct FocusMoves(Stage, bool);
+
+impl StepChooser for FocusMoves {
+    fn choose(&mut self, seen: &Seen) -> Choice {
+        if std::mem::replace(&mut self.1, true) {
+            return Choice::Done;
+        }
+        let id = seen
+            .list
+            .lines()
+            .find(|l| l.contains("Settings"))
+            .and_then(|l| l.chars().next())
+            .and_then(ShortId::parse)
+            .unwrap();
+        self.0.with(|a| a.extra[1].focused = true);
+        Choice::Act(Action::Click(ElemId(id)))
+    }
+}
+
+#[test]
+fn a_list_renumbered_by_a_focus_change_does_not_stop_the_step() {
+    let mut app = changes_on_click(with_button("link", "Settings"));
+    app.extra
+        .push(element(60, "link", "Far away", (500, 500, 40, 20)));
+    let setup = Setup::new(app);
+    let mut c = FocusMoves(setup.stage.clone(), false);
+    let (r, s, _) = run_loop(&goal(), setup, &mut c);
+    assert_eq!(s.with(|a| a.invoked.clone()), [K_EXTRA]);
+    assert!(r.titles.is_empty() && r.changed.is_empty(), "{r:?}");
+    assert_eq!(r.state, Some(TaskState::Done));
+}
+
 #[test]
 fn one_change_resets_the_stuck_count() {
     let mut app = with_button("link", "Settings");

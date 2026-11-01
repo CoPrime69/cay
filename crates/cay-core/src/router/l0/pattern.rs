@@ -145,9 +145,11 @@ pub(super) struct Pattern {
     pieces: Vec<Piece>,
     /// Its fixed words, sorted, so two patterns can be compared as bags.
     fixed: Vec<String>,
-    /// Starts with who a send or a public action goes to. A word before it may be the name's own
-    /// first word ("Zara Khan"), so a carrier there leaves the utterance to the model.
+    /// Starts with who or what a send or a public action names. A word before it may be the name's
+    /// own first word ("Zara Khan"), so a carrier there leaves the utterance to the model.
     leading_recipient: bool,
+    /// Ends in one: a word after it may be the name's last ("Rahul Abhi"), so likewise.
+    trailing_recipient: bool,
     /// Ends in the message, whose last word is part of it even if it is a carrier.
     ends_in_text: bool,
 }
@@ -207,8 +209,16 @@ impl Pattern {
             })
             .collect();
         fixed.sort_unstable();
-        let leading_recipient = matches!(class, SideEffect::ExternalSend | SideEffect::Public)
-            && matches!(pieces.first(), Some(Piece::Slot(s)) if s.kind == ArgKind::Name);
+        let names = |p: Option<&Piece>| {
+            matches!(class, SideEffect::ExternalSend | SideEffect::Public)
+                && matches!(
+                    p,
+                    Some(Piece::Slot(s)) if s.kind == ArgKind::Name
+                        || (s.kind == ArgKind::Span && &*s.name != "text")
+                )
+        };
+        let leading_recipient = names(pieces.first());
+        let trailing_recipient = names(pieces.last());
         let ends_in_text = matches!(
             pieces.last(),
             Some(Piece::Slot(s)) if s.kind == ArgKind::Span && &*s.name == "text"
@@ -218,6 +228,7 @@ impl Pattern {
             pieces,
             fixed,
             leading_recipient,
+            trailing_recipient,
             ends_in_text,
         })
     }
@@ -240,7 +251,8 @@ impl Pattern {
         start: usize,
         end: usize,
     ) -> Option<&'t [Token]> {
-        if start > 0 && self.leading_recipient {
+        if (start > 0 && self.leading_recipient) || (end < tokens.len() && self.trailing_recipient)
+        {
             return None;
         }
         Some(&tokens[start..if self.ends_in_text { tokens.len() } else { end }])
