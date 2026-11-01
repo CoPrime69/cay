@@ -1,6 +1,6 @@
 # ADR-0022: Durable goals over the existing scheduler, and a model-free agenda with reminders
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-01
 - Deciders: CoPrime69
 - Spike: none; the goal runner is tested on the fakes, reminders by T20, resume by T21
