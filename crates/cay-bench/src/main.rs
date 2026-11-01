@@ -4,10 +4,19 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match cay_bench::eval_text::run(&args) {
-        Ok(report) => {
+    let result = match args.first().map(String::as_str) {
+        Some("eval") => cay_bench::eval::run(&args).map(|report| (report, true)),
+        Some("size") => cay_bench::size::run(&args).map(|o| (o.report, o.pass)),
+        _ => cay_bench::eval_text::run(&args).map(|report| (report, true)),
+    };
+    match result {
+        Ok((report, pass)) => {
             print!("{report}");
-            ExitCode::SUCCESS
+            if pass {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(message) => {
             eprintln!("{message}");

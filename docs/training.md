@@ -10,6 +10,7 @@ nothing a user said or typed is in it.
 ```
 python training/gen_commands.py                 # writes training/data/{train,dev,test}.jsonl
 python training/gen_commands.py --out <folder>  # somewhere else
+python training/gen_commands.py --lock <file>   # write the lock elsewhere, leaving the committed one alone
 python -m unittest discover -s training         # the generator's tests
 ```
 
@@ -20,7 +21,7 @@ SHA-256. The same inputs and seed always give the same bytes.
 (`evals/router/generator.toml`: seed, rows per split, holdout shares, variant rate) and
 `evals/router/commands.lock.json`, which records the generator version, the seed, the row counts and the
 SHA-256 of each output file. The data itself is not committed (`training/data/` is ignored): commit the hash,
-not the data. Every run rewrites the lock file; a change to a manifest, template, pool, the lexicon or a setting
+not the data. A run rewrites the lock file unless `--lock` names another; a change to a manifest, template, pool, the lexicon or a setting
 changes the hashes, and the tests fail until the new lock file is committed. Bump `GENERATOR_VERSION` when a
 code change alters the output.
 

@@ -30,8 +30,8 @@ by a Windows job object, so no child outlives it.
 Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-skills` → both;
 `cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
-(its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`) and
-`cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
+(its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`),
+`cay-skill-api` and `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
 depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
 sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
 the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
