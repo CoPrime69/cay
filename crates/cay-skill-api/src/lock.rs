@@ -45,6 +45,16 @@ impl HeldLocks {
         HeldLocks(locks)
     }
 
+    /// No locks, which proves nothing: what `check` and `preview` run with.
+    pub fn none() -> HeldLocks {
+        HeldLocks(Vec::new())
+    }
+
+    /// The part of this grant still held after the step released the rest.
+    pub fn only(&self, keep: impl Fn(&Lock) -> bool) -> HeldLocks {
+        HeldLocks(self.0.iter().filter(|l| keep(l)).cloned().collect())
+    }
+
     pub fn holds(&self, lock: &Lock) -> bool {
         self.0.contains(lock)
     }
@@ -53,6 +63,17 @@ impl HeldLocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_narrows_a_grant() {
+        let h = HeldLocks::none();
+        assert!(!h.only(|_| true).holds(&Lock::Input));
+    }
+
+    #[test]
+    fn no_locks_hold_nothing() {
+        assert!(!HeldLocks::none().holds(&Lock::Input));
+    }
 
     #[test]
     fn only_model_locks_are_shared() {

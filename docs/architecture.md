@@ -722,8 +722,9 @@ scheduler wakeups. The figures below live here; the code names each as a constan
 
 ## 14. Executor
 
-`cay-core::exec` decides what supervision a step gets and whether its arguments may be used. This
-part is pure: no I/O and no clock. A model fills slots in a plan; it decides nothing here.
+`cay-core::exec` decides what supervision a step gets and whether its arguments may be used, and
+runs the steps. The decisions are pure: no I/O and no clock. A model fills slots in a plan; it
+decides nothing here.
 
 - **Class.** `StepPlan::new` takes the class from the manifest. A `runtime` skill takes it from the
   classifier, and is `Unknown` until the classifier has looked. An element the router picked under
@@ -751,3 +752,14 @@ part is pure: no I/O and no clock. A model fills slots in a plan; it decides not
   never of a page.
 - **Who holds it.** `TaskProvenance` is built from the plan and kept by the task's worker, not on
   the scheduler's task, which decides locks and slots and never reads arguments.
+- **Step loop.** `Executor::run_task` runs on the task's worker and reaches the scheduler only by
+  sending it commands. Each line: resolve earlier outputs (as text labelled with that line, never
+  the user's words), `check` and `preview` with no lock, gate, then take the locks. A card releases
+  everything while it waits. On confirm the worker takes its locks again and reads the world again:
+  if the target, the text or the class changed, the card is shown again and nothing has run. `run`
+  is called at most once per line, and a line that fails ends the task. After `run`, only `window`
+  and `tab` locks stay through `verify`. `Verified::No` fails the task; `Unknown` is reported and
+  the task goes on. `SkillRegistry` holds the skill objects beside the manifests.
+- **Not here yet.** Composite expansion, the runtime classifier, the action log, resuming at a
+  saved step, and the file-based registry loader. A composite line fails with a plain message until
+  expansion lands.

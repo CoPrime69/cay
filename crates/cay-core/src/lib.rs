@@ -8,4 +8,5 @@ pub mod memory;
 pub mod model;
 pub mod router;
 pub mod sched;
+pub mod skills;
 pub mod speech;

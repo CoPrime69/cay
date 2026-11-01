@@ -1,6 +1,7 @@
-//! The executor's pure core: what supervision a step gets and whether its arguments may be used
-//! (docs/architecture.md, "Executor"). No I/O and no clock. The class comes from the manifest or the
-//! classifier and the provenance from each `Arg`, so a model's output decides neither.
+//! The executor: what supervision a step gets, whether its arguments may be used, and the loop that
+//! runs its steps (docs/architecture.md, "Executor"). `gate` and `provenance` are pure. The class
+//! comes from the manifest or the classifier and the provenance from each `Arg`, so a model's output
+//! decides neither.
 
 use std::collections::BTreeSet;
 
@@ -16,9 +17,12 @@ use crate::sched::Origin;
 
 pub mod gate;
 pub mod provenance;
+pub mod step;
 
 #[cfg(test)]
 mod props;
+#[cfg(test)]
+mod step_tests;
 #[cfg(test)]
 mod testkit;
 #[cfg(test)]
