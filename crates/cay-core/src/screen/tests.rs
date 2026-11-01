@@ -192,6 +192,41 @@ fn another_window_in_front_means_no_input() {
 }
 
 #[test]
+fn with_no_window_named_at_the_command_no_input_goes_out() {
+    let mut setup = send_it();
+    setup.target = None;
+    let (r, s, _) = run_plan(&send_plan(), setup);
+    nothing_went_out(&s);
+    s.with(|a| assert!(a.clicks.is_empty() && a.compose.is_empty()));
+    assert!(r.failed[0].contains("which window"), "{:?}", r.failed);
+}
+
+#[test]
+fn an_editor_with_no_value_is_checked_by_the_text_inside_it() {
+    let app = App {
+        value_hidden: true,
+        ..App::default()
+    };
+    let (r, s, _) = run_plan(&send_plan(), Setup::new(app).saying(CardAnswer::Confirmed));
+    assert_eq!(s.with(|a| a.messages.clone()), [SENT]);
+    assert_eq!(r.verified, ["Yes"]);
+}
+
+#[test]
+fn text_that_never_reached_the_box_is_not_sent() {
+    for value_hidden in [false, true] {
+        let app = App {
+            value_hidden,
+            typing_lost: true,
+            ..App::default()
+        };
+        let (r, s, _) = run_plan(&send_plan(), Setup::new(app).saying(CardAnswer::Confirmed));
+        nothing_went_out(&s);
+        assert!(r.failed[0].contains("doesn't hold"), "{:?}", r.failed);
+    }
+}
+
+#[test]
 fn a_held_modifier_is_waited_out_with_input_given_back_and_then_it_sends_once() {
     let app = App {
         busy_sends: 1,

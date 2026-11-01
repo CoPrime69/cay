@@ -176,8 +176,15 @@ impl Skill for ScreenSend {
             }
         })?;
         // Only what the card showed may go: anything else in the box stays there, unsent.
-        let reported = chat.compose.value.is_some();
-        if reported && !wait_for_text(ctx, &chat.compose, text) {
+        let holds = if chat.compose.value.is_some() {
+            wait_for_text(ctx, &chat.compose, text)
+        } else {
+            // An editor that reports no value: only a full read shows the text inside it.
+            let read = self.screens.read_uia(ctx, target_window(ctx)?)?;
+            let now = read_chat(&read.raw, None);
+            now.is_some_and(|c| same_text(&c.compose_text, text))
+        };
+        if !holds {
             return Err(said(
                 "The box doesn't hold what you confirmed, so I didn't send. Check it.",
             ));

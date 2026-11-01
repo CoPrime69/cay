@@ -21,7 +21,11 @@ const PASTE_OVER_CHARS: usize = 400;
 
 pub(super) type Check<'a> = &'a mut dyn FnMut() -> Result<(), SkillError>;
 
+/// With no window named at the command, there is nothing to hold in front, so no real input goes out.
 fn turns<'a>(ctx: &Ctx<'a>) -> Result<&'a dyn InputTurns, SkillError> {
+    if ctx.target.is_none() {
+        return Err(said("I can't tell which window you mean."));
+    }
     ctx.turns
         .ok_or_else(|| said("I don't have the keyboard for this step."))
 }

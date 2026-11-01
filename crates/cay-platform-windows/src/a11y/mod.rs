@@ -334,6 +334,8 @@ impl Reader {
                     .ok_or(PlatformError::NotFound)?
                     .element(0, 0);
                 e.value = read_value(&el, &e);
+                // Root 0 holds only the latest focused element.
+                self.elements.retain(|_, (r, _)| *r != 0);
                 e.key = self.keep(0, el);
                 Ok(Answer::One(e))
             }

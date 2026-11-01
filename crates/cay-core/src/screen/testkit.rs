@@ -49,6 +49,10 @@ pub struct App {
     pub compose: String,
     pub messages: Vec<String>,
     pub focused: bool,
+    /// The box reports no value, only text inside it.
+    pub value_hidden: bool,
+    /// What is typed never lands in the box.
+    pub typing_lost: bool,
     /// A click in the box does not give it focus.
     pub refuses_focus: bool,
     pub extra: Vec<Element>,
@@ -94,6 +98,8 @@ impl Default for App {
             compose: String::new(),
             messages: Vec::new(),
             focused: false,
+            value_hidden: false,
+            typing_lost: false,
             refuses_focus: false,
             extra: Vec::new(),
             invokable: vec![K_SEND],
@@ -151,9 +157,12 @@ impl App {
             y += 24;
         }
         let mut c = element(K_COMPOSE, "textbox", "Type a message", COMPOSE_RECT);
-        c.value = Some(self.compose.clone());
+        c.value = (!self.value_hidden).then(|| self.compose.clone());
         c.focused = self.focused;
         out.push(c);
+        if self.value_hidden && !self.compose.is_empty() {
+            out.push(element(98, "text", &self.compose, (270, 655, 300, 20)));
+        }
         out.push(element(K_SEND, "button", "Send", (770, 650, 60, 40)));
         out.extend(self.extra.iter().cloned());
         out
@@ -286,7 +295,7 @@ impl Input for Stage {
                 if !self.holding.load(Ordering::SeqCst) {
                     a.unheld_press = true;
                 }
-                if a.focused {
+                if a.focused && !a.typing_lost {
                     a.compose.push_str(part);
                 }
                 a.typed_batches += 1;
@@ -373,6 +382,8 @@ pub struct Setup {
     pub ext: Option<Box<dyn ExtensionApi>>,
     pub on_card: OnCard,
     pub foreground: WindowId,
+    /// The window the command was given in.
+    pub target: Option<WindowId>,
 }
 
 impl Setup {
@@ -384,6 +395,7 @@ impl Setup {
             ext: None,
             on_card: Box::new(|_, _| CardAnswer::Declined),
             foreground: WINDOW,
+            target: Some(WINDOW),
         }
     }
 
@@ -432,6 +444,7 @@ fn drive(
         from_coord,
         waited: Default::default(),
     };
+    let target = setup.target;
     let holding = stage.holding.clone();
     let coord_stage = stage.clone();
     let mut on_card = setup.on_card;
@@ -536,7 +549,7 @@ fn drive(
         id: ID,
         plan,
         profile: Some(cay_skill_api::ids::ProfileId("Default".into())),
-        target: Some(WINDOW),
+        target,
         cancel: CancelToken::new(),
         start: 0,
     };
