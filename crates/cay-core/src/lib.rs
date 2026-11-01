@@ -8,6 +8,7 @@ pub mod input;
 pub mod llm;
 pub mod memory;
 pub mod model;
+pub mod prompt;
 pub mod router;
 pub mod sched;
 pub mod skills;

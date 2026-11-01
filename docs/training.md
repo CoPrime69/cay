@@ -99,6 +99,76 @@ A line is the skill's short id, then one `|`-separated field per argument given,
 - `t16.step` carries one or two actions instead of arguments: `k<id>` (click), `t<id>|<span>` (type the span
   into the element), `e` (Enter), `su` and `sd` (scroll up and down): `T|tb|5-6|e`.
 
+## The router's prompt
+
+`cay_core::prompt` builds what the router reads, and the fine-tune trains on the same bytes:
+
+- **The prefix** is one instruction line, one line per skill (`id | name | summary | args | 2 examples`) and the rules.
+  It comes only from the manifests. `evals/router/prefix.txt` holds a copy for the Python tools, and a test fails when it
+  goes stale: rerun `cargo run -p cay-bench -- router-assets --prefix evals/router/prefix.txt` and commit the file.
+- **The suffix** is the context and the numbered transcript:
+  `context: app=- window=- list=0 | transcript: 1:turn 2:wifi 3:off`. A row with elements adds
+  `elements: a button Save; b link Home page | ` before the transcript. `evals/router/suffix_cases.json` holds the Rust
+  and Python builders to the same bytes. App and window stay `-` until the coordinator fills them.
+
+## Training the router's fine-tune
+
+`training/router_lora.py` trains a LoRA on the train split, merges it into the base model, converts it to GGUF and
+quantises it to Q4_K_M with the pinned llama.cpp build. `training/router_lora.toml` pins the base model and the build and
+holds the settings. Only the train split reaches training: `dev.jsonl` and `test.jsonl` are deleted right after the
+lock check, and a row of another split stops the run.
+
+Weights and data are never committed. `evals/router/lora.lock.json` records the base revision, the data's hashes, the
+settings, the metrics, the adapter's and the GGUF's SHA-256 and, when given, the `cay-bench eval-router` report.
+
+The prefix is the same for every row, so its KV cache is read once under `no_grad` and reused. Each step costs about
+80 tokens of gradient instead of 2,400, which is what makes this fit a 6 GB card. The cache is rebuilt every
+`refresh_every` steps. A run starts by comparing the cached pass with a full one on one row, and stops if the line's mean
+negative log-likelihood differs by more than 0.5. In float32 the two match to 0.0004; bf16's rounding alone moves it by
+up to about 0.25.
+
+### On a laptop GPU
+
+```
+uv venv <venv> --python 3.12
+uv pip install --python <venv>/Scripts/python.exe "torch==2.11.0" --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python <venv>/Scripts/python.exe -r training/requirements-lora.txt
+<venv>/Scripts/python.exe training/router_lora.py all --profile laptop --run <run folder> --base <base model folder> \
+  --llama-src <llama.cpp b11714 source> --llama-bin <folder with b11714 llama-quantize>
+```
+
+`--base` is filled from the pinned URLs if empty. The `laptop` profile uses batch 1 and 8 accumulated steps, because the attention matrices kept for the backward pass grow with batch x row length x prefix. To stop,
+press Ctrl-C, create a file named `STOP` in the run folder, or pass `--max-minutes`: the run checkpoints and exits with
+code 3, and the same command resumes from the newest checkpoint. A checkpoint with other data, prefix or settings is
+refused. The `smoke` profile runs 4 steps on 6 rows on the CPU, to prove the pipeline, not the model.
+
+### On Kaggle
+
+The token stays in the Kaggle CLI's own configuration, never in a file that is uploaded.
+
+```
+python training/router_lora.py package --out <folder> --owner <kaggle user> --slug cay-router-lora
+cd <folder>
+kaggle datasets create -p dataset       # later runs: kaggle datasets version -p dataset -m "<what changed>"
+kaggle kernels push -p kernel           # a private T4 kernel with the internet on; the run starts at once
+kaggle kernels status <kaggle user>/cay-router-lora-run
+kaggle kernels output <kaggle user>/cay-router-lora-run -p <run folder>
+```
+
+The dataset is private and holds only the manifests, the generator's inputs and these tools. The output holds the
+adapter, `router-Q4_K_M.gguf`, `record.json` and `metrics.jsonl`. The `kaggle` profile uses batch 4 and 2 accumulated steps. A session stops
+itself after 10 hours and keeps its checkpoints in the output.
+
+### Recording a run
+
+```
+cargo run -p cay-bench -- eval-router --split dev --server <llama-server> --model <run folder>/router-Q4_K_M.gguf \
+  --device CUDA0 > <report>
+python training/router_lora.py record --profile kaggle --run <run folder> --eval-report <report>
+```
+
+Then commit `evals/router/lora.lock.json`.
+
 ## Personal evaluation sets
 
 `training/gen_personal.py` builds three more sets beside the router data, for the memory and planning layer: memory
