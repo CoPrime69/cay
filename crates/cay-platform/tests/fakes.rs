@@ -438,7 +438,10 @@ fn a_scripted_error_leaves_the_fake_state_unchanged() {
     let (p, f) = setup();
     f.files.log.fail_next("recycle", PlatformError::Denied);
     let paths = [PathBuf::from("C:/tmp/a.txt")];
-    assert_eq!(p.files.recycle(&paths), Err(PlatformError::Denied));
+    assert_eq!(
+        p.files.recycle(&paths, &mut || false),
+        Err(PlatformError::Denied)
+    );
     assert!(f.files.state().bin.is_empty());
 }
 
@@ -660,11 +663,28 @@ fn memory_records_trims() {
 fn files_recycle_then_restore_round_trips_the_bin() {
     let (p, f) = setup();
     let paths = [PathBuf::from("C:/tmp/a.txt")];
-    let receipt = p.files.recycle(&paths).unwrap();
+    let receipt = p.files.recycle(&paths, &mut || false).unwrap();
     assert_eq!(receipt.items[0].0, paths[0]);
     assert_eq!(f.files.state().bin, paths);
     p.files.restore(&receipt).unwrap();
     assert!(f.files.state().bin.is_empty());
+}
+
+#[test]
+fn files_a_stop_starts_no_further_item() {
+    let (p, f) = setup();
+    let paths = [PathBuf::from("C:/tmp/a.txt"), PathBuf::from("C:/tmp/b.txt")];
+    let mut asked = 0;
+    let receipt = p
+        .files
+        .recycle(&paths, &mut || {
+            asked += 1;
+            asked > 1
+        })
+        .unwrap();
+    assert_eq!(receipt.items.len(), 1);
+    assert_eq!(receipt.items[0].0, paths[0]);
+    assert_eq!(f.files.state().bin, paths[..1]);
 }
 
 #[test]

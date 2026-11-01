@@ -603,16 +603,18 @@ pub struct FilesState {
     pub quotas: HashMap<PathBuf, u64>,
 }
 
-/// Fake [`Files`]: a Recycle Bin as a list of paths; nothing on disk changes.
+/// Fake [`Files`]: a Recycle Bin as a list of paths, `stop` asked before each one; nothing on
+/// disk changes.
 pub type FakeFiles = Fake<FilesState>;
 
 impl Files for FakeFiles {
-    fn recycle(&self, paths: &[PathBuf]) -> Result<RecycleReceipt> {
+    fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt> {
         self.log.act("recycle", format!("{paths:?}"))?;
-        self.state().bin.extend_from_slice(paths);
+        let moved: Vec<PathBuf> = paths.iter().take_while(|_| !stop()).cloned().collect();
+        self.state().bin.extend_from_slice(&moved);
         let now = SystemTime::now();
         Ok(RecycleReceipt {
-            items: paths.iter().map(|p| (p.clone(), now)).collect(),
+            items: moved.into_iter().map(|p| (p, now)).collect(),
             size: 0,
         })
     }
