@@ -22,15 +22,16 @@ fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every file under `dir` that `keep` accepts, skipping `target` and hidden directories.
+fn files(dir: &Path, keep: fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).expect("read dir") {
         let path = entry.expect("entry").path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if path.is_dir() {
             if name != "target" && !name.starts_with('.') {
-                rust_files(&path, out);
+                files(&path, keep, out);
             }
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else if keep(&path) {
             out.push(path);
         }
     }
@@ -47,11 +48,15 @@ fn relative(path: &Path) -> String {
 
 #[test]
 fn only_the_scheduler_builds_held_locks() {
-    let mut files = Vec::new();
-    rust_files(&workspace(), &mut files);
-    assert!(files.len() > 20, "found only {} files", files.len());
+    let mut found = Vec::new();
+    files(
+        &workspace(),
+        |p| p.extension().is_some_and(|e| e == "rs"),
+        &mut found,
+    );
+    assert!(found.len() > 20, "found only {} files", found.len());
     let mut callers = Vec::new();
-    for file in files {
+    for file in found {
         let text = fs::read_to_string(&file).expect("read source");
         let names_it = text
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -69,19 +74,25 @@ fn only_the_scheduler_builds_held_locks() {
 
 #[test]
 fn only_the_app_and_the_bench_depend_on_cay_core() {
-    let crates = workspace().join("crates");
-    for entry in fs::read_dir(&crates).expect("read crates") {
-        let dir = entry.expect("entry").path();
-        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
-            continue;
-        };
+    let mut manifests = Vec::new();
+    let root = workspace().canonicalize().expect("workspace");
+    files(&root, |p| p.ends_with("Cargo.toml"), &mut manifests);
+    manifests.retain(|m| m.parent() != Some(root.as_path()));
+    assert!(manifests.len() > 5, "found only {manifests:?}");
+    for path in manifests {
+        let dir = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str());
+        let name = dir.unwrap_or("");
         if name == "cay-core" || CORE_USERS.contains(&name) {
             continue;
         }
+        let manifest = fs::read_to_string(&path).expect("manifest");
+        // Any spelling counts: `cay-core = ..`, `[dependencies.cay-core]`, `package = "cay-core"`.
         let depends = manifest
             .lines()
-            .any(|l| l.trim_start().starts_with("cay-core"));
-        assert!(!depends, "{name} depends on cay-core");
+            .any(|l| l.split('#').next().unwrap_or("").contains("cay-core"));
+        assert!(!depends, "{} depends on cay-core", relative(&path));
     }
 }

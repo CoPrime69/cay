@@ -501,3 +501,18 @@ fn proceed_needs_the_question_about_a_failed_dependency() {
     );
     assert!(started(&h.cmd(SchedCmd::Tick)).is_empty());
 }
+
+#[test]
+fn a_parked_loop_is_asked_once_however_many_steps_it_opens() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Loop);
+    for _ in 0..LOOP_STEP_LIMIT {
+        h.step(1, false);
+        h.cmd(SchedCmd::StepEnded { task: t(1) });
+    }
+    let ev = h.step(1, false);
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))));
+    h.cmd(SchedCmd::StepEnded { task: t(1) });
+    let ev = h.step(1, false);
+    assert!(ev.is_empty(), "asked once: {ev:?}");
+}

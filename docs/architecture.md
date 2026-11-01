@@ -469,4 +469,7 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   router steps while a vision task runs (`WaitingVision`), come with the power events and the GPU
   priority queue that report them. Asking after a long wait on the user's typing, and naming the
   lock a step waits on, are the island's: the scheduler reports each state change as it happens
-  (`WaitingYou`, `WaitingLocks { since, on }`).
+  (`WaitingYou`, `WaitingLocks { since, on }`). On a stop, letting go of held keys and cancelling
+  GPU requests and extension actions are the coordinator's, which owns the platform, the GPU queue
+  and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
+  each started worker.
