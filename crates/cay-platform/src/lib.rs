@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod lock;
 mod traits;
 mod types;
 
@@ -12,6 +13,7 @@ pub mod fakes;
 
 pub use crossbeam_channel::Receiver;
 pub use error::{PlatformError, Result};
+pub use lock::{HeldLocks, Lock};
 pub use traits::*;
 pub use types::*;
 
