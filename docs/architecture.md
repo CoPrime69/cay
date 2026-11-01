@@ -296,9 +296,9 @@ grammar lets the model emit only lines the parser reads.
   from 0) for `ref`, an element id for `elem`, and for `flag` either `-` and a span (a negated
   name) or the argument's own name (a switch): "launch 007 on not the work account and turn
   wifi off" is `g|2|-6|wifi`. A skill with no arguments given is its short id alone. A span
-  covers the entity's own words ("switch steam to my alt account" gives `S|5`). `t16.step` carries one or two actions instead: `k<id>`
-  (click), `t<id>|<span>` (type the span into the element), `e` (Enter), `su` and `sd` (scroll).
-  `-` alone means no skill fits.
+  covers the entity's own words ("switch steam to my alt account" gives `S|5`). `t16.step`
+  carries one or two actions instead: `k<id>` (click), `t<id>|<span>` (type the span into the
+  element), `e` (Enter), `su` and `sd` (scroll). `-` alone means no skill fits.
 - **Optional arguments.** An omitted optional argument has no field. Where leaving out different
   optional arguments would fit the same fields, each field goes to the earliest argument that can
   take it, so an optional argument is given with the earlier ones of the same shape.
@@ -315,8 +315,8 @@ grammar lets the model emit only lines the parser reads.
   list, whose ids are one character class in the grammar; without one, a step can only press
   Enter or scroll. A skill that acts on a site through Chrome, and a composite with such a step,
   appears only while Chrome's bridge is connected. What a page says (an element's name or role)
-  never changes what a request allows. For the shipped skills, a 40-word command and a 60-id list, the grammar is
-  about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
+  never changes what a request allows. For the shipped skills, a 40-word command and a 60-id
+  list, the grammar is about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
 - **Provenance.** A span argument is the command's words with `Transcript` provenance of that
   span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. An element is
   `AppList` of the element list: the page labels it, so it never passes as the user's words and
