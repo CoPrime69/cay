@@ -882,6 +882,7 @@ fn the_reply_vocabulary_as_listed() {
         ("like it", Verb(CardVerb::Like, None)),
         ("post it", Verb(CardVerb::Post, None)),
         ("click it", Verb(CardVerb::Click, None)),
+        ("make it public", Verb(CardVerb::Public, None)),
         ("delete karo", Verb(CardVerb::Delete, None)),
         ("hata do", Verb(CardVerb::Delete, None)),
         ("delete 2", Verb(CardVerb::Delete, Some(2))),

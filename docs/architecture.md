@@ -733,6 +733,11 @@ show a chip state, ask the user, write or delete a task row). It does no I/O and
 it asks to be called back with `WakeAt` only while something waits on time, so an idle Cay has no
 scheduler wakeups. The figures below live here; the code names each as a constant.
 
+- **Slots.** The 4 counts tasks that are running or waiting for locks. A task waiting on a card or
+  parked at its limit holds no slot, so four waiting send cards never stall the queue. When the user
+  confirms a card or says "keep going", that task runs at once even if 4 are already running, since
+  their answer never waits behind other work; queued tasks start only below 4, so the count comes
+  back down.
 - **Tasks.** Up to 4 run at once; the rest wait in a queue that can be reordered, have a task
   cancelled or moved to the front. "After that" makes a task wait until the earlier one is done;
   if that one failed or stopped, the scheduler asks once before starting it. A failure does not
@@ -772,3 +777,60 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   GPU requests and extension actions are the coordinator's, which owns the platform, the GPU queue
   and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
   each started worker.
+
+## 14. Executor
+
+`cay-core::exec` decides what supervision a step gets and whether its arguments may be used, and
+runs the steps. The decisions are pure: no I/O and no clock. A model fills slots in a plan; it
+decides nothing here.
+
+- **Class.** `StepPlan::new` takes the class from the manifest. A `runtime` skill takes it from the
+  classifier, and is `Unknown` until the classifier has looked. An element the router picked under
+  the click margin is at least `Unknown`. A classifier or a preview can raise a manifest's class,
+  never lower it. A composite has no class: only its expanded steps run.
+- **Gate.** `gate_for` returns one of four answers. Reads run. Local writes run, with Undo offered
+  when the skill has one. Pay, buy and login are handed back. Destructive, public and unknown steps
+  get a card that waits for "yes" and expires after 10 minutes; a send gets a card that waits for
+  "send it" and never expires. It refuses a send with no full text or target, a "yes" card with an
+  empty preview, and any card with no fingerprint to re-check. A trigger's task never gets a card.
+- **Replies.** `on_reply` applies one answer to the pending cards. "Yes" never confirms a send, and
+  neither does a bare number: "send 1" or "pehla bhejo" does. In a voice session a bare "yes" or
+  number confirms nothing; the card's verb does. A click, or a key while the island has focus, still
+  works; on a send card only once the full text has shown and with the card-buttons setting on. A
+  reply is ignored until every pending card has been armed for 300 ms. With two cards that fit, Cay
+  asks for a number. A number that does not fit its card confirms nothing.
+- **Provenance.** `provenance_check` runs inside `gate_for`, so a step that fails it has no card.
+  The skill must be in the task's plan, and a trigger's task runs only `trigger_ok` skills. On a
+  supervised step: a recipient must pass `provenance_ok_for_send` and be this task's (text labelled
+  as the user's words must equal the words at that span; an alias must be one the plan names), and
+  a step names at most one. Text from a page, a list or an earlier line, and a model's draft (which
+  carries `Page`), may sit only in a `text` or `ref` argument, whole inside the card's full text.
+  What a send sends is always on the card. Other arguments come from the user; the one exception is
+  a delete's target, which may be a listing of this PC's own files (`TaskProvenance::record_output`),
+  never a page's or a web API's output.
+- **Who holds it.** `TaskProvenance` is built from the plan and kept by the task's worker, not on
+  the scheduler's task, which decides locks and slots and never reads arguments.
+- **Step loop.** `Executor::run_task` runs on the task's worker and reaches the scheduler only by
+  sending it commands. Each line: resolve earlier outputs (as text labelled with that line, never
+  the user's words), `check` and `preview` with no lock, gate, then take the locks. A card releases
+  everything while it waits. On confirm the worker takes its locks again and reads the world again:
+  if the live target, the text, the class or the locks changed, the live chat is not the one the
+  card names, or the compose box is not empty, the card is shown again, the change is said, and
+  nothing has run. `check` reports the live target in `Precheck::target`, since a send's preview
+  names it from memory; a send with none, or a declared send whose live target is not a chat, is
+  refused. An answer counts only for the card as shown when it was given. A step with no card also
+  reads the world again once it holds its locks, and is gated again on any change, with its locks
+  given back first. If the scheduler takes a lock back before `run`, or a grant comes back without
+  one, the step gives back the rest and asks for all of them at once, so no step waits for a lock
+  while it holds another; a stop before `run` ends the task. `run` is called at most once per line,
+  and a line that fails ends the task; after a restart the worker starts at the scheduler's saved
+  step, so an earlier line never runs again. After `run`, only `window` and `tab` locks stay through `verify`. `Verified::No` fails
+  the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do
+  more is stopped, since nothing marked it as one that may act. `SkillRegistry` holds the skill
+  objects beside the manifests.
+- **Not here yet.** Composite expansion, the runtime classifier, the action log, the file-based
+  registry loader, model calls inside a step, releasing `input` between batches during `run` with
+  the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
+  `run` fails the line, and nothing retries it), and ending or folding a card when it expires
+  (`on_reply` only stops counting it). A composite line fails with a plain message until expansion
+  lands.

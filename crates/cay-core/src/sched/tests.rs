@@ -541,3 +541,91 @@ fn a_mismatch_keeps_the_mark_of_a_grant_before_the_card() {
         "the step is never run a second time"
     );
 }
+
+fn wait_card(h: &mut Harness, n: u32) -> Vec<SchedEvent> {
+    h.cmd(SchedCmd::CardWait {
+        task: t(n),
+        card: CardId(n),
+    })
+}
+
+#[test]
+fn tasks_waiting_on_cards_hold_no_running_slot() {
+    let mut h = Harness::new();
+    for n in 1..=4 {
+        h.command(n);
+    }
+    assert!(started(&h.submit_as(5, Origin::Command, TaskKind::Plain)).is_empty());
+    assert_eq!(started(&wait_card(&mut h, 1)), vec![t(5)]);
+    assert_eq!(h.s.running(), MAX_RUNNING);
+    for n in 2..=4 {
+        wait_card(&mut h, n);
+    }
+    assert_eq!(h.s.running(), 1);
+    for n in 6..=8 {
+        assert_eq!(
+            started(&h.submit_as(n, Origin::Command, TaskKind::Plain)),
+            vec![t(n)]
+        );
+    }
+    assert_eq!(h.s.running(), MAX_RUNNING);
+}
+
+#[test]
+fn a_confirm_runs_at_once_above_the_cap_and_the_queue_waits_until_below_it() {
+    let mut h = Harness::new();
+    h.command(1);
+    wait_card(&mut h, 1);
+    for n in 2..=5 {
+        h.command(n);
+    }
+    assert!(started(&h.submit_as(6, Origin::Command, TaskKind::Plain)).is_empty());
+    let ev = h.cmd(SchedCmd::CardConfirmed {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    assert!(
+        granted(&ev, 1),
+        "the user's answer does not wait for a slot"
+    );
+    assert_eq!(h.s.running(), MAX_RUNNING + 1);
+    // One ends: back at the cap, so the queue still waits.
+    assert!(started(&h.cmd(SchedCmd::TaskDone { task: t(2) })).is_empty());
+    assert_eq!(
+        started(&h.cmd(SchedCmd::TaskDone { task: t(3) })),
+        vec![t(6)]
+    );
+}
+
+#[test]
+fn a_mismatch_gives_the_slot_back() {
+    let mut h = Harness::new();
+    h.command(1);
+    wait_card(&mut h, 1);
+    h.cmd(SchedCmd::CardConfirmed {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    assert_eq!(h.s.running(), 1);
+    h.cmd(SchedCmd::CardMismatch { task: t(1) });
+    assert_eq!(h.s.running(), 0);
+}
+
+#[test]
+fn a_parked_task_holds_no_running_slot() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Loop);
+    for _ in 0..=LOOP_STEP_LIMIT {
+        h.step(1, false);
+        h.cmd(SchedCmd::StepEnded { task: t(1) });
+    }
+    assert_eq!(
+        h.s.state(t(1)),
+        Some(&TaskState::Paused {
+            why: PauseWhy::Parked
+        })
+    );
+    assert_eq!(h.s.running(), 0);
+    h.cmd(SchedCmd::KeepGoing(t(1)));
+    assert_eq!(h.s.running(), 1);
+}
