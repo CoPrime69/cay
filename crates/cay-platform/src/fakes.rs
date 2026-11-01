@@ -871,7 +871,7 @@ impl Secrets for FakeSecrets {
     }
 }
 
-/// Prefix the fake `protect` adds, so a test can see a value was sealed.
+/// Prefix the fake `protect` adds, so a test can see a value was protected.
 pub const PROTECT_MARKER: &[u8] = b"fake-protected:";
 
 /// Scripted state of [`FakeCrypto`].
@@ -881,6 +881,7 @@ pub struct CryptoState {
     /// combination is bad, so a test sees a check over the wrong bytes or key fail.
     pub good_sigs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     counter: u64,
+    v7_ms: u64,
 }
 
 impl CryptoState {
@@ -894,8 +895,38 @@ impl CryptoState {
     }
 }
 
+/// FNV-1a, one lane per seed: the stand-in for every hash in [`FakeCrypto`]. Not cryptography.
+fn fnv_lanes(data: &[u8], out: &mut [u8]) {
+    for (lane, chunk) in out.chunks_mut(8).enumerate() {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
+        for b in data {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        chunk.copy_from_slice(&h.to_le_bytes()[..chunk.len()]);
+    }
+}
+
+/// XORs with a stream from the key and nonce, so a test sees no plaintext in a sealed value.
+fn fake_cipher(key: &DataKey, nonce: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut stream = vec![0u8; data.len()];
+    fnv_lanes(&[&key.expose_bytes()[..], nonce].concat(), &mut stream);
+    data.iter().zip(stream).map(|(d, s)| d ^ s).collect()
+}
+
+/// Covers the key, nonce, associated data and body, so a change to any of them fails to open.
+fn fake_tag(key: &DataKey, nonce: &[u8], aad: &[u8], body: &[u8]) -> [u8; 16] {
+    let len = (aad.len() as u64).to_le_bytes();
+    let mut tag = [0u8; 16];
+    fnv_lanes(
+        &[&key.expose_bytes()[..], nonce, &len, aad, body].concat(),
+        &mut tag,
+    );
+    tag
+}
+
 /// Fake [`Crypto`]: identity plus a marker for protect, a deterministic stand-in hash (not
-/// SHA-256), deterministic random bytes and UUIDs, and a signature oracle.
+/// SHA-256), deterministic random bytes and UUIDs, a signature oracle, and a stand-in for
+/// AES-GCM with the same layout that fails closed in the same cases.
 pub type FakeCrypto = Fake<CryptoState>;
 
 impl Crypto for FakeCrypto {
@@ -918,14 +949,7 @@ impl Crypto for FakeCrypto {
         r.read_to_end(&mut data)
             .map_err(|e| PlatformError::Os(e.raw_os_error().unwrap_or(0).into()))?;
         let mut out = [0u8; 32];
-        for (lane, chunk) in out.chunks_mut(8).enumerate() {
-            // FNV-1a, one lane per seed.
-            let mut h = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
-            for b in &data {
-                h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
-            }
-            chunk.copy_from_slice(&h.to_le_bytes());
-        }
+        fnv_lanes(&data, &mut out);
         Ok(out)
     }
 
@@ -949,6 +973,39 @@ impl Crypto for FakeCrypto {
     fn uuid_v4(&self) -> String {
         let n = self.state().next() & 0xffff_ffff_ffff;
         format!("00000000-0000-4000-8000-{n:012x}")
+    }
+
+    fn seal(&self, key: &DataKey, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+        self.log.query("seal")?;
+        let mut nonce = [0u8; 12];
+        self.random(&mut nonce);
+        let body = fake_cipher(key, &nonce, plaintext);
+        let tag = fake_tag(key, &nonce, aad, &body);
+        Ok([&[1u8][..], &nonce, &body, &tag].concat())
+    }
+
+    fn open(&self, key: &DataKey, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+        self.log.query("open")?;
+        if sealed.len() < 29 || sealed[0] != 1 {
+            return Err(PlatformError::Denied);
+        }
+        let (nonce, rest) = sealed[1..].split_at(12);
+        let (body, tag) = rest.split_at(rest.len() - 16);
+        if fake_tag(key, nonce, aad, body) != tag {
+            return Err(PlatformError::Denied);
+        }
+        Ok(fake_cipher(key, nonce, body))
+    }
+
+    fn uuid_v7(&self) -> [u8; 16] {
+        let mut s = self.state();
+        s.v7_ms += 1;
+        let mut b = [0u8; 16];
+        b[..6].copy_from_slice(&s.v7_ms.to_be_bytes()[2..]);
+        b[6] = 0x70;
+        b[8] = 0x80;
+        b[9..].copy_from_slice(&s.next().to_le_bytes()[..7]);
+        b
     }
 }
 

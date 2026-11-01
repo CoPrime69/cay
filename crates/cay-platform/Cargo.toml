@@ -17,3 +17,7 @@ crossbeam-channel = "0.5.17"
 [[test]]
 name = "fakes"
 required-features = ["fakes"]
+
+[[test]]
+name = "data_key"
+required-features = ["fakes"]

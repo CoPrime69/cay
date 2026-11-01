@@ -1,7 +1,7 @@
 //! Platform traits and plain types (docs/architecture.md, "Platform boundary"). No OS types
 //! appear in any signature; each trait has an in-memory fake behind the `fakes` feature.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod error;
 mod lock;
