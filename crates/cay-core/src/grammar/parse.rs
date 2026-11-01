@@ -323,7 +323,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Digits only, without a leading zero (but `0` itself).
-fn natural(s: &str) -> Option<u64> {
+pub(crate) fn natural(s: &str) -> Option<u64> {
     let ok =
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
     ok.then(|| s.parse().ok()).flatten()

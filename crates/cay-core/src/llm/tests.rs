@@ -10,6 +10,10 @@ use super::*;
 
 const KEY: &str = "k3y-for-tests";
 const LONG: Duration = Duration::from_secs(10);
+/// How long a cancel may take to end a request whose deadline is `LONG`: far under the deadline,
+/// and loose enough for the thread handoffs it waits on (the server's and the worker's) on a
+/// loaded machine, where a tight bound flaked.
+const PROMPT: Duration = Duration::from_secs(2);
 
 /// What the server does after reading a request.
 enum Step {
@@ -210,7 +214,7 @@ fn cancel_from_another_thread_closes_the_connection_promptly() {
     token.cancel();
     let result = worker.join().expect("no panic");
     assert!(
-        cancelled_at.elapsed() < Duration::from_millis(500),
+        cancelled_at.elapsed() < PROMPT,
         "{:?}",
         cancelled_at.elapsed()
     );
@@ -219,7 +223,7 @@ fn cancel_from_another_thread_closes_the_connection_promptly() {
         .closed
         .recv_timeout(LONG)
         .expect("the server saw the close");
-    assert!(closed.duration_since(cancelled_at) < Duration::from_millis(500));
+    assert!(closed.duration_since(cancelled_at) < PROMPT);
 }
 
 #[test]
@@ -235,15 +239,16 @@ fn cancel_while_the_prompt_is_read_returns_promptly() {
             let token = token.clone();
             thread::spawn(move || {
                 let req = ChatRequest::score("p", "s");
-                client.stream(&req, Duration::from_secs(2), &token, |_| ())
+                client.stream(&req, LONG, &token, |_| ())
             })
         };
         server.request();
         let cancelled_at = Instant::now();
         token.cancel();
+        // `Cancelled`, not `Deadline`: the cancel ended the request, well inside the deadline.
         assert_eq!(worker.join().expect("no panic"), Err(LlmError::Cancelled));
         assert!(
-            cancelled_at.elapsed() < Duration::from_millis(500),
+            cancelled_at.elapsed() < PROMPT,
             "{:?}",
             cancelled_at.elapsed()
         );

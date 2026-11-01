@@ -189,27 +189,53 @@ class RemovalTest(unittest.TestCase):
         self.assertEqual(find_leaks(out, []), [])
 
     def test_no_tag_opens_in_a_style_whatever_the_parser_thinks_encloses_it(self):
-        # After a stray </math> or </svg> the browser is still inside svg or math, and it ends a style at
-        # </style x>, which Python's parser does not: a < that would open a tag becomes the CSS escape \3c.
+        # After a stray </math> or </svg> the browser is still inside svg or math: a < that would open a tag becomes
+        # the CSS escape \\3c.
         for page in ["<svg></math><style><IMG src=x onerror=alert(1)></style></svg>",
                      "<math></svg><style><script>alert(2)</script></style></math>",
-                     "<style>.a{}</style x><img src=x onerror=alert(3)><style>.c{}</style>"]:
+                     "<style>.a{}</stylex><img src=x onerror=alert(3)></style>"]:
             with self.subTest(page=page):
                 out = scrub(page)
                 self.assertNotIn("<img", out.lower())
                 self.assertNotIn("<script", out)
                 self.assertEqual(find_leaks(out, []), [])
-        page = "<style>.a::after{content:'<b>'}</style x>@media (width < 600px){.a>.b{}}</style>"
-        self.assertEqual(scrub(page), page.replace("<b>", "\\3c b>").replace("</style x>", "< /style x>"))
         # Character references there are left for the leak check, which reads them as inside svg and fails.
         out = scrub("<svg></math><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>")
         self.assertEqual([leak.kind for leak in find_leaks(out, [])], ["active"])
-        for page in ["<svg></math><style><!<img src=x onerror=alert(4)><?x><<!--img src=x onerror=alert(5)></style>",
-                     "<style>.a{}</style/><img src=x onerror=alert(6)></style>"]:
-            with self.subTest(page=page):
-                out = scrub(page)
-                self.assertNotRegex(out.partition("<style>")[2].rpartition("</style>")[0], r"<[a-zA-Z/!?]")
+        out = scrub("<svg></math><style><!<img src=x onerror=alert(4)><?x><<!--img src=x onerror=alert(5)></style>")
+        self.assertNotRegex(out.partition("<style>")[2].rpartition("</style>")[0], r"<[a-zA-Z/!?]")
+        self.assertEqual(find_leaks(out, []), [])
+
+    def test_a_style_ends_where_the_browser_ends_it(self):
+        # On every Python, whichever way its html.parser reads these end tags. What follows is markup and text
+        # like any other: handlers go, names are replaced, and the next style still applies.
+        page = "<style>.a{{color:red}}{}<img src=x onerror=alert(3)><p>Prakash Sharma</p><style>.c{{}}</style>"
+        start, results = f'<style>.a{{color:red}}</style><img src="{PLACEHOLDER_IMAGE}"><p>', set()
+        for end in ["</style>", "</style x>", "</style/>", "</style\n>", "</STYLE\tx='>'>", '</style x=">">',
+                    '</style x="--><script>alert(1)</script>">']:
+            with self.subTest(end=end):
+                out = scrub(page.format(end))
+                results.add(out)
+                self.assertTrue(out.startswith(start), out)
+                self.assertTrue(out.endswith("</p><style>.c{}</style>"), out)
+                self.assertNotIn("Prakash", out)
                 self.assertEqual(find_leaks(out, []), [])
+        self.assertEqual(len(results), 1, results)
+        self.assertEqual(scrub("<!-- </style x> --><p></p>"), "<p></p>")  # a comment around one stays whole
+
+    def test_text_after_the_end_of_a_style_is_text(self):
+        page = "<style>.a::after{content:'<b>'}</style x>@media (width < 600px){.a>.b{}}</style>"
+        out = scrub(page)
+        self.assertTrue(out.startswith("<style>.a::after{content:'\\3c b>'}</style>@"), out)
+        self.assertNotIn("media", out)
+        self.assertIn(" &lt; ", out)
+        self.assertEqual(find_leaks(out, []), [])
+
+    def test_a_style_open_at_the_end_of_the_page_keeps_its_css(self):
+        self.assertEqual(scrub("<style>.a{color:red}"), "<style>.a{color:red}")
+        self.assertEqual(scrub("<style>.a{color:red}</style x"), "<style>.a{color:red}</style>")
+        self.assertEqual(scrub("<style>.a{}<img src=x onerror=alert(1)>"), "<style>.a{}< img src=x onerror=alert(1)>")
+        self.assertEqual(scrub("<script>alert(1)"), "")
 
     def test_a_media_range_and_a_legacy_comment_in_a_style_still_apply(self):
         # Outside a CSS string the < gets a space after it, which keeps a range like `400px<width` valid, and

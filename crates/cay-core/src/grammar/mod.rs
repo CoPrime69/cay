@@ -13,6 +13,7 @@ mod build;
 mod parse;
 
 pub use build::build;
+pub(crate) use parse::natural;
 pub use parse::{ParseError, parse_plan};
 
 use std::time::SystemTime;
@@ -169,8 +170,8 @@ fn drafts(m: &Manifest) -> bool {
 }
 
 /// An int argument's bounds: the manifest's, else from 0 (or the max, if below 0) to 999 (or the
-/// min, if above 999).
-fn int_bounds(min: Option<i64>, max: Option<i64>) -> (i64, i64) {
+/// min, if above 999). The rules router reads an int against the same bounds.
+pub(crate) fn int_bounds(min: Option<i64>, max: Option<i64>) -> (i64, i64) {
     let lo = min.unwrap_or_else(|| max.map_or(0, |m| m.min(0)));
     (lo, max.unwrap_or(lo.max(999)))
 }

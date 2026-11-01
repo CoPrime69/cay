@@ -6,7 +6,7 @@ mod quota;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,7 @@ use windows_sys::Win32::Foundation::ERROR_FILE_TOO_LARGE;
 use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 
 use crate::error::{from_hresult, from_io, from_win32, last_error};
+use crate::process::launch::wide;
 
 /// How often a running recycle asks the caller's `stop` (est.).
 const POLL: Duration = Duration::from_millis(10);
@@ -232,11 +233,7 @@ impl Drop for Apartment {
 /// An existing `path`, plain, with every 8.3 short name in it expanded: the form the Bin's `$I`
 /// records keep, so a receipt that keeps it matches them.
 fn long(path: &Path) -> Result<PathBuf> {
-    let wide: Vec<u16> = verbatim(path)
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
+    let wide = wide(verbatim(path).as_os_str())?;
     let mut buf = vec![0u16; wide.len()];
     loop {
         // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` units.
