@@ -231,16 +231,6 @@ const ROUTED: &[Routed] = &[
         &[("dir", A(5)), ("branch", S("dev"))],
     ),
     (
-        "mail Rahul that I'll be late",
-        "gmail.send",
-        &[("to", A(3)), ("text", S("I'll be late"))],
-    ),
-    (
-        "Rahul ko mail karo ki main late aaunga",
-        "gmail.send",
-        &[("to", A(3)), ("text", S("main late aaunga"))],
-    ),
-    (
         "get the latest reel in this thread",
         "instagram.latest_shared",
         &[("kind", E("reel"))],
@@ -331,11 +321,6 @@ const ROUTED: &[Routed] = &[
         "steam pe 007 start karo",
         "steam.launch",
         &[("game", S("007"))],
-    ),
-    (
-        "switch steam to my other account",
-        "steam.switch_account",
-        &[("account", S("my other account"))],
     ),
     (
         "open the intern app in VS Code",
@@ -489,12 +474,24 @@ const MISSED: &[(&str, &str)] = &[
         "no pattern for this wording",
     ),
     (
+        "switch steam to my other account",
+        "\"my\" points at the name",
+    ),
+    (
         "launch 007 on not the work account and turn wifi off",
-        "the capture holds \"and\"",
+        "no pattern: \"launch\" may be a game or an app",
     ),
     (
         "007 chalao work wale account pe nahi, aur wifi band karo",
-        "the pattern ends at \"chalao\"",
+        "no pattern: \"chalao\" may be a game or a song",
+    ),
+    (
+        "mail Rahul that I'll be late",
+        "no pattern: the words are a brief for a draft, and the rules never draft",
+    ),
+    (
+        "Rahul ko mail karo ki main late aaunga",
+        "no pattern: the words are a brief for a draft, and the rules never draft",
     ),
     (
         "go to project A, delete its venv and zip it",
@@ -641,9 +638,9 @@ fn the_more_specific_pattern_wins() {
 
 #[test]
 fn a_name_without_an_alias_keeps_the_words_as_said() {
-    let text = "fetch the Intern App";
+    let text = "fetch Intern App";
     let r = route_with(text, &Aliases::empty(), Context::default());
-    check_plan(text, &r, "git.fetch", &[("dir", S("the Intern App"))]);
+    check_plan(text, &r, "git.fetch", &[("dir", S("Intern App"))]);
 }
 
 #[test]
@@ -679,12 +676,12 @@ fn adjacent_slots_split_only_where_a_name_snaps() {
 fn an_ambiguous_name_is_a_miss_never_a_pick() {
     let two = Aliases::new(
         vec![
-            alias(1, "email", "Rahul Sharma"),
-            alias(2, "email", "Rahul Verma"),
+            alias(1, "folder", "Rahul Sharma"),
+            alias(2, "folder", "Rahul Verma"),
         ],
         lexicon(),
     );
-    let r = route_with("mail Rahul that I'll be late", &two, Context::default());
+    let r = route_with("zip Rahul", &two, Context::default());
     assert_eq!(r, L0Result::Miss);
 }
 
@@ -720,7 +717,7 @@ fn typos_and_variant_spellings_snap_to_the_alias() {
 #[test]
 fn a_capture_holding_a_conjunction_is_left_to_the_model() {
     for text in [
-        "launch 007 and turn wifi off",
+        "open 007 and turn wifi off",
         "whatsapp mom I'm late and stuck",
         "intern app aur weather bot ko zip karo",
         "google cats then open notion",
@@ -785,14 +782,8 @@ fn a_slot_never_splits_a_word_as_said() {
     ] {
         assert_eq!(go(text), L0Result::Miss, "{text:?}");
     }
-    // "mom,hi" is one word: the chat is all of it or none of it, never "mom" with "hi" sent.
-    let text = "whatsapp mom,hi there";
-    check_plan(
-        text,
-        &go(text),
-        "whatsapp.send",
-        &[("chat", S("mom,hi")), ("text", S("there"))],
-    );
+    // "mom,hi" is one word: the chat is never "mom" with "hi" sent, so the model reads it.
+    assert_eq!(go("whatsapp mom,hi there"), L0Result::Miss);
     let text = "whatsapp mom, hi there";
     check_plan(
         text,
@@ -1238,4 +1229,331 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
     }
     assert!(build < bar, "building the tables took {build:?}");
     assert!(worst < bar, "the slowest utterance took {worst:?}");
+}
+
+/// The skill and the arguments as text, for the precision tests below.
+fn hit(text: &str) -> Option<(String, Vec<(String, String)>)> {
+    let L0Result::Plan(p) = go(text) else {
+        return None;
+    };
+    let args = p.lines[0].args.0.iter().map(|(n, a)| {
+        let v = match a.value() {
+            ArgValue::Text(s) | ArgValue::Enum(s) => s.clone(),
+            ArgValue::Int(n) => n.to_string(),
+            other => panic!("{other:?}"),
+        };
+        (n.to_string(), v)
+    });
+    Some((p.lines[0].skill.0.to_string(), args.collect()))
+}
+
+fn expect(text: &str, skill: &str, want: &[(&str, &str)]) {
+    let want = want.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(
+        hit(text),
+        Some((skill.to_string(), want.collect())),
+        "{text}"
+    );
+}
+
+#[test]
+fn carriers_at_either_end_stay_out_of_the_slots() {
+    for text in [
+        "please delete flutter app",
+        "delete flutter app now",
+        "hey ok delete flutter app please",
+        "jaldi se delete flutter app abhi",
+        "jara delete flutter app jldi",
+    ] {
+        expect(text, "fs.recycle", &[("target", "flutter app")]);
+    }
+    expect(
+        "zara flutter app hata do",
+        "fs.recycle",
+        &[("target", "flutter app")],
+    );
+    expect("volume 40 please", "audio.volume", &[("level", "40")]);
+    assert!(hit("show my steam accounts please").is_some());
+}
+
+#[test]
+fn a_carrier_keeps_its_place_in_the_provenance() {
+    let L0Result::Plan(p) = go("please zip todo app now") else {
+        panic!("a plan");
+    };
+    let arg = p.lines[0].args.get("dir").unwrap();
+    let span = p.transcript.span(3, 4).unwrap();
+    assert_eq!(arg.prov(), &ArgProvenance::Transcript(span));
+}
+
+#[test]
+fn a_message_keeps_its_last_word_even_when_it_is_a_carrier() {
+    expect(
+        "tell claude code run it now",
+        "claude_code.prompt",
+        &[("text", "run it now")],
+    );
+}
+
+#[test]
+fn a_carrier_never_turns_an_utterance_into_a_reply_or_a_command_of_nothing() {
+    for text in [
+        "please send it",
+        "delete now",
+        "ok yes",
+        "yes please",
+        "please",
+        "send it abhi",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text}");
+    }
+}
+
+#[test]
+fn a_carrier_before_a_recipient_is_left_to_the_model() {
+    // "Zara" may be the first word of the name, and a send names one person.
+    assert_eq!(go("zara khan ko whatsapp pe bolo hello"), L0Result::Miss);
+    expect(
+        "khan ko whatsapp pe bolo hello",
+        "whatsapp.send",
+        &[("chat", "khan"), ("text", "hello")],
+    );
+}
+
+#[test]
+fn a_carrier_beside_a_public_name_is_left_to_the_model() {
+    // A repo's name goes public: "Abhi" and "Zara" may be part of it, at either end.
+    let t = |s: &str| route_with(s, &Aliases::empty(), Context::default());
+    assert_eq!(t("create a github repo called intern abhi"), L0Result::Miss);
+    assert_eq!(t("zara intern naam ka github repo banao"), L0Result::Miss);
+    assert!(matches!(
+        t("please create a github repo called intern"),
+        L0Result::Plan(_)
+    ));
+}
+
+#[test]
+fn a_slot_holding_a_clause_word_is_left_to_the_model() {
+    for text in [
+        "switch display to external at 3 pm",
+        "switch audio to my neckband when voidfall starts",
+        "open spotify after lunch",
+        "open spotify aur wifi band karo",
+        "zip notes then open spotify",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text}");
+    }
+}
+
+#[test]
+fn a_name_holding_a_small_joining_word_is_left_to_the_model() {
+    for text in [
+        "steam se voidfall kholo",
+        "neckband se sound chalao",
+        "delete notes from desktop",
+        "open spotify on my laptop",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text}");
+    }
+}
+
+#[test]
+fn a_name_that_names_a_skills_own_product_is_left_to_the_model() {
+    for text in [
+        "open claude code",
+        "classroom kholo",
+        "please classroom kholo",
+        "open whatsapp",
+        "switch screen to dev",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text}");
+    }
+}
+
+#[test]
+fn an_app_slot_refuses_the_word_app() {
+    assert_eq!(go("audacity app kholo"), L0Result::Miss);
+    expect("audacity kholo", "app.launch", &[("app", "audacity")]);
+    expect(
+        "delete flutter app",
+        "fs.recycle",
+        &[("target", "flutter app")],
+    );
+}
+
+#[test]
+fn a_message_that_asks_for_a_draft_is_left_to_the_model() {
+    for text in [
+        "dm farhan on instagram something about the rent",
+        "whatsapp mom something about dinner",
+        "whatsapp mom about dinner",
+        "whatsapp hostel gang something about the rent",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text}");
+    }
+}
+
+#[test]
+fn the_fuller_pattern_wins_over_one_whose_fixed_words_it_contains() {
+    expect(
+        "switch display to external",
+        "display.topology",
+        &[("mode", "external")],
+    );
+    expect(
+        "open journal in notion",
+        "notion.open",
+        &[("page", "journal")],
+    );
+}
+
+fn two_slots(toml: String) -> String {
+    toml.replace(
+        "[verify]",
+        "thing2 = { kind = \"span\", optional = true }\n[verify]",
+    )
+}
+
+fn two_patterns(a: &str, b: &str) -> Rules {
+    let files = [
+        (
+            "t.one".to_string(),
+            two_slots(manifest("t.one", 'a', "", a)),
+        ),
+        (
+            "t.two".to_string(),
+            two_slots(manifest("t.two", 'b', "", b)),
+        ),
+    ];
+    let name: String = [a, b]
+        .concat()
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .collect();
+    Rules::new(&temp_set(&format!("two-{name}"), &files), lexicon().clone())
+}
+
+fn routed_skill(rules: &Rules, text: &str) -> Option<String> {
+    match route(
+        &transcript(text),
+        rules,
+        &Aliases::empty(),
+        &Context::default(),
+    ) {
+        L0Result::Plan(p) => Some(p.lines[0].skill.0.to_string()),
+        _ => None,
+    }
+}
+
+#[test]
+fn more_fixed_words_without_all_of_the_others_is_a_miss() {
+    // Three fixed words against two, but "dd" is in only one of them.
+    let rules = two_patterns("\"aa {thing} bb cc\"", "\"aa dd {thing}\"");
+    assert_eq!(routed_skill(&rules, "aa dd xx bb cc"), None);
+}
+
+#[test]
+fn fixed_words_that_contain_the_others_win_whatever_their_order() {
+    let rules = two_patterns("\"aa {thing} bb\"", "\"{thing} aa\"");
+    assert_eq!(
+        routed_skill(&rules, "aa bb aa bb"),
+        Some("t.one".to_string())
+    );
+    // A repeated word counts each time: "aa aa" is not inside "aa bb".
+    let rules = two_patterns("\"aa {thing} bb cc\"", "\"aa {thing} aa\"");
+    assert_eq!(
+        routed_skill(&rules, "aa aa bb cc"),
+        Some("t.one".to_string())
+    );
+    assert_eq!(
+        routed_skill(&rules, "aa aa xx bb cc"),
+        Some("t.one".to_string())
+    );
+}
+
+#[test]
+fn an_ambiguous_fuller_pattern_is_a_miss_even_when_it_contains_the_other() {
+    let rules = two_patterns("\"aa {thing} bb {thing2}\"", "\"aa {thing}\"");
+    assert_eq!(routed_skill(&rules, "aa xx bb yy bb zz"), None);
+}
+
+#[test]
+fn a_refused_split_does_not_leave_a_wrong_recipient_as_the_only_reading() {
+    // "rahul sharma" + "on my way" is refused for the joining word; "rahul" alone must not then win.
+    let r = route_with(
+        "whatsapp rahul sharma on my way",
+        &Aliases::empty(),
+        Context::default(),
+    );
+    assert_eq!(r, L0Result::Miss);
+}
+
+#[test]
+fn words_that_point_or_describe_are_left_to_the_model() {
+    for text in [
+        "switch audio to my speakers",
+        "zip the wallpapers folder",
+        "weather app wala folder dikhao",
+        "switch steam to my old account",
+        "google mein cricket score dekho",
+        "notion mein design doc ke baare mein dhundo",
+        "launch obs",
+        "mail rahul that i am late",
+    ] {
+        assert_eq!(
+            route_with(text, &Aliases::empty(), Context::default()),
+            L0Result::Miss,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_alias_may_hold_any_of_the_refused_words() {
+    let a = Aliases::new(vec![alias(1, "folder", "work on notion folder")], lexicon());
+    let L0Result::Plan(p) = route_with("zip work on notion folder", &a, Context::default()) else {
+        panic!("a plan");
+    };
+    assert!(matches!(
+        p.lines[0].args.get("dir").unwrap().value(),
+        ArgValue::Alias(..)
+    ));
+}
+
+proptest! {
+    #[test]
+    fn carriers_around_a_command_never_change_what_it_decides(
+        lead in prop::sample::select(vec!["please", "hey", "ok", "zara", "jaldi se", "please zara"]),
+        tail in prop::sample::select(vec!["please", "now", "abhi", "jaldi", "now please"]),
+        cmd in prop::sample::select(vec!["turn wifi off", "volume 40", "zip todo app", "delete todo app", "show my steam accounts", "todo app hata do"]),
+    ) {
+        let plain = route_with(cmd, &Aliases::empty(), Context::default());
+        let said = format!("{lead} {cmd} {tail}");
+        let L0Result::Plan(p) = plain else { panic!("{cmd}") };
+        let L0Result::Plan(q) = route_with(&said, &Aliases::empty(), Context::default()) else {
+            panic!("{said}")
+        };
+        prop_assert_eq!(&p.lines[0].skill, &q.lines[0].skill);
+        let values = |x: &Plan| -> Vec<String> {
+            x.lines[0].args.0.values().map(|a| format!("{:?}", a.value())).collect()
+        };
+        prop_assert_eq!(values(&p), values(&q));
+    }
+}
+
+#[test]
+fn a_name_that_holds_its_own_slots_word_is_left_to_the_model() {
+    // A manifest example with no alias saved: "roadmap page" may be the page or a page called that.
+    let r = route_with(
+        "notion mein roadmap page kholo",
+        &Aliases::empty(),
+        Context::default(),
+    );
+    assert_eq!(r, L0Result::Miss);
+    let r = route_with(
+        "notion mein roadmap kholo",
+        &Aliases::empty(),
+        Context::default(),
+    );
+    assert!(matches!(r, L0Result::Plan(_)), "{r:?}");
 }

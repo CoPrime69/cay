@@ -12,3 +12,11 @@ release may change behaviour when its entry says so.
 - Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read, refuses secrets, and finds them again for a request.
 - Memory is sealed under keys kept outside the database; forgetting deletes the keys first, and a lost key starts a new memory and keeps the old file.
 - Repository scaffold: workspace, crate skeletons, contributor files.
+- Composite skills run as their own gated steps, and a generic click takes its class from the element
+  it acts on, so a "Send" button needs "send it", a "Pay" button is never clicked, and any other
+  button or menu item waits for "yes" on every site.
+
+### Changed
+
+- The rules router leaves any double reading to the model instead of picking the pattern with more
+  fixed words, and ignores carrier words such as "please" and "zara" around a command.

@@ -118,8 +118,8 @@ holds templates out, most templates are paraphrases no manifest lists, most rows
 `exact_match` and `miss` say how much the rules cover, which is speed and not accuracy: a miss just goes to the model
 router. `precision` is the figure that counts against them, because nothing catches a wrong plan the rules decide.
 
-There is no pass or fail here: the rules have no accuracy bar of their own, so the command exits 0 whatever it
-measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.
+The target for `precision` is at least 0.98 on the test split (est.); coverage is reported and not gated. The command
+itself has no pass or fail and exits 0 whatever it measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.
 
 ## The personal evaluation sets
 

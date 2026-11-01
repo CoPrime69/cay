@@ -283,6 +283,34 @@ pub struct Precheck {
     /// of its text) and whether the compose box is empty. Re-verify compares it, and a send without
     /// one is refused; a skill declared as a send reports a chat.
     pub target: Option<Fingerprint>,
+    /// For a `runtime` skill: the element it would act on, read live. The executor classifies it; with
+    /// none the step stays `Unknown`. Any other skill leaves this `None`.
+    pub looked_at: Option<LookedAt>,
+}
+
+/// What the runtime classifier reads about the element a step would act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookedAt {
+    pub element: Element,
+    pub form: Option<FormInfo>,
+}
+
+/// The form an element belongs to, as far as it decides a class.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FormInfo {
+    /// Acting on the element submits the form.
+    pub submits: bool,
+    /// The form holds a password or one-time-code field.
+    pub secret_field: bool,
+    /// The box a press of Enter would land in, for an Enter step.
+    pub enter_lands_in: Option<EnterBox>,
+}
+
+/// An adapter's mark on a text box: Enter in `Compose` sends, in `Search` navigates.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EnterBox {
+    Compose,
+    Search,
 }
 
 /// How much a step touches, for the preview and the Recycle Bin size check.
@@ -687,6 +715,7 @@ mod tests {
                 return Err(SkillError::Precondition(UserText("who to?".into())));
             }
             Ok(Precheck {
+                looked_at: None,
                 ok: true,
                 warnings: Vec::new(),
                 locks: ctx

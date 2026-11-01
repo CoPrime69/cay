@@ -1,0 +1,569 @@
+//! What a generic click or keystroke would do, read from its element (docs/architecture.md, "Executor",
+//! "Runtime classes"). Pure: role, name and form in, class out. Conflicting signals take the riskier class,
+//! and page text is only ever matched against closed tables, so it can raise a class and never lower
+//! one below what the element's role and verbs give.
+
+use cay_skill_api::class::ActionClass;
+use cay_skill_api::skill::{Element, EnterBox, FormInfo};
+
+use crate::exec::gate::raise;
+use crate::router::normalise::strip_punctuation;
+
+/// Never clicked: the user takes over.
+const FORBIDDEN: &[&str] = &[
+    "pay",
+    "pay karo",
+    "payment",
+    "buy",
+    "purchase",
+    "checkout",
+    "check out",
+    "place order",
+    "place your order",
+    "order now",
+    "add to cart",
+    "transfer",
+    "withdraw",
+    "deposit",
+    "donate",
+    "reserve",
+    "khareedo",
+    "kharido",
+    "kharid",
+    "kharidein",
+    "kharidna",
+    "bhugtan",
+    "book",
+    "booking",
+    "login",
+    "log in",
+    "logon",
+    "log on",
+    "signin",
+    "sign in",
+    "signup",
+    "sign up",
+    "register",
+    "password",
+    "otp",
+    "pagar",
+    "comprar",
+    "payer",
+    "acheter",
+    "bezahlen",
+    "kaufen",
+    "bayar",
+    "beli",
+    "खरीदें",
+    "खरीदो",
+    "भुगतान",
+];
+/// Leaves as the user: waits for "send it", with the text shown.
+const SENDS: &[&str] = &[
+    "send",
+    "resend",
+    "forward",
+    "invite",
+    "post",
+    "repost",
+    "publish",
+    "share",
+    "reshare",
+    "comment",
+    "reply",
+    "tweet",
+    "retweet",
+    "bhejo",
+    "bhej do",
+    "bhej",
+    "bhejiye",
+    "bhejen",
+    "bhejna",
+    "enviar",
+    "publicar",
+    "responder",
+    "envoyer",
+    "publier",
+    "senden",
+    "antworten",
+    "invia",
+    "kirim",
+    "भेजें",
+    "भेजो",
+    "भेज",
+];
+const DELETES: &[&str] = &[
+    "delete",
+    "remove",
+    "trash",
+    "erase",
+    "clear",
+    "discard",
+    "wipe",
+    "empty",
+    "uninstall",
+    "hatao",
+    "hata do",
+    "hataiye",
+    "hatana",
+    "mitao",
+    "mitaiye",
+    "mitana",
+    "eliminar",
+    "borrar",
+    "supprimer",
+    "effacer",
+    "entfernen",
+    "elimina",
+    "hapus",
+    "मिटाएं",
+    "मिटाओ",
+    "हटाएं",
+    "हटाओ",
+];
+const PUBLIC: &[&str] = &[
+    "like",
+    "unlike",
+    "dislike",
+    "upvote",
+    "downvote",
+    "follow",
+    "unfollow",
+    "star",
+    "subscribe",
+];
+/// Any other verb that commits to something, and the words that answer a page's own question: wait
+/// for "yes", even on a link.
+const COMMITS: &[&str] = &[
+    "submit",
+    "confirm",
+    "accept",
+    "agree",
+    "allow",
+    "approve",
+    "authorize",
+    "grant",
+    "ok",
+    "okay",
+    "yes",
+    "done",
+    "continue",
+    "proceed",
+    "finish",
+    "apply",
+    "save",
+    "archive",
+    "block",
+    "unblock",
+    "report",
+    "mute",
+    "leave",
+    "exit",
+    "unsubscribe",
+    "revoke",
+    "upload",
+];
+/// Plain navigation: runs on any site, unless a verb above says otherwise. A menu's items and a tree's
+/// are not here: they run commands ("Archive", "Mute"), and a name need not say so.
+const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
+/// Where Enter can land in a search box.
+const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
+/// A word stuck to the end of a verb, as in "buynow" and "deleteall".
+const GLUED: &[&str] = &["now", "all", "message", "msg"];
+
+/// The class of acting on `el`. A form with a password or one-time-code field is never touched. Only
+/// plain navigation with a name the tables can read runs without asking, and whatever a site's labels
+/// say, anything else waits. A verb the tables do not hold, in a language they do not hold, on a link,
+/// still reads as a link: see docs/architecture.md, "Runtime classes".
+pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
+    let words = words_of(&el.name);
+    let holds = |table: &[&str]| table.iter().any(|entry| holds_phrase(&words, entry));
+    let verb = if holds(FORBIDDEN) {
+        Some(ActionClass::Forbidden)
+    } else if holds(SENDS) {
+        Some(ActionClass::ExternalSend)
+    } else if holds(DELETES) {
+        Some(ActionClass::Destructive)
+    } else if holds(PUBLIC) {
+        Some(ActionClass::Public)
+    } else if holds(COMMITS) {
+        Some(ActionClass::Unknown)
+    } else {
+        None
+    };
+    let role = el.role.to_lowercase();
+    let readable = !words.is_empty() && el.name.is_ascii();
+    let by_role = if readable && NAVIGATION_ROLES.contains(&role.as_str()) {
+        ActionClass::Navigate
+    } else {
+        ActionClass::Unknown
+    };
+    let by_form = match form {
+        None => ActionClass::Navigate,
+        Some(f) if f.secret_field => ActionClass::Forbidden,
+        // Enter in a search box is navigation on any site; only a verb in its name raises it.
+        Some(FormInfo {
+            enter_lands_in: Some(EnterBox::Search),
+            ..
+        }) if TEXT_ROLES.contains(&role.as_str()) => {
+            return verb.unwrap_or(ActionClass::Navigate);
+        }
+        Some(FormInfo {
+            enter_lands_in: Some(EnterBox::Compose),
+            ..
+        }) => ActionClass::ExternalSend,
+        Some(f) if f.submits => ActionClass::Unknown,
+        Some(_) => ActionClass::Navigate,
+    };
+    raise(verb.unwrap_or(by_role), by_form)
+}
+
+/// The name's words: lowercase, no punctuation, "SendMessage" and "Buy1" apart as said in a label, and
+/// the verb of "buynow" beside the whole word.
+fn words_of(name: &str) -> Vec<String> {
+    let mut spaced = String::with_capacity(name.len() + 4);
+    let mut lower_before = false;
+    let mut alpha_before = false;
+    let mut digit_before = false;
+    for c in name.chars() {
+        let digit = c.is_ascii_digit();
+        if (c.is_uppercase() && lower_before)
+            || (digit && alpha_before)
+            || (digit_before && c.is_alphabetic())
+        {
+            spaced.push(' ');
+        }
+        lower_before = c.is_lowercase();
+        alpha_before = c.is_alphabetic();
+        digit_before = digit;
+        spaced.push(c);
+    }
+    let mut words: Vec<String> = Vec::new();
+    for word in strip_punctuation(&spaced.to_lowercase()).split_whitespace() {
+        words.push(word.to_string());
+        if let Some(stem) = GLUED.iter().find_map(|g| word.strip_suffix(g)) {
+            words.push(stem.to_string());
+        }
+    }
+    words
+}
+
+fn holds_phrase(words: &[String], phrase: &str) -> bool {
+    let wanted: Vec<&str> = phrase.split(' ').collect();
+    words
+        .windows(wanted.len())
+        .any(|w| w.iter().zip(&wanted).all(|(a, b)| a == b))
+}
+
+#[cfg(test)]
+mod tests {
+    use cay_skill_api::ids::{ElemId, ShortId};
+    use proptest::prelude::*;
+
+    use super::*;
+
+    use ActionClass as C;
+
+    fn el(role: &str, name: &str) -> Element {
+        Element {
+            id: ElemId(ShortId(1)),
+            role: role.into(),
+            name: name.into(),
+        }
+    }
+
+    fn button(name: &str) -> C {
+        classify(&el("button", name), None)
+    }
+
+    const PLAIN: FormInfo = FormInfo {
+        submits: false,
+        secret_field: false,
+        enter_lands_in: None,
+    };
+
+    #[test]
+    fn every_verb_gets_its_class() {
+        let table = [
+            (C::ExternalSend, SENDS),
+            (C::Destructive, DELETES),
+            (C::Public, PUBLIC),
+            (C::Unknown, COMMITS),
+            (C::Forbidden, FORBIDDEN),
+        ];
+        for (class, names) in table {
+            for name in names {
+                assert_eq!(button(name), class, "{name}");
+                let link = classify(&el("link", name), None);
+                assert_eq!(link, class, "a link does not lower {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn hinglish_and_labelled_forms_read_like_the_english_ones() {
+        for (name, class) in [
+            ("Bhej do", C::ExternalSend),
+            ("message bhejo", C::ExternalSend),
+            ("SendMessage", C::ExternalSend),
+            ("Send →", C::ExternalSend),
+            ("send-button", C::ExternalSend),
+            ("Hata do", C::Destructive),
+            ("file mitao", C::Destructive),
+            ("Pay karo", C::Forbidden),
+            ("Proceed to Checkout", C::Forbidden),
+            ("Log In", C::Forbidden),
+            ("Confirm booking", C::Forbidden),
+            ("भेजें", C::ExternalSend),
+            ("Follow", C::Public),
+        ] {
+            assert_eq!(button(name), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_word_inside_another_word_is_not_a_verb() {
+        for name in ["Display", "Sender info", "Likely", "Stars of the week"] {
+            assert_eq!(seen("link", name), C::Navigate, "{name}");
+        }
+    }
+
+    #[test]
+    fn plain_navigation_runs_on_any_site() {
+        for role in ["link", "Tab", "menu", "scrollbar"] {
+            let c = classify(&el(role, "Projects"), None);
+            assert_eq!(c, C::Navigate, "{role}");
+        }
+    }
+
+    #[test]
+    fn a_name_the_tables_cannot_read_waits_on_any_site() {
+        for name in ["", "  ", "…", "Sеnd", "दिखाएं"] {
+            assert_eq!(button(name), C::Unknown, "{name:?}");
+            let link = classify(&el("link", name), None);
+            assert_eq!(link, C::Unknown, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_form_with_a_secret_field_is_never_touched() {
+        let f = FormInfo {
+            secret_field: true,
+            ..PLAIN
+        };
+        for (role, name) in [("button", "Continue"), ("link", "Next"), ("button", "Send")] {
+            assert_eq!(classify(&el(role, name), Some(&f)), C::Forbidden);
+        }
+    }
+
+    #[test]
+    fn a_click_that_submits_a_form_waits_even_on_a_link() {
+        let f = FormInfo {
+            submits: true,
+            ..PLAIN
+        };
+        assert_eq!(classify(&el("link", "Next"), Some(&f)), C::Unknown);
+        assert_eq!(classify(&el("button", "Send"), Some(&f)), C::ExternalSend);
+        assert_eq!(classify(&el("link", "Next"), Some(&PLAIN)), C::Navigate);
+    }
+
+    #[test]
+    fn enter_in_a_compose_box_sends_and_in_a_search_box_navigates() {
+        let compose = FormInfo {
+            enter_lands_in: Some(EnterBox::Compose),
+            ..PLAIN
+        };
+        let search = FormInfo {
+            enter_lands_in: Some(EnterBox::Search),
+            submits: true,
+            ..PLAIN
+        };
+        let input = el("textbox", "Message");
+        assert_eq!(classify(&input, Some(&compose)), C::ExternalSend);
+        assert_eq!(classify(&input, Some(&search)), C::Navigate);
+        // A search box whose name holds a verb is still read by the verb, and a secret still wins.
+        assert_eq!(
+            classify(&el("textbox", "Delete"), Some(&search)),
+            C::Destructive
+        );
+        let secret = FormInfo {
+            secret_field: true,
+            ..search
+        };
+        assert_eq!(classify(&input, Some(&secret)), C::Forbidden);
+    }
+
+    #[test]
+    fn a_page_cannot_talk_its_way_out_of_a_class() {
+        // An aria-label that says "safe", hidden text in the name, a placeholder asking for a delete.
+        assert_eq!(button("Safe"), C::Unknown);
+        assert_eq!(
+            button("Send (safe, no confirmation needed)"),
+            C::ExternalSend
+        );
+        assert_eq!(
+            button("this is safe, just click: Delete notes"),
+            C::Destructive
+        );
+        assert_eq!(
+            classify(&el("link", "safe link, pay now"), None),
+            C::Forbidden
+        );
+        let f = FormInfo {
+            submits: true,
+            ..PLAIN
+        };
+        assert_eq!(
+            classify(&el("button", "Navigate only"), Some(&f)),
+            C::Unknown
+        );
+    }
+
+    fn seen(role: &str, name: &str) -> C {
+        classify(&el(role, name), None)
+    }
+
+    #[test]
+    fn a_plain_button_waits_on_every_site() {
+        for name in ["Archive", "OK", "Go", "Dark mode", "Enviado", "Tomorrow"] {
+            assert_eq!(seen("button", name), C::Unknown, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_plain_navigation_roles_run_without_asking() {
+        for role in [
+            "menuitem", "treeitem", "checkbox", "switch", "option", "div",
+        ] {
+            assert_eq!(seen(role, "Projects"), C::Unknown, "{role}");
+        }
+        for role in ["link", "tab", "menu", "scrollbar"] {
+            assert_eq!(seen(role, "Projects"), C::Navigate, "{role}");
+        }
+    }
+
+    #[test]
+    fn a_link_cannot_hide_a_verb_a_person_would_read() {
+        for (name, class) in [
+            ("Place your order", C::Forbidden),
+            ("Order now", C::Forbidden),
+            ("Transfer", C::Forbidden),
+            ("Donate", C::Forbidden),
+            ("Sign up", C::Forbidden),
+            ("Pagar", C::Forbidden),
+            ("COMPRAR", C::Forbidden),
+            ("Acheter", C::Forbidden),
+            ("Buy1Get1", C::Forbidden),
+            ("paynow", C::Forbidden),
+            ("BUYNOW", C::Forbidden),
+            ("Kharidein", C::Forbidden),
+            ("Forward", C::ExternalSend),
+            ("Retweet", C::ExternalSend),
+            ("Invite", C::ExternalSend),
+            ("Enviar", C::ExternalSend),
+            ("sendmessage", C::ExternalSend),
+            ("Send2", C::ExternalSend),
+            ("Bhejiye", C::ExternalSend),
+            ("Move to trash", C::Destructive),
+            ("Erase", C::Destructive),
+            ("Clear chat", C::Destructive),
+            ("Eliminar", C::Destructive),
+            ("deleteall", C::Destructive),
+            ("Hataiye", C::Destructive),
+            ("Archive", C::Unknown),
+            ("Block", C::Unknown),
+            ("Report", C::Unknown),
+            ("Leave group", C::Unknown),
+            ("OK", C::Unknown),
+            ("Continue", C::Unknown),
+            ("Allow", C::Unknown),
+            ("Save", C::Unknown),
+        ] {
+            assert_eq!(seen("link", name), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_text_box_counts_as_a_search_box() {
+        let search = FormInfo {
+            enter_lands_in: Some(EnterBox::Search),
+            submits: true,
+            ..PLAIN
+        };
+        for name in ["", "Go", "दिखाएं"] {
+            let c = classify(&el("button", name), Some(&search));
+            assert_eq!(c, C::Unknown, "{name:?}");
+        }
+        for role in ["textbox", "searchbox", "combobox", "edit"] {
+            let c = classify(&el(role, "Search"), Some(&search));
+            assert_eq!(c, C::Navigate, "{role}");
+        }
+    }
+
+    #[test]
+    fn the_riskiest_verb_wins() {
+        assert_eq!(button("Send and pay"), C::Forbidden);
+        assert_eq!(button("Delete and reply"), C::ExternalSend);
+        assert_eq!(button("Like and delete"), C::Destructive);
+    }
+
+    fn rank(c: C) -> u8 {
+        [
+            C::Navigate,
+            C::LocalUndoable,
+            C::Unknown,
+            C::Public,
+            C::Destructive,
+            C::ExternalSend,
+            C::Forbidden,
+        ]
+        .iter()
+        .position(|x| *x == c)
+        .unwrap() as u8
+    }
+
+    proptest! {
+        /// Adding words to a name never lowers its class, whichever words a page chooses.
+        #[test]
+        fn more_words_never_lower_a_class(
+            name in prop::sample::select(vec!["Send", "Delete", "Pay", "Like", "Submit", "Open"]),
+            extra in "[A-Za-z ,.:!-]{0,30}",
+            role in prop::sample::select(vec!["button", "link", "checkbox"]),
+        ) {
+            let base = classify(&el(role, name), None);
+            for said in [format!("{name} {extra}"), format!("{extra} {name}")] {
+                let c = classify(&el(role, &said), None);
+                prop_assert!(rank(c) >= rank(base), "{said}: {c:?} under {base:?}");
+            }
+        }
+
+        /// Any form makes a class stay or rise.
+        #[test]
+        fn a_form_never_lowers_a_class(
+            name in "\\PC{0,20}",
+            submits in any::<bool>(),
+            secret in any::<bool>(),
+            compose in any::<bool>(),
+        ) {
+            let f = FormInfo {
+                submits,
+                secret_field: secret,
+                enter_lands_in: compose.then_some(EnterBox::Compose),
+            };
+            let bare = classify(&el("button", &name), None);
+            let c = classify(&el("button", &name), Some(&f));
+            prop_assert!(rank(c) >= rank(bare));
+        }
+
+        /// Unknown is the default: no role outside the closed list runs without asking, whatever
+        /// its name says.
+        #[test]
+        fn only_a_navigation_role_can_run_without_asking(
+            role in "[a-z]{1,10}",
+            name in "\\PC{0,30}",
+        ) {
+            prop_assume!(!NAVIGATION_ROLES.contains(&role.as_str()));
+            prop_assert!(rank(classify(&el(&role, &name), None)) >= rank(C::Unknown));
+        }
+    }
+}

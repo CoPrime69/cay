@@ -886,12 +886,30 @@ over the synthetic command set (docs/evals.md).
 - **Patterns.** `Manifest::validate` refuses a pattern that leaves out a required argument, has
   a slot twice, or has an element, duration, output or flag slot, which the rules cannot fill.
   A `{slot}` takes the words between fixed words. Every way of sharing the words
-  between slots is tried; one way that fits the argument kinds is a hit, and with several, the one
-  where every name snapped to an alias. Of two matching patterns the one with more fixed words
-  wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
-  two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
-  a name that matched no alias may be at most three words; either way the pattern does not fit.
-  A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
+  between slots is tried. If the words can only be shared one way and it fits the argument kinds,
+  it is a hit; with several ways, the one where every name snapped to an alias, so refusing one
+  split never leaves a wrong recipient as the only reading. When a command fits two patterns the
+  fuller one wins only when its fixed words contain all of the other's and more ("open {page} in
+  notion" over "open {app}"). Any other double match with different readings is a miss, so L0
+  never chooses between two skills.
+- **Carriers.** A closed list of words said around a command is left out of phrases and patterns:
+  "please", "hey", "ok", "zara", "jaldi se" in front, "please", "now", "abhi", "jaldi" behind. The
+  reply vocabulary still needs the whole utterance, so "please send it" confirms nothing. A pattern
+  ending in the message keeps its last word ("run it now" is the message), and a carrier before a
+  name that a send or a public action starts or ends on is a miss, since "Zara Khan" and "Rahul Abhi"
+  may be names.
+- **Refusals.** A slot does not fit if it holds a clause word ("and", "aur", "then", "phir", "at",
+  "when", "after", "before", "until", "jab", "baad", "tak"): it may be holding a second command or
+  a condition. Free text does not fit if it starts or ends on a joining word or says what it is
+  about ("ke baare mein", and in a message "something" or "about"), which asks for a draft. A name
+  that matched no alias does not fit if it is over three words, or holds a joining word ("se",
+  "on"), one of Cay's own subjects ("steam", "display"), or a word that points at the thing ("my",
+  "the", "folder", "wala"), or the word its slot is for ("app" in an app's name, "page" in a page's).
+  A saved alias may hold any of
+  these. Each refusal is a miss, so the model reads the utterance.
+- **Patterns left out.** `gmail.send` has none: its wordings are a brief for a draft, and an L0
+  plan never drafts. `game.launch` has none: "launch" and "chalao" may mean a game, an app or a song.
+- **Slot edges.** A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
   a message. An int is read as the grammar reads it: digits with no leading zero, within the
   manifest's bounds or the grammar's defaults. Element, duration, output and flag arguments are
   the model's, and so is the draft suffix: an L0 plan never drafts, so the words in a `text`
@@ -1032,12 +1050,42 @@ decides nothing here.
   the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do
   more is stopped, since nothing marked it as one that may act. `SkillRegistry` holds the skill
   objects beside the manifests.
-- **Not here yet.** Composite expansion, the runtime classifier, the action log, the file-based
+- **Composites.** `exec::composite` expands a composite line into its manifest's `[[steps]]` before
+  the loop starts, and each step takes its class, card and locks from its own manifest; the composite
+  has no class of its own. `$arg` copies the line's argument with its provenance. `$n` and `$n.field`
+  are the output of step `n` (a field is a string, or a list of exactly one: several venvs stop the
+  chain before the delete), labelled with that step's index in the expanded plan, which is the
+  number `record_output`, the events and the saved step all count, so a delete's target can come only
+  from a local listing. `alias:me` is the one live row of that name in the argument's table, and is
+  added to the aliases the plan names; none or two stop the chain. A fixed value has `Manifest`
+  provenance, which steers a step and never names a recipient. A step whose required input comes only
+  from an absent optional argument is skipped; a reference to it stops the chain. The flag forms (a
+  negated account, the Wi-Fi trigger pair) are not built, so a line carrying a flag is refused
+  rather than run without it.
+- **Runtime classes.** A `runtime` skill's `check` reports the element it would act on in
+  `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
+  form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
+  lower it. Closed tables hold the verbs in English, romanised Hindi, Devanagari and the common
+  European and Indonesian words, matched as whole words: pay, buy, checkout, book, login, sign-up and
+  any form with a password or one-time-code field are handed back; send, forward, post, publish,
+  share, comment, reply wait for "send it", which a click with no full text to show cannot get;
+  delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
+  that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
+  and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
+  only a link, tab, menu or scrollbar with a name the tables can read, and Enter in a search box,
+  run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
+  So does a name the tables cannot read (empty, or not ASCII with no verb). The re-check before
+  acting compares the element, so a label changed after the look shows again or is handed back.
+  **What this cannot see:** page text only ever matches a table, so it cannot lower a class, but a
+  page can label a link "Projects", or use a language the tables lack, and have it send. The first
+  skill that reports `looked_at` must pass the untrimmed accessible name, or padding pushes a verb
+  out of it.
+- **Not here yet.** The action log, the file-based
   registry loader, model calls inside a step, releasing `input` between batches during `run` with
   the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
   `run` fails the line, and nothing retries it), and ending or folding a card when it expires
-  (`on_reply` only stops counting it). A composite line fails with a plain message until expansion
-  lands.
+  (`on_reply` only stops counting it).
 
 ## 16. GPU queue
 
