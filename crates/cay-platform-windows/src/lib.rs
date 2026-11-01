@@ -23,6 +23,8 @@ mod hotkeys;
 mod pdh;
 #[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod radios;
 
 #[cfg(windows)]
 pub use display::WinDisplay;
@@ -32,3 +34,5 @@ pub use gpu::WinGpu;
 pub use hotkeys::WinHotkeys;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};
+#[cfg(windows)]
+pub use radios::WinRadios;
