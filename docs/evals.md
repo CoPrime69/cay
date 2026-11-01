@@ -121,6 +121,34 @@ router. `precision` is the figure that counts against them, because nothing catc
 The target for `precision` is at least 0.98 on the test split (est.); coverage is reported and not gated. The command
 itself has no pass or fail and exits 0 whatever it measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.
 
+
+## Scoring the model router
+
+```
+cargo run -p cay-bench -- eval-router --split dev --server <llama-server> --model <merged gguf> \
+  [--device CUDA0] [--subset 100] [--grammar] [--deadline-s 120] [--server-arg <arg>]...
+```
+
+It rebuilds the split as `eval` does and starts one `llama-server` on the router's flags from `model::flags`: on the GPU
+with `--device`, on the CPU without it. `--server-arg` adds to that line, for example to compare KV types. Requests go
+through `llm::ChildClient`, each row's being the cached prefix and its own suffix (docs/training.md, "The router's prompt").
+The test split needs `--gate` and is refused before anything starts.
+
+- **First call.** By default a row asks for an unconstrained line and reads it with `grammar::parse_plan`. A line that does
+  not parse, or is cut off at the 40-token cap, is asked once more under the route grammar. `--grammar` constrains the first
+  call instead and does not retry, because greedy decoding would repeat the line.
+- **Exact match**, **precision** (exact matches out of the plans given), **declined** (the line `-`), **first_unparsed** (rows
+  whose first line did not parse) and **parse_failed** (no parsable line in the end), overall and per language.
+- **Routing time** is the client's wall time per row, retries included, without the first row's cold read of the prefix.
+  **Prefix reuse** is the share of prompt tokens read from the cache.
+
+The exit code is 0 when each language meets its bar (English 0.90, romanised Hinglish 0.85) and prefix reuse is at least
+0.95, 1 when not, and 2 when the command could not run. The 0.28 s routing bar applies on the GPU, so it is printed and
+does not decide the exit code.
+
+`cay-bench router-assets --out <folder>` writes the prefix and sample grammars (route, click, step and a ten-skill route)
+for bench scripts.
+
 ## The personal evaluation sets
 
 `cargo run -p cay-bench -- personal --split dev` rebuilds the extraction, retrieval and planning sets
