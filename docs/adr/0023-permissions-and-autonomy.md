@@ -1,6 +1,6 @@
 # ADR-0023: Read, prepare and execute grants by context; `Prepare` and `AccountWrite` side effects; typed page provenance; bookings are handed back
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-01
 - Deciders: CoPrime69
 - Spike: none

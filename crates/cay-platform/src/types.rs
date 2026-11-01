@@ -36,6 +36,14 @@ pub struct Capabilities {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
 
+/// A Chrome profile, by its folder name (`Profile 2`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ProfileId(pub std::sync::Arc<str>);
+
+/// A Chrome tab within one profile.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct TabId(pub i64);
+
 /// A screen point in physical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Point {

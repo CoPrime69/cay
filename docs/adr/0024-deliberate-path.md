@@ -1,6 +1,6 @@
 # ADR-0024: Goals are planned on the router: templates from the route line, free plans on the same child
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-01
 - Deciders: CoPrime69
 - Spike: S24 (planning quality and time, options A and B′, M2), results under `bench/results/m2/`
