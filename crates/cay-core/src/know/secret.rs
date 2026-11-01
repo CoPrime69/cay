@@ -17,6 +17,12 @@ const SECRET_WORDS: &[&str] = &[
 const PIN_BEFORE: &[&str] = &[
     "my", "mera", "meri", "upi", "atm", "debit", "credit", "card", "bank",
 ];
+/// A "code" is only a secret when it opens something, up to two words back: "the door code",
+/// "darwaze ka code". "Pin code", "dress code" and "source code" are not.
+const CODE_OPENS: &[&str] = &[
+    "door", "darwaze", "darwaza", "gate", "lock", "locker", "safe", "tala", "tijori", "alarm",
+    "access", "security",
+];
 const PIN_AFTER: &[&str] = &["is", "hai", "he", "number"];
 /// Word pairs that announce a number Cay must not keep.
 const SECRET_PAIRS: &[(&str, &str)] = &[
@@ -39,15 +45,17 @@ pub fn looks_secret(text: &str) -> bool {
 
 fn has_secret_word(words: &[&str]) -> bool {
     words.iter().enumerate().any(|(i, w)| {
-        let before = i.checked_sub(1).map(|p| words[p]);
+        // Hinglish puts a word between: "card ka pin".
+        let back = &words[i.saturating_sub(2)..i];
         let after = words.get(i + 1).copied();
         SECRET_WORDS.contains(w)
             || (*w == "pin"
                 && after != Some("code")
-                && (before.is_some_and(|b| PIN_BEFORE.contains(&b))
+                && (back.iter().any(|b| PIN_BEFORE.contains(b))
                     || after.is_some_and(|a| {
                         PIN_AFTER.contains(&a) || a.bytes().all(|b| b.is_ascii_digit())
                     })))
+            || (*w == "code" && back.iter().any(|b| CODE_OPENS.contains(b)))
             || after.is_some_and(|a| SECRET_PAIRS.contains(&(*w, a)))
     })
 }
@@ -115,6 +123,9 @@ mod tests {
             "mera bank password sample-river hai",
             "my upi pin is 4321",
             "mera pin 4321 hai",
+            "mere card ka pin sample hai",
+            "the door code is sample",
+            "darwaze ka code sample hai",
             "pin 4321",
             "the otp is 556677",
             "cvv 123",
@@ -133,6 +144,8 @@ mod tests {
         for text in [
             "prefers 3A on overnight trains",
             "pin the tab",
+            "the dress code is formal",
+            "the source code is on my laptop",
             "my pin code is 302001",
             "budget under 2000",
             "PNR 1234567890",
