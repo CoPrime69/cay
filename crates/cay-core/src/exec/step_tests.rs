@@ -799,6 +799,11 @@ fn a_grant_short_of_a_lock_is_asked_for_again() {
     };
     let r = drive_with(&switch_plan(), vec![Arc::new(f)], vec![], o);
     assert_eq!(r.grants, 2);
+    assert_eq!(
+        r.held_when_asked,
+        [vec![], vec![]],
+        "it holds nothing when it asks"
+    );
     assert!(logged(&log).contains(&"run input window".to_string()));
     assert_eq!(runs(&log), 1);
     assert_eq!(r.state, TaskState::Done);
@@ -847,6 +852,7 @@ fn after_grant(what: AfterGrant) -> (Arc<Mutex<Vec<String>>>, Ran) {
 fn input_taken_back_before_run_is_asked_for_again() {
     let (log, r) = after_grant(AfterGrant::TakeInputBack);
     assert_eq!(r.grants, 2);
+    assert_eq!(r.held_when_asked, [vec![]], "the window went back with it");
     assert!(logged(&log).contains(&"run input window".to_string()));
     assert_eq!(runs(&log), 1);
     assert_eq!(r.state, TaskState::Done);

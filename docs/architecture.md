@@ -820,8 +820,9 @@ decides nothing here.
   names it from memory; a send with none, or a declared send whose live target is not a chat, is
   refused. An answer counts only for the card as shown when it was given. A step with no card also
   reads the world again once it holds its locks, and is gated again on any change, with its locks
-  given back first. A lock the scheduler takes back before `run`, or one a grant came back without,
-  is asked for again, and a stop before `run` ends the task. `run` is called at most once per line,
+  given back first. If the scheduler takes a lock back before `run`, or a grant comes back without
+  one, the step gives back the rest and asks for all of them at once, so no step waits for a lock
+  while it holds another; a stop before `run` ends the task. `run` is called at most once per line,
   and a line that fails ends the task; after a restart the worker starts at the scheduler's saved
   step, so an earlier line never runs again. After `run`, only `window` and `tab` locks stay through `verify`. `Verified::No` fails
   the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do

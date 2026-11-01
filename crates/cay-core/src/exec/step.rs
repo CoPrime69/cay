@@ -345,9 +345,11 @@ impl Executor<'_> {
     }
 
     /// Reads the world again under `locks`. The inner `Ok` means nothing changed since `seen`, the
-    /// live target is the one shown, and every lock it needs is held; one taken back meanwhile, or
-    /// missing from the grant, is asked for again and the world read again. The inner `Err` says
-    /// what changed, with the locks given back, so no step waits for a lock while it holds another.
+    /// live target is the one shown, and every lock it needs is held; if one was taken back meanwhile
+    /// or is missing from the grant, all of them are given back and asked for again at once, and the
+    /// world read again. The inner `Err` says what changed, with the locks given back. No step waits
+    /// for a lock while it holds another: an earlier request for both would wait for the one it holds,
+    /// and it would wait behind that request, for good.
     fn recheck(
         &self,
         run: &TaskRun,
@@ -394,27 +396,30 @@ impl Executor<'_> {
             }
             // A take-back in the same scheduler call as a grant reaches the worker before it and is
             // dropped there, so the grant itself is checked too.
-            let mut want = self.taken_back()?;
-            want.extend(again.locks.iter().filter(|l| !locks.holds(l)).cloned());
-            if want.is_empty() {
+            let taken = self.taken_back()?;
+            if !taken && again.locks.iter().all(|l| locks.holds(l)) {
                 return Ok(Ok((locks, again)));
             }
+            self.send(TaskEvent::Sched(SchedCmd::Release {
+                task: run.id,
+                locks: seen.precheck.locks.clone(),
+            }));
             self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
                 task: run.id,
-                locks: want,
+                locks: seen.precheck.locks.clone(),
             }));
             locks = self.wait_granted()?;
         }
     }
 
-    /// The locks taken back since the last grant. Called just before `run`, so a stop that came
-    /// after the grant also ends here.
-    fn taken_back(&self) -> Result<Vec<Lock>, Stop> {
-        let mut taken = Vec::new();
+    /// Whether a lock was taken back since the last grant. Called just before `run`, so a stop that
+    /// came after the grant also ends here.
+    fn taken_back(&self) -> Result<bool, Stop> {
+        let mut taken = false;
         while let Ok(cmd) = self.from_coord.try_recv() {
             match cmd {
                 WorkerCmd::Cancel => return Err(Stop::Quiet),
-                WorkerCmd::Revoked(l) => taken.extend(l),
+                WorkerCmd::Revoked(_) => taken = true,
                 WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } => {}
             }
         }
