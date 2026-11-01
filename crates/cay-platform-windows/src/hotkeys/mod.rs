@@ -1,4 +1,4 @@
-//! `Hotkeys` on Win32 (docs/architecture.md, "Windows backend").
+﻿//! `Hotkeys` on Win32 (docs/architecture.md, "Windows backend").
 
 mod keys;
 
@@ -530,6 +530,25 @@ mod tests {
         for id in [first, last, wrapped] {
             pump.unregister(id);
         }
+        // SAFETY: the window belongs to this thread.
+        unsafe { DestroyWindow(window) };
+    }
+
+    #[test]
+    fn the_last_free_id_is_found_and_a_full_table_is_busy() {
+        let window = create_window().unwrap();
+        let (sender, _events) = unbounded();
+        let mut pump = Pump::new(window, sender);
+        let keys = Keys::of(ctrl_alt(18)).unwrap();
+        // Every id but the one just before `next_id`, the last the search reaches.
+        pump.registered
+            .extend((1..=MAX_ID).filter(|&id| id != MAX_ID).map(|id| (id, keys)));
+        pump.next_id = 1;
+        let id = pump.register(keys).unwrap();
+        assert_eq!(id, HotkeyId(MAX_ID));
+        assert_eq!(pump.register(keys), Err(PlatformError::Busy));
+        pump.unregister(id);
+        pump.registered.clear();
         // SAFETY: the window belongs to this thread.
         unsafe { DestroyWindow(window) };
     }
