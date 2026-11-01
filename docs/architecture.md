@@ -81,12 +81,14 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
-- **Locks.** `HeldLocks` has no public constructor, so the `&HeldLocks` in `Ctx` shows that the
+- **Locks.** Only the scheduler builds a `HeldLocks`, so the `&HeldLocks` in `Ctx` shows that the
   scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
   public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
   in the build, so neither can give only the scheduler a constructor. So the scheduler has one
-  hidden constructor, `HeldLocks::scheduler_grant`, which only `cay-core::sched` calls; a CI check
-  that fails any other caller is to follow.
+  hidden constructor, `HeldLocks::scheduler_grant`, and `cay-skill-api`'s `grant_callers` test
+  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and this
+  crate's own tests) names it, or if a crate other than `cay-app` and `cay-bench` depends on
+  `cay-core`, whose scheduler could otherwise mint a grant.
 - **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
   The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
   or a path prints `..` in its place (`UserText`, `Word`, `ArgValue::Text` and an alias's display
@@ -308,7 +310,8 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   game. Starting a game takes `input` back from every other task.
 - **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
   once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
-  card is shown again and the locks are released.
+  card is shown again and the locks are released. Locks and cards belong to an open step: a worker
+  asks for neither before it has said which step it is on, so every grant is counted against a step.
 - **Limits.** A step fails when it has run for its timeout; time spent waiting for locks, the user
   or a card does not count. A loop task asks "keep going?" after 15 steps or 60 s of running time,
   any other task after 10 min, and gets no lock until the user answers.
@@ -317,4 +320,10 @@ scheduler wakeups. The figures below live here; the code names each as a constan
 - **Restarts.** The scheduler emits each task's row whenever it changes. A step with a side effect
   is marked as possibly acted in its row before its grant is handed out. After a restart every task
   comes back paused and nothing resumes until the user says so; a task whose step may have acted
-  then fails instead of running it again, and a task that was waiting on a card shows it again.
+  then fails instead of running it again, and a task that was waiting on a card starts at that
+  step, opens it again and shows the saved card, so confirming it marks the step like any other.
+- **Not here yet.** Pausing at sleep and re-checking `window` and `tab` locks on resume, and holding
+  router steps while a vision task runs (`WaitingVision`), come with the power events and the GPU
+  priority queue that report them. Asking after a long wait on the user's typing, and naming the
+  lock a step waits on, are the island's: the scheduler reports each state change as it happens
+  (`WaitingYou`, `WaitingLocks { since, on }`).

@@ -1,0 +1,87 @@
+//! Only the scheduler builds a `HeldLocks` (docs/architecture.md, "Skill API"). Rust cannot keep the
+//! hidden constructor to one crate, so this test reads every Rust file in the workspace and fails on
+//! a caller outside the scheduler, and on a crate that could reach the scheduler to mint a grant.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const CONSTRUCTOR: &str = "scheduler_grant";
+
+/// Files that may name the constructor: its definition, this crate's own tests, and the scheduler.
+const ALLOWED_FILES: &[&str] = &[
+    "crates/cay-skill-api/src/lock.rs",
+    "crates/cay-skill-api/src/skill.rs",
+    "crates/cay-skill-api/tests/grant_callers.rs",
+];
+const ALLOWED_DIR: &str = "crates/cay-core/src/sched/";
+
+/// Crates that may depend on `cay-core`, and so could run a `Scheduler` of their own.
+const CORE_USERS: &[&str] = &["cay-app", "cay-bench"];
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn relative(path: &Path) -> String {
+    let root = workspace().canonicalize().expect("workspace");
+    let full = path.canonicalize().expect("file");
+    full.strip_prefix(&root)
+        .expect("inside the workspace")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+#[test]
+fn only_the_scheduler_builds_held_locks() {
+    let mut files = Vec::new();
+    rust_files(&workspace(), &mut files);
+    assert!(files.len() > 20, "found only {} files", files.len());
+    let mut callers = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).expect("read source");
+        let names_it = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == CONSTRUCTOR);
+        let rel = relative(&file);
+        if names_it && !ALLOWED_FILES.contains(&rel.as_str()) && !rel.starts_with(ALLOWED_DIR) {
+            callers.push(rel);
+        }
+    }
+    assert!(
+        callers.is_empty(),
+        "{CONSTRUCTOR} is the scheduler's alone: {callers:?}"
+    );
+}
+
+#[test]
+fn only_the_app_and_the_bench_depend_on_cay_core() {
+    let crates = workspace().join("crates");
+    for entry in fs::read_dir(&crates).expect("read crates") {
+        let dir = entry.expect("entry").path();
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if name == "cay-core" || CORE_USERS.contains(&name) {
+            continue;
+        }
+        let depends = manifest
+            .lines()
+            .any(|l| l.trim_start().starts_with("cay-core"));
+        assert!(!depends, "{name} depends on cay-core");
+    }
+}

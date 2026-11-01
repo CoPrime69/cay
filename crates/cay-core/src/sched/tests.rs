@@ -109,7 +109,7 @@ fn locks_are_granted_all_or_none() {
     );
     assert!(matches!(
         h.s.state(t(2)),
-        Some(TaskState::WaitingLocks { .. })
+        Some(TaskState::WaitingLocks { on, .. }) if *on == vec![win(1), win(2)]
     ));
 }
 
@@ -387,4 +387,117 @@ fn a_background_side_effect_asks_with_no_lock_and_is_marked_before_it_acts() {
             .iter()
             .any(|r| r.id == t(1) && r.may_have_run)
     );
+}
+
+#[test]
+fn model_is_refused_beside_another_lock_even_with_nothing_held() {
+    let mut h = Harness::new();
+    h.command(1);
+    for locks in [vec![Lock::Model, Lock::Input], vec![win(1), Lock::Model]] {
+        let refused = h.try_cmd(SchedCmd::NeedLocks { task: t(1), locks });
+        assert_eq!(refused.unwrap_err(), SchedError::ModelBesideLock);
+    }
+    assert!(h.s.held_by(t(1)).is_empty());
+    assert_eq!(h.s.waiting().count(), 0);
+}
+
+#[test]
+fn a_task_restored_at_its_card_is_marked_before_it_acts_on_confirm() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(5),
+    });
+    let mut s = Scheduler::restore(h.s.snapshot());
+    let mut out = Vec::new();
+    s.handle(SchedCmd::Resume(t(1)), h.now, &mut out).unwrap();
+    assert!(out.iter().any(|e| matches!(
+        e,
+        SchedEvent::Start { task, step: 0, card: Some(CardId(5)) } if *task == t(1)
+    )));
+    // The worker opens the step again and shows the saved card.
+    let mut run = |cmd| s.handle(cmd, h.now, &mut out).unwrap();
+    run(SchedCmd::StepStarted {
+        task: t(1),
+        timeout: 8 * SECOND,
+        side_effect: true,
+    });
+    run(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(5),
+    });
+    run(SchedCmd::CardConfirmed {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    let row = s.snapshot().pop().unwrap();
+    assert_eq!(row.step, 0);
+    assert!(row.may_have_run, "the confirmed step may have acted");
+    // Cay crashes again after the grant: the step is never run a second time.
+    let mut s = Scheduler::restore(s.snapshot());
+    let mut out = Vec::new();
+    s.handle(SchedCmd::Resume(t(1)), h.now, &mut out).unwrap();
+    assert!(started(&out).is_empty());
+}
+
+#[test]
+fn locks_and_cards_belong_to_an_open_step() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Plain);
+    let need = h.try_cmd(SchedCmd::NeedLocks {
+        task: t(1),
+        locks: vec![win(1)],
+    });
+    assert_eq!(need.unwrap_err(), SchedError::WrongState);
+    let card = h.try_cmd(SchedCmd::CardWait {
+        task: t(1),
+        card: CardId(1),
+    });
+    assert_eq!(card.unwrap_err(), SchedError::WrongState);
+}
+
+#[test]
+fn a_parked_task_stays_parked_until_the_user_answers() {
+    let mut h = Harness::new();
+    h.submit_as(1, Origin::Command, TaskKind::Plain);
+    h.cmd(SchedCmd::StepStarted {
+        task: t(1),
+        timeout: 700 * SECOND,
+        side_effect: false,
+    });
+    h.at(600_000);
+    let ev = h.cmd(SchedCmd::Tick);
+    assert!(ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))));
+    // The step that was running when the limit hit ends; the next one starts.
+    let ev = h.cmd(SchedCmd::StepEnded { task: t(1) });
+    assert!(!ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))));
+    let parked = TaskState::Paused {
+        why: PauseWhy::Parked,
+    };
+    assert_eq!(h.s.state(t(1)), Some(&parked));
+    let ev = h.step(1, false);
+    assert!(
+        !ev.iter().any(|e| matches!(e, SchedEvent::AskKeepGoing(_))),
+        "asked once"
+    );
+    assert!(!granted(&h.need(1, &[win(1)]), 1));
+    assert_eq!(h.s.state(t(1)), Some(&parked));
+    assert!(granted(&h.cmd(SchedCmd::KeepGoing(t(1))), 1));
+}
+
+#[test]
+fn proceed_needs_the_question_about_a_failed_dependency() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::Submit {
+        task: t(2),
+        spec: spec_after(1),
+    });
+    assert_eq!(
+        h.try_cmd(SchedCmd::Proceed(t(2))).unwrap_err(),
+        SchedError::WrongState,
+        "task 1 is still running"
+    );
+    assert!(started(&h.cmd(SchedCmd::Tick)).is_empty());
 }

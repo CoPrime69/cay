@@ -38,8 +38,8 @@ pub struct HeldLocks(Vec<Lock>);
 
 impl HeldLocks {
     /// For `cay-core`'s scheduler only, which calls it when it grants a step's locks. Rust cannot limit a
-    /// public function to one crate, so it is hidden from the docs and a CI check is to fail any other
-    /// caller; a skill that calls it forges the proof this type stands for.
+    /// public function to one crate, so it is hidden from the docs and `tests/grant_callers.rs` fails on
+    /// any other caller; a skill that calls it forges the proof this type stands for.
     #[doc(hidden)]
     pub fn scheduler_grant(locks: Vec<Lock>) -> HeldLocks {
         HeldLocks(locks)

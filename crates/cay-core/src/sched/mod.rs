@@ -67,6 +67,7 @@ pub enum TaskState {
     /// Its lock request waits for another task's locks.
     WaitingLocks {
         since: Instant,
+        on: Vec<Lock>,
     },
     WaitingCard {
         card: CardId,
@@ -118,9 +119,9 @@ pub enum SchedCmd {
         timeout: Duration,
         side_effect: bool,
     },
-    /// Locks the step needs now, granted all at once or not at all. `model` is asked for alone, with
-    /// nothing held, so no lock is held across a model call. A step with a side effect asks before it
-    /// acts, with no lock if it needs none, so its row says it may have acted before it does.
+    /// Locks the open step needs now, granted all at once or not at all. `model` is asked for alone,
+    /// with nothing held, so no lock is held across a model call. A step with a side effect asks
+    /// before it acts, with no lock if it needs none, so its row says it may have acted before it does.
     NeedLocks {
         task: TaskId,
         locks: Vec<Lock>,
@@ -139,7 +140,7 @@ pub enum SchedCmd {
     TaskFailed {
         task: TaskId,
     },
-    /// The step shows a card; the task releases every lock while it waits.
+    /// The open step shows a card; the task releases every lock while it waits.
     CardWait {
         task: TaskId,
         card: CardId,
@@ -184,7 +185,8 @@ pub enum SchedCmd {
 /// What the coordinator must do, in order.
 #[derive(Debug)]
 pub enum SchedEvent {
-    /// Start the task's worker at `step`; with `card`, it shows that saved card first.
+    /// Start the task's worker at `step`. With `card`, the worker opens that step again and shows the
+    /// saved card ([`SchedCmd::StepStarted`], then [`SchedCmd::CardWait`]) before anything else.
     Start {
         task: TaskId,
         step: usize,
@@ -515,7 +517,9 @@ impl Scheduler {
                 }
             }
             SchedCmd::NeedLocks { task, locks } => {
-                self.active(task)?;
+                if self.active(task)?.open.is_none() {
+                    return Err(SchedError::WrongState);
+                }
                 self.request(task, locks, false, now)?;
             }
             SchedCmd::Release { task, locks } => {
@@ -527,9 +531,15 @@ impl Scheduler {
                 t.open = None;
                 t.card = None;
                 let step = t.step();
+                let parked = t.state
+                    == (TaskState::Paused {
+                        why: PauseWhy::Parked,
+                    });
                 self.release(task, |_| true);
                 self.waiting.retain(|r| r.task != task);
-                self.set_state(task, TaskState::Running { step }, now, out);
+                if !parked {
+                    self.set_state(task, TaskState::Running { step }, now, out);
+                }
             }
             SchedCmd::TaskDone { task } => {
                 self.active(task)?;
@@ -542,6 +552,9 @@ impl Scheduler {
             }
             SchedCmd::CardWait { task, card } => {
                 let t = self.active(task)?;
+                if t.open.is_none() {
+                    return Err(SchedError::WrongState);
+                }
                 t.card = Some(card);
                 self.wait_card(task, card, now, out);
             }
@@ -601,6 +614,9 @@ impl Scheduler {
             SchedCmd::Proceed(task) => {
                 self.queued_at(task)?;
                 let t = self.task_mut(task)?;
+                if !t.asked_dependency {
+                    return Err(SchedError::WrongState);
+                }
                 t.spec.after = None;
                 t.asked_dependency = false;
             }
@@ -732,12 +748,15 @@ impl Scheduler {
     }
 
     fn park(&mut self, task: TaskId, now: Instant, out: &mut Vec<SchedEvent>) {
+        let why = PauseWhy::Parked;
+        if self.state(task) == Some(&TaskState::Paused { why }) {
+            return;
+        }
         let locks = self.held_by(task);
         self.release(task, |_| true);
         if !locks.is_empty() {
             out.push(SchedEvent::Revoked { task, locks });
         }
-        let why = PauseWhy::Parked;
         self.set_state(task, TaskState::Paused { why }, now, out);
         out.push(SchedEvent::AskKeepGoing(task));
     }
@@ -894,9 +913,9 @@ impl Scheduler {
             } else if self.free_for(r) && !r.locks.iter().any(|l| blocked.contains(l)) {
                 self.grant(i, now, out);
             } else {
-                let since = r.asked;
+                let (since, on) = (r.asked, r.locks.clone());
                 blocked.extend(r.locks.iter().filter(|l| l.exclusive()).cloned());
-                self.set_state(task, TaskState::WaitingLocks { since }, now, out);
+                self.set_state(task, TaskState::WaitingLocks { since, on }, now, out);
                 i += 1;
             }
         }
@@ -932,12 +951,7 @@ impl Scheduler {
                 step,
                 card,
             });
-            match card {
-                Some(card) => {
-                    self.set_state(id, TaskState::WaitingCard { card, since: now }, now, out)
-                }
-                None => self.set_state(id, TaskState::Running { step }, now, out),
-            }
+            self.set_state(id, TaskState::Running { step }, now, out);
         }
     }
 

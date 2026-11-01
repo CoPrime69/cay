@@ -36,6 +36,9 @@ fn lock_set() -> impl Strategy<Value = Vec<Lock>> {
         5 => prop::collection::vec(0..4usize, 0..=3)
             .prop_map(|ix| ix.into_iter().map(|i| locks()[i].clone()).collect()),
         1 => Just(vec![Lock::Model]),
+        // Refused: `model` beside another lock.
+        1 => prop::collection::vec(0..5usize, 2..=3)
+            .prop_map(|ix| ix.into_iter().map(|i| locks()[i].clone()).chain([Lock::Model]).collect()),
     ]
 }
 
@@ -240,6 +243,14 @@ fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
         if s.handle(cmd.clone(), now, &mut out).is_err() {
             prop_assert!(out.is_empty(), "a refused command emits nothing");
             continue;
+        }
+        // (2) `model` is never accepted beside another lock.
+        if let SchedCmd::NeedLocks { locks, .. } | SchedCmd::CardConfirmed { locks, .. } = &cmd {
+            let model = locks.contains(&Lock::Model);
+            prop_assert!(
+                !model || locks.iter().all(|l| *l == Lock::Model),
+                "{locks:?} accepted"
+            );
         }
 
         // The worker model follows the command and the events.
