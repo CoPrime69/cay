@@ -86,12 +86,13 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
 - **Locks.** Only the scheduler builds a `HeldLocks`, so the `&HeldLocks` in `Ctx` shows that the
-  scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
+  scheduler granted the step's locks. The type lives in `cay-platform`, because `Input` takes it
+  and returns `NoLock` unless it holds `input`; this crate re-exports it. Every lock is exclusive except `model`. Rust cannot limit a
   public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
   in the build, so neither can give only the scheduler a constructor. So the scheduler has one
   hidden constructor, `HeldLocks::scheduler_grant`, and `cay-skill-api`'s `grant_callers` test
-  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and this
-  crate's own tests) names it, or if a crate other than `cay-app` and `cay-bench` depends on
+  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and the
+  tests of this crate and of `Input`) names it, or if a crate other than `cay-app` and `cay-bench` depends on
   `cay-core`, whose scheduler could otherwise mint a grant.
 - **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
   The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
@@ -111,7 +112,7 @@ implementation into one `Platform` value and hands it to the core.
   secrets, crypto, IPC, shell, crash and session. Each is `Send + Sync`, because `Platform` moves
   to the coordinator thread and task workers share it by reference.
 - **Errors.** Every fallible call returns `PlatformError`: `Unsupported`, `NeedsConsent`,
-  `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (debug builds) and `Cancelled` (the caller
+  `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (every build) and `Cancelled` (the caller
   stopped the call, such as typing on a stop). The platform crate never retries; the caller maps
   the error to a message. `Os` carries only a numeric code, never a path or a name.
 - **User text.** The `Debug` of a type here that carries what the user saw or kept prints `..` or
@@ -151,7 +152,7 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`. A column ending in `_enc` is a BLOB for
-  encrypted data (DPAPI through the `Crypto` trait, not wired yet); every other column holds ids,
+  encrypted data (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025, not wired yet); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
   Times are Unix milliseconds.
@@ -208,6 +209,58 @@ code maps like the code), the rest are `Os(code)`.
   calls return `Os(ERROR_INVALID_WINDOW_HANDLE)` and the receivers disconnect; Windows refuses
   such posts from a process of lower integrity (UIPI). Dropping `WinHotkeys` frees every chord,
   ends the loop and joins the thread.
+- **Input** (`input`, `WinInput`). `type_text`, `key` and `click` take the step's `HeldLocks` and
+  return `NoLock` before touching the OS unless it holds `input`, in every build; `release_all`
+  and `last_input_age` need no lock, so a stop can always release. Typing uses `KEYEVENTF_UNICODE`
+  and calls `between` after each `SendInput`, cut on a character so a surrogate pair is never split.
+  One call cannot be interrupted, so 40 ms is held by measuring: a text starts at 16 characters a
+  batch (est.), and a batch that ran over shrinks the next ones to what fits, down to one character;
+  only a single event slower than 40 ms can overrun again. A control character refuses the whole text with
+  `Os(ERROR_INVALID_PARAMETER)` before anything is typed: a typed `\r` can act as Enter, and a page
+  could otherwise send a draft, so a line break is an explicit `key` call. `key` and `click` are one
+  `SendInput` each: modifiers, key and their reverse, or absolute move, press and release. A click
+  names the logical button, swapped when the user swapped the buttons, and a point off the virtual
+  desktop is refused instead of clamped. Keys carry a scan code, and navigation keys the extended flag,
+  or Shift+arrow stops selecting. Since each send is balanced, Cay holds a key only when the OS cuts a
+  send short. It then releases what went in at once, newest first; what that fails to release stays
+  for `release_all`, which waits for a send in flight, at most a batch, and never touches keys the
+  user holds. A press still stuck is released before the next send, which is `Denied` and sends
+  nothing if that fails. Any send while Ctrl, Alt, Shift or a Windows key is down, whoever holds it,
+  is `Busy` and sends nothing, since it would combine with Cay's keys (Enter into Ctrl+Enter; the
+  hotkey's own modifiers count until they are let go, and only the key going up ends it). Earlier
+  batches of a text stay typed: `Busy` means nothing went out only before `between` first runs.
+  0 from `SendInput` with no code or
+  `ERROR_ACCESS_DENIED` is `Denied`: an elevated foreground window (UIPI) or the secure desktop;
+  any other code keeps its mapping. UIPI can also drop input with no error, so callers check the
+  target's integrity first and verify afterwards. `last_input_age` reads `GetLastInputInfo`, which Cay's own input
+  overwrites, so the tick is read before each send and any tick within 50 ms of a send counts as
+  Cay's, leaving the user's last real input. User input inside that window is missed by design, the hotkey and input
+  into the island are the caller's to discount, and the age wraps with the tick after 49.7 days. The
+  foreground check is the executor's, before each call and in `between` for typing, since the first
+  batch goes out before `between` first runs. Nothing typed reaches
+  a log or `Debug`: a pending unit prints as `..`.
+- **Windows** (`windows`, `WinWindows`). One thread owns the `SetWinEventHook` hooks and runs
+  `bring_forward`, so task workers never touch a window; they wait on a channel for the answer.
+  A hook callback only posts a message to that thread, with no data, and the thread reads the OS's
+  own state, so a forged post causes a look and nothing more. Foreground changes are hooked
+  everywhere and rectangle changes only in the foreground process, re-hooked when it changes; a
+  rectangle is looked at no more than once a second, with one timer so a burst's last change still
+  counts. A repeat focus and a plain move give no event; `Fullscreen` fires on changing to cover the
+  monitor. `bring_forward` restores a minimized window without waiting for it, so a hung app cannot stall the thread, and is `Denied` unless the window is in
+  front afterwards. `allow_set_foreground` refuses `u32::MAX`, which Windows reads as any process.
+  `foreground` and `title` only read, and another process's title is read without a message to it.
+  The hooks run until `WinWindows` is dropped, so while Dormant any foreground change is a wakeup
+  unless the owner drops it, and so is every object location change in the foreground process,
+  which the callback filters only after waking (rate not measured). A rectangle read from a window
+  other than the tracked one gives no event.
+- **Crypto and secrets** (`crypto`, `WinCrypto`; `secrets`, `WinSecrets`). `protect` is DPAPI in user
+  scope with no UI; `unprotect` is `Denied` for anything this user cannot decrypt, `Os` for a memory shortage or an
+  unavailable DPAPI service, and wipes the OS's copy of the plaintext, as `get` does for a credential. SHA-256, random
+  bytes and P-256 checks are CNG, through its built-in algorithm handles. `verify_p256` takes a raw
+  `r || s` signature and an uncompressed SEC1 key over the message's SHA-256: a wrong or malformed
+  signature is `false`, a malformed key or any other status an error, and only `STATUS_SUCCESS` passes. `random` panics if the system
+  RNG fails, because the trait has no error and unfilled bytes must never become a key. Secrets are
+  generic credentials of the current user, persisted on this PC only, at most 2560 bytes.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children
