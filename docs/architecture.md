@@ -124,8 +124,8 @@ implementation into one `Platform` value and hands it to the core.
   a test can assert that `check()` and `preview()` did nothing), fails a method's next call when a
   test scripts an error, returns the values set in its state, and emits events a test injects.
   A call that changes state is read back, so a skill's verify step works against the fakes
-  (`set_default` moves each default-device role it is given, `set_topology`, `set_wifi`; a
-  disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
+  (`set_default` moves each default-device role it is given, `set_mode`, `set_topology`,
+  `set_wifi`; a disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
   that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
   and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
   matches only a device list that names it. The fake `verify_p256` accepts only the message,
@@ -258,6 +258,33 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
+- **Display** (`display`, `WinDisplay`). The `Display` trait has two pairs of calls. A
+  `Topology` is opaque bytes only the backend can read, so it cannot name the mode a user asks
+  for or the mode a verify step checks; `mode` and `set_mode` do that, and `topology` and
+  `set_topology` stay the exact save and restore that undo records and the auto-revert keep.
+  `topology` saves the active paths and their modes from
+  `QueryDisplayConfig` as bytes (a version byte, the two counts, then the structs as Windows lays
+  them out), and `set_topology` hands them back to `SetDisplayConfig` with
+  `SDC_USE_SUPPLIED_DISPLAY_CONFIG`, so the display skill's auto-revert and undo put back the
+  same displays, arrangement, resolution and refresh rate; bytes it did not write are refused
+  before any call. The restore also passes `SDC_ALLOW_CHANGES`, so Windows adjusts a mode that no
+  longer fits instead of refusing and leaving the changed screens, and `SDC_SAVE_TO_DATABASE`,
+  so the restored configuration is what Windows remembers for those displays, as after any
+  other change; success does not say whether Windows adjusted anything, so the skill's verify
+  compares `topology` with the saved bytes. Adapter LUIDs change when Windows restarts, so a
+  topology saved before a restart may no longer apply. `mode` reads all paths: only the built-in
+  panel on is `Internal`; only external displays on is `External` when the panel is connected
+  but off, or when one display is on; otherwise all showing one desktop rectangle is `Clone` and
+  anything else `Extend`, so a PC with no panel and two monitors is `Clone` or `Extend`.
+  `set_mode` is Win+P, `SDC_APPLY` with the mode's `SDC_TOPOLOGY_*` flag,
+  which needs no admin; it first checks the connected targets on all paths and is `NotFound`
+  when a display the mode needs is missing (only one screen connected). Every call is
+  `Unsupported` in a remote session (`SM_REMOTESESSION`); without console access Windows
+  returns `ERROR_ACCESS_DENIED`, which is `Denied`, and `ERROR_GEN_FAILURE`, which some drivers
+  give for a mode change, stays `Os(31)` for the skill to handle. Nothing reads a monitor's
+  name or EDID. On the baseline laptop, with a debug build, the first read in a process took 3.3
+  to 6.2 ms and later reads of the active paths under 0.03 ms, and of all paths (`mode`) under
+  0.1 ms; a mode change took 0.15 to 0.53 s and the exact restore 0.12 s.
 
 ## 8. Model server client
 

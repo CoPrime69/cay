@@ -443,10 +443,31 @@ fn a_scripted_error_leaves_the_fake_state_unchanged() {
 }
 
 #[test]
-fn display_set_topology_is_read_back() {
-    let (p, _) = setup();
-    p.display.set_topology(Topology(vec![1, 2])).unwrap();
-    assert_eq!(p.display.topology(), Ok(Topology(vec![1, 2])));
+fn display_set_mode_is_read_back_and_set_topology_restores() {
+    let (p, f) = setup();
+    let before = p.display.topology().unwrap();
+    p.display.set_mode(DisplayMode::Extend).unwrap();
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Extend));
+    assert_ne!(p.display.topology().unwrap(), before);
+    p.display.set_topology(before).unwrap();
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Internal));
+    assert_eq!(
+        f.display.log.calls(),
+        ["set_mode(Extend)", "set_topology(Topology([2]))"]
+    );
+}
+
+#[test]
+fn display_refuses_a_topology_it_did_not_return() {
+    let (p, f) = setup();
+    f.display.state().mode = DisplayMode::Clone;
+    for bytes in [vec![], vec![4], vec![1, 2]] {
+        assert_eq!(
+            p.display.set_topology(Topology(bytes)),
+            Err(PlatformError::Os(87))
+        );
+    }
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Clone));
 }
 
 #[test]
