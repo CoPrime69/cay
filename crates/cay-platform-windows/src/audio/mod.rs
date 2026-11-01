@@ -4,23 +4,21 @@ mod policy;
 
 use cay_platform::{AudioDevice, DeviceId, PlatformError, Result, Roles};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, E_NOINTERFACE, ERROR_NOT_FOUND, PROPERTYKEY,
-    REGDB_E_CLASSNOTREG, RPC_E_CHANGED_MODE,
-};
+use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, RPC_E_CHANGED_MODE};
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, UnknownFormFactor, eCapture,
     eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::Media::KernelStreaming::KSNODETYPE_ANALOG_CONNECTOR;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
+use windows::core::{GUID, PCWSTR, PWSTR};
 
 use self::policy::{CLSID_POLICY_CONFIG, IPolicyConfig};
 use crate::error::from_hresult;
@@ -117,7 +115,7 @@ impl WinAudio {
         // vtable `policy::Vtable` describes.
         let policy: IPolicyConfig =
             unsafe { CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_INPROC_SERVER) }
-                .map_err(policy_error)?;
+                .map_err(from_hresult)?;
         for (role, _) in ROLES.into_iter().zip(wanted).filter(|&(_, want)| want) {
             // SAFETY: `id` is NUL-terminated and outlives the call.
             unsafe { policy.set_default_endpoint(id, role) }.map_err(from_hresult)?;
@@ -165,10 +163,10 @@ fn enumerator() -> Result<IMMDeviceEnumerator> {
 /// The id of the default endpoint for `flow` and `role`; `None` when there is none.
 fn default_id(e: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Result<Option<String>> {
     // SAFETY: the enumerator is alive; the flow and role are valid constants.
-    match unsafe { e.GetDefaultAudioEndpoint(flow, role) } {
+    match unsafe { e.GetDefaultAudioEndpoint(flow, role) }.map_err(from_hresult) {
         Ok(device) => device_id(&device).map(Some),
-        Err(err) if err.code() == not_found() => Ok(None),
-        Err(err) => Err(from_hresult(err)),
+        Err(PlatformError::NotFound) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -185,25 +183,47 @@ fn device_id(device: &IMMDevice) -> Result<String> {
 /// A string property; `None` when it is empty or not a string.
 fn string_prop(props: &IPropertyStore, key: &PROPERTYKEY) -> Result<Option<String>> {
     // SAFETY: the store is alive and `key` outlives the call.
-    let v = unsafe { props.GetValue(key) }.map_err(from_hresult)?;
-    // SAFETY: `vt` says which union member is set; a VT_LPWSTR one holds a NUL-terminated
-    // string or null, freed when `v` drops.
-    Ok(unsafe {
-        let v = &v.Anonymous.Anonymous;
-        let s = v.Anonymous.pwszVal;
-        (v.vt == VT_LPWSTR && !s.is_null()).then(|| String::from_utf16_lossy(s.as_wide()))
-    })
+    let mut v = unsafe { props.GetValue(key) }.map_err(from_hresult)?;
+    Ok(take_string(&mut v))
 }
 
 /// A 32-bit unsigned property; `None` when it is empty or of another type.
 fn u32_prop(props: &IPropertyStore, key: &PROPERTYKEY) -> Result<Option<u32>> {
     // SAFETY: the store is alive and `key` outlives the call.
-    let v = unsafe { props.GetValue(key) }.map_err(from_hresult)?;
+    let mut v = unsafe { props.GetValue(key) }.map_err(from_hresult)?;
+    Ok(take_u32(&mut v))
+}
+
+/// Reads a string out of a property value and clears it. The `windows` crate's `PROPVARIANT`
+/// frees nothing when dropped, so every value `GetValue` returns is cleared here.
+fn take_string(v: &mut PROPVARIANT) -> Option<String> {
+    // SAFETY: `vt` says which union member is set; a VT_LPWSTR one holds a NUL-terminated
+    // string or null, read before the clear frees it.
+    let s = unsafe {
+        let v = &v.Anonymous.Anonymous;
+        let s = v.Anonymous.pwszVal;
+        (v.vt == VT_LPWSTR && !s.is_null()).then(|| String::from_utf16_lossy(s.as_wide()))
+    };
+    clear(v);
+    s
+}
+
+/// Reads a 32-bit unsigned number out of a property value and clears it, as `take_string` does.
+fn take_u32(v: &mut PROPVARIANT) -> Option<u32> {
     // SAFETY: `vt` says which union member is set.
-    Ok(unsafe {
+    let n = unsafe {
         let v = &v.Anonymous.Anonymous;
         (v.vt == VT_UI4).then_some(v.Anonymous.ulVal)
-    })
+    };
+    clear(v);
+    n
+}
+
+/// Frees what a property value owns and leaves it empty.
+fn clear(v: &mut PROPVARIANT) {
+    // SAFETY: `v` is a valid PROPVARIANT whose contents nothing else holds. The call fails only
+    // for a type it cannot free, which leaves `v` as it was.
+    let _ = unsafe { PropVariantClear(v) };
 }
 
 /// A capture endpoint that records the PC's own output, like a Realtek codec's "Stereo Mix":
@@ -217,34 +237,21 @@ fn is_loopback(output: bool, form_factor: Option<u32>, jack_subtype: Option<&str
         && jack == Some(KSNODETYPE_ANALOG_CONNECTOR)
 }
 
-/// `E_NOTFOUND`, the `HRESULT` of Win32's `ERROR_NOT_FOUND`.
-fn not_found() -> HRESULT {
-    ERROR_NOT_FOUND.to_hresult()
-}
-
-/// Looking an endpoint up by id: an id no endpoint has, or one that is not an id, is `NotFound`.
+/// Looking an endpoint up by id: a string that is not an endpoint id at all is `E_INVALIDARG`,
+/// which here means no such endpoint, like `E_NOTFOUND` for an id no endpoint has.
 fn lookup_error(e: windows::core::Error) -> PlatformError {
-    match e.code() {
-        hr if hr == not_found() || hr == E_INVALIDARG => PlatformError::NotFound,
-        _ => from_hresult(e),
+    if e.code() == E_INVALIDARG {
+        return PlatformError::NotFound;
     }
-}
-
-/// Creating `IPolicyConfig`: a Windows build without the class or the interface is
-/// `Unsupported`.
-fn policy_error(e: windows::core::Error) -> PlatformError {
-    match e.code() {
-        REGDB_E_CLASSNOTREG | CLASS_E_CLASSNOTAVAILABLE | E_NOINTERFACE => {
-            PlatformError::Unsupported
-        }
-        _ => from_hresult(e),
-    }
+    from_hresult(e)
 }
 
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
-    use windows::core::Error;
+    use windows::Win32::System::Com::CoTaskMemAlloc;
+    use windows::Win32::System::Variant::{VARENUM, VT_EMPTY};
+    use windows::core::{Error, HRESULT};
 
     use super::*;
 
@@ -279,28 +286,46 @@ mod tests {
     #[test]
     fn an_unknown_or_malformed_id_is_not_found() {
         let map = |hr| lookup_error(Error::from_hresult(hr));
-        assert_eq!(map(not_found()), PlatformError::NotFound);
+        // E_NOTFOUND, for an id no endpoint has.
+        assert_eq!(
+            map(HRESULT(0x8007_0490_u32 as i32)),
+            PlatformError::NotFound
+        );
         assert_eq!(map(E_INVALIDARG), PlatformError::NotFound);
         assert_eq!(map(E_ACCESSDENIED), PlatformError::Denied);
         assert_eq!(map(E_FAIL), PlatformError::Os(0x8000_4005));
     }
 
-    #[test]
-    fn a_missing_policy_config_is_unsupported_and_other_failures_keep_their_code() {
-        let map = |hr| policy_error(Error::from_hresult(hr));
-        for hr in [
-            REGDB_E_CLASSNOTREG,
-            CLASS_E_CLASSNOTAVAILABLE,
-            E_NOINTERFACE,
-        ] {
-            assert_eq!(map(hr), PlatformError::Unsupported, "{hr:?}");
+    /// A `VT_LPWSTR` value as `GetValue` returns one: the string is the caller's to free.
+    fn string_value(s: &str) -> PROPVARIANT {
+        let wide: Vec<u16> = s.encode_utf16().chain([0]).collect();
+        // SAFETY: allocates a buffer the copy below fills; PropVariantClear frees it.
+        let p = unsafe { CoTaskMemAlloc(wide.len() * 2) }.cast::<u16>();
+        assert!(!p.is_null());
+        let mut v = PROPVARIANT::default();
+        // SAFETY: `p` holds `wide.len()` u16s; the union member set matches `vt`.
+        unsafe {
+            p.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+            let inner = &mut v.Anonymous.Anonymous;
+            inner.vt = VT_LPWSTR;
+            inner.Anonymous.pwszVal = PWSTR(p);
         }
-        assert_eq!(map(E_ACCESSDENIED), PlatformError::Denied);
-        assert_eq!(map(E_FAIL), PlatformError::Os(0x8000_4005));
+        v
+    }
+
+    fn vt(v: &PROPVARIANT) -> VARENUM {
+        // SAFETY: `vt` is set on every PROPVARIANT, empty ones included.
+        unsafe { v.Anonymous.Anonymous.vt }
     }
 
     #[test]
-    fn e_notfound_is_the_hresult_core_audio_returns() {
-        assert_eq!(not_found().0 as u32, 0x8007_0490);
+    fn reading_a_property_value_frees_it() {
+        let mut v = string_value("Speakers");
+        assert_eq!(take_string(&mut v).as_deref(), Some("Speakers"));
+        assert_eq!(vt(&v), VT_EMPTY);
+        // A string where a number was expected is freed too.
+        let mut v = string_value("10");
+        assert_eq!(take_u32(&mut v), None);
+        assert_eq!(vt(&v), VT_EMPTY);
     }
 }

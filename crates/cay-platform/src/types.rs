@@ -179,7 +179,8 @@ pub struct AudioDevice {
     /// The roles this device is the default for.
     pub default_for: Roles,
     /// A capture device that records what the PC plays (such as "Stereo Mix"), not a microphone;
-    /// never set on a playback device.
+    /// never set on a playback device. Recognised from the endpoint's properties, so a loopback
+    /// device the backend does not recognise is reported as a microphone.
     pub loopback: bool,
 }
 

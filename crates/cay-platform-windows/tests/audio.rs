@@ -8,8 +8,15 @@ use std::time::{Duration, Instant};
 
 use cay_platform::{AudioDevice, DeviceId, PlatformError, Roles};
 use cay_platform_windows::audio::WinAudio;
-use windows::Win32::Foundation::S_FALSE;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::Foundation::{S_FALSE, S_OK};
+use windows::Win32::Media::Audio::{
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATEMASK_ALL, IMMDeviceEnumerator,
+    MMDeviceEnumerator, eAll,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 
 const NO_ROLES: Roles = Roles {
     console: false,
@@ -56,10 +63,11 @@ fn each_role() -> [(Roles, Has); 3] {
     ]
 }
 
+// CI runners have no audio device, so these tests hold for an empty list too.
+
 #[test]
 fn lists_active_endpoints_with_unique_ids_and_names() {
     let list = devices();
-    assert!(!list.is_empty(), "no active audio endpoint");
     for d in &list {
         assert!(!d.id.0.is_empty() && !d.name.is_empty(), "{d:?}");
         assert!(!(d.output && d.loopback), "a playback device is loopback");
@@ -89,6 +97,12 @@ fn every_listed_id_is_accepted_and_others_are_not_found() {
     for d in audio.devices().unwrap() {
         // No roles: the id is looked up and nothing changes.
         assert_eq!(audio.set_default(&d.id, NO_ROLES), Ok(()), "{:?}", d.id);
+        // A real id with a tail after a NUL is not that endpoint.
+        let tailed = DeviceId(format!("{}\0x", d.id.0));
+        assert_eq!(
+            audio.set_default(&tailed, NO_ROLES),
+            Err(PlatformError::NotFound)
+        );
     }
     for id in [
         "",
@@ -108,7 +122,7 @@ fn works_on_a_thread_already_in_a_single_threaded_apartment_and_leaves_it_there(
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
             .ok()
             .unwrap();
-        assert!(!devices().is_empty());
+        devices();
         // Still single-threaded: initialising it the same way again is S_FALSE.
         // SAFETY: as above.
         let again = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -121,6 +135,70 @@ fn works_on_a_thread_already_in_a_single_threaded_apartment_and_leaves_it_there(
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn leaves_a_thread_without_com_as_it_found_it() {
+    thread::spawn(|| {
+        let audio = WinAudio;
+        audio.devices().unwrap();
+        let unknown = DeviceId("not an endpoint".into());
+        assert_eq!(
+            audio.set_default(&unknown, NO_ROLES),
+            Err(PlatformError::NotFound)
+        );
+        // No apartment is left behind: a single-threaded one can still be entered, fresh.
+        // SAFETY: balanced by the CoUninitialize below on the same thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        assert_eq!(hr, S_OK);
+        // SAFETY: one per successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    })
+    .join()
+    .unwrap();
+}
+
+/// The id of an endpoint that is disabled, unplugged or not present, if this PC has one.
+fn inactive_endpoint() -> Option<DeviceId> {
+    // SAFETY: balanced by the CoUninitialize below; every COM object is dropped before it.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .unwrap();
+    let id = (|| {
+        // SAFETY: COM is initialised; each call gets valid constants or an index below the count.
+        unsafe {
+            let e: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let all = e
+                .EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))
+                .ok()?;
+            for i in 0..all.GetCount().ok()? {
+                let d = all.Item(i).ok()?;
+                if d.GetState().ok()? != DEVICE_STATE_ACTIVE {
+                    let p = d.GetId().ok()?;
+                    let id = String::from_utf16_lossy(p.as_wide());
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    return Some(DeviceId(id));
+                }
+            }
+            None
+        }
+    })();
+    // SAFETY: balances the CoInitializeEx above.
+    unsafe { CoUninitialize() };
+    id
+}
+
+#[test]
+fn an_endpoint_that_is_not_active_is_not_found() {
+    let Some(id) = inactive_endpoint() else {
+        println!("no inactive endpoint on this PC; nothing to check");
+        return;
+    };
+    assert_eq!(
+        WinAudio.set_default(&id, NO_ROLES),
+        Err(PlatformError::NotFound)
+    );
 }
 
 /// Puts each role's original default playback device back when dropped, panics included.
