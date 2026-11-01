@@ -173,6 +173,13 @@ impl Files for WinFiles {
             return Err(PlatformError::Denied);
         }
         let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
+        // Removing a junction ignores what its target holds, so "empty" would prove nothing.
+        if fs::symlink_metadata(&path)
+            .map_err(|e| from_io(&e))?
+            .is_symlink()
+        {
+            return Err(PlatformError::Denied);
+        }
         fs::remove_dir(path).map_err(|e| match e.raw_os_error() {
             Some(c) if c as u32 == ERROR_DIR_NOT_EMPTY => PlatformError::Busy,
             _ => from_io(&e),
@@ -427,6 +434,28 @@ mod tests {
         assert!(a.exists());
         files.remove_staging_dir(&c).unwrap();
         assert_eq!(files.remove_staging_dir(&c), Err(PlatformError::NotFound));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_junction_named_like_staging_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("cay-junction-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (target, link) = (root.join("target"), root.join("x.cay-partial"));
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(
+            WinFiles.remove_staging_dir(&link),
+            Err(PlatformError::Denied)
+        );
+        assert!(link.exists() && target.join("keep").exists());
+        fs::remove_dir(&link).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 

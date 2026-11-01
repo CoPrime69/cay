@@ -347,7 +347,7 @@ code maps like the code), the rest are `Os(code)`.
 - **Files** (`files`, `WinFiles`). `create_dir`, `dir_is_empty` and `remove_staging_dir` use the
   file system directly, and `rename_no_replace` is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and
   never `MOVEFILE_REPLACE_EXISTING`, so a taken name is `Busy`. `remove_staging_dir` is the one
-  permanent delete and refuses any name not ending in `.cay-partial`. `clean_name` holds Windows'
+  permanent delete and refuses a link and any name not ending in `.cay-partial`. `clean_name` holds Windows'
   name rules: the `\\?\` prefix would otherwise let a device name or a trailing dot through. The rest is
   shell COM through the `windows` crate, on a new
   single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
@@ -803,9 +803,12 @@ pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Canc
 - **Staleness.** A new `Partial` replaces one waiting for the same child, and one that waited longer
   than `PARTIAL_CADENCE` (500 ms, est.) is `Dropped`, not run. No other kind goes stale.
 - **Locks.** A request carries its step's `HeldLocks`. One without the shared `model` lock, or
-  holding `input`, ends as `NoLock` unsent, so no path reaches a child without the scheduler.
+  holding `input`, ends as `NoLock` unsent, so nothing passes through the queue without the
+  scheduler's grant. The queue is the only caller of `gpu::run` and `ChildClient::stream` by
+  convention, which the driver's code has to keep.
 - **Deadlines and children.** No deadline is under `MIN_DEADLINE` (2 s). `tick` reports a miss once,
-  and `next_wake` is `None` while idle. `child_gone` ends a child's requests and refuses new ones until
+  and `next_wake` is `None` while idle; `active_deadline` is the floored deadline to stream with.
+  `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
   `child_up`.
-- **Not here yet.** The coordinator and `http-<child>` threads that drive it, and Srota behind the
+- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
   speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.

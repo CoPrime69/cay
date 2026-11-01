@@ -139,6 +139,13 @@ impl Skill for Mkdir {
                     });
                 }
                 Err(PlatformError::Busy) => {}
+                // Another run of the same name took the folder, or the drive went.
+                Err(PlatformError::NotFound) => {
+                    return Err(fail(format!(
+                        "I couldn't create {name}. Check {} and try again.",
+                        parent.display()
+                    )));
+                }
                 Err(e) => {
                     let _ = files.remove_staging_dir(&staging);
                     return Err(e.into());
@@ -198,7 +205,8 @@ mod tests {
     use super::*;
     use crate::test_support::{World, args, said};
 
-    const ROOT: &str = "C:/P";
+    /// Absolute on the OS the tests run on.
+    const ROOT: &str = if cfg!(windows) { "C:/P" } else { "/P" };
 
     fn world() -> World {
         let w = World::new();
@@ -302,6 +310,19 @@ mod tests {
             Err(SkillError::Platform(PlatformError::Denied))
         ));
         assert!(!has(&w, &under(".bot.cay-partial")));
+    }
+
+    #[test]
+    fn a_staging_folder_another_run_took_gets_a_sentence() {
+        let w = world();
+        w.fakes
+            .files
+            .log
+            .fail_next("rename_no_replace", PlatformError::NotFound);
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
     }
 
     #[test]

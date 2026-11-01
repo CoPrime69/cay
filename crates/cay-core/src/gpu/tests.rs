@@ -350,6 +350,8 @@ fn deadlines_have_a_floor_and_a_miss_is_reported_once_for_the_active_request() {
     r.deadline = Duration::from_millis(100);
     let (a, _) = q.q.submit(r, q.now);
     assert_eq!(q.q.next_wake(), Some(q.now + MIN_DEADLINE));
+    assert_eq!(q.q.active_deadline(a), Some(MIN_DEADLINE));
+    assert_eq!(q.q.active_deadline(ReqId(a.0 + 9)), None);
     assert!(q.q.tick(q.now + MIN_DEADLINE).is_empty());
     let late = q.now + MIN_DEADLINE + Duration::from_millis(1);
     assert_eq!(
@@ -391,6 +393,48 @@ fn every_request_needs_the_model_lock_and_never_the_input_lock() {
             assert_eq!(acts, [want]);
         }
     }
+}
+
+#[test]
+fn a_request_for_a_down_child_never_aborts_the_active_one() {
+    let mut q = Q::new();
+    q.q.child_gone(Child::Vision, q.now);
+    let (e, _) = q.add(CallKind::Extract, false);
+    let mut r = req(CallKind::Route, true);
+    r.target = Child::Vision;
+    let (id, acts) = q.q.submit(r, q.now);
+    assert_eq!(
+        acts,
+        [Action::Finished {
+            id,
+            outcome: GpuOutcome::ChildGone
+        }]
+    );
+    assert_eq!(q.q.active_body(e), Some(&"body"));
+}
+
+#[test]
+fn a_stream_that_found_its_child_gone_stops_the_requests_behind_it() {
+    let mut q = Q::new();
+    let (a, _) = q.add(CallKind::Click, false);
+    let (b, _) = q.add(CallKind::Score, false);
+    let gone = |id| Action::Finished {
+        id,
+        outcome: GpuOutcome::ChildGone,
+    };
+    assert_eq!(q.fin(a, GpuOutcome::ChildGone), [gone(a), gone(b)]);
+    let (c, acts) = q.add(CallKind::Click, false);
+    assert_eq!(acts, [gone(c)]);
+}
+
+#[test]
+fn a_partial_for_another_child_is_not_replaced() {
+    let mut q = Q::new();
+    q.add(CallKind::Click, false);
+    let mut other = req(CallKind::Partial, false);
+    other.target = Child::Vision;
+    q.q.submit(other, q.now);
+    assert!(q.add(CallKind::Partial, false).1.is_empty());
 }
 
 #[test]
@@ -450,13 +494,19 @@ fn the_transport_result_maps_to_an_outcome() {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Submit(usize, bool),
+    Submit(usize, bool, bool),
+    SubmitUnlocked(usize),
     Finish,
     Abort(u64),
     Advance(u64),
     Encode,
     AbortAll,
-    Gone,
+    Gone(bool),
+    Up(bool),
+}
+
+fn child(vision: bool) -> Child {
+    if vision { Child::Vision } else { Child::Router }
 }
 
 const KINDS: [CallKind; 14] = [
@@ -478,19 +528,24 @@ const KINDS: [CallKind; 14] = [
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => (0..KINDS.len(), any::<bool>()).prop_map(|(k, n)| Op::Submit(k, n)),
+        4 => (0..KINDS.len(), any::<bool>(), any::<bool>()).prop_map(|(k, n, v)| Op::Submit(k, n, v)),
+        1 => (0..KINDS.len()).prop_map(Op::SubmitUnlocked),
         3 => Just(Op::Finish),
         1 => (0u64..12).prop_map(Op::Abort),
         2 => (0u64..900).prop_map(Op::Advance),
         1 => Just(Op::Encode),
-        1 => prop_oneof![Just(Op::AbortAll), Just(Op::Gone)],
+        1 => prop_oneof![
+            Just(Op::AbortAll),
+            any::<bool>().prop_map(Op::Gone),
+            any::<bool>().prop_map(Op::Up),
+        ],
     ]
 }
 
 proptest! {
-    /// Whatever happens: one active at a time, a stale
-    /// partial never starts, an encoding request is never cancelled, and every request gets exactly one
-    /// result once the queue drains.
+    /// Whatever happens: one active at a time, the most urgent waiting request starts, nothing starts
+    /// on a down child or after its result, a stale partial never starts, an encoding request is never
+    /// cancelled, and every request gets exactly one result once the queue drains.
     #[test]
     fn the_queue_keeps_its_invariants(ops in prop::collection::vec(op(), 1..60)) {
         let mut q = GpuQueue::new(PARTIAL_CADENCE);
@@ -501,15 +556,30 @@ proptest! {
         let mut results: HashMap<ReqId, u32> = HashMap::new();
         let mut info: HashMap<ReqId, (CallKind, Prio, Instant)> = HashMap::new();
         let mut ids = Vec::new();
+        let mut waiting: HashSet<ReqId> = HashSet::new();
+        let mut down: HashSet<Child> = HashSet::new();
         for op in ops.into_iter().chain(std::iter::repeat_n(Op::Finish, 200)) {
             let acts = match op {
-                Op::Submit(k, n) => {
-                    let (id, a) = q.submit(req(KINDS[k], n), now);
+                Op::Submit(k, n, v) => {
+                    let mut r = req(KINDS[k], n);
+                    r.target = child(v);
+                    let (id, a) = q.submit(r, now);
                     info.insert(id, (KINDS[k], KINDS[k].prio(n), now));
                     ids.push(id);
+                    waiting.insert(id);
                     a
                 }
-                Op::Finish => match active.take() {
+                Op::SubmitUnlocked(k) => {
+                    let mut r = req(KINDS[k], false);
+                    r.locks = Arc::new(HeldLocks::none());
+                    let (id, a) = q.submit(r, now);
+                    info.insert(id, (KINDS[k], KINDS[k].prio(false), now));
+                    ids.push(id);
+                    waiting.insert(id);
+                    prop_assert_eq!(a.clone(), vec![Action::Finished { id, outcome: GpuOutcome::NoLock }]);
+                    a
+                }
+                Op::Finish => match active.take().inspect(|id| { waiting.insert(*id); }) {
                     Some(id) if cancelled.contains(&id) => {
                         q.on_finished(id, GpuOutcome::Aborted { resumable: false }, now)
                     }
@@ -542,12 +612,18 @@ proptest! {
                     Vec::new()
                 }
                 Op::AbortAll => q.abort_all(),
-                Op::Gone => { let a = q.child_gone(Child::Router, now); q.child_up(Child::Router); a }
+                Op::Gone(v) => { down.insert(child(v)); q.child_gone(child(v), now) }
+                Op::Up(v) => { down.remove(&child(v)); q.child_up(child(v)); Vec::new() }
             };
             for a in acts {
                 match a {
-                    Action::Start { id, .. } => {
+                    Action::Start { id, child: c, .. } => {
                         prop_assert!(active.is_none(), "two active");
+                        prop_assert!(!results.contains_key(&id), "started after its result");
+                        prop_assert!(!down.contains(&c), "started on a down child");
+                        waiting.remove(&id);
+                        let urgency = info[&id].1;
+                        prop_assert!(waiting.iter().all(|w| info[w].1 >= urgency), "overtaken");
                         active = Some(id);
                         cancelled.remove(&id);
                         let (k, _, at) = info[&id];
@@ -562,6 +638,7 @@ proptest! {
                     }
                     Action::Finished { id, .. } => {
                         *results.entry(id).or_default() += 1;
+                        waiting.remove(&id);
                         if active == Some(id) {
                             active = None;
                             if encoding == Some(id) { encoding = None; }

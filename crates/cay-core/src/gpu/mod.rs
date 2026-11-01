@@ -205,6 +205,11 @@ impl<B> GpuQueue<B> {
             out.push(finished(id, GpuOutcome::NoLock));
             return (id, out);
         }
+        // Refused here, or it would abort the active request for nothing.
+        if self.down.contains(&req.target) {
+            out.push(finished(id, GpuOutcome::ChildGone));
+            return (id, out);
+        }
         req.deadline = req.deadline.max(MIN_DEADLINE);
         if req.kind == CallKind::Partial {
             // One partial waits at a time: the newer one has the newer audio.
@@ -240,6 +245,11 @@ impl<B> GpuQueue<B> {
         let Some(active) = self.active.take() else {
             return out;
         };
+        if outcome == GpuOutcome::ChildGone {
+            out.push(finished(id, outcome));
+            out.extend(self.child_gone(active.entry.req.target, now));
+            return out;
+        }
         let requeue = matches!(outcome, GpuOutcome::Aborted { .. })
             && !active.abandoned
             && active.entry.req.kind.resumes();
@@ -367,6 +377,12 @@ impl<B> GpuQueue<B> {
     pub fn active_body(&self, id: ReqId) -> Option<&B> {
         let a = self.active.as_ref().filter(|a| a.entry.id == id)?;
         Some(&a.entry.req.body)
+    }
+
+    /// The active request's deadline with its floor, which is what the caller passes to [`run`].
+    pub fn active_deadline(&self, id: ReqId) -> Option<Duration> {
+        let a = self.active.as_ref().filter(|a| a.entry.id == id)?;
+        Some(a.entry.req.deadline)
     }
 
     fn preempt_if_needed(&mut self, out: &mut Vec<Action>) {

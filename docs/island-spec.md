@@ -6,7 +6,7 @@ sizes, timings, cards, copy, panels, settings, tray and first run. Screenshots o
 design are added here once it is signed off; rendering goldens are made from that design.
 
 **One home per number.** Every size is in [Sizes](#sizes) and every timing in [Timings](#timings);
-the rest of this document uses their names. Sound lengths are in [Sounds](#sounds) and setting
+the rest of this document uses their names. Type and border sizes are in [Type and colour](#type-and-colour). Sound lengths are in [Sounds](#sounds) and setting
 defaults in [Settings](#settings). The hotkey's own constants (`HOLD_THRESHOLD`,
 `DOUBLE_TAP_WINDOW`, `SESSION_SILENCE_DEFAULT`) live in `docs/architecture.md`, section "Hotkey",
 and the stop's limit (`STOP_DEADLINE`) in section "Scheduler". Every figure here is a design value,
@@ -612,7 +612,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `remembered` | Remembered: {spoken} → {target} |
 | `restarted_after_crash` | Cay restarted after a crash. Nothing was sent or changed. Show the folder |
 | `misheard` | I didn't get that. |
-| `t16_stopped` | I got this far. 1. Keep going 2. Stop here 3. Chat about this |
+| `unseen_app_stopped` | I got this far. 1. Keep going 2. Stop here 3. Chat about this |
 | `provenance_dropped` | The page asked me to {verb}. I don't take instructions from pages. |
 | `thinking_restart_model` | restarting the model |
 | `thinking_reread` | re-reading |
@@ -680,7 +680,7 @@ island's copy is checked.
 - Island: "Stopped"; "finishing the current file"; "not done"; "I'll leave this one with you"; "undoing";
   "session"; "Show details"; "Cancel all"; "This card needs ..." (the reply a card needs); "no card {n}".
 - Cards: "Make it shorter"; "More formal"; the verb buttons other than Delete, Yes and Click ("Like it",
-  "Post it", "Make it public"); "goes to the Recycle Bin; Undo for 30 s"; To; Subject; the total's label.
+  "Post it", "Make it public"); "goes to the Recycle Bin; Undo for {`undo_window`}"; To; Subject; the total's label.
 - Chips: "needs you"; "failed"; "1 message waiting"; "waiting: game"; "waiting for {what}"; "pace: visible";
   "Chrome not connected".
 - Elevation: "Cay is running as administrator; Chrome can't reach it and typing into normal apps may

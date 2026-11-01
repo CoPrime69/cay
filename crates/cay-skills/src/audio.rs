@@ -17,7 +17,7 @@ const ALL: Roles = Roles {
     communications: true,
 };
 
-/// Makes a playback device the default for all three Windows roles.
+/// Makes a playback device the default for all three roles.
 pub struct SwitchOutput;
 
 fn fail(text: String) -> SkillError {
@@ -76,6 +76,51 @@ fn default_for(devices: &[AudioDevice], role: fn(&Roles) -> bool) -> String {
         .unwrap_or_default()
 }
 
+/// Puts each role back on its device, a role with none before staying as it is. Every role is tried, so
+/// one that fails doesn't leave the others on the new device.
+fn restore(earlier: [(&str, Roles); 3], ctx: &Ctx) -> Result<(), SkillError> {
+    let mut first_error = None;
+    for (id, role) in earlier {
+        if !id.is_empty()
+            && let Err(e) = ctx.platform.audio.set_default(&DeviceId(id.into()), role)
+        {
+            first_error.get_or_insert(e);
+        }
+    }
+    first_error.map_or(Ok(()), |e| Err(e.into()))
+}
+
+fn each_role<'a>(
+    console: &'a str,
+    multimedia: &'a str,
+    communications: &'a str,
+) -> [(&'a str, Roles); 3] {
+    let one = Roles::default();
+    [
+        (
+            console,
+            Roles {
+                console: true,
+                ..one
+            },
+        ),
+        (
+            multimedia,
+            Roles {
+                multimedia: true,
+                ..one
+            },
+        ),
+        (
+            communications,
+            Roles {
+                communications: true,
+                ..one
+            },
+        ),
+    ]
+}
+
 impl Skill for SwitchOutput {
     fn manifest(&self) -> &Manifest {
         static M: OnceLock<Manifest> = OnceLock::new();
@@ -119,13 +164,19 @@ impl Skill for SwitchOutput {
             UndoRecord::None
         } else {
             let all = audio.devices()?;
-            let rec = UndoRecord::AudioDefault {
-                console: default_for(&all, |r| r.console),
-                multimedia: default_for(&all, |r| r.multimedia),
-                communications: default_for(&all, |r| r.communications),
-            };
-            audio.set_default(&d.id, ALL)?;
-            rec
+            let console = default_for(&all, |r| r.console);
+            let multimedia = default_for(&all, |r| r.multimedia);
+            let communications = default_for(&all, |r| r.communications);
+            if let Err(e) = audio.set_default(&d.id, ALL) {
+                // Roles set before the refusal stay set, and a failed step leaves no undo to offer.
+                let _ = restore(each_role(&console, &multimedia, &communications), ctx);
+                return Err(e.into());
+            }
+            UndoRecord::AudioDefault {
+                console,
+                multimedia,
+                communications,
+            }
         };
         Ok(Outcome {
             summary: UserText(format!("Audio is on {}", d.name)),
@@ -146,55 +197,20 @@ impl Skill for SwitchOutput {
         Ok(if on_all {
             Verified::Yes
         } else {
-            Verified::No(UserText("Windows didn't switch the output.".into()))
+            Verified::No(UserText("The output didn't switch.".into()))
         })
     }
 
     fn undo(&self, rec: &UndoRecord, ctx: &Ctx) -> Result<(), SkillError> {
-        let (console, multimedia, communications) = match rec {
+        match rec {
             UndoRecord::AudioDefault {
                 console,
                 multimedia,
                 communications,
-            } => (console, multimedia, communications),
-            UndoRecord::None => return Ok(()),
-            _ => return Err(fail("I can't undo that here.".into())),
-        };
-        let one = Roles::default();
-        let roles = [
-            (
-                console,
-                Roles {
-                    console: true,
-                    ..one
-                },
-            ),
-            (
-                multimedia,
-                Roles {
-                    multimedia: true,
-                    ..one
-                },
-            ),
-            (
-                communications,
-                Roles {
-                    communications: true,
-                    ..one
-                },
-            ),
-        ];
-        // Every role is tried, so one that fails doesn't leave the others on the new device. A role
-        // that had no default before has nothing to go back to.
-        let mut first_error = None;
-        for (id, role) in roles {
-            if !id.is_empty()
-                && let Err(e) = ctx.platform.audio.set_default(&DeviceId(id.clone()), role)
-            {
-                first_error.get_or_insert(e);
-            }
+            } => restore(each_role(console, multimedia, communications), ctx),
+            UndoRecord::None => Ok(()),
+            _ => Err(fail("I can't undo that here.".into())),
         }
-        first_error.map_or(Ok(()), |e| Err(e.into()))
     }
 }
 
@@ -325,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_switch_is_reported_once() {
+    fn a_failed_switch_is_reported_and_puts_every_role_back_without_retrying() {
         let w = world();
         w.fakes
             .audio
@@ -333,9 +349,14 @@ mod tests {
             .fail_next("set_default", PlatformError::Os(5));
         assert!(matches!(
             SwitchOutput.run(&named("jabra"), &w.ctx()),
-            Err(SkillError::Platform(_))
+            Err(SkillError::Platform(PlatformError::Os(5)))
         ));
-        assert_eq!(w.fakes.audio.log.calls().len(), 1);
+        // The roles set before the refusal stay set, so all three go back to the earlier device.
+        let calls = w.fakes.audio.log.calls();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(calls[0].contains("hp"), "{calls:?}");
+        assert!(calls[1..].iter().all(|c| c.contains("spk")), "{calls:?}");
+        assert_eq!(defaults(&w, "spk"), ALL);
     }
 
     #[test]

@@ -15,7 +15,7 @@ const REMOTE: &str = "Display changes aren't available over Remote Desktop.";
 const ONE_SCREEN: &str = "Only one screen is connected.";
 const UNCHANGED: &str = "The display didn't change. Try again?";
 
-/// Switches between the four modes Win+P offers. A side effect, so a failed switch is read back and
+/// Switches between the four display modes. A side effect, so a failed switch is read back and
 /// reported, never retried.
 pub struct Topology;
 
@@ -128,10 +128,10 @@ impl Skill for Topology {
         display
             .set_topology(cay_platform::Topology(bytes.clone()))
             .map_err(explained)?;
-        // Windows may adjust a mode that no longer fits, so success alone doesn't say it came back.
+        // The OS may adjust a mode that no longer fits, so success alone doesn't say it came back.
         if display.topology().map_err(explained)?.0 != bytes {
             return Err(SkillError::Verify(UserText(
-                "Windows changed the old display layout when it put it back.".into(),
+                "The old display layout came back changed.".into(),
             )));
         }
         Ok(())

@@ -174,7 +174,7 @@ pub trait Files: Send + Sync {
     /// Whether a folder has nothing in it; `NotFound` when `path` is not a folder.
     fn dir_is_empty(&self, path: &Path) -> Result<bool>;
     /// Removes an empty staging folder for good. Everything else goes to the Recycle Bin, so a path
-    /// not ending in [`STAGING_SUFFIX`](crate::STAGING_SUFFIX) is `Denied`; `Busy` when it holds
+    /// not ending in [`STAGING_SUFFIX`](crate::STAGING_SUFFIX), or a link, is `Denied`; `Busy` when it holds
     /// anything, `NotFound` when it is gone.
     fn remove_staging_dir(&self, path: &Path) -> Result<()>;
     /// `raw` as one name this OS accepts for a new file or folder: what it forbids stripped, and room
