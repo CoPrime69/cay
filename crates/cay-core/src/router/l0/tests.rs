@@ -1527,3 +1527,20 @@ proptest! {
         prop_assert_eq!(values(&p), values(&q));
     }
 }
+
+#[test]
+fn a_name_that_holds_its_own_slots_word_is_left_to_the_model() {
+    // A manifest example with no alias saved: "roadmap page" may be the page or a page called that.
+    let r = route_with(
+        "notion mein roadmap page kholo",
+        &Aliases::empty(),
+        Context::default(),
+    );
+    assert_eq!(r, L0Result::Miss);
+    let r = route_with(
+        "notion mein roadmap kholo",
+        &Aliases::empty(),
+        Context::default(),
+    );
+    assert!(matches!(r, L0Result::Plan(_)), "{r:?}");
+}

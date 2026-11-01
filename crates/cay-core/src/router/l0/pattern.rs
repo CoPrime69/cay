@@ -384,8 +384,8 @@ fn describes_instead(spec: &Slot, words: &[&str]) -> bool {
 }
 
 /// Whether words no alias matched can stand as a name: short, and holding nothing that says it is
-/// another wording. An app's name does not hold the word "app": "audacity app" may be the app or a
-/// folder, so it is left to the model.
+/// another wording. Nor does it hold the word its slot is for: in "audacity app" or "roadmap page" the
+/// name may stop before that word, so it is left to the model.
 fn plain_name(spec: &Slot, words: &[&str]) -> bool {
     words.len() <= MAX_UNSNAPPED_NAME_WORDS
         && !words.iter().any(|w| {
@@ -394,7 +394,7 @@ fn plain_name(spec: &Slot, words: &[&str]) -> bool {
                 || POINTING_WORDS.contains(w)
                 || ABOUT_WORDS.contains(w)
         })
-        && !(&*spec.name == "app" && words.contains(&"app"))
+        && !words.contains(&&*spec.name)
 }
 
 /// Every way `pieces` can cover `tokens[at..]` exactly, each a list of the slots' token ranges

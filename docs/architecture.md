@@ -852,7 +852,8 @@ over the synthetic command set (docs/evals.md).
   about ("ke baare mein", and in a message "something" or "about"), which asks for a draft. A name
   that matched no alias does not fit if it is over three words, or holds a joining word ("se",
   "on"), one of Cay's own subjects ("steam", "display"), or a word that points at the thing ("my",
-  "the", "folder", "wala"); an app's name also may not hold "app". A saved alias may hold any of
+  "the", "folder", "wala"), or the word its slot is for ("app" in an app's name, "page" in a page's).
+  A saved alias may hold any of
   these. Each refusal is a miss, so the model reads the utterance.
 - **Patterns left out.** `gmail.send` has none: its wordings are a brief for a draft, and an L0
   plan never drafts. `game.launch` has none: "launch" and "chalao" may mean a game, an app or a song.
