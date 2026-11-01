@@ -902,9 +902,25 @@ fn shell_returns_scripted_folders_and_states() {
 #[test]
 fn crash_records_install() {
     let (p, f) = setup();
-    p.crash
-        .install(Path::new("dumps"), 5, RelaunchPolicy::Guarded);
+    let history: CrashHistory = Box::new(|w| w.write_all(b"rows"));
+    assert_eq!(
+        p.crash
+            .install(Path::new("dumps"), 5, RelaunchPolicy::Guarded, history),
+        Ok(())
+    );
     assert_eq!(f.crash.log.calls(), ["install(\"dumps\", 5, Guarded)"]);
+}
+
+#[test]
+fn crash_install_fails_when_scripted() {
+    let (p, f) = setup();
+    f.crash.log.fail_next("install", PlatformError::Busy);
+    let history: CrashHistory = Box::new(|_| Ok(()));
+    assert_eq!(
+        p.crash
+            .install(Path::new("dumps"), 5, RelaunchPolicy::Never, history),
+        Err(PlatformError::Busy)
+    );
 }
 
 #[test]

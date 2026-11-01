@@ -8,6 +8,8 @@
 #[cfg(windows)]
 pub mod audio;
 #[cfg(windows)]
+pub mod crash;
+#[cfg(windows)]
 mod error;
 #[cfg(windows)]
 mod gpu;
