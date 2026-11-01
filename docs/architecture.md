@@ -149,7 +149,9 @@ SQLite bundled and no full-text index. `cay-core::memory` owns the file; `Memory
 writer connection, held by the coordinator thread, in WAL mode with `synchronous=NORMAL`.
 
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
-  `latency_log`, `state_history` and `update_state`. A column ending in `_enc` is a BLOB for
+  `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
+  `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
+  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. A column ending in `_enc` is a BLOB for
   values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; the backend exists, no column is written through it yet); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
@@ -158,6 +160,10 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   have run. `Memory::open` runs the missing ones and sets the version in one write transaction, so
   a failure leaves the file as it was. A shipped migration is never edited; a schema change is a
   new entry. A file from a newer build is refused and left untouched.
+- **Connection rules.** Both open paths set `foreign_keys` and `secure_delete` on before migrating. The
+  personal tables' rows carry a 16-byte UUIDv7 `uid`, and deletes are hard. There is no cascade from
+  `entities`, so an entity with memories cannot be deleted raw: code deletes the memories first. Aliases and
+  agenda items only lose the link; a goal's steps go with it.
 - **Fallback.** When the file is locked by another connection (after a short wait) or it or its
   folder cannot be created or written, `Memory::open` returns an in-memory store with the full
   schema and says which (`Opened::InMemory(Fallback::Locked)` or `Fallback::Unwritable`); memory

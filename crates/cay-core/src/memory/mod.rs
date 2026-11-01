@@ -95,6 +95,7 @@ impl Memory {
     /// A store that lives only as long as this value, with the full schema.
     pub fn open_in_memory() -> Result<Self, DbError> {
         let mut conn = Connection::open_in_memory()?;
+        set_connection_rules(&conn)?;
         migrate::migrate(&mut conn)?;
         Ok(Memory { conn })
     }
@@ -103,11 +104,20 @@ impl Memory {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(LOCK_WAIT)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        set_connection_rules(&conn)?;
         // Migrate first, so a file this build refuses is not switched to WAL.
         migrate::migrate(&mut conn)?;
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         Ok(Memory { conn })
     }
+}
+
+/// Set before migrating: inside a transaction `foreign_keys` is a no-op. Both last only as long as
+/// the connection.
+fn set_connection_rules(conn: &Connection) -> Result<(), DbError> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    Ok(())
 }
 
 /// The SQLite errors that mean "use memory for this session" rather than "stop".
@@ -160,10 +170,19 @@ mod tests {
     use super::*;
 
     const TABLES: &[&str] = &[
+        "agenda",
+        "agenda_deps",
         "aliases",
+        "entities",
         "episodes",
         "facts",
+        "goal_steps",
+        "goals",
+        "grants",
         "latency_log",
+        "memories",
+        "memory_audit",
+        "outcome_notes",
         "places",
         "state_history",
         "tasks",
@@ -172,9 +191,13 @@ mod tests {
         "update_state",
     ];
     const INDEXES: &[&str] = &[
+        "agenda_status",
         "aliases_lookup",
+        "entities_lookup",
         "episodes_started",
+        "grants_key",
         "latency_path_ts",
+        "memories_subject",
         "triggers_armed",
         "undo_expires",
     ];
@@ -235,7 +258,7 @@ mod tests {
         let dir = TestDir::new();
         let (mem, _) = Memory::open(&dir.path().join("cay.db")).unwrap();
         assert_eq!(user_version(&mem.conn), migrate::LATEST);
-        assert_eq!(migrate::LATEST, 2);
+        assert_eq!(migrate::LATEST, 3);
     }
 
     #[test]
@@ -272,7 +295,7 @@ mod tests {
         }
         let (mem, opened) = Memory::open(&path).unwrap();
         assert_eq!(opened, Opened::File);
-        assert_eq!(user_version(&mem.conn), 2);
+        assert_eq!(user_version(&mem.conn), migrate::LATEST);
         assert_eq!(names(&mem.conn, "index"), INDEXES);
     }
 
@@ -385,17 +408,33 @@ mod tests {
     /// Every TEXT column, each holding a fixed name, an id list or a key chosen in code. A new
     /// TEXT column has to be added here on purpose; one that can hold user text is `_enc` instead.
     const TEXT_COLUMNS: &[&str] = &[
+        "agenda.source",
+        "agenda.status",
         "aliases.kind",
+        "entities.kind",
         "episodes.alias_ids",
         "episodes.outcome",
         "episodes.skill",
         "facts.key",
         "facts.source",
+        "goal_steps.kind",
+        "goal_steps.side_effect",
+        "goal_steps.state",
+        "goals.entity_ids",
+        "goals.state",
+        "grants.context",
+        "grants.mode",
         "latency_log.backend",
         "latency_log.input",
         "latency_log.path",
         "latency_log.state",
         "latency_log.tier",
+        "memories.source",
+        "memories.status",
+        "memory_audit.op",
+        "memory_audit.source",
+        "memory_audit.tbl",
+        "outcome_notes.entity_ids",
         "places.app",
         "state_history.from_state",
         "state_history.reason",
@@ -433,8 +472,293 @@ mod tests {
                 }
             }
         }
-        assert_eq!(enc, 10);
+        assert_eq!(enc, 23);
         text.sort();
         assert_eq!(text, TEXT_COLUMNS);
+    }
+
+    fn pragma(conn: &Connection, name: &str) -> i64 {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn both_open_paths_turn_on_foreign_keys_and_secure_delete() {
+        let dir = TestDir::new();
+        let (file, opened) = Memory::open(&dir.path().join("cay.db")).unwrap();
+        assert_eq!(opened, Opened::File);
+        for conn in [&file.conn, &Memory::open_in_memory().unwrap().conn] {
+            assert_eq!(pragma(conn, "foreign_keys"), 1);
+            assert_eq!(pragma(conn, "secure_delete"), 1);
+        }
+    }
+
+    /// A file as a build with two migrations leaves it: WAL mode, version 2, rows in the tables
+    /// migration 3 touches or points at.
+    fn file_at_version_two(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+            .unwrap();
+        for sql in &migrate::MIGRATIONS[..2] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute_batch(
+            "INSERT INTO aliases (id, kind, spoken_enc, spoken_norm_hash, target_enc, created)
+                 VALUES (7, 'app', x'01', x'02', x'03', 1);
+             INSERT INTO facts (key, value_enc, source, created, updated)
+                 VALUES ('k', x'04', 'asked', 1, 1);
+             INSERT INTO episodes (id, started, skill, alias_ids, outcome, steps, gates)
+                 VALUES (8, 1, 's', '[]', 'done', 1, 0);
+             INSERT INTO triggers (id, kind, cond_enc, action_enc, restores_state, created)
+                 VALUES (9, 'at', x'05', x'06', 0, 1);",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_two_with_rows_is_migrated_and_keeps_them() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        file_at_version_two(&path);
+
+        let (mem, opened) = Memory::open(&path).unwrap();
+        assert_eq!(opened, Opened::File);
+        assert_eq!(user_version(&mem.conn), 3);
+        assert_eq!(names(&mem.conn, "table"), TABLES);
+        assert_eq!(names(&mem.conn, "index"), INDEXES);
+        let row: (Vec<u8>, Vec<u8>, Option<i64>) = mem
+            .conn
+            .query_row(
+                "SELECT spoken_enc, target_enc, entity_id FROM aliases WHERE id = 7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (vec![1], vec![3], None));
+        let value: Vec<u8> = mem
+            .conn
+            .query_row("SELECT value_enc FROM facts WHERE key = 'k'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, [4]);
+        let check: String = mem
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        let dangling: i64 = mem
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(dangling, 0);
+    }
+
+    #[test]
+    fn a_failed_migration_three_leaves_version_two_as_it_was() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        file_at_version_two(&path);
+        // Migration 3's last table will collide, after everything before it ran.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE memory_audit (x);")
+            .unwrap();
+
+        assert!(matches!(Memory::open(&path), Err(DbError::Sqlite(_))));
+
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&conn), 2);
+        let columns: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('aliases') WHERE name = 'entity_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 0, "the ALTER was kept");
+        assert!(!names(&conn, "table").contains(&"entities".to_string()));
+        let kept: i64 = conn
+            .query_row("SELECT count(*) FROM aliases", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn shipped_migrations_are_never_edited() {
+        // FNV-1a of each shipped migration's text.
+        let fnv = |s: &str| {
+            s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        };
+        assert_eq!(fnv(migrate::MIGRATIONS[0]), 0xe0729aee23d0e6bb);
+        assert_eq!(fnv(migrate::MIGRATIONS[1]), 0xc2f55283f7572d73);
+    }
+
+    #[test]
+    fn the_nullability_of_every_sealed_column_is_fixed() {
+        let mem = Memory::open_in_memory().unwrap();
+        let mut stmt = mem
+            .conn
+            .prepare(
+                "SELECT m.name || '.' || c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                 WHERE m.type = 'table' AND substr(c.name, -4) = '_enc' AND c.\"notnull\" = 0
+                 ORDER BY 1",
+            )
+            .unwrap();
+        let nullable: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        // Every other sealed column, the shipped ones included, stays NOT NULL.
+        assert_eq!(
+            nullable,
+            [
+                "agenda.notes_enc",
+                "entities.attrs_enc",
+                "goal_steps.result_enc",
+                "memories.value_enc",
+                "places.account_enc",
+                "tasks.card_enc",
+            ]
+        );
+    }
+
+    /// One row in each table with a foreign key: entity 1, goal 2, agenda 3 and 4, memory 5,
+    /// alias 7, episode 8, trigger 9, note 10.
+    fn linked_rows() -> Memory {
+        let mem = Memory::open_in_memory().unwrap();
+        mem.conn
+            .execute_batch(
+                "INSERT INTO entities (id, uid, kind, name_enc, name_hash, created, updated)
+                     VALUES (1, x'01', 'person', x'00', x'00', 1, 1);
+                 INSERT INTO goals (id, uid, title_enc, state, plan_enc, plan_version, entity_ids,
+                                    created, updated, last_active)
+                     VALUES (2, x'02', x'00', 'running', x'00', 1, '[1]', 1, 1, 1);
+                 INSERT INTO goal_steps (goal_id, n, plan_version, kind, state)
+                     VALUES (2, 1, 1, 'ask', 'pending');
+                 INSERT INTO triggers (id, kind, cond_enc, action_enc, restores_state, created)
+                     VALUES (9, 'at', x'00', x'00', 0, 1);
+                 INSERT INTO agenda (id, uid, meta_enc, title_enc, entity_id, goal_id, status,
+                                     source, trigger_id, created, updated)
+                     VALUES (3, x'03', x'00', x'00', 1, 2, 'open', 'told', 9, 1, 1),
+                            (4, x'04', x'00', x'00', NULL, NULL, 'open', 'told', NULL, 1, 1);
+                 INSERT INTO agenda_deps (item, needs) VALUES (3, 4);
+                 INSERT INTO memories (id, uid, subject_id, meta_enc, text_enc, source, origin_goal,
+                                       status, created, updated)
+                     VALUES (5, x'05', 1, x'00', x'00', 'told', 2, 'active', 1, 1);
+                 INSERT INTO aliases (id, kind, spoken_enc, spoken_norm_hash, target_enc, created,
+                                      entity_id)
+                     VALUES (7, 'app', x'00', x'00', x'00', 1, 1);
+                 INSERT INTO episodes (id, started, skill, alias_ids, outcome, steps, gates)
+                     VALUES (8, 1, 's', '[]', 'done', 1, 0);
+                 INSERT INTO outcome_notes (id, uid, episode_id, goal_id, text_enc, entity_ids,
+                                            created)
+                     VALUES (10, x'0a', 8, 2, x'00', '[1]', 1);",
+            )
+            .unwrap();
+        mem
+    }
+
+    fn null_count(mem: &Memory, sql: &str) -> i64 {
+        mem.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn an_entity_with_memories_cannot_be_deleted_raw() {
+        let mem = linked_rows();
+        let e = mem.conn.execute("DELETE FROM entities WHERE id = 1", []);
+        assert_eq!(
+            e.unwrap_err().sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+        // Deleted in code: the memories first, and only the links of the rest are lost.
+        mem.conn
+            .execute_batch(
+                "DELETE FROM memories WHERE subject_id = 1; DELETE FROM entities WHERE id = 1;",
+            )
+            .unwrap();
+        assert_eq!(
+            null_count(
+                &mem,
+                "SELECT count(*) FROM aliases WHERE id = 7 AND entity_id IS NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            null_count(
+                &mem,
+                "SELECT count(*) FROM agenda WHERE id = 3 AND entity_id IS NULL"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn deleting_a_goal_cascades_its_steps_and_only_unlinks_the_rest() {
+        let mem = linked_rows();
+        mem.conn
+            .execute("DELETE FROM goals WHERE id = 2", [])
+            .unwrap();
+        assert_eq!(null_count(&mem, "SELECT count(*) FROM goal_steps"), 0);
+        for sql in [
+            "SELECT count(*) FROM memories WHERE id = 5 AND origin_goal IS NULL",
+            "SELECT count(*) FROM agenda WHERE id = 3 AND goal_id IS NULL",
+            "SELECT count(*) FROM outcome_notes WHERE id = 10 AND goal_id IS NULL",
+        ] {
+            assert_eq!(null_count(&mem, sql), 1, "{sql}");
+        }
+    }
+
+    #[test]
+    fn other_links_follow_their_delete_rules() {
+        let mem = linked_rows();
+        mem.conn
+            .execute_batch(
+                "DELETE FROM episodes WHERE id = 8;
+                 DELETE FROM triggers WHERE id = 9;
+                 DELETE FROM agenda WHERE id = 4;",
+            )
+            .unwrap();
+        for (sql, want) in [
+            (
+                "SELECT count(*) FROM outcome_notes WHERE id = 10 AND episode_id IS NULL",
+                1,
+            ),
+            (
+                "SELECT count(*) FROM agenda WHERE id = 3 AND trigger_id IS NULL",
+                1,
+            ),
+            ("SELECT count(*) FROM agenda_deps", 0),
+        ] {
+            assert_eq!(null_count(&mem, sql), want, "{sql}");
+        }
+        // A link to nothing is refused.
+        let e = mem.conn.execute(
+            "INSERT INTO memories (uid, subject_id, meta_enc, text_enc, source, status, created, updated)
+             VALUES (x'06', 99, x'00', x'00', 'told', 'active', 1, 1)",
+            [],
+        );
+        assert!(e.is_err());
+    }
+
+    #[test]
+    fn uids_and_grant_keys_are_unique() {
+        let mem = linked_rows();
+        let again = mem.conn.execute(
+            "INSERT INTO entities (uid, kind, name_enc, name_hash, created, updated)
+             VALUES (x'01', 'person', x'00', x'00', 1, 1)",
+            [],
+        );
+        assert!(again.is_err());
+        let grant = "INSERT INTO grants (uid, scope_hash, scope_enc, mode, context, created)
+                     VALUES (randomblob(16), x'01', x'00', 'read', 'goal', 1)";
+        mem.conn.execute(grant, []).unwrap();
+        assert!(mem.conn.execute(grant, []).is_err());
     }
 }
