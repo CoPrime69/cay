@@ -24,7 +24,7 @@ Cargo otherwise skips without a word. `nextest` fails a run that finds no tests.
 | --- | --- | --- |
 | version | `tools/ci/versioncheck.py` | `VERSION` differs from `[workspace.package] version` |
 | changelog | `tools/ci/changelog.py <base>` | `VERSION` differs from the base commit's and `CHANGELOG.md` has no `## [X.Y.Z] - YYYY-MM-DD` heading for it (a base without `VERSION` is not a release) |
-| forbidden words | `tools/ci/forbidden_words.py <base> <head>` | the PR title, the `[Unreleased]` section or the section for `VERSION` contains a term from the `FORBIDDEN_WORDS` secret; or a commit message in `base..head` or the PR description contains `Co-Authored-By` or `Generated with` (only these two there; prose naming a tool is allowed) |
+| forbidden words | `tools/ci/forbidden_words.py <base> <head>` | a banned word (below) is in the PR title or description, a commit message, an added line or a changed path; the PR title, the `[Unreleased]` section or the section for `VERSION` contains a term from the `FORBIDDEN_WORDS` secret; or a commit message in `base..head` or the PR description contains `Co-Authored-By` or `Generated with` (only these two there; prose naming a tool is allowed) |
 | signed commits | `tools/ci/signed_commits.py <base> <head>` | any commit in `base...head` is not reported verified by the compare API |
 | windows-rs | `tools/ci/depcheck.py` | a workspace package other than `cay-platform-windows` depends directly (any kind) on `windows` or `windows-sys` |
 | one `windows` | `cargo tree -d --depth 0 --target all` | two versions of the `windows` crate are in the tree |
@@ -33,6 +33,8 @@ Cargo otherwise skips without a word. `nextest` fails a run that finds no tests.
 The commit range is the PR's base and head SHAs; on a push it is `before...after`, or the default branch
 for a new branch or a manual run. `base..head` in `git log` and `base...head` in the compare API are the same
 commits: those reachable from the head and not from the base.
+
+**Banned words.** `tools/ci/banned_words.sha256` holds one salted SHA-256 per word that must never enter the repo, so the list needs no secret and doesn't name the words. The check covers the PR title and description, every commit message, every added line and every changed path. To add a word, add its `forbidden_words.banned_hash` value.
 
 **Forbidden words.** `FORBIDDEN_WORDS` is an Actions secret holding one term per line (internal names, the
 maintainer's personal email addresses, tool names). The terms are private: a hit names the source, never the
