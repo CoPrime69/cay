@@ -252,6 +252,68 @@ fn refuses_items_over_the_quota_and_deletes_nothing() {
 }
 
 #[test]
+fn a_path_in_the_recycle_bin_is_refused_before_the_shell() {
+    // A delete from the Bin is permanent. The path does not exist, so even a regression that let
+    // it through would reach no file.
+    let p = PathBuf::from(r"C:\$Recycle.Bin\cay-no-such-item.txt");
+    assert_eq!(
+        WinFiles.recycle(&[p], &mut never()),
+        Err(PlatformError::Unsupported)
+    );
+}
+
+#[test]
+fn a_file_on_a_share_is_refused_as_having_no_bin() {
+    let s = Scratch::new("share");
+    let a = s.file("a.txt", "a");
+    // The same file through the machine's administrative share, where no Bin exists.
+    let local = a.to_string_lossy().into_owned();
+    let Some(rest) = local.strip_prefix(r"C:\") else {
+        return;
+    };
+    let shared = PathBuf::from(format!(r"\\localhost\C$\{rest}"));
+    if !shared.exists() {
+        println!("no administrative share here; skipped");
+        return;
+    }
+    assert_eq!(
+        WinFiles.recycle(&[shared], &mut never()),
+        Err(PlatformError::Unsupported)
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+}
+
+#[test]
+fn restoring_one_item_leaves_another_items_entry_and_record() {
+    let mut s = Scratch::new("two");
+    let a = s.file("a.txt", "a");
+    let b = s.file("b.txt", "b");
+    let ra = s.recycle(std::slice::from_ref(&a), &mut never()).unwrap();
+    let rb = s.recycle(std::slice::from_ref(&b), &mut never()).unwrap();
+    s.restore(&ra).unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+    assert!(in_bin(&b));
+    assert_eq!(records(&b), 1);
+    s.restore(&rb).unwrap();
+    assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+    assert_eq!(records(&b), 0);
+}
+
+#[test]
+fn restores_a_folder_and_a_file_that_share_a_shown_name() {
+    // With extensions hidden, Windows' default, the Bin shows both as "report".
+    let mut s = Scratch::new("lookalike");
+    let d = s.dir.join("report");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("x.txt"), "x").unwrap();
+    let f = s.file("report.pdf", "pdf");
+    let r = s.recycle(&[d.clone(), f.clone()], &mut never()).unwrap();
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(d.join("x.txt")).unwrap(), "x");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "pdf");
+}
+
+#[test]
 fn a_stop_before_the_first_item_recycles_nothing() {
     let mut s = Scratch::new("stop-first");
     let a = s.file("a.txt", "a");

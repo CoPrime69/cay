@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, panic, thread};
 
-use cay_platform::{Files, RecycleReceipt, Result};
+use cay_platform::{Files, PlatformError, RecycleReceipt, Result};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -28,7 +28,8 @@ const POLL: Duration = Duration::from_millis(10);
 /// - `recycle` first sizes every path (a folder's files summed, links not followed) and refuses
 ///   the whole call with `Os(ERROR_FILE_TOO_LARGE)` when the paths on one volume add up to more
 ///   than that volume's [`bin_quota`](Files::bin_quota), or when that quota is 0, because the
-///   shell would destroy them instead of recycling them. Then one `IFileOperation` recycles them
+///   shell would destroy them instead of recycling them. A path inside a `$Recycle.Bin` folder,
+///   or on a volume without Bin settings, is refused with `Unsupported`. Then one `IFileOperation` recycles them
 ///   in order (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI, stop at the first
 ///   failure). Its progress sink refuses the next item, or the next progress step of the current
 ///   one, once `stop` has returned true; a shell item moves as one rename into the Bin, so it is
@@ -41,7 +42,9 @@ const POLL: Duration = Duration::from_millis(10);
 ///   does an end without a stop before every item reached the Bin. Each receipt time is when the
 ///   shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
-///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)), then invokes each
+///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)), and by name, the
+///   Bin's own file telling `report.pdf` from a folder `report` when Windows hides extensions;
+///   then it invokes each
 ///   one's "undelete" verb and removes the `$I` record the verb leaves behind. It restores nothing
 ///   and is `NotFound` when an item is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when
 ///   something now occupies an original path: the verb would otherwise open a "Replace or Skip"
@@ -68,10 +71,13 @@ impl Files for WinFiles {
         let mut volumes = Vec::with_capacity(paths.len());
         for p in paths {
             let path = plain(&std::path::absolute(p).map_err(|e| from_io(&e))?);
+            if in_recycle_bin(&path) {
+                return Err(PlatformError::Unsupported);
+            }
             let Some(size) = tree_size(&path, stop)? else {
                 return Ok(stopped);
             };
-            volumes.push((quota::volume_id(&path)?, size));
+            volumes.push((quota::volume_id(&path).map_err(no_bin)?, size));
             items.push(op::Item { path, size });
         }
         fits(&volumes, quota::bin_quota)?;
@@ -111,19 +117,34 @@ impl Files for WinFiles {
 }
 
 /// `Os(ERROR_FILE_TOO_LARGE)` when the sizes on one volume add up to more than its quota, or its
-/// quota is 0: the Bin would not keep them all.
+/// quota is 0: the Bin would not keep them all. `Unsupported` when a volume has no Bin settings.
 fn fits(sizes: &[(String, u64)], quota: impl Fn(&str) -> Result<u64>) -> Result<()> {
     let mut per_volume: HashMap<&str, u64> = HashMap::new();
     for (volume, size) in sizes {
         *per_volume.entry(volume).or_default() += size;
     }
     for (volume, size) in per_volume {
-        let quota = quota(volume)?;
+        let quota = quota(volume).map_err(no_bin)?;
         if quota == 0 || size > quota {
             return Err(from_win32(ERROR_FILE_TOO_LARGE));
         }
     }
     Ok(())
+}
+
+/// A sized path whose volume or Bin settings are `NotFound` is not a missing path: it is on a
+/// volume without a Bin, such as a share, so it cannot be recycled.
+fn no_bin(e: PlatformError) -> PlatformError {
+    match e {
+        PlatformError::NotFound => PlatformError::Unsupported,
+        e => e,
+    }
+}
+
+/// Whether `path` is in a volume's `$Recycle.Bin` folder, where a delete is permanent.
+fn in_recycle_bin(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
 }
 
 /// The bytes under `path`: a file's size, or a folder's files summed without following links;
@@ -254,7 +275,6 @@ mod tests {
 
     #[test]
     fn sizes_on_one_volume_add_up_against_its_quota() {
-        use cay_platform::PlatformError;
         let sizes = |list: &[(&str, u64)]| -> Vec<(String, u64)> {
             list.iter().map(|&(v, s)| (v.to_owned(), s)).collect()
         };
@@ -268,10 +288,26 @@ mod tests {
         // Volumes do not add up with each other.
         let quota = |v: &str| Ok(if v == "c" { 10 } else { 8 });
         assert_eq!(fits(&sizes(&[("c", 9), ("d", 8)]), quota), Ok(()));
+        // A volume without Bin settings, such as a share, has no Bin to keep them in.
         let missing = |_: &str| Err(PlatformError::NotFound);
         assert_eq!(
             fits(&sizes(&[("c", 1)]), missing),
-            Err(PlatformError::NotFound)
+            Err(PlatformError::Unsupported)
         );
+        let unreadable = |_: &str| Err(PlatformError::Denied);
+        assert_eq!(
+            fits(&sizes(&[("c", 1)]), unreadable),
+            Err(PlatformError::Denied)
+        );
+    }
+
+    #[test]
+    fn a_path_inside_a_recycle_bin_folder_is_recognised() {
+        assert!(in_recycle_bin(Path::new(
+            r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12CD.txt"
+        )));
+        assert!(in_recycle_bin(Path::new(r"\\?\D:\$RECYCLE.BIN")));
+        assert!(!in_recycle_bin(Path::new(r"C:\Users\a\$Recycle.Bin.txt")));
+        assert!(!in_recycle_bin(Path::new(r"C:\Users\a\notes")));
     }
 }

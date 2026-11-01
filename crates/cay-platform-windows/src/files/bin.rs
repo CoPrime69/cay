@@ -112,7 +112,7 @@ fn find(items: &[(PathBuf, SystemTime)]) -> Result<Vec<Option<(IShellItem, Durat
             for (i, (_, at)) in items.iter().enumerate() {
                 let so_far = best[i].as_ref().map(|(_, g)| *g);
                 if let Some(gap) = closer((&wanted[i].0, *at), (&folder, deleted), so_far)
-                    && names_match(&entry, &name, &wanted[i].1)
+                    && names_match(&name, &wanted[i].1, || stored(&entry))
                 {
                     best[i] = Some((entry.clone(), gap));
                 }
@@ -138,19 +138,23 @@ fn closer(
 }
 
 /// Whether a Bin entry shown as `shown` is the item first named `name` (both folded). Windows may
-/// hide a known extension in the shown name; the entry's own file in the Bin keeps it.
-fn names_match(entry: &IShellItem, shown: &str, name: &str) -> bool {
-    if shown == name {
-        return true;
-    }
-    let want = Path::new(name);
-    let (Some(stem), Some(ext)) = (want.file_stem(), want.extension()) else {
-        return false;
-    };
-    if shown != stem.to_string_lossy() {
+/// hide a known extension in the shown name, so a folder `report` and a file `report.pdf` can
+/// both show as "report"; the entry's own file in the Bin (`stored`, `$R<id>` plus the original
+/// name's suffix from its last dot) tells them apart.
+fn names_match(shown: &str, name: &str, stored: impl FnOnce() -> Option<PathBuf>) -> bool {
+    let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy());
+    if shown != name && stem.as_deref() != Some(shown) {
         return false;
     }
-    stored(entry).is_some_and(|file| Path::new(&fold(&file)).extension() == Some(ext))
+    stored().is_some_and(|file| {
+        file.file_name()
+            .is_some_and(|f| suffix(&fold(Path::new(f))) == suffix(name))
+    })
+}
+
+/// A name's suffix from its last dot, which the Bin's own file keeps ("" for none).
+fn suffix(name: &str) -> &str {
+    name.rfind('.').map_or("", |i| &name[i..])
 }
 
 /// The entry's own file in the Bin (`$R...`).
@@ -202,15 +206,21 @@ fn undelete(entry: &IShellItem) -> Result<()> {
     };
     // SAFETY: `info` is filled in as the call requires and outlives it.
     unsafe { menu.InvokeCommand(&info) }.map_err(from_hresult)?;
-    // The verb moves the item's `$R` file back but leaves its `$I` record, which the Bin no longer
-    // shows; remove that record once the item is out of the Bin.
-    if let Some(file) = file
-        && let Some(record) = record_of(&file)
-        && fs::symlink_metadata(verbatim(&file)).is_err()
+    if let Some(file) = file {
+        drop_record(&file);
+    }
+    Ok(())
+}
+
+/// The verb moves the item's `$R` file back but leaves its `$I` record, which the Bin no longer
+/// shows: removes that one record once `file`, the item's `$R` file, has left the Bin. While the
+/// file is still there the record is what lists it, so it stays.
+fn drop_record(file: &Path) {
+    if let Some(record) = record_of(file)
+        && fs::symlink_metadata(verbatim(file)).is_err()
     {
         let _ = fs::remove_file(verbatim(&record));
     }
-    Ok(())
 }
 
 /// The `$I` record beside a Bin file named `$R<id>`, which keeps the item's origin.
@@ -349,6 +359,51 @@ mod tests {
         );
         assert_eq!(record_of(&bin.join("$I0HZKFX.txt")), None);
         assert_eq!(record_of(&bin.join("desktop.ini")), None);
+    }
+
+    #[test]
+    fn a_name_shown_without_its_extension_matches_only_its_own_entry() {
+        let bin = |f: &'static str| move || Some(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1").join(f));
+        // With extensions hidden the folder `report` and the file `report.pdf` both show as
+        // "report"; the Bin's own file keeps the original suffix.
+        assert!(names_match("report", "report", bin("$RAB12CD")));
+        assert!(!names_match("report", "report", bin("$RAB12CD.pdf")));
+        assert!(names_match("report", "report.pdf", bin("$RAB12CD.PDF")));
+        assert!(!names_match("report", "report.pdf", bin("$RAB12CD")));
+        // Extensions shown, and suffixes `Path::extension` does not call one.
+        assert!(names_match("report.pdf", "report.pdf", bin("$RAB12CD.pdf")));
+        assert!(names_match(
+            ".gitignore",
+            ".gitignore",
+            bin("$RAB12CD.gitignore")
+        ));
+        assert!(names_match("proj.v2", "proj.v2", bin("$RAB12CD.v2")));
+        assert!(names_match("a.b", "a.b.txt", bin("$RAB12CD.txt")));
+        assert!(!names_match("a.b", "a.b", bin("$RAB12CD.txt")));
+        assert!(!names_match("other", "report", bin("$RAB12CD")));
+        // An entry whose own file cannot be read is not matched.
+        assert!(!names_match("report", "report", || None));
+    }
+
+    #[test]
+    fn only_the_restored_items_own_record_goes_and_only_once_it_is_out() {
+        let dir = std::env::temp_dir().join(format!("cay-bin-record-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("$RAB12CD.txt");
+        let own = dir.join("$IAB12CD.txt");
+        let other = dir.join("$IZZ99ZZ.txt");
+        for f in [&file, &own, &other] {
+            fs::write(f, "x").unwrap();
+        }
+        // The item is still in the Bin: its record stays.
+        drop_record(&file);
+        assert!(own.exists());
+        // The verb moved it out.
+        fs::remove_file(&file).unwrap();
+        drop_record(&file);
+        assert!(!own.exists());
+        assert!(other.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

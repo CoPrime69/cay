@@ -290,7 +290,12 @@ code maps like the code), the rest are `Os(code)`.
   whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
   0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the
   user's per-volume `BitBucket` key, capped by the `RecycleBinSize` policy (a percentage of the
-  volume), and 0 under `NukeOnDelete` or the `NoRecycleFiles` policy (HKLM or HKCU). One
+  volume), and 0 under `NukeOnDelete` or the `NoRecycleFiles` policy (HKLM or HKCU). A path
+  inside a `$Recycle.Bin` folder, where a delete is permanent, and a path on a volume without Bin
+  settings (a network share) are refused with `Unsupported` before the shell sees them. The check
+  is against the Bin's size, not its free space: Windows may permanently remove the oldest Recycle
+  Bin items to make room for a recycle that fits, and Cay accepts this and does not check free
+  Bin space. One
   `IFileOperation` (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI) then recycles the
   paths in order, and its progress sink refuses the next item or progress step once the caller's
   `stop` returns true. The sink also refuses any item the shell announces without
@@ -308,13 +313,16 @@ code maps like the code), the rest are `Os(code)`.
   after that folder had started moving returned 0.3 to 1.8 s later, with the folder wholly in the
   Bin, so for a large folder the current item can take longer than 1 s to finish. `restore` finds
   each item in `FOLDERID_RecycleBinFolder` by original path and deletion time (the Bin keeps the
-  time to the second, so the nearest within 2 s) and invokes its "undelete" verb: 10 of 10
+  time to the second, so the nearest within 2 s) and by name; with extensions hidden a folder
+  `report` and a file `report.pdf` both show as "report", so the item's own file in the Bin,
+  which keeps the original name's suffix from its last dot, tells them apart. It then invokes
+  each item's "undelete" verb: 10 of 10
   restores passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with
   about 100 other items in the Bin, since the Bin is read item by item. The verb leaves the
-  item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes it
-  once the item is out. It restores nothing when an item is gone from the Bin, or when its
+  item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes
+  that one record, the twin of the item's own `$R` file, once that file has left the Bin. It restores nothing when an item is gone from the Bin, or when its
   original path is taken: there the verb opens a "Replace or Skip" dialog even with UI turned
-  off. Each path is checked again just before its own undelete. The shell rejects `\?\` paths
+  off. Each path is checked again just before its own undelete. The shell rejects `\\?\` paths
   but parses plain paths longer than `MAX_PATH`, so it gets the plain absolute path and Cay's own
   file calls get the prefixed one.
 - **Audio devices** (`audio`, `WinAudio`). `devices` lists the active playback and capture
