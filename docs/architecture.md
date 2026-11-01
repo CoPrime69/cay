@@ -637,7 +637,8 @@ its tables from the manifests and the romanisation-variant lexicon, and is rebui
 changes; `l0::route` only reads them. On the baseline laptop, release build, 50 skills and 500
 aliases: building the tables takes about 0.4 ms, and routing about 0.02 ms at the median, 0.3 ms at
 p95 and 1.5 ms for a 200-word typed message (`routing_stays_under_ten_milliseconds_…` holds a 10 ms
-bar in a release build and 100 ms in the debug build CI runs).
+bar in a release build and 100 ms in the debug build CI runs). `cay-bench eval` measures its accuracy
+over the synthetic command set (docs/evals.md).
 
 - **Normalisation.** Lowercase, apostrophes deleted, other punctuation turned into spaces, each
   word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md).

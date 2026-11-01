@@ -5,7 +5,9 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The repository root, for the manifests, the lexicon and the generators.
@@ -17,33 +19,99 @@ pub fn repo_root() -> &'static Path {
         .expect("crates/<name> has a root")
 }
 
-/// The rows of a router split, rebuilt with the generator, and a line naming them for the report.
-/// Fails if the data is not what the committed lock records, so a score always names known data.
-pub fn router_split(split: &str) -> Result<(String, String), String> {
+/// One file a generator wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Generated {
+    pub text: String,
+    pub sha256: String,
+}
+
+/// Rebuilds a data set with its generator (paths from the repository root) and returns the files
+/// named, in order. Fails if the data is not what the committed lock records, so a score always
+/// names known data.
+pub fn generate(
+    script: &str,
+    committed_lock: &str,
+    files: &[String],
+) -> Result<Vec<Generated>, String> {
     let root = repo_root();
-    // One folder per process, so runs side by side never read each other's half-written files, and
-    // gone afterwards, so the test split does not sit in a working folder.
-    let out = env::temp_dir().join(format!("cay-bench-router-{}", std::process::id()));
-    let result = generated_split(root, &out, split);
+    // One folder per call, so runs side by side never read each other's half-written files, and gone
+    // afterwards, so the test split does not sit in a working folder.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let out = env::temp_dir().join(format!("cay-bench-data-{}-{call}", std::process::id()));
+    let result = generate_in(&root.join(script), &root.join(committed_lock), &out, files);
     let _ = fs::remove_dir_all(&out);
     result
 }
 
-fn generated_split(root: &Path, out: &Path, split: &str) -> Result<(String, String), String> {
-    let lock = out.join("commands.lock.json");
-    run_generator(&root.join("training/gen_commands.py"), out, &lock)?;
-    let lock = check_lock(
-        &read(&root.join("evals/router/commands.lock.json"))?,
-        &read(&lock)?,
-    )?;
+fn generate_in(
+    script: &Path,
+    committed: &Path,
+    out: &Path,
+    files: &[String],
+) -> Result<Vec<Generated>, String> {
+    let lock = out.join("lock.json");
+    run_generator(script, out, &lock)?;
+    let lock = check_lock(&read(committed)?, &read(&lock)?)?;
+    files
+        .iter()
+        .map(|file| {
+            let sha = lock["files"][file]["sha256"]
+                .as_str()
+                .ok_or_else(|| format!("the lock has no {file}"))?;
+            Ok(Generated {
+                text: read(&out.join(file))?,
+                sha256: sha.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A split of the router's command set and a line naming it for the report.
+pub fn router_split(split: &str) -> Result<(String, String), String> {
     let file = format!("{split}.jsonl");
-    let sha = lock["files"][&file]["sha256"]
-        .as_str()
-        .ok_or_else(|| format!("the lock has no {file}"))?;
-    Ok((
-        read(&out.join(&file))?,
-        format!("generated {file}, sha256 {sha} (matches the lock)"),
-    ))
+    let script = "training/gen_commands.py";
+    let lock = "evals/router/commands.lock.json";
+    let mut files = generate(script, lock, std::slice::from_ref(&file))?;
+    let data = files.pop().ok_or("the generator gave no file")?;
+    let name = format!(
+        "generated {file}, sha256 {} (matches the lock)",
+        data.sha256
+    );
+    Ok((data.text, name))
+}
+
+/// Whether this run may use this split. The test split measures the bars, so it needs `--gate`, and
+/// the train split is not for scoring.
+pub fn check_split(split: &str, gate: bool) -> Result<(), String> {
+    match (split, gate) {
+        ("dev", false) | ("test", true) => Ok(()),
+        ("test", false) => Err(
+            "the test split measures the bars, not day-to-day work: use --split \
+                                dev, or pass --gate when running a gate"
+                .to_string(),
+        ),
+        ("dev", true) => Err("--gate is only for --split test".to_string()),
+        (other, _) => Err(format!("{other} is not an evaluation split: use dev")),
+    }
+}
+
+/// One JSON row per line. An error names the line and never quotes it.
+pub fn parse_jsonl<T: DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    text.lines()
+        .enumerate()
+        .map(|(i, line)| {
+            serde_json::from_str(line).map_err(|e| {
+                format!(
+                    "line {}: {:?} error, column {}",
+                    i + 1,
+                    e.classify(),
+                    e.column()
+                )
+            })
+        })
+        .collect()
 }
 
 fn read(path: &Path) -> Result<String, String> {

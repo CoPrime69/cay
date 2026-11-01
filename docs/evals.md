@@ -110,6 +110,24 @@ temporary folder, stops if the result differs from `evals/router/commands.lock.j
 There is no pass or fail here: the rules have no accuracy bar of their own, so the command exits 0 whatever it
 measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.
 
+## The personal evaluation sets
+
+`cargo run -p cay-bench -- personal --split dev` rebuilds the extraction, retrieval and planning sets
+(docs/training.md), stops if they differ from `evals/personal/personal.lock.json` or do not fit together (a row of another
+split, a line on a row that must not store, a request naming a row the profile lacks) and reports what they hold. It scores
+nothing yet: scoring waits for the memory extractor, the retriever and the planner. `--split test` needs `--gate`, as for
+`eval`. The metrics these sets are for:
+
+- **Store decision.** Precision and recall of "this should be stored" over the extraction rows; a row counts as
+  stored when the system emits a memory line for it.
+- **Predicate and value match.** Of the rows that should be stored, those where the predicate and the value, resolved to
+  canonical form, both equal the row's.
+- **Recall@5.** Requests with a `relevant` row in the first 5 returned, reported apart per language. A `forbidden` row
+  anywhere in what is returned is a separate violation, never traded against recall.
+- **Template choice and slots.** Template rows whose goal line equals `expected_line`.
+- **Free-plan validity.** Free rows whose plan passes the validator after at most one repair.
+- **Correct ask.** Rows with `expected_asks` where the plan asks for exactly those facts.
+
 ## Binary size
 
 ```

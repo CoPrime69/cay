@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use cay_core::grammar::{LocalNow, Mode, Request, parse_plan};
@@ -17,7 +16,7 @@ use cay_skill_api::skill::{Element, ElementList};
 use cay_skill_api::text::{Transcript, Word};
 use serde::Deserialize;
 
-use crate::dataset;
+use crate::dataset::{self, repo_root};
 use crate::metrics::Share;
 
 pub const USAGE: &str =
@@ -201,23 +200,6 @@ pub fn evaluate(
     Ok(report)
 }
 
-/// One row per line. An error names the line and never quotes it.
-pub fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
-    text.lines()
-        .enumerate()
-        .map(|(i, line)| {
-            serde_json::from_str(line).map_err(|e| {
-                format!(
-                    "line {}: {:?} error, column {}",
-                    i + 1,
-                    e.classify(),
-                    e.column()
-                )
-            })
-        })
-        .collect()
-}
-
 struct Options {
     split: String,
     subset: Option<usize>,
@@ -259,18 +241,7 @@ fn parse_args(args: &[String]) -> Option<Options> {
 /// Runs the command for `args` (without the program name) and returns what to print.
 pub fn run(args: &[String]) -> Result<String, String> {
     let options = parse_args(args).ok_or(USAGE)?;
-    match (options.split.as_str(), options.gate) {
-        ("dev", false) | ("test", true) => {}
-        ("test", false) => {
-            return Err(
-                "the test split measures the bars, not day-to-day work: use --split dev, \
-                        or pass --gate when running a gate"
-                    .to_string(),
-            );
-        }
-        ("dev", true) => return Err("--gate is only for --split test".to_string()),
-        (other, _) => return Err(format!("{other} is not an evaluation split: use dev")),
-    }
+    dataset::check_split(&options.split, options.gate)?;
     let (rows, data) = match &options.data {
         Some(path) => (
             std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
@@ -283,7 +254,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let lexicon_path = root.join("evals/lexicon.tsv");
     let lexicon = Lexicon::load(&lexicon_path).map_err(|e| e.to_string())?;
     let rules = Rules::new(&set, lexicon);
-    let rows = parse_rows(&rows)?;
+    let rows: Vec<Row> = dataset::parse_jsonl(&rows)?;
     let report = evaluate(&rows, &options.split, options.subset, &data, &set, &rules)?;
     Ok(report.to_string())
 }
@@ -342,11 +313,6 @@ impl fmt::Display for Report {
         }
         Ok(())
     }
-}
-
-/// The repository root, for the manifests, the lexicon and the generator.
-fn repo_root() -> &'static Path {
-    dataset::repo_root()
 }
 
 #[cfg(test)]
@@ -589,10 +555,10 @@ mod tests {
     #[test]
     fn rows_parse_line_by_line_and_a_bad_line_names_its_number() {
         let line = r#"{"utterance":"turn wifi off","words":["turn","wifi","off"],"expected_line":"w|off","skill":"net.wifi","lang":"en","template_id":"t","entity_ids":{},"elements":[],"split":"dev"}"#;
-        let rows = parse_rows(&format!("{line}\n{line}\n")).unwrap();
+        let rows: Vec<Row> = dataset::parse_jsonl(&format!("{line}\n{line}\n")).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].words[2], "off");
-        let e = parse_rows(&format!("{line}\nnot json\n")).unwrap_err();
+        let e = dataset::parse_jsonl::<Row>(&format!("{line}\nnot json\n")).unwrap_err();
         assert!(e.contains("line 2"), "{e}");
     }
 

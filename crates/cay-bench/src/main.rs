@@ -6,6 +6,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("eval") => cay_bench::eval::run(&args).map(|report| (report, true)),
+        Some("personal") => cay_bench::personal::run(&args).map(|report| (report, true)),
         Some("size") => cay_bench::size::run(&args).map(|o| (o.report, o.pass)),
         _ => cay_bench::eval_text::run(&args).map(|report| (report, true)),
     };

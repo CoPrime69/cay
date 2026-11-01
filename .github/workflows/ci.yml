@@ -113,7 +113,7 @@ jobs:
       - name: Unit tests for tools/scrub
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tools/scrub -p 'test_*.py'
-      - name: Command generator tests and lock file
+      - name: Data generator tests and lock files
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s training
       - name: versioncheck
