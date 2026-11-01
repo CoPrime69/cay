@@ -710,12 +710,28 @@ over the synthetic command set (docs/evals.md).
   question) if there is one, else the overlay badge, else it is a reply. "click 7" and "badge 7"
   always mean the badge; "option 7" always the list.
 - **Patterns.** A `{slot}` takes the words between fixed words. Every way of sharing the words
-  between slots is tried; one way that fits the argument kinds is a hit, and with several, the one
-  where every name snapped to an alias. Of two matching patterns the one with more fixed words
-  wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
-  two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
-  a name that matched no alias may be at most three words; either way the pattern does not fit.
-  A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
+  between slots is tried. If the words can only be shared one way and it fits the argument kinds,
+  it is a hit; with several ways, the one where every name snapped to an alias, so refusing one
+  split never leaves a wrong recipient as the only reading. When a command fits two patterns the
+  fuller one wins only when its fixed words contain all of the other's and more ("open {page} in
+  notion" over "open {app}"). Any other double match with different readings is a miss, so L0
+  never chooses between two skills.
+- **Carriers.** A closed list of words said around a command is left out of phrases and patterns:
+  "please", "hey", "ok", "zara", "jaldi se" in front, "please", "now", "abhi", "jaldi" behind. The
+  reply vocabulary still needs the whole utterance, so "please send it" confirms nothing. A pattern
+  ending in the message keeps its last word ("run it now" is the message), and a carrier before a
+  leading recipient is a miss, since "Zara Khan" may be a name.
+- **Refusals.** A slot does not fit if it holds a clause word ("and", "aur", "then", "phir", "at",
+  "when", "after", "before", "until", "jab", "baad", "tak"): it may be holding a second command or
+  a condition. Free text does not fit if it starts or ends on a joining word or says what it is
+  about ("ke baare mein", and in a message "something" or "about"), which asks for a draft. A name
+  that matched no alias does not fit if it is over three words, or holds a joining word ("se",
+  "on"), one of Cay's own subjects ("steam", "display"), or a word that points at the thing ("my",
+  "the", "folder", "wala"); an app's name also may not hold "app". A saved alias may hold any of
+  these. Each refusal is a miss, so the model reads the utterance.
+- **Patterns left out.** `gmail.send` has none: its wordings are a brief for a draft, and an L0
+  plan never drafts. `game.launch` has none: "launch" and "chalao" may mean a game, an app or a song.
+- **Slot edges.** A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
   a message. An int is read as the grammar reads it: digits with no leading zero, within the
   manifest's bounds or the grammar's defaults. Element, duration, output and flag arguments are
   the model's, and so is the draft suffix: an L0 plan never drafts, so the words in a `text`
