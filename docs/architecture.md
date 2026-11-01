@@ -150,7 +150,7 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`. A column ending in `_enc` is a BLOB for
-  encrypted data (DPAPI through the `Crypto` trait, not wired yet); every other column holds ids,
+  encrypted data (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025, not wired yet); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
   Times are Unix milliseconds.
@@ -242,6 +242,13 @@ code maps like the code), the rest are `Os(code)`.
   `foreground` and `title` only read, and another process's title is read without a message to it.
   The hooks run until `WinWindows` is dropped, so while Dormant any foreground change is a wakeup
   unless the owner drops it.
+- **Crypto and secrets** (`crypto`, `WinCrypto`; `secrets`, `WinSecrets`). `protect` is DPAPI in user
+  scope with no UI; `unprotect` is `Denied` for anything this user cannot decrypt. SHA-256, random
+  bytes and P-256 checks are CNG, through its built-in algorithm handles. `verify_p256` takes a raw
+  `r || s` signature and an uncompressed SEC1 key over the message's SHA-256: a wrong or malformed
+  signature is `false`, a malformed key an error, and neither passes. `random` panics if the system
+  RNG fails, because the trait has no error and unfilled bytes must never become a key. Secrets are
+  generic credentials of the current user, persisted on this PC only, at most 2560 bytes.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children
