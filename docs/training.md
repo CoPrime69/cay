@@ -157,7 +157,9 @@ kaggle kernels output <kaggle user>/cay-router-lora-run -p <run folder>
 
 The dataset is private and holds only the manifests, the generator's inputs and these tools. The output holds the
 adapter, `router-Q4_K_M.gguf`, `record.json` and `metrics.jsonl`. The `kaggle` profile uses batch 4 and 2 accumulated steps. A session stops
-itself after 10 hours and keeps its checkpoints in the output.
+itself after 10 hours and keeps its checkpoints in the output. To continue one, add
+`"kernel_sources": ["<kaggle user>/cay-router-lora-run"]` to `kernel/kernel-metadata.json` and push again: the new version
+copies the attached checkpoints and resumes.
 
 ### Recording a run
 

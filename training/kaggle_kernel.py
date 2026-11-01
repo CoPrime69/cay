@@ -31,6 +31,14 @@ def find_sources():
     return SOURCE
 
 
+def restore_checkpoints(input_dir, run_dir):
+    """Copies the checkpoints of an attached earlier run into this run's folder, so a stopped run resumes."""
+    for state in Path(input_dir).rglob("checkpoint-*/state.json"):
+        target = Path(run_dir) / state.parent.name
+        if not target.exists():
+            shutil.copytree(state.parent, target)
+
+
 def run(*command, stopped_ok=False):
     print("+", " ".join(str(c) for c in command), flush=True)
     code = subprocess.run([str(c) for c in command], check=False).returncode
@@ -44,6 +52,7 @@ def main():
     run("nvidia-smi")
     run(sys.executable, "-m", "pip", "install", "-q", "-r", source / "training" / "requirements-lora.txt")
     tool = source / "training" / "router_lora.py"
+    restore_checkpoints(INPUT, RUN)
     code = run(
         sys.executable,
         tool,

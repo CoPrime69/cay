@@ -7,6 +7,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import kaggle_kernel
 import router_lora as rl
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -301,6 +302,16 @@ class Package(unittest.TestCase):
             names = tar.getnames()
         self.assertIn("training/router_lora.py", names)
         self.assertNotIn("docs", {n.split("/")[0] for n in names})
+
+    def test_an_attached_earlier_runs_checkpoints_are_restored_and_a_partial_one_is_not(self):
+        whole = self.path / "input" / "old" / "run" / "checkpoint-250"
+        whole.mkdir(parents=True)
+        (whole / "state.json").write_text("{}", encoding="utf-8")
+        (self.path / "input" / "old" / "run" / "partial-500").mkdir()
+        run = self.path / "run"
+        kaggle_kernel.restore_checkpoints(self.path / "input", run)
+        self.assertEqual(rl.latest_checkpoint(run).name, "checkpoint-250")
+        self.assertEqual([p.name for p in run.iterdir()], ["checkpoint-250"])
 
     def test_no_file_that_goes_up_mentions_a_key(self):
         for name in ("training/kaggle_kernel.py", "training/router_lora.toml"):
