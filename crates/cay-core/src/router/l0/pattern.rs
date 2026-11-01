@@ -10,7 +10,7 @@ use cay_skill_api::text::Transcript;
 
 use super::Token;
 use crate::router::alias::{Aliases, MAX_NAME_CHARS, Snap};
-use crate::router::normalise::{self, Variants};
+use crate::router::normalise::{Lexicon, normalise};
 
 /// Words that join two clauses. A slot that catches one may be holding a second command ("launch 007
 /// and turn wifi off" is not a game called "007 and turn wifi off"), so the pattern does not fit and
@@ -21,6 +21,17 @@ const CONJUNCTIONS: &[&str] = &["and", "aur", "then", "phir"];
 /// one is more likely a wording the pattern was not written for ("open assignment 3 in classroom on
 /// my college profile" is not an app), so it is left to the model (est.).
 const MAX_UNSNAPPED_NAME_WORDS: usize = 3;
+
+/// Words that name an enum value without being it, matched against the whole slot: "wifi band karo"
+/// turns Wi-Fi `off`, "mirror my display" is `clone`. Each one counts only for an argument that lists
+/// its value, so "chalu" is never a display mode.
+const VALUE_WORDS: &[(&str, &str)] = &[
+    ("chalu", "on"),
+    ("band", "off"),
+    ("mirror", "clone"),
+    ("laptop only", "internal"),
+    ("second screen", "external"),
+];
 
 enum Piece {
     Word(String),
@@ -67,12 +78,12 @@ enum Fill {
 impl Pattern {
     /// `None` if the pattern names an argument the manifest lacks or leaves a brace open (validation
     /// refuses such a manifest, so a loaded set has none).
-    pub fn compile(m: &Manifest, pattern: &str, variants: &Variants) -> Option<Pattern> {
+    pub fn compile(m: &Manifest, pattern: &str, lexicon: &Lexicon) -> Option<Pattern> {
         let mut pieces = Vec::new();
         let mut rest = pattern;
         loop {
             let (lit, after) = rest.split_once('{').unwrap_or((rest, ""));
-            pieces.extend(normalise::words(lit, variants).into_iter().map(Piece::Word));
+            pieces.extend(normalise(lit, lexicon).into_iter().map(Piece::Word));
             if after.is_empty() {
                 break;
             }
@@ -144,6 +155,17 @@ impl Pattern {
             Piece::Word(_) => None,
         });
         for (spec, &(from, to)) in slots.zip(ranges) {
+            // A slot starts and ends where a word as said does: "mom,hi" is one word, so no slot
+            // takes only part of it and no two arguments, or an argument and a fixed word, share it.
+            let same_word = |a: usize, b: usize| {
+                tokens
+                    .get(a)
+                    .zip(tokens.get(b))
+                    .is_some_and(|(x, y)| x.word == y.word)
+            };
+            if (from > 0 && same_word(from - 1, from)) || same_word(to, to + 1) {
+                return Fill::Unfit;
+            }
             let caught = &tokens[from..=to];
             let words: Vec<&str> = caught.iter().map(|k| k.norm.as_str()).collect();
             if words.iter().any(|w| CONJUNCTIONS.contains(w)) {
@@ -176,9 +198,13 @@ impl Pattern {
                 },
                 ArgKind::Enum => {
                     let caught = words.join(" ");
+                    let named = VALUE_WORDS
+                        .iter()
+                        .find(|(w, _)| *w == caught)
+                        .map_or(caught.as_str(), |(_, v)| v);
                     spec.values
                         .iter()
-                        .find(|v| v.to_lowercase() == caught)
+                        .find(|v| v.to_lowercase() == named)
                         .and_then(|v| Arg::new(ArgValue::Enum(v.clone()), heard))
                 }
                 ArgKind::Int => match words.as_slice() {

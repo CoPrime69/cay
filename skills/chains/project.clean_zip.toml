@@ -2,7 +2,7 @@ id       = "project.clean_zip"
 short    = "Z"
 summary  = "Recycle a project's venv, then zip the project"
 examples = ["go to project A, delete its venv and zip it", "project A ka venv hata ke zip kar do"]
-patterns = ["zip {project} without the venv", "{project} ka venv hata ke zip karo"]
+patterns = ["zip {project} without the venv", "{project} ka venv hata ke zip karo", "{project} ka venv hata ke zip kar do"]
 route    = "composite"
 languages = ["en", "hi-Latn"]
 

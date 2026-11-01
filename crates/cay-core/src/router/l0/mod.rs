@@ -21,7 +21,7 @@ use cay_skill_api::text::Transcript;
 use self::pattern::{Outcome, Pattern};
 use self::reply::{Closed, Reply};
 use super::alias::Aliases;
-use super::normalise::{self, Variants};
+use super::normalise::{Lexicon, normalise};
 
 /// What the island shows right now that a bare number could pick from.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -50,19 +50,19 @@ pub enum L0Result {
 /// The rules' tables: every manifest's phrases and patterns, normalised with the lexicon. Build it
 /// once and rebuild it when a manifest or the lexicon changes; routing only reads it.
 pub struct Rules {
-    variants: Variants,
+    lexicon: Lexicon,
     /// Normalised phrase → its skill, or `None` when two skills list the same phrase.
     phrases: HashMap<String, Option<SkillId>>,
     patterns: Vec<Pattern>,
 }
 
 impl Rules {
-    pub fn new(skills: &ManifestSet, variants: Variants) -> Rules {
+    pub fn new(skills: &ManifestSet, lexicon: Lexicon) -> Rules {
         let mut phrases = HashMap::new();
         let mut patterns = Vec::new();
         for m in skills.iter() {
             for p in &m.phrases {
-                match phrases.entry(normalise::words(p, &variants).join(" ")) {
+                match phrases.entry(normalise(p, &lexicon).join(" ")) {
                     Entry::Vacant(e) => {
                         e.insert(Some(m.id.clone()));
                     }
@@ -75,19 +75,19 @@ impl Rules {
             patterns.extend(
                 m.patterns
                     .iter()
-                    .filter_map(|p| Pattern::compile(m, p, &variants)),
+                    .filter_map(|p| Pattern::compile(m, p, &lexicon)),
             );
         }
         Rules {
-            variants,
+            lexicon,
             phrases,
             patterns,
         }
     }
 
     /// The lexicon the tables were built with; aliases must be normalised with the same one.
-    pub fn variants(&self) -> &Variants {
-        &self.variants
+    pub fn lexicon(&self) -> &Lexicon {
+        &self.lexicon
     }
 }
 
@@ -108,7 +108,7 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
         .iter()
         .zip(1u16..)
         .flat_map(|(w, i)| {
-            normalise::words(&w.w, &rules.variants)
+            normalise(&w.w, &rules.lexicon)
                 .into_iter()
                 .map(move |norm| Token { norm, word: i })
         })

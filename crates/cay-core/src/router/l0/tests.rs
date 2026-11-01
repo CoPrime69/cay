@@ -23,19 +23,15 @@ fn skills() -> &'static ManifestSet {
 
 fn rules() -> &'static Rules {
     static R: OnceLock<Rules> = OnceLock::new();
-    R.get_or_init(|| Rules::new(skills(), variants().clone()))
+    R.get_or_init(|| Rules::new(skills(), lexicon().clone()))
 }
 
-/// The shipped lexicon, read with a plain split: the validating loader lives in the bench crate.
-fn variants() -> &'static Variants {
-    static V: OnceLock<Variants> = OnceLock::new();
+/// The shipped lexicon.
+fn lexicon() -> &'static Lexicon {
+    static V: OnceLock<Lexicon> = OnceLock::new();
     V.get_or_init(|| {
-        include_str!("../../../../../evals/lexicon.tsv")
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .filter_map(|l| l.split_once('\t'))
-            .map(|(v, c)| (v.to_string(), c.to_string()))
-            .collect()
+        Lexicon::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/lexicon.tsv"))
+            .unwrap_or_else(|e| panic!("{e}"))
     })
 }
 
@@ -67,7 +63,7 @@ fn aliases() -> &'static Aliases {
     static A: OnceLock<Aliases> = OnceLock::new();
     A.get_or_init(|| {
         let rows = ALIASES.iter().map(|&(id, k, s)| alias(id, k, s)).collect();
-        Aliases::new(rows, variants())
+        Aliases::new(rows, lexicon())
     })
 }
 
@@ -268,7 +264,13 @@ const ROUTED: &[Routed] = &[
         &[("thread", A(4)), ("text", S("late ho raha hoon"))],
     ),
     ("turn bluetooth on", "net.bluetooth", &[("state", E("on"))]),
+    (
+        "bluetooth chalu karo",
+        "net.bluetooth",
+        &[("state", E("on"))],
+    ),
     ("turn wifi off", "net.wifi", &[("state", E("off"))]),
+    ("wifi band karo", "net.wifi", &[("state", E("off"))]),
     (
         "open the roadmap page in notion",
         "notion.open",
@@ -391,6 +393,21 @@ const ROUTED: &[Routed] = &[
         &[("project", A(5))],
     ),
     (
+        "pull the latest dev in the intern app",
+        "git.ff_only",
+        &[("dir", A(5)), ("upstream", S("dev"))],
+    ),
+    (
+        "intern app mein latest dev pull karo",
+        "git.ff_only",
+        &[("dir", A(5)), ("upstream", S("dev"))],
+    ),
+    (
+        "project A ka venv hata ke zip kar do",
+        "project.clean_zip",
+        &[("project", A(6))],
+    ),
+    (
         "send Manan the latest reel from my DMs",
         "reel_to_whatsapp",
         &[("to", A(2))],
@@ -404,14 +421,6 @@ const ROUTED: &[Routed] = &[
 
 /// Every manifest example that L0 leaves to the model, and why.
 const MISSED: &[(&str, &str)] = &[
-    (
-        "bluetooth chalu karo",
-        "\"chalu\" is not an enum value; value synonyms are not built",
-    ),
-    (
-        "wifi band karo",
-        "\"band\" is not an enum value; value synonyms are not built",
-    ),
     (
         "open assignment 3 in classroom on my college profile",
         "\"open {app}\": an unsaved name of 8 words",
@@ -442,14 +451,6 @@ const MISSED: &[(&str, &str)] = &[
     (
         "weather bot naam ka GitHub repo banao aur clone karo",
         "the pattern ends at \"banao\"",
-    ),
-    (
-        "pull the latest dev in the intern app",
-        "no pattern for this wording",
-    ),
-    (
-        "intern app mein latest dev pull karo",
-        "no pattern for this wording",
     ),
     ("click the projects toggle", "labels are not matched by L0"),
     (
@@ -491,10 +492,6 @@ const MISSED: &[(&str, &str)] = &[
     (
         "go to project A, delete its venv and zip it",
         "no pattern for this wording",
-    ),
-    (
-        "project A ka venv hata ke zip kar do",
-        "the pattern ends at \"zip karo\"",
     ),
 ];
 
@@ -678,9 +675,24 @@ fn an_ambiguous_name_is_a_miss_never_a_pick() {
             alias(1, "email", "Rahul Sharma"),
             alias(2, "email", "Rahul Verma"),
         ],
-        variants(),
+        lexicon(),
     );
     let r = route_with("mail Rahul that I'll be late", &two, Context::default());
+    assert_eq!(r, L0Result::Miss);
+}
+
+#[test]
+fn a_name_that_may_be_an_ambiguous_alias_is_a_miss() {
+    // "rahul" is two contacts; "rahul xyzzy" is none. One way of reading it holds an ambiguous name,
+    // so L0 does not take the other.
+    let two = Aliases::new(
+        vec![
+            alias(1, "whatsapp_chat", "Rahul Sharma"),
+            alias(2, "whatsapp_chat", "Rahul Verma"),
+        ],
+        lexicon(),
+    );
+    let r = route_with("whatsapp rahul xyzzy hi", &two, Context::default());
     assert_eq!(r, L0Result::Miss);
 }
 
@@ -722,6 +734,61 @@ fn a_value_that_does_not_fit_its_kind_is_a_miss() {
     }
 }
 
+#[test]
+fn value_words_map_to_the_enum_values_they_name() {
+    for (text, skill, arg, value) in [
+        ("wifi chalu karo", "net.wifi", "state", "on"),
+        ("turn bluetooth band", "net.bluetooth", "state", "off"),
+        ("mirror my display", "display.topology", "mode", "clone"),
+        ("screen mirror karo", "display.topology", "mode", "clone"),
+        (
+            "switch display to laptop only",
+            "display.topology",
+            "mode",
+            "internal",
+        ),
+        (
+            "switch display to second screen",
+            "display.topology",
+            "mode",
+            "external",
+        ),
+    ] {
+        check_plan(text, &go(text), skill, &[(arg, E(value))]);
+    }
+    // A value word names only a value its own argument lists.
+    for text in [
+        "screen chalu karo",
+        "turn wifi mirror",
+        "wifi second screen",
+    ] {
+        assert_eq!(go(text), L0Result::Miss, "{text:?}");
+    }
+}
+
+#[test]
+fn a_slot_never_splits_a_word_as_said() {
+    // "google:best" and "wifi-off" are one word as said, so no slot may take part of either.
+    for text in ["google:best keyboards", "wifi-off"] {
+        assert_eq!(go(text), L0Result::Miss, "{text:?}");
+    }
+    // "mom,hi" is one word: the chat is all of it or none of it, never "mom" with "hi" sent.
+    let text = "whatsapp mom,hi there";
+    check_plan(
+        text,
+        &go(text),
+        "whatsapp.send",
+        &[("chat", S("mom,hi")), ("text", S("there"))],
+    );
+    let text = "whatsapp mom, hi there";
+    check_plan(
+        text,
+        &go(text),
+        "whatsapp.send",
+        &[("chat", A(1)), ("text", S("hi there"))],
+    );
+}
+
 /// Writes manifests to a fresh folder and loads them.
 fn temp_set(name: &str, files: &[(String, String)]) -> ManifestSet {
     let dir = std::env::temp_dir().join(format!("cay-l0-{name}-{}", std::process::id()));
@@ -750,7 +817,12 @@ fn two_skills_reading_one_utterance_equally_is_a_miss() {
         &[
             (
                 "t.one".into(),
-                manifest("t.one", 'a', "\"tea time\"", "\"brew {thing}\""),
+                manifest(
+                    "t.one",
+                    'a',
+                    "\"tea time\"",
+                    "\"brew {thing}\", \"tea {thing}\"",
+                ),
             ),
             (
                 "t.two".into(),
@@ -758,7 +830,7 @@ fn two_skills_reading_one_utterance_equally_is_a_miss() {
             ),
         ],
     );
-    let tie = Rules::new(&set, variants().clone());
+    let tie = Rules::new(&set, lexicon().clone());
     for text in ["tea time", "brew green tea"] {
         let r = route(
             &transcript(text),
@@ -862,11 +934,11 @@ fn filler_phrases_are_not_replies() {
 #[test]
 fn every_vocabulary_entry_is_normalised_short_and_closed_under_the_lexicon() {
     for (key, meaning) in vocabulary() {
-        let words = normalise::words(key, &Variants::new());
+        let words = normalise(key, &Lexicon::default());
         assert_eq!(words.join(" "), *key, "{key:?} is not normalised");
         assert!(words.len() <= MAX_REPLY_WORDS, "{key:?}");
         // A spelling the lexicon maps elsewhere has its canonical form listed with the same meaning.
-        let canonical = normalise::words(key, variants()).join(" ");
+        let canonical = normalise(key, lexicon()).join(" ");
         assert_eq!(
             vocabulary().get(&canonical),
             Some(meaning),
@@ -985,7 +1057,7 @@ proptest! {
         let text = words.join(" ");
         let r = route_with(&text, aliases(), ctx);
         if is_answer(&r) {
-            let norm = normalise::words(&text, variants()).join(" ");
+            let norm = normalise(&text, lexicon()).join(" ");
             prop_assert!(vocabulary().contains_key(&norm), "{:?}: {:?}", text, r);
         }
     }
@@ -1010,6 +1082,13 @@ proptest! {
         if let L0Result::Plan(p) = route(&t, rules(), aliases(), &ctx) {
             prop_assert_eq!(p.lines.len(), 1);
             prop_assert!(skills().get(&p.lines[0].skill.0).is_some());
+            // No two arguments were heard in the same word.
+            let mut spans: Vec<(u16, u16)> = p.lines[0].args.0.values().filter_map(|a| match a.prov() {
+                ArgProvenance::Transcript(s) => Some((s.from(), s.to())),
+                _ => None,
+            }).collect();
+            spans.sort_unstable();
+            prop_assert!(spans.windows(2).all(|w| w[0].1 < w[1].0), "{:?}", spans);
             for arg in p.lines[0].args.0.values() {
                 match (arg.value(), arg.prov()) {
                     (ArgValue::Alias(id, _), ArgProvenance::Alias(pid)) => prop_assert_eq!(id, pid),
@@ -1027,11 +1106,13 @@ proptest! {
 // ---- cost ------------------------------------------------------------------------------------
 
 /// The shipped skills plus synthetic ones up to 50, 500 aliases spread over the kinds (56 of each, as
-/// long as a full name), every manifest example and a 200-word typed message. A timing bar, so it runs
-/// only in an optimised build: `cargo test -p cay-core --release routing_stays`.
+/// long as a full name), every manifest example and a 200-word typed message. The 10 ms bar is for an
+/// optimised build (`cargo test -p cay-core --release routing_stays`). A debug build, which CI runs, is
+/// about 15 times slower (about 21 ms here) and is held to 100 ms: loose enough for a busy runner,
+/// tight enough to catch routing that got several times slower.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "timing bar; run with --release")]
 fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases() {
+    let bar = Duration::from_millis(if cfg!(debug_assertions) { 100 } else { 10 });
     let mut files: Vec<(String, String)> = [skills_dir(), skills_dir().join("chains")]
         .iter()
         .flat_map(|d| std::fs::read_dir(d).unwrap())
@@ -1065,7 +1146,7 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
             alias(1000 + i as i64, kinds[i % kinds.len()], &spoken)
         })
         .collect();
-    let many = Aliases::new(rows, variants());
+    let many = Aliases::new(rows, lexicon());
     let mut utterances: Vec<String> = skills().iter().flat_map(|m| m.examples.clone()).collect();
     utterances.push(format!(
         "whatsapp contact number 7 sharma {}",
@@ -1073,7 +1154,7 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
     ));
     utterances.push("haan, aur Rahul ko bhi bhej".into());
     let start = Instant::now();
-    let rules = Rules::new(&set, variants().clone());
+    let rules = Rules::new(&set, lexicon().clone());
     let build = start.elapsed();
     let mut worst = Duration::ZERO;
     for u in &utterances {
@@ -1082,12 +1163,6 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
         let _ = route(&t, &rules, &many, &Context::default());
         worst = worst.max(start.elapsed());
     }
-    assert!(
-        build < Duration::from_millis(10),
-        "building the tables took {build:?}"
-    );
-    assert!(
-        worst < Duration::from_millis(10),
-        "the slowest utterance took {worst:?}"
-    );
+    assert!(build < bar, "building the tables took {build:?}");
+    assert!(worst < bar, "the slowest utterance took {worst:?}");
 }

@@ -5,7 +5,7 @@
 //! separate step that this crate does not do yet, so a Devanagari word in a reference or a
 //! hypothesis is compared as written.
 
-use crate::lexicon::Lexicon;
+use cay_core::router::normalise::{Lexicon, normalise, strip_punctuation};
 
 /// z for a two-sided 95% interval (the 0.975 quantile of the standard normal).
 const Z_95: f64 = 1.959_963_984_540_054;
@@ -38,37 +38,6 @@ impl std::ops::Add for ErrorRate {
             reference_len: self.reference_len + other.reference_len,
         }
     }
-}
-
-/// Lowercases `text`, removes punctuation, splits on whitespace and maps each word through
-/// `lexicon`. Apostrophes are deleted ("don't" becomes "dont"); every other punctuation mark
-/// becomes a space ("ok,bhejo" becomes "ok bhejo").
-pub fn normalise(text: &str, lexicon: &Lexicon) -> Vec<String> {
-    strip_punctuation(&text.to_lowercase())
-        .split_whitespace()
-        .map(|w| lexicon.canonical(w).to_string())
-        .collect()
-}
-
-/// Deletes apostrophes and turns every other punctuation mark into a space. Also deletes the
-/// byte order mark, which Windows tools put at the start of UTF-8 files and which would
-/// otherwise stick to the first word.
-pub(crate) fn strip_punctuation(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !matches!(c, '\'' | '\u{2019}' | '\u{FEFF}'))
-        .map(|c| if is_punctuation(c) { ' ' } else { c })
-        .collect()
-}
-
-/// ASCII punctuation, the General Punctuation block, Latin-1 punctuation and the Devanagari
-/// danda and double danda. Devanagari vowel signs and other combining marks are kept.
-fn is_punctuation(c: char) -> bool {
-    c.is_ascii_punctuation()
-        || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}')
-        || matches!(
-            c,
-            '¡' | '§' | '«' | '¶' | '·' | '»' | '¿' | '\u{0964}' | '\u{0965}'
-        )
 }
 
 /// Word error rate of `hypothesis` against `reference`, both normalised with `lexicon`.
@@ -134,7 +103,7 @@ impl std::ops::Add for Share {
 /// Latin-script share: word tokens with no Devanagari code point, out of all word tokens.
 ///
 /// Words are the whitespace-separated tokens left after punctuation is removed as in
-/// [`normalise`]; no lowercasing or lexicon is applied. Devanagari is the Devanagari block
+/// `normalise`; no lowercasing or lexicon is applied. Devanagari is the Devanagari block
 /// and its two extension blocks, so Devanagari digits count as Devanagari and ASCII digits
 /// as Latin. A mixed token such as "fileको" counts as Devanagari.
 pub fn latin_share(text: &str) -> Share {
@@ -238,38 +207,11 @@ mod tests {
     }
 
     #[test]
-    fn normalise_lowercases_strips_punctuation_and_maps_variants() {
-        let l = lex("kro\tkaro\nhe\thai\n");
-        assert_eq!(
-            normalise("Ye file Kro, please!  He?", &l),
-            ["ye", "file", "karo", "please", "hai"]
-        );
-    }
-
-    #[test]
-    fn normalise_deletes_apostrophes_and_splits_on_other_marks() {
-        let l = Lexicon::default();
-        assert_eq!(normalise("don't ok,bhejo", &l), ["dont", "ok", "bhejo"]);
-        assert_eq!(normalise("“kya” — haan…", &l), ["kya", "haan"]);
-        assert_eq!(normalise("ये है।", &l), ["ये", "है"]);
-        assert_eq!(normalise("don\u{2019}t", &l), ["dont"]);
-        assert_eq!(normalise("ok\u{2030}haan\u{2049}", &l), ["ok", "haan"]);
-    }
-
-    #[test]
     fn normalise_drops_a_byte_order_mark() {
         let l = Lexicon::default();
         assert_eq!(normalise("\u{FEFF}ye file", &l), ["ye", "file"]);
         assert_eq!(wer("ye file", "\u{FEFF}ye file", &l).edits, 0);
         assert_eq!(latin_share("\u{FEFF} ye"), Share { count: 1, total: 1 });
-    }
-
-    #[test]
-    fn normalise_keeps_devanagari_vowel_signs() {
-        assert_eq!(
-            normalise("फ़ाइल खोलो", &Lexicon::default()),
-            ["फ़ाइल", "खोलो"]
-        );
     }
 
     #[test]
@@ -438,13 +380,6 @@ mod tests {
         fn wer_is_symmetric_in_edits(r in words(), h in words()) {
             let l = Lexicon::default();
             prop_assert_eq!(wer(&r, &h, &l).edits, wer(&h, &r, &l).edits);
-        }
-
-        #[test]
-        fn normalise_is_idempotent(text in "\\PC{0,40}") {
-            let l = lex("kro\tkaro\nhe\thai\n");
-            let once = normalise(&text, &l).join(" ");
-            prop_assert_eq!(normalise(&once, &l).join(" "), once);
         }
 
         #[test]

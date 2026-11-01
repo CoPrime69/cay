@@ -5,7 +5,7 @@ use std::fmt;
 
 use cay_skill_api::ids::AliasId;
 
-use super::normalise::{self, Variants};
+use super::normalise::{Lexicon, normalise};
 
 /// The similarity, 0 to 1, at or above which an alias is a candidate. To be calibrated on the dev
 /// split (est.).
@@ -94,11 +94,11 @@ impl fmt::Debug for Snap {
 }
 
 impl Aliases {
-    pub fn new(rows: Vec<Alias>, variants: &Variants) -> Aliases {
+    pub fn new(rows: Vec<Alias>, lexicon: &Lexicon) -> Aliases {
         let rows = rows
             .into_iter()
             .map(|alias| {
-                let words = normalise::words(&alias.spoken, variants);
+                let words = normalise(&alias.spoken, lexicon);
                 let folded: Vec<Vec<char>> = words.iter().map(|w| fold(w)).collect();
                 Row {
                     whole: folded.join(&' '),
@@ -266,7 +266,11 @@ mod tests {
     }
 
     fn table(rows: &[(i64, &str)]) -> Aliases {
-        let lex = Variants::from([("bhaai".to_string(), "bhai".to_string())]);
+        let lex = Lexicon::parse(
+            "bhaai	bhai
+",
+        )
+        .unwrap();
         Aliases::new(
             rows.iter()
                 .map(|&(id, s)| alias(id, "whatsapp_chat", s))
@@ -276,8 +280,12 @@ mod tests {
     }
 
     fn snap(t: &Aliases, said: &str) -> Snap {
-        let lex = Variants::from([("bhaai".to_string(), "bhai".to_string())]);
-        let w = normalise::words(said, &lex);
+        let lex = Lexicon::parse(
+            "bhaai	bhai
+",
+        )
+        .unwrap();
+        let w = normalise(said, &lex);
         let w: Vec<&str> = w.iter().map(String::as_str).collect();
         t.snap(&w, "whatsapp_chat")
     }
@@ -319,6 +327,13 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_lead_inside_the_band_is_several() {
+        // "rahul" scores 0.85 against part of "Rahul Sharma" and 0.8 against "Rahl": too close to pick.
+        let t = table(&[(1, "Rahul Sharma"), (2, "Rahl")]);
+        assert!(matches!(snap(&t, "rahul"), Snap::Several(c) if c.len() == 2));
     }
 
     #[test]
@@ -388,8 +403,8 @@ mod tests {
         #[test]
         fn snapping_never_panics(said in "\\PC{0,80}", spoken in proptest::collection::vec("\\PC{0,20}", 0..6)) {
             let rows = spoken.iter().enumerate().map(|(i, s)| alias(i as i64, "folder", s)).collect();
-            let t = Aliases::new(rows, &Variants::new());
-            let w = normalise::words(&said, &Variants::new());
+            let t = Aliases::new(rows, &Lexicon::default());
+            let w = normalise(&said, &Lexicon::default());
             let w: Vec<&str> = w.iter().map(String::as_str).collect();
             let _ = t.snap(&w, "folder");
         }
@@ -402,7 +417,7 @@ mod tests {
         assert_eq!(snap(&t, &"manan ".repeat(20)), Snap::None);
         let mut neg = alias(3, "whatsapp_chat", "Mom");
         neg.negative = true;
-        let t = Aliases::new(vec![neg, alias(4, "folder", "Mom")], &Variants::new());
+        let t = Aliases::new(vec![neg, alias(4, "folder", "Mom")], &Lexicon::default());
         assert_eq!(snap(&t, "mom"), Snap::None);
         assert_eq!(Aliases::empty().snap(&["mom"], "whatsapp_chat"), Snap::None);
         assert_eq!(Aliases::empty().snap(&[], "whatsapp_chat"), Snap::None);

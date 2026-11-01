@@ -289,11 +289,11 @@ its tables from the manifests and the romanisation-variant lexicon, and is rebui
 changes; `l0::route` only reads them. On the baseline laptop, release build, 50 skills and 500
 aliases: building the tables takes about 0.4 ms, and routing about 0.02 ms at the median, 0.3 ms at
 p95 and 1.5 ms for a 200-word typed message (`routing_stays_under_ten_milliseconds_…` holds a 10 ms
-bar).
+bar in a release build and 100 ms in the debug build CI runs).
 
 - **Normalisation.** Lowercase, apostrophes deleted, other punctuation turned into spaces, each
-  word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md). The
-  router keeps its own copy of that normaliser for now; the bench's lexicon loader is not reused.
+  word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md).
+  `router::normalise` holds the normaliser and the lexicon loader, and `cay-bench` scores with them.
 - **Order.** The closed reply vocabulary first, then a manifest's `phrases` (exact after
   normalisation), then its `patterns`.
 - **Replies.** `l0::reply` holds the one reply vocabulary: send, yes, a card's own verb ("delete
@@ -310,7 +310,15 @@ bar).
   wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
   two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
   a name that matched no alias may be at most three words; either way the pattern does not fit.
-  Element, duration, output and flag arguments are the model's.
+  A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
+  a message. Element, duration, output and flag arguments are the model's.
+- **Value words.** An enum slot takes one of its argument's values, or a word that names one:
+  "chalu" and "band" for `on` and `off`, "mirror", "laptop only" and "second screen" for the display
+  modes, each only where the argument lists that value. They live in the router, not the lexicon:
+  the lexicon holds spellings of one word, and the evals and the command generator use it too.
+- **Labels.** "click Projects" against the names of the elements on screen is not matched yet:
+  `Context` carries no element list until the overlay supplies one, so such an utterance misses
+  and the model reads it.
 - **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
   those words; a snapped name is the alias, with `Alias` provenance.
 - **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's
