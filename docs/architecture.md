@@ -78,6 +78,8 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
   supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
   output always has that line as its provenance, so the output never passes as the user's words.
+  A recipient must also be a name (text or an alias), so an enum value, number, time or switch the
+  router chose never names one.
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
@@ -122,8 +124,8 @@ implementation into one `Platform` value and hands it to the core.
   a test can assert that `check()` and `preview()` did nothing), fails a method's next call when a
   test scripts an error, returns the values set in its state, and emits events a test injects.
   A call that changes state is read back, so a skill's verify step works against the fakes
-  (`set_default` moves each default-device role it is given, `set_topology`, `set_wifi`; a
-  disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
+  (`set_default` moves each default-device role it is given, `set_mode`, `set_topology`,
+  `set_wifi`; a disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
   that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
   and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
   matches only a device list that names it. The fake `verify_p256` accepts only the message,
@@ -281,6 +283,33 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
+- **Display** (`display`, `WinDisplay`). The `Display` trait has two pairs of calls. A
+  `Topology` is opaque bytes only the backend can read, so it cannot name the mode a user asks
+  for or the mode a verify step checks; `mode` and `set_mode` do that, and `topology` and
+  `set_topology` stay the exact save and restore that undo records and the auto-revert keep.
+  `topology` saves the active paths and their modes from
+  `QueryDisplayConfig` as bytes (a version byte, the two counts, then the structs as Windows lays
+  them out), and `set_topology` hands them back to `SetDisplayConfig` with
+  `SDC_USE_SUPPLIED_DISPLAY_CONFIG`, so the display skill's auto-revert and undo put back the
+  same displays, arrangement, resolution and refresh rate; bytes it did not write are refused
+  before any call. The restore also passes `SDC_ALLOW_CHANGES`, so Windows adjusts a mode that no
+  longer fits instead of refusing and leaving the changed screens, and `SDC_SAVE_TO_DATABASE`,
+  so the restored configuration is what Windows remembers for those displays, as after any
+  other change; success does not say whether Windows adjusted anything, so the skill's verify
+  compares `topology` with the saved bytes. Adapter LUIDs change when Windows restarts, so a
+  topology saved before a restart may no longer apply. `mode` reads all paths: only the built-in
+  panel on is `Internal`; only external displays on is `External` when the panel is connected
+  but off, or when one display is on; otherwise all showing one desktop rectangle is `Clone` and
+  anything else `Extend`, so a PC with no panel and two monitors is `Clone` or `Extend`.
+  `set_mode` is Win+P, `SDC_APPLY` with the mode's `SDC_TOPOLOGY_*` flag,
+  which needs no admin; it first checks the connected targets on all paths and is `NotFound`
+  when a display the mode needs is missing (only one screen connected). Every call is
+  `Unsupported` in a remote session (`SM_REMOTESESSION`); without console access Windows
+  returns `ERROR_ACCESS_DENIED`, which is `Denied`, and `ERROR_GEN_FAILURE`, which some drivers
+  give for a mode change, stays `Os(31)` for the skill to handle. Nothing reads a monitor's
+  name or EDID. On the baseline laptop, with a debug build, the first read in a process took 3.3
+  to 6.2 ms and later reads of the active paths under 0.03 ms, and of all paths (`mode`) under
+  0.1 ms; a mode change took 0.15 to 0.53 s and the exact restore 0.12 s.
 
 ## 8. Model server client
 
@@ -450,3 +479,62 @@ or Finalising starts a new press.
 - **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
   inside a session belongs to the speech worker. The machine is told only that a session ended by
   voice, that speech was heard (for the silence limit) and that a final transcript is ready.
+
+## 11. Route lines
+
+The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
+that constrains its output for each request from the manifests (sent in llama-server's `grammar`
+field), and `parse_plan` reads the reply into a `Plan`. Both take the same `Request` (the
+transcript, the element list, the mode and the local clock) and share one set of rules, so the
+grammar lets the model emit only lines the parser reads.
+
+- **Lines.** The skill's short id, then one `|`-separated field per argument given, in manifest
+  order: a word span for `name` and `span` (`4` or `2-5`, from 1, inclusive), the value for
+  `enum`, digits within the manifest's bounds for `int` (0 to 999 when it gives none), `30m`,
+  `1h` or `3d` (up to three digits) or a clock time `at 18:30` for `dur`, `$n` (an earlier line,
+  from 0) for `ref`, an element id for `elem`, and for `flag` either `-` and a span (a negated
+  name) or the argument's own name (a switch): "launch 007 on not the work account and turn
+  wifi off" is `g|2|-6|wifi`. A skill with no arguments given is its short id alone. A span
+  covers the entity's own words ("switch steam to my alt account" gives `S|5`). `t16.step`
+  carries one or two actions instead: `k<id>` (click), `t<id>|<span>` (type the span into the
+  element), `e` (Enter), `su` and `sd` (scroll). `-` alone means no skill fits.
+- **Optional arguments.** An omitted optional argument has no field. Where leaving out different
+  optional arguments would fit the same fields, each field goes to the earliest argument that can
+  take it, so an optional argument is given with the earlier ones of the same shape.
+- **Drafts.** `>` ends the line of a skill with `drafts = true` whose `text` span is given: Cay
+  writes the text from those words, then waits for "send it" (`m|2|4-6>` for "mail Rahul that
+  I'll be late").
+- **Plans.** One to three lines. Every line but the last is a chainable skill, so a send is
+  always the last line; the exception is a trigger (a `trigger.*` skill), which is always the
+  second-to-last line, followed by the one `trigger_ok` line it runs: `1|1h` then `w|on`, or
+  `L|2`, `4|$0`, `w|on`.
+- **Requests.** A `Route` request allows every skill, and can leave out plans of several lines
+  or triggers; `Click` allows one `click` line and `Step` one `t16.step` line of up to
+  `max_actions` actions. A skill that needs an element appears only with a non-empty element
+  list, whose ids are one character class in the grammar; without one, a step can only press
+  Enter or scroll. A skill that acts on a site through Chrome, and a composite with such a step,
+  appears only while Chrome's bridge is connected. What a page says (an element's name or role)
+  never changes what a request allows. For the shipped skills, a 40-word command and a 60-id
+  list, the grammar is about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
+- **Provenance.** A span argument is the command's words with `Transcript` provenance of that
+  span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. An element is
+  `AppList` of the element list: the page labels it, so it never passes as the user's words and
+  never names a recipient. Every other field (an enum value, int, duration or switch) comes from
+  the router's reading of the whole command, so its provenance is the span of every word; the
+  router chose it, so it never names a recipient either. A clock time is the next time the
+  request's local clock shows it.
+- **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
+  refuses it, and the reply counts as no plan.
+- **Not built yet.** Vision skills are not filtered by tier or by whether vision is on: no shipped
+  manifest uses `route = "vision"`, so there is nothing to filter, and the filter comes with the
+  first one. The clarify grammar (one line for the pending task's skill, or `?`) comes with the
+  Clarify call that sends it. A reference is `$n` without a field (`$0.url`): manifests declare
+  no output fields, so the grammar could not list them.
+- **Tests.** `crates/cay-core/tests/data/manifest_examples.tsv` gives every manifest example its
+  expected line (or why no single plan carries it), and `generated_rows.tsv` is a sample of the
+  synthetic command set with the generator's own reading of each line (`route_rows.py` makes
+  it). Each line must parse to that reading and pass the generated grammar, through a small GBNF
+  recognizer in the tests; property tests check that random valid lines read back as written
+  and that the grammar and the parser agree on damaged ones. The rows are the test's fixtures, so
+  they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
+  grammars to a real llama-server through `llm::ChildClient`.

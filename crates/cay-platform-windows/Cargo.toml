@@ -18,6 +18,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_Graphics_Dxgi",
 ] }
 windows-sys = { version = "=0.61.2", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
