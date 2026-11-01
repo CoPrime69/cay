@@ -307,8 +307,9 @@ press gets the next utterance id, which is the speech worker's `utt`, and a fina
 paired with the utterance it names. Utterances are routed in press order: one whose final comes
 early waits for the earlier finals, so a key pressed again while a final is still decoding starts
 a new utterance and both are routed in press order. The caller sends one final for every
-finalised utterance, even an empty or failed one, since later utterances wait for it; a final for an utterance the machine no longer awaits,
-such as one finalised before an emergency stop or a cancelled capture, routes nothing. In Typing,
+finalised utterance, even an empty or failed one, since later utterances wait for it; a
+final for an utterance the machine no longer awaits, such as one finalised before an emergency
+stop or a cancelled capture, routes nothing. In Typing,
 Enter routes the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing
 or Finalising starts a new press.
 
@@ -317,8 +318,11 @@ or Finalising starts a new press.
 - **Games.** While a fullscreen game is in front, key-down captures without warming the models
   (the command runs in game mode), and a tap opens nothing, because typing needs the island:
   commands are spoken, by push-to-talk or a double-tap session.
-- **Esc.** The listening pill never takes focus, so the backend must report Esc while the pill
-  shows as well as while the text box has focus. In Idle and Finalising, Esc does nothing here.
+- **Esc.** Esc cancels a voice capture while the listening pill shows. The pill never takes
+  focus, so Cay registers Esc through the `Hotkeys` trait only while the pill is listening and
+  unregisters it the moment the pill closes; no other key becomes global, and Esc, Enter and
+  digits otherwise reach Cay only while the island has focus. In Idle and Finalising, Esc does
+  nothing here.
 - **Wakeups.** `next_wake` says when to send the next tick: the hold threshold, the double-tap
   window or the silence limit. Idle, Holding, Typing and Finalising have no timer, so an idle Cay
   never wakes for the hotkey.

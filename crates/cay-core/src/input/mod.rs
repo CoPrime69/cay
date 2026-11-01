@@ -37,8 +37,9 @@ pub enum Input {
     FinalTranscript(u64),
     /// Enter in the text box.
     Enter,
-    /// Esc while the island shows (the text box, or the pill while listening): closes the text
-    /// box, or cancels a capture.
+    /// Esc in the focused text box, or while the listening pill shows (Esc is registered through
+    /// the `Hotkeys` trait only while the pill is listening): closes the text box, or cancels a
+    /// capture.
     Esc,
     /// The text box lost focus.
     FocusLost,
