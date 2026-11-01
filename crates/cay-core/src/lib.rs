@@ -5,6 +5,7 @@ pub mod ext;
 pub mod gpu;
 pub mod grammar;
 pub mod input;
+pub mod know;
 pub mod llm;
 pub mod memory;
 pub mod model;

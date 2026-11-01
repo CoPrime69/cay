@@ -9,5 +9,6 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read, refuses secrets, and finds them again for a request.
 - Memory is sealed under keys kept outside the database; forgetting deletes the keys first, and a lost key starts a new memory and keeps the old file.
 - Repository scaffold: workspace, crate skeletons, contributor files.

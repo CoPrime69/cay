@@ -431,7 +431,7 @@ impl Memory {
 
     /// After a committed delete: moves the log into the file and truncates it. When a reader holds
     /// the log this waits and gives up; the delete stands, and a later checkpoint finishes the job.
-    fn drop_old_pages(&self) {
+    pub(crate) fn drop_old_pages(&self) {
         let _ = self.truncate_log();
     }
 

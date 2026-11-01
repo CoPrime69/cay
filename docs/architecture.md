@@ -200,6 +200,30 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   and open. `Aliases::from_store` fills the snapper from `alias_table` and the use counts;
   `Aliases::zero` overwrites it for Dormant. Learning the same name and target counts a use; a
   "not this one" flips that row.
+- **Personal memory.** `cay-core::know` writes `entities`, `memories` and `outcome_notes`, each change
+  with a `memory_audit` row that holds no content. `Writer::propose` takes a `Candidate` through the
+  secret filter (`looks_secret`: passwords, PIN and OTP phrasing, CVV, Luhn-valid card numbers, Aadhaar
+  and PAN forms; refused with `MEMORY_SECRET_REFUSED`), the taint rule (a tainted instruction,
+  relationship, recipient, address or account is dropped), the note rule (no predicate and no explicit
+  "remember that" asks), the duplicate check and the conflict rules, then stores it active or pending.
+  A typed statement's text is made from its predicate and value, so no sentence can be stored as one;
+  only an explicit note keeps the user's words. Tainted and learned rows stay pending in every
+  learning mode; `confirm` makes a tainted one `confirmed` with a sealed `from_untrusted` bit. Two told
+  values that disagree within 30 days ask (`resolve_conflict` applies the answer); an older one is
+  superseded and kept 30 days for `undo`; a learned value never replaces a told one. The setting
+  "don't learn" drops what was not explicit. Notes come from a template over verified fields; a page or
+  email field must have passed its card and match its pattern, and taints the note. `prune` applies
+  retention. The vocabulary is `skills/predicates.toml` (`cay_skill_api::predicates`), which the skill
+  loader and the command generator skip. The model call stays behind `know::extract::Extractor`;
+  `parse_mem_line` reads its line. No `Debug` here prints what a row says.
+- **Retrieval.** `know::MemIndex` is built from the opened active memories, notes, open agenda items
+  and entity names, and overwrites them on drop; a deadline makes the build give up, and that command
+  goes on with facts and aliases only. A request first looks for named entities (the alias snapper's
+  matching), then the given domain's about-you rows and active instructions, then BM25 over normalised
+  words plus each predicate's label, domain and `terms`. Rows are scored 3 for a structural match, 1 for
+  normalised BM25, 0.5 for recency and 0.5 for log uses, and cut to 40 tokens on the fast path or 600 for
+  planning. Tainted and expired rows never enter a prompt, and `for_card` can still find a tainted note.
+  A sensitive row needs its own domain; with none given, the request's best lexical hit decides.
 - **Action history.** `episodes` keeps one row per finished task: the skill id, alias ids, a fixed
   outcome name, counts and timings, so no field can hold what the user said. A skill id that is not
   dotted identifiers is refused. `episodes_prune` keeps the newest 500 rows of the last 30 days. The

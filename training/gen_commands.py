@@ -89,6 +89,8 @@ def load_skills(skills_dir=SKILLS_DIR):
     """Every manifest under skills_dir, by id, with its arguments in manifest (route-line) order."""
     skills = {}
     for path in sorted(skills_dir.rglob("*.toml")):
+        if path.name == "predicates.toml":  # The memory vocabulary, not a skill.
+            continue
         m = tomllib.loads(path.read_text(encoding="utf-8"))
         args = tuple(Arg(name, spec["kind"], spec.get("optional", False), tuple(spec.get("values", ())),
                          spec.get("min"), spec.get("max"))

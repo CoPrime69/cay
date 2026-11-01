@@ -972,4 +972,6 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) use known::fixtures as known_fixtures;
+#[cfg(test)]
 mod sealed_open_tests;
