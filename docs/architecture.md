@@ -223,6 +223,25 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
+- **Audio devices** (`audio`, `WinAudio`). `devices` lists the active playback and capture
+  endpoints (`IMMDeviceEnumerator`) with each one's endpoint id, friendly name, direction and the
+  roles (console, multimedia, communications) it is the default for, so the microphone picker
+  can offer the default, the communications default and each device. A capture endpoint is
+  marked loopback when it records what the PC plays, like a Realtek codec's "Stereo Mix": its
+  form factor is unknown and its jack is the generic analog connector, while microphones and
+  headsets name their kind; virtual cables are not recognised yet. `set_default` makes an
+  active endpoint the default for each role asked through `IPolicyConfig`, the undocumented
+  interface the Sound control panel uses, declared by hand from the MIT-licensed
+  AudioDeviceCmdlets. An id that is not an active endpoint is `NotFound` (Core Audio's
+  `E_NOTFOUND` is read as that at the lookup), a Windows build without the interface is
+  `Unsupported`, and a refused switch is `Os(code)`; on any of these the caller opens the Sound
+  panel instead. Roles set before a refused one stay set; the previous defaults are the undo
+  record. Each call initialises COM for itself: it joins the multithreaded apartment, or uses
+  the single-threaded one a thread already has and leaves it initialised, and releases every
+  object before it returns. On the baseline laptop (Windows 11 25H2) a `devices` call with four
+  endpoints took 21 to 72 ms in a release build, the first call in a process the slowest, and
+  setting one role 32 to 36 ms in a debug build. The microphone, ducking and cue
+  methods come with capture, when `WinAudio` implements `Audio`.
 
 ## 8. Model server client
 
