@@ -212,7 +212,9 @@ fn check_provenance(plan: &Plan) {
                     assert!(!line.args.provenance_ok_for_send(name), "{name}");
                 }
                 (v, ArgProvenance::Transcript(s)) if !matches!(v, ArgValue::Elem(..)) => {
-                    assert_eq!((s.from(), s.to()), (1, n), "{name}")
+                    assert_eq!((s.from(), s.to()), (1, n), "{name}");
+                    // The router chose or wrote it, so it is not the user's words.
+                    assert!(!line.args.provenance_ok_for_send(name), "{name}");
                 }
                 (v, p) => panic!("{name}: {v:?} with provenance {p:?}"),
             }
@@ -493,6 +495,30 @@ fn site_skills_appear_only_with_the_bridge() {
     };
     assert!(parse(set, &click_off, "K|a").is_err() && parse(set, &click_off, "c|a").is_ok());
     assert!(parse(set, &click, "K|a").is_ok());
+}
+
+/// An enum value, int, duration, clock time, switch or step action is the router's choice, not
+/// words the user said, so it never names a recipient although its provenance is the command.
+#[test]
+fn a_value_the_router_chose_never_names_a_recipient() {
+    let set = skills();
+    let t = words(6);
+    let l = list("ab");
+    let req = request(&t, Some(&l), ROUTE);
+    for (line, arg) in [
+        ("w|on", "state"),
+        ("V|30", "level"),
+        ("g|2|wifi", "wifi"),
+        ("1|1h\nw|on", "dur"),
+        ("T|ka", "act1"),
+    ] {
+        let plan = parse(set, &req, line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        let args = &plan.lines[0].args;
+        assert!(args.get(arg).is_some(), "{line:?} has no {arg}");
+        assert!(!args.provenance_ok_for_send(arg), "{line:?}: {arg}");
+    }
+    let plan = parse(set, &req, "s|1\nw|on").unwrap();
+    assert!(!plan.lines[1].args.provenance_ok_for_send("state"));
 }
 
 #[test]
@@ -1392,6 +1418,7 @@ proptest! {
         junk in prop::collection::vec(0usize..JUNK.len(), 0..12),
         start in 0usize..3,
         damage in any::<bool>(),
+        bridge in any::<bool>(),
     ) {
         let set = skills();
         let r = random_line(set, &mut Choices { seq: &seq, at: 0, damage });
@@ -1421,7 +1448,11 @@ proptest! {
         let line: String = line.concat();
         let t = words(r.words);
         let l = list(&r.ids);
-        let req = request(&t, (!r.ids.is_empty()).then_some(&l), r.mode);
+        // Without the bridge, a line naming a site skill must fail both.
+        let req = Request {
+            bridge,
+            ..request(&t, (!r.ids.is_empty()).then_some(&l), r.mode)
+        };
         let parsed = parse(set, &req, &line);
         let parser_ok = matches!(parsed, Ok(_) | Err(ParseError::NoSkill));
         let grammar_ok = grammar(set, &req).accepts(&line);

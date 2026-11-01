@@ -78,6 +78,8 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
   supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
   output always has that line as its provenance, so the output never passes as the user's words.
+  A recipient must also be a name (text or an alias), so an enum value, number, time or switch the
+  router chose never names one.
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
@@ -464,14 +466,21 @@ grammar lets the model emit only lines the parser reads.
   span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. An element is
   `AppList` of the element list: the page labels it, so it never passes as the user's words and
   never names a recipient. Every other field (an enum value, int, duration or switch) comes from
-  the router's reading of the whole command, so its provenance is the span of every word. A
-  clock time is the next time the request's local clock shows it.
+  the router's reading of the whole command, so its provenance is the span of every word; the
+  router chose it, so it never names a recipient either. A clock time is the next time the
+  request's local clock shows it.
 - **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
   refuses it, and the reply counts as no plan.
+- **Not built yet.** Vision skills are not filtered by tier or by whether vision is on: no shipped
+  manifest uses `route = "vision"`, so there is nothing to filter, and the filter comes with the
+  first one. The clarify grammar (one line for the pending task's skill, or `?`) comes with the
+  Clarify call that sends it. A reference is `$n` without a field (`$0.url`): manifests declare
+  no output fields, so the grammar could not list them.
 - **Tests.** `crates/cay-core/tests/data/manifest_examples.tsv` gives every manifest example its
   expected line (or why no single plan carries it), and `generated_rows.tsv` is a sample of the
   synthetic command set with the generator's own reading of each line (`route_rows.py` makes
   it). Each line must parse to that reading and pass the generated grammar, through a small GBNF
   recognizer in the tests; property tests check that random valid lines read back as written
-  and that the grammar and the parser agree on damaged ones. An ignored test loads the grammars
-  into a real llama-server.
+  and that the grammar and the parser agree on damaged ones. The rows are the test's fixtures, so
+  they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
+  grammars to a real llama-server through `llm::ChildClient`.
