@@ -40,7 +40,7 @@ jobs:
       - run: cargo clippy --locked -p cay-core -p cay-skill-api -p cay-platform --all-targets --all-features -- -D warnings
 
   # Proves the OS-free crates build and pass their tests without Windows (not Linux support);
-  # lint-linux lints the same crates.
+  # lint-linux lints the same crates except cay-skills, which clippy-windows lints.
   test-portable:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

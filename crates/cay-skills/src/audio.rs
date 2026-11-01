@@ -169,7 +169,12 @@ impl Skill for SwitchOutput {
             let communications = default_for(&all, |r| r.communications);
             if let Err(e) = audio.set_default(&d.id, ALL) {
                 // Roles set before the refusal stay set, and a failed step leaves no undo to offer.
-                let _ = restore(each_role(&console, &multimedia, &communications), ctx);
+                if restore(each_role(&console, &multimedia, &communications), ctx).is_err() {
+                    return Err(fail(format!(
+                        "I couldn't switch to {}, and the old device couldn't be put back. Check the Sound panel. ({e})",
+                        d.name
+                    )));
+                }
                 return Err(e.into());
             }
             UndoRecord::AudioDefault {
@@ -359,6 +364,52 @@ mod tests {
         assert_eq!(defaults(&w, "spk"), ALL);
     }
 
+    /// Speakers hold two roles and the first headphones the third.
+    fn mixed_world() -> World {
+        let w = world();
+        {
+            let mut s = w.fakes.audio.state();
+            s.devices[0].default_for.communications = false;
+            s.devices[1].default_for.communications = true;
+        }
+        w
+    }
+
+    #[test]
+    fn a_role_refused_after_others_were_set_puts_each_back_on_its_own_device() {
+        let w = mixed_world();
+        w.fakes
+            .audio
+            .log
+            .fail_next("set_default.communications", PlatformError::Os(5));
+        assert!(matches!(
+            SwitchOutput.run(&named("sony"), &w.ctx()),
+            Err(SkillError::Platform(PlatformError::Os(5)))
+        ));
+        assert_eq!(defaults(&w, "hp2"), Roles::default());
+        assert!(defaults(&w, "spk").console && defaults(&w, "spk").multimedia);
+        assert!(defaults(&w, "hp").communications);
+    }
+
+    #[test]
+    fn a_restore_that_fails_says_so_and_keeps_the_switch_code() {
+        let w = mixed_world();
+        let log = &w.fakes.audio.log;
+        // The switch is refused at the last role, and so is that role's restore, with another code.
+        log.fail_next("set_default.communications", PlatformError::Os(5));
+        log.fail_next("set_default.communications", PlatformError::Os(7));
+        let Err(SkillError::Precondition(UserText(said))) =
+            SwitchOutput.run(&named("sony"), &w.ctx())
+        else {
+            panic!("a sentence");
+        };
+        assert!(said.contains("couldn't be put back"), "{said}");
+        assert!(said.contains("Headphones (Sony)"), "{said}");
+        assert!(said.contains("os error 5"), "{said}");
+        assert!(!said.contains("os error 7"), "{said}");
+        assert!(defaults(&w, "spk").console && defaults(&w, "spk").multimedia);
+    }
+
     #[test]
     fn verify_notices_a_role_left_behind() {
         let w = world();
@@ -391,12 +442,34 @@ mod tests {
     fn undo_skips_a_role_with_no_earlier_default() {
         let w = world();
         let rec = UndoRecord::AudioDefault {
-            console: "spk".into(),
+            console: "hp".into(),
             multimedia: String::new(),
             communications: String::new(),
         };
         SwitchOutput.undo(&rec, &w.ctx()).unwrap();
         assert_eq!(w.fakes.audio.log.calls().len(), 1);
+        let only_console = Roles {
+            console: true,
+            ..Roles::default()
+        };
+        assert_eq!(defaults(&w, "hp"), only_console);
+    }
+
+    #[test]
+    fn undo_reports_the_first_of_two_failures() {
+        let w = world();
+        let log = &w.fakes.audio.log;
+        log.fail_next("set_default", PlatformError::NotFound);
+        log.fail_next("set_default", PlatformError::Os(7));
+        let rec = UndoRecord::AudioDefault {
+            console: "hp".into(),
+            multimedia: "hp".into(),
+            communications: "hp".into(),
+        };
+        assert!(matches!(
+            SwitchOutput.undo(&rec, &w.ctx()),
+            Err(SkillError::Platform(PlatformError::NotFound))
+        ));
     }
 
     #[test]

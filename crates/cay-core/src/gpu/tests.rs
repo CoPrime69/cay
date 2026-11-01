@@ -428,6 +428,23 @@ fn a_stream_that_found_its_child_gone_stops_the_requests_behind_it() {
 }
 
 #[test]
+fn a_failed_or_timed_out_stream_leaves_its_child_up() {
+    for outcome in [
+        GpuOutcome::Failed(LlmError::Http { status: 500 }),
+        GpuOutcome::Timeout,
+    ] {
+        let mut q = Q::new();
+        let (a, _) = q.add(CallKind::Click, false);
+        let (b, _) = q.add(CallKind::Score, false);
+        let acts = q.fin(a, outcome.clone());
+        assert_eq!(acts, [Action::Finished { id: a, outcome }, start(b),]);
+        q.fin(b, done());
+        let (c, acts) = q.add(CallKind::Click, false);
+        assert_eq!(acts, [start(c)]);
+    }
+}
+
+#[test]
 fn a_partial_for_another_child_is_not_replaced() {
     let mut q = Q::new();
     q.add(CallKind::Click, false);

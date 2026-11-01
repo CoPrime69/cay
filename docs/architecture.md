@@ -809,6 +809,7 @@ pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Canc
 - **Deadlines and children.** No deadline is under `MIN_DEADLINE` (2 s). `tick` reports a miss once,
   and `next_wake` is `None` while idle; `active_deadline` is the floored deadline to stream with.
   `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
-  `child_up`.
+  `child_up`. A lost connection doesn't prove the child died, so on `ChildGone` the driver probes
+  `/health` and calls `child_up` once it answers.
 - **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
   speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.

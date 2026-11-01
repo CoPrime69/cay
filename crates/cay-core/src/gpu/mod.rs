@@ -407,10 +407,6 @@ impl<B> GpuQueue<B> {
                     out.push(finished(entry.id, GpuOutcome::Dropped));
                     continue;
                 }
-                if self.down.contains(&entry.req.target) {
-                    out.push(finished(entry.id, GpuOutcome::ChildGone));
-                    continue;
-                }
                 out.push(Action::Start {
                     id: entry.id,
                     child: entry.req.target,

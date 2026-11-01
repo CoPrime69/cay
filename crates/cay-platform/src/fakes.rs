@@ -363,7 +363,8 @@ impl Drop for FakeCapture {
 }
 
 /// Fake [`Audio`]: a microphone fed with injected frames, scripted devices whose default roles
-/// `set_default` moves, recorded cues.
+/// `set_default` moves one at a time, recorded cues. `set_default.console`, `.multimedia` and
+/// `.communications` script a refusal of that role alone, which leaves the roles before it moved.
 pub type FakeAudio = Fake<AudioState>;
 
 impl FakeAudio {
@@ -399,18 +400,21 @@ impl Audio for FakeAudio {
             .ok_or(PlatformError::NotFound)?
             .output;
         // Only the roles given move; a switch that misses one leaves it on the old device.
-        for d in s.devices.iter_mut().filter(|d| d.output == output) {
-            let is = d.id == *id;
-            let r = &mut d.default_for;
-            if roles.console {
-                r.console = is;
+        let mut set = |method: &'static str, role: fn(&mut Roles) -> &mut bool| {
+            self.log.query(method)?;
+            for d in s.devices.iter_mut().filter(|d| d.output == output) {
+                *role(&mut d.default_for) = d.id == *id;
             }
-            if roles.multimedia {
-                r.multimedia = is;
-            }
-            if roles.communications {
-                r.communications = is;
-            }
+            Ok(())
+        };
+        if roles.console {
+            set("set_default.console", |r| &mut r.console)?;
+        }
+        if roles.multimedia {
+            set("set_default.multimedia", |r| &mut r.multimedia)?;
+        }
+        if roles.communications {
+            set("set_default.communications", |r| &mut r.communications)?;
         }
         Ok(())
     }

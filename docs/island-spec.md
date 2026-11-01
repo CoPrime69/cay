@@ -2,8 +2,12 @@
 
 The island is the small window at the top of the screen that Cay shows on every command. This
 document is what a builder of the Direct2D island works from: its anatomy, states, transitions,
-sizes, timings, cards, copy, panels, settings, tray and first run. Screenshots of the approved
-design are added here once it is signed off; rendering goldens are made from that design.
+sizes, timings, cards, copy, panels, settings, tray and first run.
+
+**A pre-version.** The look is provisional: UI requirements develop through testing, so island code
+doesn't wait for a design sign-off. It starts plain and keeps its look behind a thin drawing layer, so
+a later redesign doesn't touch behaviour. The safety behaviour (send gate, `arm_delay`, typing through
+a card, the Esc rule) is not provisional.
 
 **One home per number.** Every size is in [Sizes](#sizes) and every timing in [Timings](#timings);
 the rest of this document uses their names. Type and border sizes are in [Type and colour](#type-and-colour). Sound lengths are in [Sounds](#sounds) and setting
@@ -13,7 +17,7 @@ and the stop's limit (`STOP_DEADLINE`) in section "Scheduler". Every figure here
 marked (est.), until the island is built and measured.
 
 **Not fixed here.** Corner radii, shadows, padding, button and row heights and icon drawings are
-not numbered in this document; they come from the approved design.
+not numbered in this document; they belong to the drawing layer.
 
 **Where the code goes.** The state machine, scenes and input are platform-free and live in
 `cay-app`; the window, drawing, animation and accessibility provider live in
@@ -30,18 +34,12 @@ with the screen's resolution.
 | `top_margin` | Gap between the screen's top edge (or a top-docked taskbar) and the island | 12 px (est.) |
 | `titlebar_zone` | The foreground window's top edge within this of the screen top moves the island | 48 px (est.) |
 | `titlebar_gap` | Gap below that window's top strip when the island moves | 8 px (est.) |
-| `pill` | Pill width and height | 320 × 44 px (est.) |
-| `pill_wide` | Pill width while the transcript runs past `pill_grow_at` | 420 px (est.) |
-| `pill_grow_at` | Transcript length that widens the pill | 28 characters (est.) |
-| `pill_min` | Pill's smallest width | 240 px (est.) |
+| `island_width` | The island's one width, in every state | 420 px (est.) |
+| `island_height_max` | The height the island grows to with its content | 360 px (est.) |
 | `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
 | `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
 | `mic_menu_width` | Mic menu width | 280 px (est.) |
 | `mic_menu_rows` | Rows before the mic menu scrolls | 8 (est.) |
-| `card_width` | Card width | 420 px (est.) |
-| `card_width_large` | Card width when text is scaled past `text_scale_max` | 480 px (est.) |
-| `card_height` | Card height, by content | 96–360 px (est.) |
-| `card_body_max` | Height of a card's scrollable body | 240 px (est.) |
 | `unknown_strip` | Height of the screenshot strip on an unknown-effect card | 160 px (est.) |
 | `chip_height` | Chip row height | 28 px (est.) |
 | `chip_width` | Task chip width, by label | 96–160 px (est.) |
@@ -54,9 +52,8 @@ with the screen's resolution.
 | `hc_border` | Border in a high-contrast theme | 2 px (est.) |
 
 Text scaling applies to type and to whatever holds one line of it: a chip's height and width
-limits and `pill_min` grow with the text scale, with `pill_min` never above the `pill` width.
-`card_width` and `card_height` do not grow; past `card_body_max` or `card_height`, the body
-scrolls.
+limits grow with the text scale. `island_width` and `island_height_max` do not grow; past
+`island_height_max`, the text scrolls inside the island.
 
 ## Timings
 
@@ -78,11 +75,11 @@ scrolls.
 | `mic_using_line` | "Using {name}" shows for | 2 s (est.) |
 | `mic_menu_open` | Opening the mic menu takes under | 50 ms (est.) |
 | `mic_reopen` | The capture stream reopens on a new device in | 150 ms (est.) |
-| `show_spring` | Pill show and pill-to-card height: spring, damping 0.8, from scale 0.92 to 1.0 with a fade | 180–220 ms (est.) |
+| `show_spring` | The island popping up and its height changing: spring, damping 0.8, from scale 0.92 to 1.0 with a fade | 180–220 ms (est.) |
 | `hide_fade` | Hide fades out over | 120 ms (est.) |
 | `content_delay` | A card's content fades in after the height starts | 60 ms (est.) |
 | `chip_slide` | Chips slide in from the left, staggered 30 ms | 120 ms (est.) |
-| `shimmer_loop` | One linear sweep of a band 40% lighter across the pill | 1.2 s (est.) |
+| `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s (est.) |
 | `waveform_rate` | The 12 bars redraw at 60 fps on AC, 30 on battery, 15 with reduced motion | 60 / 30 / 15 fps (est.) |
 | `tick_draw` | Stroke-draw of a verified step's tick | 160 ms (est.) |
 | `reduced_fade` | The cross-fade that replaces every spring with reduced motion | 90 ms (est.) |
@@ -105,17 +102,19 @@ scrolls.
   island; both below a UAC prompt, by Windows' rule. While visible, the island re-asserts
   `HWND_TOPMOST` with `SWP_NOACTIVATE` when another topmost window goes above it, never during a
   fullscreen game.
-- **Pill.** Used by Listening, Typing and Thinking. `pill` wide, `pill_wide` while a transcript runs
-  past `pill_grow_at`. A transcript too long for the pill keeps its newest words in view and fades
-  out at the left edge; it is never cut with "…". `pill_min` applies only where the work area
-  cannot hold the `pill` width.
-- **Mic control.** The Typing pill and the Listening pill in a session carry the mic glyph at the
+- **Island.** One window, `island_width` wide in every state, that pops up. Its height follows its
+  content, growing as speech gets longer, up to `island_height_max`; past that the text scrolls inside
+  it. A live transcript keeps its newest words in view and is never cut with "…".
+- **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
   left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). A push-to-talk hold shows the
   glyph without the chevron, since the hand stays on the key.
-- **Card.** Used by Question, Confirm, Progress, Done and Error. `card_width` wide, `card_height`
-  tall by content, with a body scrolling inside `card_body_max`. A long message scrolls in the card
-  and never grows it past `card_height`.
-- **Chip row.** Below the pill or card, or alone at the top of the screen when the island is hidden
+- **Card.** The island showing Question, Confirm, Progress, Done or Error. A long message scrolls in
+  the card and never grows it past `island_height_max`.
+- **App icons.** Cards always show the app's icon. Cay keeps a local icon list on the PC, read from each
+  installed app at run time, and ships no brand logos. A website uses the site's own icon through the
+  extension, and anything without an icon gets a letter tile. A skill names its app; the island reads
+  the list.
+- **Chip row.** Below the island or card, or alone at the top of the screen when the island is hidden
   and tasks remain.
 - **Overlay badges.** Rounded squares of `badge` size, each with one symbol, in a separate
   click-through window spanning the target window's monitor; at most `badges_max`, nearest the
@@ -128,9 +127,9 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | State | Entry | Shows | Accepts | Exit |
 | --- | --- | --- | --- | --- |
 | Hidden | Start; Done or Error timing out; Esc; a click outside while idle | Nothing; the tray icon only | Hotkey, tray | To Listening, Typing or a panel |
-| Listening | Hotkey down; session start | Pill: mic glyph, live waveform, live transcript with the committed part solid and the tail dimmed; a small "session" tag in a session | Speech; Esc (see [Esc](#esc-while-the-pill-listens)); the stop hotkey | Key up after a hold, or end of turn in a session: Thinking. A tap: Typing, unless a second tap starts a session. Esc or stop: Hidden |
-| Typing | A tap of the hotkey; clicking the Listening pill; tray "Open Cay" | Pill: mic glyph and chevron, a text field with the placeholder, a send glyph | Typing; Enter; Esc; ↑ for the last command | Enter on non-empty text: Thinking. Esc or lost focus: Hidden |
-| Thinking | A final transcript, or Enter | Pill with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
+| Listening | Hotkey down; session start | Island: mic glyph, live waveform, live transcript with the committed part solid and the tail dimmed; a small "session" tag in a session | Speech; Esc (see [Esc](#esc-while-the-island-listens)); the stop hotkey | Key up after a hold, or end of turn in a session: Thinking. A tap: Typing, unless a second tap starts a session. Esc or stop: Hidden |
+| Typing | A tap of the hotkey; clicking the Listening island; tray "Open Cay" | Island: mic glyph and chevron, a text field with the placeholder, a send glyph | Typing; Enter; Esc; ↑ for the last command | Enter on non-empty text: Thinking. Esc or lost focus: Hidden |
+| Thinking | A final transcript, or Enter | Island with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
 | Progress | A step runs | Card: one line per step, a tick as each verifies, a spinner on the current one, lock waits named ("waiting: you're typing"), a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
@@ -143,7 +142,7 @@ stateDiagram-v2
   Hidden --> Listening: hotkey down, session start
   Hidden --> Typing: tray Open Cay
   Listening --> Thinking: key up, end of turn
-  Listening --> Typing: a tap, or a click on the pill
+  Listening --> Typing: a tap, or a click on the island
   Listening --> Hidden: Esc, stop
   Typing --> Thinking: Enter
   Typing --> Hidden: Esc, focus lost
@@ -167,7 +166,7 @@ stateDiagram-v2
 
 | From | Event | Guard | Action | To |
 | --- | --- | --- | --- | --- |
-| Hidden | Hotkey down, session start | Not withheld for a game | Show the pill; "listen" cue; record the previous window | Listening |
+| Hidden | Hotkey down, session start | Not withheld for a game | Show the island; "listen" cue; record the previous window | Listening |
 | Hidden | Tray "Open Cay" | | Activate the window; open the text field | Typing |
 | Listening | Final transcript | | Shimmer; transcript | Thinking |
 | Listening | Stop hotkey, Esc | | Hide; "stop" cue on the stop | Hidden |
@@ -200,20 +199,20 @@ blocks input while it animates.
 The island never steals focus. `Listening`, `Thinking`, `Progress`, `Done` and `Error` never activate
 the window. Typing and the panels take focus when they open, using the foreground right the hotkey
 press granted. Question and Confirm show without taking focus, so typing in another app can never
-confirm a card; they take focus on a hotkey tap or on a click into them. A tap while a card or
+confirm a card; they take focus only on a hotkey tap or a click into them. A tap while a card or
 question shows brings the island forward with focus, so a keyboard-only user can answer any card
-after one tap. A click on the Thinking pill gives it focus without changing the state.
+after one tap. A click on the Thinking island gives it focus without changing the state.
 
 When the island stops needing focus, focus goes back to the window that had it before the hotkey,
 after checking that window still exists. Cay always acts on the last foreign foreground window, and
 each task keeps its own target window.
 
-### Esc while the pill listens
+### Esc while the island listens
 
-Esc cancels a voice capture while the Listening pill shows, even though another app has focus. Cay
-registers Esc as a temporary hotkey when the pill opens and releases it the moment the pill closes.
+Esc cancels a voice capture while the Listening island shows, even though another app has focus. Cay
+registers Esc as a temporary hotkey when the island opens and releases it the moment the island closes.
 No other key ever becomes global, Esc is registered in no other state, and Enter, Esc and digits
-otherwise work only while the island has focus. If another app already holds Esc, the pill shows
+otherwise work only while the island has focus. If another app already holds Esc, the island shows
 without it, and the capture ends by its release, the hotkey or the emergency stop. See
 `docs/architecture.md`, section "Hotkey".
 
@@ -230,7 +229,7 @@ unseen-app task shows the steps taken as dimmed lines above it.
 
 ### Mic menu
 
-A sub-state of Typing and of Listening in a session. The chevron opens a menu below the pill,
+A sub-state of Typing and of Listening in a session. The chevron opens a menu below the island,
 `mic_menu_width` wide and scrolling past `mic_menu_rows` rows:
 
 1. **Windows default · {name}** and **Windows communications device · {name}**. These follow
@@ -249,7 +248,7 @@ The list is built from the capture devices the audio thread already tracks, so o
 device I/O on the UI thread and takes under `mic_menu_open`. The choice is the same setting as
 Settings, Voice, Microphone, and applies at once: the capture stream reopens on the new device in
 `mic_reopen`, the transcript so far is kept, echo cancellation is re-queried, a session keeps
-running, and the pill shows "Using {name}" for `mic_using_line`. If the chosen device disappears,
+running, and the island shows "Using {name}" for `mic_using_line`. If the chosen device disappears,
 Cay falls back to the Windows default and says "{name} disconnected. Using {default}." Esc or a
 click outside closes the menu with no change. The menu takes keyboard focus like Typing does and
 returns it on close.
@@ -308,7 +307,7 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
   `docs/adr/0022-goals-and-agenda.md`.
 - **Numbered confirms:** with two or more cards pending, one surface holds them all under the header
   "{n} waiting · say the number", each with its number in a circle at the top left and its own
-  buttons, in a list that scrolls inside `card_height`, ending with "Cancel all". A number answers
+  buttons, in a list that scrolls inside `island_height_max`, ending with "Cancel all". A number answers
   that card; a number that does not fit its card confirms nothing. "Cancel all" stops every task
   behind the list at that step, with nothing sent, deleted or posted.
 - **Undo receipts:** a Done card's second line, with the Undo button. Undo stays available for
@@ -375,7 +374,7 @@ game is in front.
   Nirmala UI is the fallback if a page name contains Devanagari. The uncommitted tail of a transcript
   is at 60% opacity and is also told apart by weight.
 - **Colour.** Windows' light or dark mode and accent colour (`UISettings.GetColorValue`), re-read on
-  `WM_SETTINGCHANGE`. The pill is the system's background colour at 92% opacity with a 1 px border at
+  `WM_SETTINGCHANGE`. The island is the system's background colour at 92% opacity with a 1 px border at
   12% contrast, and text is the system's foreground colour. The recommended option's dot, the Send
   button and ticks use the accent. "Needs you" is amber (#C8A000 light, #E6C14A dark), and failed is
   red (#C42B1C light, #FF99A4 dark). Every text and background pair meets 4.5:1 and the dimmed tail
@@ -392,7 +391,7 @@ game is in front.
 | --- | --- | --- |
 | Global | Ctrl+Alt+Space, changeable | The command hotkey; see `docs/architecture.md`, section "Hotkey" |
 | Global | Ctrl+Alt+Shift+Backspace, changeable | The emergency stop |
-| Global, only while the Listening pill shows | Esc | Cancels the capture |
+| Global, only while the Listening island shows | Esc | Cancels the capture |
 | Focused | Enter | Answers the card with its reply, once armed and the full text has shown |
 | Focused | Esc | Cancels the card or hides the island |
 | Focused | 1–9 | Pick an option or a numbered card |
@@ -411,7 +410,7 @@ game is in front.
 ## Accessibility
 
 - **Provider.** `cay-platform-windows` implements `IRawElementProviderSimple`, `Fragment` and
-  `FragmentRoot`. The pill is a `Pane` named "Cay". The transcript is a `Text` element with
+  `FragmentRoot`. The island is a `Pane` named "Cay". The transcript is a `Text` element with
   `LiveSetting = Assertive` while listening and `Polite` for progress. Each card is a `Group` named by
   its title. Options and chips are `ListItem`s with `SelectionItem` and `Invoke`. Buttons are `Button`
   with `Invoke`, and the text field is `Edit` with `Value`. Every state change raises
