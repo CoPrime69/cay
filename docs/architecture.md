@@ -169,8 +169,8 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 ## 7. Windows backend
 
 `cay-platform-windows` implements the platform traits on Win32 through `windows-sys`, and on COM
-APIs (DXGI, DXCore, Core Audio) through `windows`; off Windows the crate is empty. One module per trait family,
-each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
+APIs (DXGI, DXCore, Core Audio, the shell) through `windows`; off Windows the crate is empty. One
+module per trait family, each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
 (clippy's `undocumented_unsafe_blocks` is on), every handle is owned by `OwnedHandle` or a small
 drop guard, and every COM object by its `windows` wrapper, which releases it on drop, so no error
 path leaks one. Win32 errors and COM `HRESULT`s map to `PlatformError` in one place (`error.rs`):
@@ -285,6 +285,50 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
+- **Files** (`files`, `WinFiles`). Shell COM through the `windows` crate, on a new
+  single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
+  whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
+  0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the
+  user's per-volume `BitBucket` key, capped by the `RecycleBinSize` policy (a percentage of the
+  volume), and 0 under `NukeOnDelete` or the `NoRecycleFiles` policy (HKLM or HKCU). A path
+  inside a `$Recycle.Bin` folder, where a delete is permanent, and a path on a volume without Bin
+  settings (a network share) are refused with `Unsupported` before the shell sees them. The check
+  is against the Bin's size, not its free space: Windows may permanently remove the oldest Recycle
+  Bin items to make room for a recycle that fits, and Cay accepts this and does not check free
+  Bin space. One
+  `IFileOperation` (`FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING`, no other UI) then recycles the
+  paths in order, and its progress sink refuses the next item or progress step once the caller's
+  `stop` returns true. The sink also refuses any item the shell announces without
+  `TSF_DELETE_RECYCLE_IF_POSSIBLE`, which means the shell is about to destroy it: on a second
+  volume of the baseline laptop the shell destroyed a 403-character path that way with no
+  warning, while the same path on the system volume was recycled. The call then fails with
+  `Unsupported`. The nuke warning stays as the last guard: for a file over the quota it opens a
+  "permanently delete it?" dialog even with no other UI, which blocks the call, `stop` included,
+  until it is answered, so the checks above keep it from appearing. A shell item moves as a unit,
+  so it is either in the Bin or still in place; any failure other than a stop, and an end without
+  a stop before every item reached the Bin, puts back what already moved, so an error leaves
+  every path where it was; an item that cannot be put back stays in the Bin, and the call then
+  fails with `restore`'s error for it rather than the first failure. The receipt keeps each path
+  in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
+  exists), because the Bin's records keep that form and `restore` matches on it: a GitHub
+  runner's `%TEMP%` is a short path. On the baseline laptop a stop while the shell was still scanning a
+  3,000-file folder returned in 16 to 160 ms, and a stop between items of a 200-file batch in 35
+  to 140 ms, over three runs. The shell gives no step to stop at while one item moves: a stop
+  after that folder had started moving returned 0.3 to 1.8 s later, with the folder wholly in the
+  Bin, so for a large folder the current item can take longer than 1 s to finish. `restore` finds
+  each item in `FOLDERID_RecycleBinFolder` by original path and deletion time (the Bin keeps the
+  time to the second, so the nearest within 2 s) whose `$I` record gives the item's whole
+  original path: with extensions hidden a folder `report` and a file `report.pdf` both show as
+  "report", and a file `a.txt.txt` as "a.txt", so the shown name cannot tell them apart. It
+  then invokes each item's "undelete" verb: 10 of 10
+  restores passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with
+  about 100 other items in the Bin, since the Bin is read item by item. The verb leaves the
+  item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes
+  that one record, the twin of the item's own `$R` file, once that file has left the Bin. It restores nothing when an item is gone from the Bin, or when its
+  original path is taken: there the verb opens a "Replace or Skip" dialog even with UI turned
+  off. Each path is checked again just before its own undelete. The shell rejects `\\?\` paths
+  but parses plain paths longer than `MAX_PATH`, so it gets the plain absolute path and Cay's own
+  file calls get the prefixed one.
 - **Audio devices** (`audio`, `WinAudio`). `devices` lists the active playback and capture
   endpoints (`IMMDeviceEnumerator`) with each one's endpoint id, friendly name, direction and the
   roles (console, multimedia, communications) it is the default for, so the microphone picker

@@ -5,6 +5,12 @@ use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, E_NOINTERFACE, E_NOTIMPL, REGDB_E_CLASSNOTREG,
 };
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED};
+use windows::Win32::UI::Shell::{
+    COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC,
+    COPYENGINE_E_ACCESSDENIED_READONLY, COPYENGINE_E_PATH_NOT_FOUND_SRC,
+    COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_DEST,
+    COPYENGINE_E_SHARING_VIOLATION_SRC,
+};
 use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_CALL_NOT_IMPLEMENTED, ERROR_DIRECTORY,
@@ -28,17 +34,24 @@ pub(crate) fn from_win32(code: u32) -> PlatformError {
 }
 
 /// Maps an HRESULT, from a `windows-sys` call or a COM `windows::core::Error`: a wrapped Win32
-/// code (`0x8007xxxx`) as [`from_win32`] does, DXGI's not found and unsupported to their
-/// variants, a COM class or interface this Windows build lacks to `Unsupported`, anything else
-/// to `Os(hresult)`.
+/// code (`0x8007xxxx`) as [`from_win32`] does, DXGI's not found and unsupported and the shell
+/// copy engine's in-use, denied and not-found codes to their variants, a COM class or interface
+/// this Windows build lacks to `Unsupported`, anything else to `Os(hresult)`.
 pub(crate) fn from_hresult(hr: impl Into<HRESULT>) -> PlatformError {
     match hr.into() {
-        DXGI_ERROR_NOT_FOUND => PlatformError::NotFound,
+        DXGI_ERROR_NOT_FOUND | COPYENGINE_E_PATH_NOT_FOUND_SRC => PlatformError::NotFound,
         DXGI_ERROR_UNSUPPORTED
         | E_NOTIMPL
         | REGDB_E_CLASSNOTREG
         | CLASS_E_CLASSNOTAVAILABLE
         | E_NOINTERFACE => PlatformError::Unsupported,
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => {
+            PlatformError::Busy
+        }
+        COPYENGINE_E_ACCESS_DENIED_SRC
+        | COPYENGINE_E_ACCESS_DENIED_DEST
+        | COPYENGINE_E_ACCESSDENIED_READONLY
+        | COPYENGINE_E_REQUIRES_ELEVATION => PlatformError::Denied,
         hr if (hr.0 as u32) >> 16 == 0x8007 => from_win32(hr.0 as u32 & 0xFFFF),
         hr => PlatformError::Os((hr.0 as u32).into()),
     }
@@ -84,6 +97,13 @@ mod tests {
         assert_eq!(map(DXGI_ERROR_NOT_FOUND), PlatformError::NotFound);
         assert_eq!(map(DXGI_ERROR_UNSUPPORTED), PlatformError::Unsupported);
         assert_eq!(map(E_NOTIMPL), PlatformError::Unsupported);
+        // A file open elsewhere without delete sharing, as an editor holds it.
+        assert_eq!(map(COPYENGINE_E_SHARING_VIOLATION_SRC), PlatformError::Busy);
+        assert_eq!(map(COPYENGINE_E_ACCESS_DENIED_SRC), PlatformError::Denied);
+        assert_eq!(
+            map(COPYENGINE_E_PATH_NOT_FOUND_SRC),
+            PlatformError::NotFound
+        );
         // E_ACCESSDENIED wraps ERROR_ACCESS_DENIED.
         assert_eq!(map(E_ACCESSDENIED), PlatformError::Denied);
         assert_eq!(map(E_FAIL), PlatformError::Os(0x8000_4005));

@@ -14,6 +14,8 @@ mod display;
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
+pub mod files;
+#[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
 mod hotkeys;

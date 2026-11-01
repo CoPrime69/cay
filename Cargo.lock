@@ -72,6 +72,7 @@ dependencies = [
  "cay-platform",
  "crossbeam-channel",
  "windows",
+ "windows-core",
  "windows-sys",
 ]
 
