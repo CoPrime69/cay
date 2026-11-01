@@ -365,7 +365,10 @@ code maps like the code), the rest are `Os(code)`.
   so it is either in the Bin or still in place; any failure other than a stop, and an end without
   a stop before every item reached the Bin, puts back what already moved, so an error leaves
   every path where it was; an item that cannot be put back stays in the Bin, and the call then
-  fails with `restore`'s error for it rather than the first failure. The receipt keeps each path
+  fails with `restore`'s error for it rather than the first failure. The failure is a
+  `RecycleError`, whose `left_in_bin` is a receipt of every item not put back, so the caller can
+  name them and `restore` them later; it is empty when every path is where it was. It lists what
+  was not put back, so an item the user has since removed from the Bin is listed too. The receipt keeps each path
   in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
   exists), because the Bin's records keep that form and `restore` matches on it: a GitHub
   runner's `%TEMP%` is a short path. On the baseline laptop a stop while the shell was still scanning a

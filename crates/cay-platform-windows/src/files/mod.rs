@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, panic, thread};
 
-use cay_platform::{Files, PlatformError, RecycleReceipt, Result};
+use cay_platform::{Files, PlatformError, RecycleError, RecycleReceipt, Result};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -44,7 +44,7 @@ const POLL: Duration = Duration::from_millis(10);
 ///   leaves every path where it was, and so does an end without a stop before every item reached
 ///   the Bin. When an item cannot be put back it stays in the Bin and the call fails with
 ///   `restore`'s error for it (`NotFound`, `Os(ERROR_ALREADY_EXISTS)`, ...) instead of the first
-///   failure. Each receipt path is the long form, every 8.3 short name expanded, since the Bin
+///   failure, and `left_in_bin` lists every item not put back. Each receipt path is the long form, every 8.3 short name expanded, since the Bin
 ///   records that form; each receipt time is when the shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
 ///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)) whose `$I` record
@@ -67,7 +67,11 @@ const POLL: Duration = Duration::from_millis(10);
 pub struct WinFiles;
 
 impl Files for WinFiles {
-    fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt> {
+    fn recycle(
+        &self,
+        paths: &[PathBuf],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<RecycleReceipt, RecycleError> {
         let stopped = RecycleReceipt {
             items: Vec::new(),
             size: 0,
@@ -78,11 +82,11 @@ impl Files for WinFiles {
             let path = std::path::absolute(p).map_err(|e| from_io(&e))?;
             // Checked again in the long form, since a short name can spell the Bin folder too.
             if in_recycle_bin(&path) {
-                return Err(PlatformError::Unsupported);
+                return Err(PlatformError::Unsupported.into());
             }
             let path = long(&path)?;
             if in_recycle_bin(&path) {
-                return Err(PlatformError::Unsupported);
+                return Err(PlatformError::Unsupported.into());
             }
             let Some(size) = tree_size(&path, stop)? else {
                 return Ok(stopped);
@@ -96,21 +100,14 @@ impl Files for WinFiles {
         }
         let flag = Arc::new(AtomicBool::new(false));
         let sink_flag = Arc::clone(&flag);
-        let moved = on_sta(
-            || op::recycle(&items, sink_flag),
+        on_sta(
+            || Ok(op::recycle(&items, sink_flag)),
             || {
                 if stop() {
                     flag.store(true, Ordering::Relaxed);
                 }
             },
-        )?;
-        Ok(RecycleReceipt {
-            size: moved.iter().map(|&(i, _)| items[i].size).sum(),
-            items: moved
-                .into_iter()
-                .map(|(i, at)| (items[i].path.clone(), at))
-                .collect(),
-        })
+        )?
     }
 
     fn restore(&self, r: &RecycleReceipt) -> Result<()> {

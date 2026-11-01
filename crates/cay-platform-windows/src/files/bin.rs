@@ -48,16 +48,32 @@ const LAST_ID: u32 = 0x7FFF;
 /// checked again just before its own undelete, so one taken meanwhile stops the restore there
 /// and leaves it and the rest in the Bin.
 pub(super) fn restore(items: &[(PathBuf, SystemTime)]) -> Result<()> {
+    restore_counted(items).1
+}
+
+/// [`restore`], which also says how many of `items`, in order, it put back before it ended.
+pub(super) fn restore_counted(items: &[(PathBuf, SystemTime)]) -> (usize, Result<()>) {
+    let targets = match targets(items) {
+        Ok(targets) => targets,
+        Err(e) => return (0, Err(e)),
+    };
+    for (done, (path, entry)) in targets.iter().enumerate() {
+        if let Err(e) = vacant(path).and_then(|()| undelete(entry)) {
+            return (done, Err(e));
+        }
+    }
+    (targets.len(), Ok(()))
+}
+
+/// Each item's Bin entry, checked: its original path is free and it is still in the Bin.
+fn targets(items: &[(PathBuf, SystemTime)]) -> Result<Vec<(&PathBuf, IShellItem)>> {
     let mut targets = Vec::with_capacity(items.len());
     for ((path, _), found) in items.iter().zip(find(items)?) {
         let (entry, _) = found.ok_or(PlatformError::NotFound)?;
         vacant(path)?;
         targets.push((path, entry));
     }
-    targets.iter().try_for_each(|(path, entry)| {
-        vacant(path)?;
-        undelete(entry)
-    })
+    Ok(targets)
 }
 
 /// `Os(ERROR_ALREADY_EXISTS)` when something occupies `path`: undelete over it opens a "Replace

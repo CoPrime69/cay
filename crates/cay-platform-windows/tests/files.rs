@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, process, ptr, thread};
 
-use cay_platform::{Files, PlatformError, RecycleReceipt};
+use cay_platform::{Files, PlatformError, RecycleError, RecycleReceipt};
 use cay_platform_windows::files::WinFiles;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -65,10 +65,17 @@ impl Scratch {
         &mut self,
         paths: &[PathBuf],
         stop: &mut dyn FnMut() -> bool,
-    ) -> Result<RecycleReceipt, PlatformError> {
-        let r = WinFiles.recycle(paths, stop)?;
-        self.receipts.push(r.clone());
-        Ok(r)
+    ) -> Result<RecycleReceipt, RecycleError> {
+        match WinFiles.recycle(paths, stop) {
+            Ok(r) => {
+                self.receipts.push(r.clone());
+                Ok(r)
+            }
+            Err(e) => {
+                self.receipts.push(e.left_in_bin.clone());
+                Err(e)
+            }
+        }
     }
 
     /// Restores a receipt this scratch recycled and forgets it.
@@ -263,7 +270,7 @@ fn refuses_items_over_the_quota_and_deletes_nothing() {
     sparse(&big, quota + (1 << 20));
     assert_eq!(
         WinFiles.recycle(std::slice::from_ref(&big), &mut never()),
-        Err(TOO_LARGE)
+        Err(TOO_LARGE.into())
     );
     assert!(big.exists());
     assert!(!in_bin(&big));
@@ -278,7 +285,7 @@ fn a_path_in_the_recycle_bin_is_refused_before_the_shell() {
     let p = PathBuf::from(r"C:\$Recycle.Bin\cay-no-such-item.txt");
     assert_eq!(
         WinFiles.recycle(&[p], &mut never()),
-        Err(PlatformError::Unsupported)
+        Err(PlatformError::Unsupported.into())
     );
 }
 
@@ -298,7 +305,7 @@ fn a_file_on_a_share_is_refused_as_having_no_bin() {
     }
     assert_eq!(
         WinFiles.recycle(&[shared], &mut never()),
-        Err(PlatformError::Unsupported)
+        Err(PlatformError::Unsupported.into())
     );
     assert_eq!(fs::read_to_string(&a).unwrap(), "a");
 }
@@ -520,7 +527,8 @@ fn a_locked_file_fails_and_nothing_moves() {
         .unwrap_err();
     drop(lock);
     println!("locked file: {e:?}");
-    assert_eq!(e, PlatformError::Busy);
+    // Equal to the bare error: nothing is reported as left in the Bin.
+    assert_eq!(e, PlatformError::Busy.into());
     assert_eq!(fs::read_to_string(&free).unwrap(), "free");
     assert_eq!(fs::read_to_string(&held).unwrap(), "held");
     assert!(!in_bin(&free));
@@ -583,7 +591,8 @@ fn a_locked_file_behind_a_short_path_fails_and_nothing_moves() {
         .recycle(&[free_given, held_given], &mut never())
         .unwrap_err();
     drop(lock);
-    assert_eq!(e, PlatformError::Busy);
+    // Equal to the bare error: nothing is reported as left in the Bin.
+    assert_eq!(e, PlatformError::Busy.into());
     assert_eq!(fs::read_to_string(&free).unwrap(), "free");
     assert!(!in_bin(&free));
     assert_eq!(records(&free), 0);
