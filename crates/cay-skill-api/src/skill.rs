@@ -747,7 +747,7 @@ mod tests {
     #[test]
     fn a_skill_runs_as_a_trait_object_over_the_fake_platform() {
         let (platform, _fakes) = cay_platform::fakes::platform();
-        let locks = HeldLocks::granted(vec![Lock::Window { hwnd: WindowId(9) }]);
+        let locks = HeldLocks::scheduler_grant(vec![Lock::Window { hwnd: WindowId(9) }]);
         let ctx = Ctx {
             task: TaskId(1),
             platform: &platform,

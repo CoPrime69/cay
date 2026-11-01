@@ -83,12 +83,14 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
-- **Locks.** `HeldLocks` has no public constructor, so the `&HeldLocks` in `Ctx` shows that the
+- **Locks.** Only the scheduler builds a `HeldLocks`, so the `&HeldLocks` in `Ctx` shows that the
   scheduler granted the step's locks. Every lock is exclusive except `model`. Rust cannot limit a
   public function to one crate, and a Cargo feature that `cay-core` turns on is on for every crate
-  in the build, so neither can give only the scheduler a constructor. The scheduler, when it is
-  built, gets one hidden constructor, and CI fails if any crate but `cay-core` calls it. It is not
-  added before then: with no caller it would only be a way for a skill to forge the proof.
+  in the build, so neither can give only the scheduler a constructor. So the scheduler has one
+  hidden constructor, `HeldLocks::scheduler_grant`, and `cay-skill-api`'s `grant_callers` test
+  reads every Rust file in the workspace and fails if anything outside `cay-core::sched` (and this
+  crate's own tests) names it, or if a crate other than `cay-app` and `cay-bench` depends on
+  `cay-core`, whose scheduler could otherwise mint a grant.
 - **User text.** `UserText` is text the island may show. `SkillError`'s `Display` leaves it out.
   The `Debug` of every type here that holds what the user said, typed or read, a recipient, a URL
   or a path prints `..` in its place (`UserText`, `Word`, `ArgValue::Text` and an alias's display
@@ -617,3 +619,52 @@ bar in a release build and 100 ms in the debug build CI runs).
   "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.
   At this size (hundreds of short names) it is no faster: matching one name against 56 aliases takes
   35 to 100 µs with either. The edit distance needs no dependency and no `unsafe`.
+
+## 13. Scheduler
+
+`cay-core::sched` decides which tasks run and which step holds which lock. It is pure logic: the
+coordinator passes each `SchedCmd` with the current time to `Scheduler::handle` and carries out the
+returned `SchedEvent`s in order (start a worker, hand it its `HeldLocks`, take a lock back, cancel,
+show a chip state, ask the user, write or delete a task row). It does no I/O and reads no clock, and
+it asks to be called back with `WakeAt` only while something waits on time, so an idle Cay has no
+scheduler wakeups. The figures below live here; the code names each as a constant.
+
+- **Tasks.** Up to 4 run at once; the rest wait in a queue that can be reordered, have a task
+  cancelled or moved to the front. "After that" makes a task wait until the earlier one is done;
+  if that one failed or stopped, the scheduler asks once before starting it. A failure does not
+  stop the queue.
+- **Locks.** A step asks for all its locks at once and gets all or none, so locks cannot deadlock.
+  Requests are served in arrival order, and a later request overtakes a waiting one only when it
+  needs none of its locks, so a step needing several cannot be starved. Only `model` is shared, and
+  it is asked for alone with nothing held, so a step never holds a lock across a model call: it
+  thinks without locks, then asks for the locks to act. A step with a side effect asks before it
+  acts even when it needs no lock.
+- **`input`.** Held per step and taken back after 40 ms, so it is released between input batches.
+  Whenever it is free, the newest command's waiting step gets it first; older steps follow in
+  arrival order. A step that needs `input` waits while the user types or moves the mouse (input
+  less than 1.5 s ago; input into the island, the hotkey, and input within 50 ms of Cay's own do
+  not count), while the user speaks, and during a game unless its command was spoken during the
+  game. Starting a game takes `input` back from every other task.
+- **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
+  once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
+  card is shown again and the locks are released, and a grant the step had before its card
+  still marks it as possibly acted. Locks and cards belong to an open step: a worker
+  asks for neither before it has said which step it is on, so every grant is counted against a step.
+- **Limits.** A step fails when it has run for its timeout; time spent waiting for locks, the user
+  or a card does not count. A loop task asks "keep going?" after 15 steps or 60 s of running time,
+  any other task after 10 min, and gets no lock until the user answers.
+- **Stop.** `StopAll` ends every task and releases every lock in the same call, well inside the
+  200 ms a stop may take.
+- **Restarts.** The scheduler emits each task's row whenever it changes. A step with a side effect
+  is marked as possibly acted in its row before its grant is handed out. After a restart every task
+  comes back paused and nothing resumes until the user says so; a task whose step may have acted
+  then fails instead of running it again, and a task that was waiting on a card starts at that
+  step, opens it again and shows the saved card, so confirming it marks the step like any other.
+- **Not here yet.** Pausing at sleep and re-checking `window` and `tab` locks on resume, and holding
+  router steps while a vision task runs (`WaitingVision`), come with the power events and the GPU
+  priority queue that report them. Asking after a long wait on the user's typing, and naming the
+  lock a step waits on, are the island's: the scheduler reports each state change as it happens
+  (`WaitingYou`, `WaitingLocks { since, on }`). On a stop, letting go of held keys and cancelling
+  GPU requests and extension actions are the coordinator's, which owns the platform, the GPU queue
+  and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
+  each started worker.
