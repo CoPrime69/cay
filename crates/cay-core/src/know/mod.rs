@@ -4,6 +4,7 @@
 
 pub mod extract;
 pub mod notes;
+pub mod retrieve;
 pub mod secret;
 pub mod writer;
 
@@ -17,6 +18,7 @@ use thiserror::Error;
 use crate::memory::DbError;
 
 pub use notes::{FieldPattern, FieldSource, NoteField, NoteLinks};
+pub use retrieve::{ContextBlock, MemIndex, MemLine, RetrievalPath, RetrievalQuery, Retriever};
 pub use secret::looks_secret;
 pub use writer::{ImportMemory, MemoryRowView, MemoryWriter, Writer};
 
