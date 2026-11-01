@@ -1,0 +1,104 @@
+# Every manifest example and the route line the router should emit for it. Columns: skill id, the example as
+# the manifest writes it (word n is the nth whitespace-separated word), the current element ids for the click
+# and step skills, and the line (newlines as \n) or "none: <why>" when no single plan carries the example.
+app.launch	open Notion		o|2
+app.launch	Spotify kholo		o|1
+audio.output	switch audio to my headphones		a|5
+audio.output	audio headphones pe karo		a|2
+audio.volume	set volume to 30		V|30
+audio.volume	volume 30 karo		V|30
+claude_code.start	start Claude Code there and send add a README		M|7-9
+claude_code.start	wahan Claude Code chalu karo aur bolo README add karo		M|8-10
+game.launch	launch 007 on not the work account and turn wifi off		g|2|-6|wifi
+game.launch	007 chalao work wale account pe nahi, aur wifi band karo		g|1|-3|wifi
+project.clean_zip	go to project A, delete its venv and zip it		Z|4
+project.clean_zip	project A ka venv hata ke zip kar do		Z|2
+project.open_latest	open VS Code on the intern app and pull the latest dev		E|6-7
+project.open_latest	intern app VS Code mein kholo aur latest dev pull karo		E|1-2
+reel_to_whatsapp	send Manan the latest reel from my DMs		R|2
+reel_to_whatsapp	mere DM wali reel Manan ko bhej do		R|5
+classroom.read	open assignment 3 in classroom on my college profile		none: an assignment given without its course reads as the course, so Cay asks for the course
+classroom.read	college profile pe classroom ka assignment 3 kholo		none: an assignment given without its course reads as the course, so Cay asks for the course
+claude_code.open	start Claude Code in the intern app		O|6-7
+claude_code.open	intern app mein Claude Code chalu karo		O|1-2
+claude_code.prompt	tell Claude Code fix the login bug		P|4-7
+claude_code.prompt	Claude Code ko bolo login bug theek karo		P|5-8
+claude_web.compose	paste it into Claude and ask it to explain the steps		Q|9-11
+claude_web.compose	isko Claude mein daal ke bolo steps samjhao		Q|7-8
+click	click send	a b	c|a
+click	projects pe click karo	a b	c|b
+display.topology	extend my display		D|extend
+display.topology	screen extend karo		D|extend
+fs.find_project	find project A		f|3
+fs.find_project	project A kahan hai		f|2
+fs.mkdir	create a project called weather bot		k|5-6
+fs.mkdir	weather bot naam ka project banao		k|1-2
+fs.recycle	delete the old notes folder		d|3-4
+fs.recycle	old notes folder hata do		d|1-2
+fs.zip	zip project A		z|3
+fs.zip	project A ko zip karo		z|2
+gcp.billing_report	show the GCP bill for project Y for the last 3 days on my office profile		B|7|3d|15
+gcp.billing_report	office profile pe project Y ka pichhle 3 din ka GCP bill dikhao		B|5|3d|1
+git.fetch	fetch the intern app		h|3-4
+git.fetch	intern app fetch karo		h|1-2
+git.ff_only	pull the latest dev in the intern app		p|7-8|4
+git.ff_only	intern app mein latest dev pull karo		p|1-2|5
+git.stash	stash my changes in the intern app		t|6-7
+git.stash	intern app ke changes stash karo		t|1-2
+git.status	any uncommitted changes in the intern app		s|6-7
+git.status	intern app mein kuch uncommitted hai kya		s|1-2
+git.switch	switch the intern app to dev		x|3-4|6
+git.switch	intern app ko dev branch pe le jao		x|1-2|4
+github.create_repo	create a GitHub repo called weather bot and clone it into Projects		r|6-7
+github.create_repo	weather bot naam ka GitHub repo banao aur clone karo		r|1-2
+gmail.send	mail Rahul that I'll be late		m|2|4-6>
+gmail.send	Rahul ko mail karo ki main late aaunga		m|1|6-8>
+instagram.latest_shared	get the latest reel in this thread		l|reel
+instagram.latest_shared	is chat ki latest reel ka link do		l|reel
+instagram.open_thread	open my instagram DMs with Riya		I|6
+instagram.open_thread	instagram pe Riya wali chat kholo		I|3
+instagram.send	DM Riya on Instagram running late		i|2|5-6
+instagram.send	Riya ko instagram pe bolo late ho raha hoon		i|1|6-9
+net.bluetooth	turn bluetooth on		b|on
+net.bluetooth	bluetooth chalu karo		b|on
+net.wifi	turn wifi off		w|off
+net.wifi	wifi band karo		w|off
+notion.click	click the projects toggle	a b c	K|b
+notion.click	projects wale toggle pe click karo	a b c	K|b
+notion.open	open the roadmap page in notion		N|3
+notion.open	notion mein roadmap page kholo		N|3
+notion.search	show my notion pages		n
+notion.search	notion mein projects dhundo		n|3
+py.find_venvs	find the venvs in project A		v|6
+py.find_venvs	project A mein venv dhundo		v|2
+shell.reveal	show weather bot in explorer		e|2-3
+shell.reveal	weather bot folder dikhao		e|1-2
+steam.accounts	show my steam accounts		A
+steam.accounts	mere steam accounts dikhao		A
+steam.find_game	is 007 installed on steam		F|2
+steam.find_game	steam pe 007 hai kya		F|3
+steam.launch	start 007 on steam		L|2
+steam.launch	steam pe 007 start karo		L|3
+steam.switch_account	switch steam to my other account		S|5
+steam.switch_account	steam ka account badlo		none: no account is named, and the account is required, so Cay asks which one
+t16.step	turn on dark mode in this app	a b	T|kb
+t16.step	is app mein dark mode on karo	a b	T|kb
+trigger.after	turn wifi back on in 1 hour		1|1h\nw|on
+trigger.after	1 ghante baad wifi on karo		1|1h\nw|on
+trigger.at	turn wifi back on at 18:30		2|at 18:30\nw|on
+trigger.at	saade chhe baje wifi on karo		none: no part of the day is said, so 06:30 and 18:30 both fit and Cay asks
+trigger.on_process_exit	turn wifi back on when the game closes		none: the game is a program an earlier line started, and alone there is no such line
+trigger.on_process_exit	game band ho to wifi on karo		none: the game is a program an earlier line started, and alone there is no such line
+trigger.on_process_start	turn wifi off when 007 starts		3|5\nw|off
+trigger.on_process_start	007 start ho to wifi band karo		3|1\nw|off
+vscode.open	open the intern app in VS Code		C|3-4
+vscode.open	intern app VS Code mein kholo		C|1-2
+web.search	google best mechanical keyboards under 5000		W|2-6
+web.search	5000 ke under best mechanical keyboard google karo		W|1-6
+whatsapp.send	whatsapp mom I'm on my way		7|2|3-6
+whatsapp.send	send Manan this link on WhatsApp		none: "this link" is the page's link, not words to send, so the text comes from the page
+whatsapp.send	Manan ko WhatsApp pe bolo main aa raha hoon		7|1|6-9
+youtube.like	like this video		Y
+youtube.like	is video ko like karo		Y
+youtube.play	play the latest episode of the show with the guest on youtube		y|2-10
+youtube.play	youtube pe us show ka latest episode chalao		y|3-7

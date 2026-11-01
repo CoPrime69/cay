@@ -78,6 +78,8 @@ which `cay-core` implements, so the crate depends on no workspace crate but `cay
   arguments never name a recipient. An `Arg` from a page can hold only text, so a page never
   supplies an alias, an element or a choice. An `Arg` whose value refers to an earlier line's
   output always has that line as its provenance, so the output never passes as the user's words.
+  A recipient must also be a name (text or an alias), so an enum value, number, time or switch the
+  router chose never names one.
 - **Spans.** A `WordSpan` is 1-based and inclusive, and only `Transcript::span` builds one, which
   refuses a span that is empty or runs past the last word. The span does not record its
   transcript, so code that reads words through it checks the bounds again.
@@ -122,8 +124,8 @@ implementation into one `Platform` value and hands it to the core.
   a test can assert that `check()` and `preview()` did nothing), fails a method's next call when a
   test scripts an error, returns the values set in its state, and emits events a test injects.
   A call that changes state is read back, so a skill's verify step works against the fakes
-  (`set_default` moves each default-device role it is given, `set_topology`, `set_wifi`; a
-  disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
+  (`set_default` moves each default-device role it is given, `set_mode`, `set_topology`,
+  `set_wifi`; a disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
   that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
   and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
   matches only a device list that names it. The fake `verify_p256` accepts only the message,
@@ -165,14 +167,39 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 ## 7. Windows backend
 
 `cay-platform-windows` implements the platform traits on Win32 through `windows-sys`, and on COM
-APIs (DXGI, DXCore, the shell) through `windows`; off Windows the crate is empty. One module per
-trait family, each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
+APIs (DXGI, DXCore, Core Audio, the shell) through `windows`; off Windows the crate is empty. One
+module per trait family, each hiding every OS type behind the trait. Every `unsafe` block carries a `// SAFETY:` comment
 (clippy's `undocumented_unsafe_blocks` is on), every handle is owned by `OwnedHandle` or a small
 drop guard, and every COM object by its `windows` wrapper, which releases it on drop, so no error
 path leaks one. Win32 errors and COM `HRESULT`s map to `PlatformError` in one place (`error.rs`):
 not found, denied, unsupported and busy codes get their variant (an `HRESULT` that wraps a Win32
 code maps like the code), the rest are `Os(code)`.
 
+- **Hotkeys** (`hotkeys`, `WinHotkeys`). No keyboard hook. One thread owns a message-only
+  window and its message loop, and `register` and `unregister` run there, because a
+  `RegisterHotKey` registration belongs to the thread that made it. Chords are registered with
+  `MOD_NOREPEAT`, so a held chord gives one `Down`. A chord another app, or this one, already
+  holds is `Busy` (`ERROR_HOTKEY_ALREADY_REGISTERED`). Windows reports no release, so while a
+  chord is down a 10 ms timer on the window polls `GetAsyncKeyState`, and the chord is `Up` as
+  soon as its main key or any of its modifiers is up; the timer is killed with the last release,
+  so with nothing down the thread waits in `GetMessageW` and never wakes. The release arrives
+  as that `Up` event, so this poll and its period live here only and a consumer needs no timer
+  of its own to see a release. Windows fires the timer only on its system timer tick, so a poll
+  can come a few ms early or most of a tick late: on the baseline laptop the first poll came
+  2.7 to 43 ms after a press over 200 presses, and over 25 synthetic 200 ms holds `Up` arrived
+  0.1 to 13.8 ms after the release. The window procedure is `DefWindowProcW`; the loop handles
+  hotkey, timer and request messages itself before dispatch, so no Cay code runs as a window
+  callback.
+  `unregister` returns once the chord is freed, after the `Up` of a chord that was down, and no
+  new event follows; events already queued, that `Up` included, can still be read after it
+  returns, so a consumer drops events for an id it no longer holds. Ids count up and wrap after
+  `0xBFFF`, the highest `RegisterHotKey` takes from an application, skipping ids in use, so
+  registering Esc for every listen never runs out. Another process can post to the window: a
+  posted `WM_HOTKEY` gives no more than pressing the chord would, a `Down` and the next poll's
+  `Up`; a posted `WM_TIMER` only runs the poll; and a posted `WM_QUIT` ends the loop, after which
+  calls return `Os(ERROR_INVALID_WINDOW_HANDLE)` and the receivers disconnect; Windows refuses
+  such posts from a process of lower integrity (UIPI). Dropping `WinHotkeys` frees every chord,
+  ends the loop and joins the thread.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children
@@ -288,6 +315,54 @@ code maps like the code), the rest are `Os(code)`.
   off. Each path is checked again just before its own undelete. The shell rejects `\?\` paths
   but parses plain paths longer than `MAX_PATH`, so it gets the plain absolute path and Cay's own
   file calls get the prefixed one.
+- **Audio devices** (`audio`, `WinAudio`). `devices` lists the active playback and capture
+  endpoints (`IMMDeviceEnumerator`) with each one's endpoint id, friendly name, direction and the
+  roles (console, multimedia, communications) it is the default for, so the microphone picker
+  can offer the default, the communications default and each device. A capture endpoint is
+  marked loopback when it looks like one that records what the PC plays, like a Realtek codec's
+  "Stereo Mix": its form factor is unknown and its jack is the generic analog connector, while
+  microphones and headsets name their kind. The test is a heuristic recorded on one codec, so
+  virtual cables and other vendors' loopback inputs read as microphones. `set_default` makes an
+  active endpoint the default for each role asked through `IPolicyConfig`, the undocumented
+  interface the Sound control panel uses, declared by hand from the MIT-licensed
+  AudioDeviceCmdlets. An id that is not an active endpoint is `NotFound`, a Windows build
+  without the interface is `Unsupported`, and a refused switch is `Os(code)`; on any of these
+  the caller opens the Sound panel instead. Roles set before a refused one stay set; the
+  previous defaults are the undo record. Each call initialises COM for itself: it joins the
+  multithreaded apartment, or uses the single-threaded one a thread already has and leaves it
+  initialised, and frees every object and property value before it returns. On the baseline
+  laptop (Windows 11 25H2) a `devices` call with four endpoints took 21 to 72 ms in a release
+  build, the first call in a process the slowest, and setting one role 32 to 36 ms in a debug
+  build. Neither is on the key-down path: the microphone opens on the chosen device's id, or on
+  the default, without listing the devices.
+  The microphone, ducking and cue methods come with capture, when `WinAudio` implements `Audio`.
+- **Display** (`display`, `WinDisplay`). The `Display` trait has two pairs of calls. A
+  `Topology` is opaque bytes only the backend can read, so it cannot name the mode a user asks
+  for or the mode a verify step checks; `mode` and `set_mode` do that, and `topology` and
+  `set_topology` stay the exact save and restore that undo records and the auto-revert keep.
+  `topology` saves the active paths and their modes from
+  `QueryDisplayConfig` as bytes (a version byte, the two counts, then the structs as Windows lays
+  them out), and `set_topology` hands them back to `SetDisplayConfig` with
+  `SDC_USE_SUPPLIED_DISPLAY_CONFIG`, so the display skill's auto-revert and undo put back the
+  same displays, arrangement, resolution and refresh rate; bytes it did not write are refused
+  before any call. The restore also passes `SDC_ALLOW_CHANGES`, so Windows adjusts a mode that no
+  longer fits instead of refusing and leaving the changed screens, and `SDC_SAVE_TO_DATABASE`,
+  so the restored configuration is what Windows remembers for those displays, as after any
+  other change; success does not say whether Windows adjusted anything, so the skill's verify
+  compares `topology` with the saved bytes. Adapter LUIDs change when Windows restarts, so a
+  topology saved before a restart may no longer apply. `mode` reads all paths: only the built-in
+  panel on is `Internal`; only external displays on is `External` when the panel is connected
+  but off, or when one display is on; otherwise all showing one desktop rectangle is `Clone` and
+  anything else `Extend`, so a PC with no panel and two monitors is `Clone` or `Extend`.
+  `set_mode` is Win+P, `SDC_APPLY` with the mode's `SDC_TOPOLOGY_*` flag,
+  which needs no admin; it first checks the connected targets on all paths and is `NotFound`
+  when a display the mode needs is missing (only one screen connected). Every call is
+  `Unsupported` in a remote session (`SM_REMOTESESSION`); without console access Windows
+  returns `ERROR_ACCESS_DENIED`, which is `Denied`, and `ERROR_GEN_FAILURE`, which some drivers
+  give for a mode change, stays `Os(31)` for the skill to handle. Nothing reads a monitor's
+  name or EDID. On the baseline laptop, with a debug build, the first read in a process took 3.3
+  to 6.2 ms and later reads of the active paths under 0.03 ms, and of all paths (`mode`) under
+  0.1 ms; a mode change took 0.15 to 0.53 s and the exact restore 0.12 s.
 
 ## 8. Model server client
 
@@ -406,3 +481,171 @@ the offload line, spill detection and game detection are not here: they arrive a
   commands are typed. Removing a component kills its child (the router steps the tier down,
   Srota switches speech to English only); a newly installed one is used from the next warming or
   game-mode load.
+
+## 10. Hotkey
+
+`cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
+It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
+runs and is tested without the OS. Its timings are constants there: `HOLD_THRESHOLD` (250 ms),
+`DOUBLE_TAP_WINDOW` (300 ms, counted from the tap's release) and `SESSION_SILENCE_DEFAULT` (20 s,
+the default of the session's silence setting). The release arrives as an input, since
+`Hotkeys::events` reports a chord's up as well as its down, so the machine never polls for it.
+
+| What you do | What happens |
+| --- | --- |
+| Hold for at least `HOLD_THRESHOLD`, speak, release | Push-to-talk; the release ends the utterance |
+| Tap | The text box opens; capture keeps running until `DOUBLE_TAP_WINDOW` passes, then stops and the buffered audio is dropped |
+| Tap twice within `DOUBLE_TAP_WINDOW` | Voice session, until "done" / "bas" / "that's all", the silence limit or the hotkey |
+| Tap while a card or question shows | The island takes focus so the keyboard can answer it |
+| Hotkey during a session | Ends the session |
+| Esc while the island shows (the text box, or the pill while listening) and the mic is open | The capture is cancelled; nothing is routed |
+| Emergency-stop hotkey, in any state | Everything stops; back to Idle |
+
+States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
+key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
+release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
+press gets the next utterance id, which is the speech worker's `utt`, and a final transcript is
+paired with the utterance it names. Utterances are routed in press order: one whose final comes
+early waits for the earlier finals, so a key pressed again while a final is still decoding starts
+a new utterance and both are routed in press order. The caller sends one final for every
+finalised utterance, even an empty or failed one, since later utterances wait for it; a
+final for an utterance the machine no longer awaits, such as one finalised before an emergency
+stop or a cancelled capture, routes nothing. In Typing,
+Enter routes the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing
+or Finalising starts a new press.
+
+- **Clarifications.** An utterance whose press began while the island had a question open is
+  routed as the answer to that question, even if the question closes before its transcript is ready.
+- **Games.** While a fullscreen game is in front, key-down captures without warming the models
+  (the command runs in game mode), and a tap opens nothing, because typing needs the island:
+  commands are spoken, by push-to-talk or a double-tap session.
+- **Esc.** Esc cancels a voice capture while the listening pill shows. The pill never takes
+  focus, so Cay registers Esc through the `Hotkeys` trait only while the pill is listening and
+  unregisters it the moment the pill closes; no other key becomes global, and Esc, Enter and
+  digits otherwise reach Cay only while the island has focus. In Idle and Finalising, Esc does
+  nothing here. If another app already holds Esc as a hotkey, `register` returns `Busy` and the
+  caller must handle it: the pill then shows without Esc, and the capture still ends by its
+  release, the hotkey or the emergency stop.
+- **Wakeups.** `next_wake` says when to send the next tick: the hold threshold, the double-tap
+  window or the silence limit. Idle, Holding, Typing and Finalising have no timer, so an idle Cay
+  never wakes for the hotkey.
+- **Not here.** Cards' arm delay and keyboard answers belong to the card layer; end of turn
+  inside a session belongs to the speech worker. The machine is told only that a session ended by
+  voice, that speech was heard (for the silence limit) and that a final transcript is ready.
+
+## 11. Route lines
+
+The router model answers in route lines, never JSON. `cay-core::grammar` builds the GBNF text
+that constrains its output for each request from the manifests (sent in llama-server's `grammar`
+field), and `parse_plan` reads the reply into a `Plan`. Both take the same `Request` (the
+transcript, the element list, the mode and the local clock) and share one set of rules, so the
+grammar lets the model emit only lines the parser reads.
+
+- **Lines.** The skill's short id, then one `|`-separated field per argument given, in manifest
+  order: a word span for `name` and `span` (`4` or `2-5`, from 1, inclusive), the value for
+  `enum`, digits within the manifest's bounds for `int` (0 to 999 when it gives none), `30m`,
+  `1h` or `3d` (up to three digits) or a clock time `at 18:30` for `dur`, `$n` (an earlier line,
+  from 0) for `ref`, an element id for `elem`, and for `flag` either `-` and a span (a negated
+  name) or the argument's own name (a switch): "launch 007 on not the work account and turn
+  wifi off" is `g|2|-6|wifi`. A skill with no arguments given is its short id alone. A span
+  covers the entity's own words ("switch steam to my alt account" gives `S|5`). `t16.step`
+  carries one or two actions instead: `k<id>` (click), `t<id>|<span>` (type the span into the
+  element), `e` (Enter), `su` and `sd` (scroll). `-` alone means no skill fits.
+- **Optional arguments.** An omitted optional argument has no field. Where leaving out different
+  optional arguments would fit the same fields, each field goes to the earliest argument that can
+  take it, so an optional argument is given with the earlier ones of the same shape.
+- **Drafts.** `>` ends the line of a skill with `drafts = true` whose `text` span is given: Cay
+  writes the text from those words, then waits for "send it" (`m|2|4-6>` for "mail Rahul that
+  I'll be late").
+- **Plans.** One to three lines. Every line but the last is a chainable skill, so a send is
+  always the last line; the exception is a trigger (a `trigger.*` skill), which is always the
+  second-to-last line, followed by the one `trigger_ok` line it runs: `1|1h` then `w|on`, or
+  `L|2`, `4|$0`, `w|on`.
+- **Requests.** A `Route` request allows every skill, and can leave out plans of several lines
+  or triggers; `Click` allows one `click` line and `Step` one `t16.step` line of up to
+  `max_actions` actions. A skill that needs an element appears only with a non-empty element
+  list, whose ids are one character class in the grammar; without one, a step can only press
+  Enter or scroll. A skill that acts on a site through Chrome, and a composite with such a step,
+  appears only while Chrome's bridge is connected. What a page says (an element's name or role)
+  never changes what a request allows. For the shipped skills, a 40-word command and a 60-id
+  list, the grammar is about 2.1 KB (measured; `the_grammar_stays_small` holds it under 4 KB).
+- **Provenance.** A span argument is the command's words with `Transcript` provenance of that
+  span. A reference is `Ref` of its line and is also listed in `PlanLine::refs`. An element is
+  `AppList` of the element list: the page labels it, so it never passes as the user's words and
+  never names a recipient. Every other field (an enum value, int, duration or switch) comes from
+  the router's reading of the whole command, so its provenance is the span of every word; the
+  router chose it, so it never names a recipient either. A clock time is the next time the
+  request's local clock shows it.
+- **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
+  refuses it, and the reply counts as no plan.
+- **Not built yet.** Vision skills are not filtered by tier or by whether vision is on: no shipped
+  manifest uses `route = "vision"`, so there is nothing to filter, and the filter comes with the
+  first one. The clarify grammar (one line for the pending task's skill, or `?`) comes with the
+  Clarify call that sends it. A reference is `$n` without a field (`$0.url`): manifests declare
+  no output fields, so the grammar could not list them.
+- **Tests.** `crates/cay-core/tests/data/manifest_examples.tsv` gives every manifest example its
+  expected line (or why no single plan carries it), and `generated_rows.tsv` is a sample of the
+  synthetic command set with the generator's own reading of each line (`route_rows.py` makes
+  it). Each line must parse to that reading and pass the generated grammar, through a small GBNF
+  recognizer in the tests; property tests check that random valid lines read back as written
+  and that the grammar and the parser agree on damaged ones. The rows are the test's fixtures, so
+  they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
+  grammars to a real llama-server through `llm::ChildClient`.
+
+## 12. Rules router
+
+`cay-core::router::l0` routes an utterance without the model when a fixed table decides it;
+otherwise it returns `Miss` and the model router takes the utterance unchanged. `Rules::new` builds
+its tables from the manifests and the romanisation-variant lexicon, and is rebuilt when either
+changes; `l0::route` only reads them. On the baseline laptop, release build, 50 skills and 500
+aliases: building the tables takes about 0.4 ms, and routing about 0.02 ms at the median, 0.3 ms at
+p95 and 1.5 ms for a 200-word typed message (`routing_stays_under_ten_milliseconds_…` holds a 10 ms
+bar in a release build and 100 ms in the debug build CI runs).
+
+- **Normalisation.** Lowercase, apostrophes deleted, other punctuation turned into spaces, each
+  word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md).
+  `router::normalise` holds the normaliser and the lexicon loader, and `cay-bench` scores with them.
+- **Order.** The closed reply vocabulary first, then a manifest's `phrases` (exact after
+  normalisation), then its `patterns`.
+- **Replies.** `l0::reply` holds the one reply vocabulary: send, yes, a card's own verb ("delete
+  it", "hata do"), no, "cancel all", numbers, and session control. An utterance is a reply only
+  when the whole normalised utterance is an entry, at most four words, so "haan, aur Rahul ko bhi
+  bhej" is a new command. Which card a reply applies to, the arm delay and "yes never confirms a
+  send" are the card layer's; L0 only names the reply.
+- **Numbers.** A bare number picks from the pending numbered list (cards, numbered guesses or a
+  question) if there is one, else the overlay badge, else it is a reply. "click 7" and "badge 7"
+  always mean the badge; "option 7" always the list.
+- **Patterns.** A `{slot}` takes the words between fixed words. Every way of sharing the words
+  between slots is tried; one way that fits the argument kinds is a hit, and with several, the one
+  where every name snapped to an alias. Of two matching patterns the one with more fixed words
+  wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
+  two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
+  a name that matched no alias may be at most three words; either way the pattern does not fit.
+  A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
+  a message. Element, duration, output and flag arguments are the model's.
+- **Value words.** An enum slot takes one of its argument's values, or a word that names one:
+  "chalu" and "band" for `on` and `off`, "mirror", "laptop only" and "second screen" for the display
+  modes, each only where the argument lists that value. They live in the router, not the lexicon:
+  the lexicon holds spellings of one word, and the evals and the command generator use it too.
+- **Labels.** "click Projects" against the names of the elements on screen is not matched yet:
+  `Context` carries no element list until the overlay supplies one, so such an utterance misses
+  and the model reads it.
+- **App-provided lists.** Audio devices, Steam accounts and other lists an app provides are not
+  snapped in L0 yet: no such list reaches `Context`, so a name not saved as an alias stays as the
+  words said and the skill matches it against the list.
+- **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
+  those words; a snapped name is the alias, with `Alias` provenance.
+- **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's
+  kind, negatives left out. An exact match wins; otherwise each alias scores 1 minus its edit
+  distance over the longer length, after a fold that meets common romanisation variants ("Manaan",
+  "Mannan" and "Manan" alike), and a name that matches only some of an alias's words ("Rahul"
+  against "Rahul Bhai") scores less than a whole match. One alias above the threshold and clear of
+  the next is the snap; two close ones are `Several`, which L0 turns into a miss, never a pick. The
+  thresholds are estimates until the dev split calibrates them. Ties are not broken by use counts
+  yet: alias rows carry none until the memory aliases table supplies them, so a near-tie is
+  `Several`.
+- **Why not `frizbee`.** It is a local-alignment scorer built for filtering long lists as you type:
+  it ignores alias text the name does not cover, so a misheard "Rahool" scores alike against
+  "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.
+  At this size (hundreds of short names) it is no faster: matching one name against 56 aliases takes
+  35 to 100 µs with either. The edit distance needs no dependency and no `unsafe`.

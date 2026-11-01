@@ -1,0 +1,15 @@
+# Endpoint properties as Windows 11 stores them, one endpoint per line: flow, form factor
+# (PKEY_AudioEndpoint_FormFactor), jack subtype (PKEY_AudioEndpoint_JackSubType), whether the
+# endpoint is loopback, and what it is. Recorded on a laptop with a Realtek HD Audio codec, an
+# NVIDIA HDMI audio device, a USB microphone and Bluetooth audio; device ids and names left out.
+capture	4	{DFF21BE1-F70F-11D0-B917-00A0C9223196}	no	built-in microphone array (Realtek)
+capture	4	{DFF21BE1-F70F-11D0-B917-00A0C9223196}	no	microphone jack (Realtek)
+capture	4	{DFF21BE1-F70F-11D0-B917-00A0C9223196}	no	USB microphone
+capture	5	{DFF21DE2-F70F-11D0-B917-00A0C9223196}	no	Bluetooth headset, hands-free profile
+capture	10	{DFF21FE1-F70F-11D0-B917-00A0C9223196}	yes	Stereo Mix (Realtek)
+playback	1	{DFF21CE1-F70F-11D0-B917-00A0C9223196}	no	speakers (Realtek)
+playback	1	{DFF21CE1-F70F-11D0-B917-00A0C9223196}	no	speakers (audio effects driver's virtual endpoint)
+playback	3	{DFF21CE2-F70F-11D0-B917-00A0C9223196}	no	headphones jack (Realtek)
+playback	3	{DFF21CE2-F70F-11D0-B917-00A0C9223196}	no	Bluetooth headphones
+playback	5	{DFF21DE2-F70F-11D0-B917-00A0C9223196}	no	Bluetooth headset, hands-free profile
+playback	9	{D1B9CC2A-F519-417F-91C9-55FA65481001}	no	monitor over HDMI (NVIDIA)

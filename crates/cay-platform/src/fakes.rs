@@ -396,23 +396,56 @@ impl Audio for FakeAudio {
 }
 
 /// Scripted state of [`FakeDisplay`].
-#[derive(Default)]
 pub struct DisplayState {
-    pub topology: Topology,
+    pub mode: DisplayMode,
 }
 
-/// Fake [`Display`]: `set_topology` replaces the topology it reports.
+impl Default for DisplayState {
+    fn default() -> Self {
+        Self {
+            mode: DisplayMode::Internal,
+        }
+    }
+}
+
+/// Fake [`Display`]: `set_mode` and `set_topology` change the mode it reports. Its topology is
+/// the mode as one byte; any other bytes are refused, as the backend refuses bytes it did not
+/// write.
 pub type FakeDisplay = Fake<DisplayState>;
+
+/// In declaration order, so a mode's byte is its index.
+const MODES: [DisplayMode; 4] = [
+    DisplayMode::Clone,
+    DisplayMode::Extend,
+    DisplayMode::Internal,
+    DisplayMode::External,
+];
 
 impl Display for FakeDisplay {
     fn topology(&self) -> Result<Topology> {
         self.log.query("topology")?;
-        Ok(self.state().topology.clone())
+        Ok(Topology(vec![self.state().mode as u8]))
     }
 
     fn set_topology(&self, t: Topology) -> Result<()> {
         self.log.act("set_topology", format!("{t:?}"))?;
-        self.state().topology = t;
+        let mode = match t.0[..] {
+            [b] => MODES.get(usize::from(b)).copied(),
+            _ => None,
+        };
+        // ERROR_INVALID_PARAMETER, as the backend gives for bytes it did not write.
+        self.state().mode = mode.ok_or(PlatformError::Os(87))?;
+        Ok(())
+    }
+
+    fn mode(&self) -> Result<DisplayMode> {
+        self.log.query("mode")?;
+        Ok(self.state().mode)
+    }
+
+    fn set_mode(&self, m: DisplayMode) -> Result<()> {
+        self.log.act("set_mode", format!("{m:?}"))?;
+        self.state().mode = m;
         Ok(())
     }
 }
