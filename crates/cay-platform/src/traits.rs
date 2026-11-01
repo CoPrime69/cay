@@ -90,10 +90,15 @@ pub trait Audio: Send + Sync {
 
 /// Display topology.
 pub trait Display: Send + Sync {
-    /// The current topology.
+    /// The current topology, exactly enough to put it back with `set_topology`.
     fn topology(&self) -> Result<Topology>;
-    /// Applies a topology.
+    /// Restores a topology that `topology` returned. The OS may adjust a mode that no longer
+    /// fits, so a caller that needs the exact topology compares `topology` afterwards.
     fn set_topology(&self, t: Topology) -> Result<()>;
+    /// Which of the four modes the current topology is; `NotFound` when no display is on.
+    fn mode(&self) -> Result<DisplayMode>;
+    /// Switches to a mode, as Win+P does; `NotFound` when a display the mode needs is not connected.
+    fn set_mode(&self, m: DisplayMode) -> Result<()>;
 }
 
 /// GPU adapters, VRAM budget and game signals.
@@ -242,8 +247,19 @@ pub trait Shell: Send + Sync {
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.
 pub trait Crash: Send + Sync {
-    /// Installs the handlers, keeping the newest `keep` dumps in `dump_dir`.
-    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy);
+    /// Installs the handlers for the rest of the process. Each crash writes a dump into
+    /// `dump_dir`, which keeps the newest `keep` (at least 1), and `history`'s output beside it.
+    /// When `RelaunchPolicy::Guarded` keeps Cay down after repeated crashes, the crash leaves an
+    /// empty `LOOP` file in `dump_dir` for the next start to report and remove. `Ok` means
+    /// everything is in place; on an error nothing is installed. A `keep` of 0 is refused and
+    /// changes nothing; after any other call, whether it succeeded or failed, the next is `Busy`.
+    fn install(
+        &self,
+        dump_dir: &Path,
+        keep: usize,
+        relaunch: RelaunchPolicy,
+        history: CrashHistory,
+    ) -> Result<()>;
 }
 
 /// Lock screen, log-off and Remote Desktop.

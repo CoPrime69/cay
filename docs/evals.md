@@ -16,6 +16,8 @@ Speech is scored on normalised text. Both the reference and the hypothesis are:
 3. split on whitespace into words;
 4. mapped word by word through the romanisation-variant lexicon, `evals/lexicon.tsv`.
 
+These are the rules the rules router matches with; both use `cay_core::router::normalise`.
+
 **Romanisation is not applied yet.** Cay writes Hindi words in Latin script, and the full
 definition romanises the Devanagari spans of both sides before step 1. That step is not built:
 the scorer takes text that is already romanised, and a Devanagari word is compared as written.
@@ -63,8 +65,8 @@ are comments. The loader rejects a file in which:
 Entries are synthetic, from general knowledge of how these words are written in chat; they hold no
 personal data. Some variants are also English words (`he`, `fir`, `han`): they are mapped
 regardless, which can hide a real English word error in mixed text. Add an entry only for a
-spelling seen in real output, and run `cargo test -p cay-bench` afterwards, which loads the
-shipped file.
+spelling seen in real output, and run `cargo test -p cay-core` afterwards, which loads the
+shipped file and routes every manifest example with it.
 
 ## Running the text scorer
 

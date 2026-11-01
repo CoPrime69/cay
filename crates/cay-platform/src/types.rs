@@ -178,6 +178,10 @@ pub struct AudioDevice {
     pub output: bool,
     /// The roles this device is the default for.
     pub default_for: Roles,
+    /// A capture device that records what the PC plays (such as "Stereo Mix"), not a microphone;
+    /// never set on a playback device. Recognised from the endpoint's properties, so a loopback
+    /// device the backend does not recognise is reported as a microphone.
+    pub loopback: bool,
 }
 
 /// Which default-device roles to set.
@@ -240,6 +244,19 @@ pub enum Cue {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topology(pub Vec<u8>);
 
+/// The four display modes Windows offers on Win+P.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Every display shows the same desktop.
+    Clone,
+    /// The desktop spans the displays.
+    Extend,
+    /// Only the built-in panel is on.
+    Internal,
+    /// Only the external displays are on.
+    External,
+}
+
 /// A GPU adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adapter {
@@ -282,22 +299,41 @@ pub enum ProcPriority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PipeHandle(pub u64);
 
-/// How to start a child process.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// How to start a child process. By default the child is bound to Cay: it starts suspended, joins
+/// a fresh kill-on-close job, then resumes. `Debug` shows `env` names only, since values can hold
+/// keys.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub exe: PathBuf,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub cwd: Option<PathBuf>,
-    /// Start suspended, bind to a fresh kill-on-close job, then resume.
-    pub suspended_job: bool,
+    /// Not bound to a job: the child outlives its `ChildHandle` and Cay. Only for the crash
+    /// relaunch helper.
+    pub unbound: bool,
     pub priority: ProcPriority,
     /// Start outside Cay's console.
     pub detached: bool,
     pub stdin: Option<PipeHandle>,
 }
 
-/// A launched child; dropping it closes its job, which ends the child.
+impl fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let env_names: Vec<&OsString> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("LaunchSpec")
+            .field("exe", &self.exe)
+            .field("args", &self.args)
+            .field("env_names", &env_names)
+            .field("cwd", &self.cwd)
+            .field("unbound", &self.unbound)
+            .field("priority", &self.priority)
+            .field("detached", &self.detached)
+            .field("stdin", &self.stdin)
+            .finish()
+    }
+}
+
+/// A launched child; dropping it closes its job, which ends the child (unless it is unbound).
 pub struct ChildHandle {
     pub pid: u32,
     _job: Box<dyn Send>,
@@ -324,8 +360,16 @@ impl fmt::Debug for ChildHandle {
 /// A process's memory use in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemInfo {
+    /// Includes what the OS charges for the process's GPU allocations (on Windows, WDDM charges
+    /// their backing to private commit), so a RAM figure that leaves out VRAM subtracts
+    /// `gpu_dedicated` and `gpu_shared`.
     pub private_commit: u64,
     pub working_set: u64,
+    /// GPU memory dedicated to the process, summed over adapters; 0 when the GPU counters are
+    /// missing or unreadable (`Capabilities::pdh` says whether the machine has them).
+    pub gpu_dedicated: u64,
+    /// System memory the GPU uses for the process, summed over adapters; 0 as above.
+    pub gpu_shared: u64,
 }
 
 /// A process's memory priority, for trimming children.
@@ -480,6 +524,13 @@ pub enum RelaunchPolicy {
     Guarded,
     Never,
 }
+
+/// Writes the state history's last rows beside a crash dump. It runs at most once, inside the
+/// crashing process, on the crash path's own thread after the dump is written and the relaunch
+/// helper started. The crashed thread is stopped meanwhile, so it must not wait on anything that
+/// thread may hold; the process ends after a bound whether or not it returns. The backend writes
+/// what it is given as is, so keeping user text out of it is the caller's job.
+pub type CrashHistory = Box<dyn FnOnce(&mut dyn Write) -> std::io::Result<()> + Send>;
 
 /// A change to the user's session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -337,6 +337,7 @@ fn audio_lists_scripted_devices_and_records_cues() {
         name: "Speakers".into(),
         output: true,
         default_for: ALL,
+        loopback: false,
     };
     f.audio.state().devices = vec![dev.clone()];
     assert_eq!(p.audio.devices().unwrap(), [dev]);
@@ -350,6 +351,7 @@ fn device(id: &str, output: bool, default_for: Roles) -> AudioDevice {
         name: id.into(),
         output,
         default_for,
+        loopback: false,
     }
 }
 
@@ -443,10 +445,31 @@ fn a_scripted_error_leaves_the_fake_state_unchanged() {
 }
 
 #[test]
-fn display_set_topology_is_read_back() {
-    let (p, _) = setup();
-    p.display.set_topology(Topology(vec![1, 2])).unwrap();
-    assert_eq!(p.display.topology(), Ok(Topology(vec![1, 2])));
+fn display_set_mode_is_read_back_and_set_topology_restores() {
+    let (p, f) = setup();
+    let before = p.display.topology().unwrap();
+    p.display.set_mode(DisplayMode::Extend).unwrap();
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Extend));
+    assert_ne!(p.display.topology().unwrap(), before);
+    p.display.set_topology(before).unwrap();
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Internal));
+    assert_eq!(
+        f.display.log.calls(),
+        ["set_mode(Extend)", "set_topology(Topology([2]))"]
+    );
+}
+
+#[test]
+fn display_refuses_a_topology_it_did_not_return() {
+    let (p, f) = setup();
+    f.display.state().mode = DisplayMode::Clone;
+    for bytes in [vec![], vec![4], vec![1, 2]] {
+        assert_eq!(
+            p.display.set_topology(Topology(bytes)),
+            Err(PlatformError::Os(87))
+        );
+    }
+    assert_eq!(p.display.mode(), Ok(DisplayMode::Clone));
 }
 
 #[test]
@@ -524,7 +547,6 @@ fn processes_launch_records_the_spec_and_gives_fresh_pids() {
     let (p, f) = setup();
     let spec = LaunchSpec {
         exe: "llama-server.exe".into(),
-        suspended_job: true,
         ..LaunchSpec::default()
     };
     let a = p.processes.launch(&spec).unwrap();
@@ -533,6 +555,39 @@ fn processes_launch_records_the_spec_and_gives_fresh_pids() {
     assert!(
         f.processes.log.calls()[0].starts_with("launch(LaunchSpec { exe: \"llama-server.exe\"")
     );
+}
+
+#[test]
+fn processes_launch_logs_env_names_but_never_their_values() {
+    let (p, f) = setup();
+    let spec = LaunchSpec {
+        exe: "llama-server.exe".into(),
+        env: vec![("LLAMA_API_KEY".into(), "k-123-secret".into())],
+        ..LaunchSpec::default()
+    };
+    for shown in [format!("{spec:?}"), {
+        drop(p.processes.launch(&spec).unwrap());
+        f.processes.log.calls()[0].clone()
+    }] {
+        assert!(shown.contains("LLAMA_API_KEY"), "{shown}");
+        assert!(!shown.contains("k-123-secret"), "{shown}");
+    }
+}
+
+#[test]
+fn processes_an_unbound_child_outlives_its_handle() {
+    let (p, f) = setup();
+    let child = p
+        .processes
+        .launch(&LaunchSpec {
+            unbound: true,
+            ..LaunchSpec::default()
+        })
+        .unwrap();
+    let exit = p.processes.watch_exit(child.pid);
+    drop(child);
+    assert!(f.processes.state().killed.is_empty());
+    assert!(exit.try_recv().is_err());
 }
 
 #[test]
@@ -603,10 +658,16 @@ fn processes_return_scripted_lists_and_memory() {
         MemInfo {
             private_commit: 100,
             working_set: 50,
+            gpu_dedicated: 30,
+            gpu_shared: 10,
         },
     );
     assert_eq!(p.processes.enumerate().unwrap(), [info]);
-    assert_eq!(p.processes.memory(5).unwrap().private_commit, 100);
+    let mem = p.processes.memory(5).unwrap();
+    assert_eq!(
+        (mem.private_commit, mem.gpu_dedicated, mem.gpu_shared),
+        (100, 30, 10)
+    );
     assert_eq!(p.processes.memory(6), Err(PlatformError::NotFound));
 }
 
@@ -862,9 +923,25 @@ fn shell_returns_scripted_folders_and_states() {
 #[test]
 fn crash_records_install() {
     let (p, f) = setup();
-    p.crash
-        .install(Path::new("dumps"), 5, RelaunchPolicy::Guarded);
+    let history: CrashHistory = Box::new(|w| w.write_all(b"rows"));
+    assert_eq!(
+        p.crash
+            .install(Path::new("dumps"), 5, RelaunchPolicy::Guarded, history),
+        Ok(())
+    );
     assert_eq!(f.crash.log.calls(), ["install(\"dumps\", 5, Guarded)"]);
+}
+
+#[test]
+fn crash_install_fails_when_scripted() {
+    let (p, f) = setup();
+    f.crash.log.fail_next("install", PlatformError::Busy);
+    let history: CrashHistory = Box::new(|_| Ok(()));
+    assert_eq!(
+        p.crash
+            .install(Path::new("dumps"), 5, RelaunchPolicy::Never, history),
+        Err(PlatformError::Busy)
+    );
 }
 
 #[test]

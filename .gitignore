@@ -1,5 +1,6 @@
 /target/
 /fixtures-private/
+/training/data/
 /extension/node_modules/
 /extension/dist/
 __pycache__/

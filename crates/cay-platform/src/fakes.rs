@@ -396,23 +396,56 @@ impl Audio for FakeAudio {
 }
 
 /// Scripted state of [`FakeDisplay`].
-#[derive(Default)]
 pub struct DisplayState {
-    pub topology: Topology,
+    pub mode: DisplayMode,
 }
 
-/// Fake [`Display`]: `set_topology` replaces the topology it reports.
+impl Default for DisplayState {
+    fn default() -> Self {
+        Self {
+            mode: DisplayMode::Internal,
+        }
+    }
+}
+
+/// Fake [`Display`]: `set_mode` and `set_topology` change the mode it reports. Its topology is
+/// the mode as one byte; any other bytes are refused, as the backend refuses bytes it did not
+/// write.
 pub type FakeDisplay = Fake<DisplayState>;
+
+/// In declaration order, so a mode's byte is its index.
+const MODES: [DisplayMode; 4] = [
+    DisplayMode::Clone,
+    DisplayMode::Extend,
+    DisplayMode::Internal,
+    DisplayMode::External,
+];
 
 impl Display for FakeDisplay {
     fn topology(&self) -> Result<Topology> {
         self.log.query("topology")?;
-        Ok(self.state().topology.clone())
+        Ok(Topology(vec![self.state().mode as u8]))
     }
 
     fn set_topology(&self, t: Topology) -> Result<()> {
         self.log.act("set_topology", format!("{t:?}"))?;
-        self.state().topology = t;
+        let mode = match t.0[..] {
+            [b] => MODES.get(usize::from(b)).copied(),
+            _ => None,
+        };
+        // ERROR_INVALID_PARAMETER, as the backend gives for bytes it did not write.
+        self.state().mode = mode.ok_or(PlatformError::Os(87))?;
+        Ok(())
+    }
+
+    fn mode(&self) -> Result<DisplayMode> {
+        self.log.query("mode")?;
+        Ok(self.state().mode)
+    }
+
+    fn set_mode(&self, m: DisplayMode) -> Result<()> {
+        self.log.act("set_mode", format!("{m:?}"))?;
+        self.state().mode = m;
         Ok(())
     }
 }
@@ -503,7 +536,7 @@ impl Drop for FakeJob {
     }
 }
 
-/// Fake [`Processes`]: launches scripted children that die when their handle drops.
+/// Fake [`Processes`]: launches scripted children; a bound one dies when its handle drops.
 pub type FakeProcesses = Fake<ProcessesState>;
 
 impl FakeProcesses {
@@ -526,6 +559,10 @@ impl Processes for FakeProcesses {
         let pid = s.next_pid;
         // The OS reuses pids: this is a new process, not the one that exited.
         s.exited.retain(|&p| p != pid);
+        if spec.unbound {
+            // No job: dropping the handle leaves the child running.
+            return Ok(ChildHandle::new(pid, ()));
+        }
         Ok(ChildHandle::new(
             pid,
             FakeJob {
@@ -1049,13 +1086,19 @@ impl Shell for FakeShell {
 #[derive(Default)]
 pub struct CrashState;
 
-/// Fake [`Crash`]: records `install` and installs nothing.
+/// Fake [`Crash`]: records `install` and installs nothing; the history hook is dropped unrun.
 pub type FakeCrash = Fake<CrashState>;
 
 impl Crash for FakeCrash {
-    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy) {
+    fn install(
+        &self,
+        dump_dir: &Path,
+        keep: usize,
+        relaunch: RelaunchPolicy,
+        _history: CrashHistory,
+    ) -> Result<()> {
         self.log
-            .record("install", format!("{dump_dir:?}, {keep}, {relaunch:?}"));
+            .act("install", format!("{dump_dir:?}, {keep}, {relaunch:?}"))
     }
 }
 

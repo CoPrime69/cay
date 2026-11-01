@@ -1,0 +1,14 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1793478310,"id":"chatcmpl-fixture","model":"router.gguf","system_fingerprint":"b11714-c0fd78626","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" Running"}}],"created":1793478310,"id":"chatcmpl-fixture","model":"router.gguf","system_fingerprint":"b11714-c0fd78626","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" late,"}}],"created":1793478310,"id":"chatcmpl-fixture","model":"router.gguf","system_fingerprint":"b11714-c0fd78626","object":"chat.completion.chunk"}
+
+:
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" there in 10 — sorry!"}}],"created":1793478310,"id":"chatcmpl-fixture","model":"router.gguf","system_fingerprint":"b11714-c0fd78626","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"length","index":0,"delta":{}}],"created":1793478310,"id":"chatcmpl-fixture","model":"router.gguf","system_fingerprint":"b11714-c0fd78626","object":"chat.completion.chunk","timings":{"cache_n":3600,"prompt_n":12,"prompt_ms":9.5,"prompt_per_token_ms":0.79,"prompt_per_second":1263.1,"predicted_n":400,"predicted_ms":3396.0,"predicted_per_token_ms":8.49,"predicted_per_second":117.8}}
+
+data: [DONE]
+

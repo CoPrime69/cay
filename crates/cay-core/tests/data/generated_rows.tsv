@@ -1,0 +1,200 @@
+start Snipping Tool please		o|2-3	app.launch app=2-3
+ok use my neckband for audio		a|4	audio.output device=4-4
+hey volume 10		V|10	audio.volume level=10
+please open assignment 12 of chemistry in classroom		q|6|4	classroom.read course=6-6 assignment=4-4
+ok open Claude Code		O	claude_code.open
+tell Claude Code update the dependencies		P|4-6	claude_code.prompt text=4-6
+start Claude Code in flutter app and tell it add dark mode		M|5-6|10-12	claude_code.start dir=5-6 text=10-12
+hey ask Claude to translate it to Hindi		Q|5-8	claude_web.compose text=5-8
+please press Share	a b c	c|b	click target=b
+make the display external		D|external	display.topology mode=external
+please locate todo app		f|3-4	fs.find_project project=3-4
+ok create a project called quote bot		k|6-7	fs.mkdir name=6-7
+delete todo app		d|2-3	fs.recycle target=2-3
+hey zip practice code		z|3-4	fs.zip dir=3-4
+launch Castle Siege on not the backup account and turn wifi off now		g|2-3|-7|wifi	game.launch game=2-3 account=-7-7 wifi=on
+hey GCP billing for falcon over the last 10 days		B|5|10d	gcp.billing_report project=5-5 range=864000s
+hey run a fetch on todo app		h|6-7	git.fetch dir=6-7
+ok fast forward todo app to origin/beta		p|4-5|7	git.ff_only dir=4-5 upstream=7-7
+stash everything in practice code please		t|4-5	git.stash dir=4-5
+please what changed in todo app		s|5-6	git.status dir=5-6
+hey switch the flutter app repo to staging		x|4-5|8	git.switch dir=4-5 branch=8-8
+please new GitHub repo quote bot		r|5-6	github.create_repo name=5-6
+hey email Farhan that I'll be late		m|3|5-7>	gmail.send to=3-3 text=5-7 >
+ok what's the latest reel in this chat		l|reel	instagram.latest_shared kind=reel
+ok open the instagram thread with Ravi		I|7	instagram.open_thread thread=7-7
+DM Farhan on instagram something about the electricity bill		i|2|7-9>	instagram.send thread=2-2 text=7-9 >
+please turn bluetooth off		b|off	net.bluetooth state=off
+turn off the wifi now		w|off	net.wifi state=off
+hey click Print in notion	a b c	K|b	notion.click target=b
+hey go to the vision board page in notion		N|5-6	notion.open page=5-6
+ok show my notion pages		n	notion.search
+please clean the venv out of practice code and zip it		Z|7-8	project.clean_zip project=7-8
+open practice code in VS Code and get the latest dev now		E|2-3	project.open_latest project=2-3
+hey list the python venvs in the api server folder		v|8-9	py.find_venvs dir=8-9
+send the newest reel from my DMs to Aman		R|9	reel_to_whatsapp to=9-9
+ok show music player in explorer		e|3-4	shell.reveal path=3-4
+hey show my steam accounts		A	steam.accounts
+ok do I have Pixel Kart on steam		F|5-6	steam.find_game game=5-6
+boot up Castle Siege on steam		L|3-4	steam.launch game=3-4
+change steam to the family account		S|5	steam.switch_account account=5-5
+please search this app for storage usage	a b c	T|ta|6-7|e	t16.step t:a:6-7 e
+after 30 minutes switch audio to my neckband		1|30m\na|8	trigger.after dur=1800s / audio.output device=8-8
+switch display to external at 3 pm		2|at 15:00\nD|external	trigger.at time=at 15:00 / display.topology mode=external
+launch Snipping Tool and switch display to clone when it closes		o|2-3\n4|$0\nD|clone	app.launch app=2-3 / trigger.on_process_exit process=$0 / display.topology mode=clone
+hey switch audio to my home theater when Pixel Kart starts		3|9-10\na|6-7	trigger.on_process_start process=9-10 / audio.output device=6-7
+edit flutter app in VS Code please		C|2-3	vscode.open dir=2-3
+hey search the web for how to make cold coffee		W|6-10	web.search query=6-10
+send Simran a WhatsApp saying congrats on the new job		7|2|6-10	whatsapp.send chat=2-2 text=6-10
+like the video		Y	youtube.like
+ok find relaxing piano on youtube and play it		y|3-4	youtube.play query=3-4
+please Audacity app kolo		o|2	app.launch app=2-2
+neckband se sound chalao		a|1	audio.output device=1-1
+zara sound 20 percent karo		V|20	audio.volume level=20
+classroom kolo		q	classroom.read
+api server ke liye Claude Code start kro		O|1-2	claude_code.open dir=1-2
+plz Claude Code ko likho payment module refactor karo		P|6-9	claude_code.prompt text=6-9
+zara yahan Claude Code start karo aur bolo dead code hatao		M|9-11	claude_code.start text=9-11
+jaldi se Claude mein paste krke bolo isme kya kami hae		Q|8-11	claude_web.compose text=8-11
+Language click kro	a b c d	c|c	click target=c
+screen internal kro pls		D|internal	display.topology mode=internal
+zara project flutter app kahaan hai		f|3-4	fs.find_project project=3-4
+naya folder banao quote bot		k|4-5	fs.mkdir name=4-5
+todo app folder delete kar do jaldi		d|1-2	fs.recycle target=1-2
+flutter app folder zip kar do jaldi		z|1-2	fs.zip dir=1-2
+jldi se Brawlers chalao family wale account pe nahi aur wifi band karo		g|3|-5|wifi	game.launch game=3-3 account=-5-5 wifi=on
+jldi se pichhle 30 din mein falcon ka kharcha kitna hua		B|7|30d	gcp.billing_report project=7-7 range=2592000s
+flutter app ke latest changes fetch kro jaldi		h|1-2	git.fetch dir=1-2
+jaldi se flutter app ko origin/beta tak fast forward karo		p|3-4|6	git.ff_only dir=3-4 upstream=6-6
+jldi se music player mein git stash chalaao		t|3-4	git.stash dir=3-4
+pls todo app clean he kya		s|2-3	git.status dir=2-3
+zara practice code ko prototype branch pe le jao		x|2-3|5	git.switch dir=2-3 branch=5-5
+please GitHub pe gym log repo banao		r|4-5	github.create_repo name=4-5
+Aman ko email bhejo ki class room 4 mein shift ho gyi		m|1|6-12>	gmail.send to=1-1 text=6-12 >
+yaha ki latest reel dhundo abi		l|reel	instagram.latest_shared kind=reel
+zara instagram pe hostel gang wali chat kolo		I|4-5	instagram.open_thread thread=4-5
+pls Ravi ko DM kro parcel aa gaya		i|2|6-8	instagram.send thread=2-2 text=6-8
+bluetooth band krna abhee		b|off	net.bluetooth state=off
+jaldi se wifi band kar do		w|off	net.wifi state=off
+zara notion mein Play pe click kro	a b c	K|a	notion.click target=a
+jldi se notion mein journal kholo		N|5	notion.open page=5-5
+mere notion pages dikhao abhee		n	notion.search
+todo app ka venv hata ke zip karo plz		Z|1-2	project.clean_zip project=1-2
+intern app ko VS Code mein kholo aur dev ka latest lo		E|1-2	project.open_latest project=1-2
+please music player mein kitne venv hain		v|2-3	py.find_venvs dir=2-3
+DM wali latest reel hostel gang ko whatsapp pe bhejo abhi		R|5-6	reel_to_whatsapp to=5-6
+jaldi se api server folder dikhao		e|3-4	shell.reveal path=3-4
+steam ke accounts bataao abhi		A	steam.accounts
+steam pe Castle Siege hei kya		F|3-4	steam.find_game game=3-4
+steam se Pixel Kart kholo abi		L|3-4	steam.launch game=3-4
+steam ko family account pe karo		S|3	steam.switch_account account=3-3
+please is app mein neeche scroll karo		T|sd	t16.step sd
+jaldi se 2 ghante baad bluetooth off kar do		1|2h\nb|off	trigger.after dur=7200s / net.bluetooth state=off
+zara raat 10 baje wifi band karo		2|at 22:00\nw|off	trigger.at time=at 22:00 / net.wifi state=off
+plz steam pe Castle Siege start karo aur khatam hone pe volume 30 karo		L|4-5\n4|$0\nV|30	steam.launch game=4-5 / trigger.on_process_exit process=$0 / audio.volume level=30
+zara jab Brawlers start ho tab wifi chalu kar do		3|3\nw|on	trigger.on_process_start process=3-3 / net.wifi state=on
+practice code ko VS Code mein open kro		C|1-2	vscode.open dir=1-2
+jaldi se Delhi mein aaj ka AQI google karo		W|3-7	web.search query=3-7
+jldi se Ravi ke liye whatsapp pe bijli ka bill ke baare mein kuch likh do		7|3|8-10>	whatsapp.send chat=3-3 text=8-10 >
+is video pe like kro plz		Y	youtube.like
+padhai ke liye music youtube pe chlao please		y|1-4	youtube.play query=1-4
+fire up Figma		o|3	app.launch app=3-3
+play sound through the studio monitors		a|5-6	audio.output device=5-6
+change volume to 40 please		V|40	audio.volume level=40
+please open my computer networks class on classroom		q|4-5	classroom.read course=4-5
+start Claude Code in the side project		O|6-7	claude_code.open dir=6-7
+tell Claude Code to add a dockerfile		P|5-7	claude_code.prompt text=5-7
+start Claude Code here and tell it to add a license file		M|9-12	claude_code.start text=9-12
+please open Claude and ask it to explain the steps		Q|8-10	claude_web.compose text=8-10
+please click Cancel	a b c	c|a	click target=a
+duplicate my display now		D|clone	display.topology mode=clone
+find project chess engine		f|3-4	fs.find_project project=3-4
+make a folder sudoku solver in expense tracker now		k|4-5|7-8	fs.mkdir name=4-5 parent=7-8
+delete the tax documents folder now		d|3-4	fs.recycle target=3-4
+create a zip file of the tax documents folder now		z|7-8	fs.zip dir=7-8
+play Rally Rush but not on my travel account and keep wifi off while it runs		g|2-3|-8|wifi	game.launch game=2-3 account=-8-8 wifi=on
+hey open the atlas billing report for the last 3 days		B|4|3d	gcp.billing_report project=4-4 range=259200s
+hey fetch the expense tracker repo		h|4-5	git.fetch dir=4-5
+ok fast forward the chess engine repo to origin/develop		p|5-6|9	git.ff_only dir=5-6 upstream=9-9
+ok git stash in quiz app		t|5-6	git.stash dir=5-6
+ok any uncommitted changes in expense tracker		s|6-7	git.status dir=6-7
+move lab reports to the beta branch		x|2-3|6	git.switch dir=2-3 branch=6-6
+hey create a GitHub repo called pixel art		r|7-8	github.create_repo name=7-8
+ok mail Mohit that the invoice is attached		m|3|5-8>	gmail.send to=3-3 text=5-8 >
+grab the latest reel from this thread		l|reel	instagram.latest_shared kind=reel
+go to project team on instagram please		I|3-4	instagram.open_thread thread=3-4
+draft an instagram message to Aarav about the course fees		i|6|8-10>	instagram.send thread=6-6 text=8-10 >
+ok bluetooth off		b|off	net.bluetooth state=off
+wifi off please		w|off	net.wifi state=off
+ok click the Cancel toggle	a b c d e f	K|b	notion.click target=b
+open reading list in notion		N|2-3	notion.open page=2-3
+please list my recent notion pages		n	notion.search
+zip chess engine without the venv		Z|2-3	project.clean_zip project=2-3
+open the budget tracker project in VS Code with the latest dev		E|3-4	project.open_latest project=3-4
+are there any venvs in quiz app		v|6-7	py.find_venvs dir=6-7
+whatsapp Nisha the latest reel from my DMs		R|2	reel_to_whatsapp to=2-2
+please open tax documents in file explorer		e|3-4	shell.reveal path=3-4
+hey which steam accounts do I have		A	steam.accounts
+check if Shadow Ops is installed now		F|3-4	steam.find_game game=3-4
+please open Cricket League on steam		L|3-4	steam.launch game=3-4
+switch to my second account on steam please		S|4	steam.switch_account account=4-4
+please go to Cancel in this app	a b c d e f	T|kc	t16.step k:c
+please turn wifi on in 3 hours		1|3h\nw|on	trigger.after dur=10800s / net.wifi state=on
+at 02:00 turn bluetooth off		2|at 02:00\nb|off	trigger.at time=at 02:00 / net.bluetooth state=off
+hey play Cricket League on steam and set the volume to 20 when it exits		L|3-4\n4|$0\nV|20	steam.launch game=3-4 / trigger.on_process_exit process=$0 / audio.volume level=20
+turn wifi off when Cricket League starts		3|5-6\nw|off	trigger.on_process_start process=5-6 / net.wifi state=off
+hey open the expense tracker folder in VS Code		C|4-5	vscode.open dir=4-5
+please look up best mechanical keyboards under 5000		W|4-8	web.search query=4-8
+please tell Aditi on WhatsApp the class is cancelled		7|3|6-9	whatsapp.send chat=3-3 text=6-9
+give this video a like		Y	youtube.like
+hey play football highlights on youtube		y|3-4	youtube.play query=3-4
+zara Spotify chalao		o|2	app.launch app=2-2
+desk speakers pe audio daalo please		a|1-2	audio.output device=1-2
+please volume 65 pe set kro		V|65	audio.volume level=65
+please computer networks ka assignment 2 classroom pe kolo		q|2-3|6	classroom.read course=2-3 assignment=6-6
+zara tax documents mein Claude Code chalu karo		O|2-3	claude_code.open dir=2-3
+pls Claude Code se bolo dark mode add kro		P|6-9	claude_code.prompt text=6-9
+please side project folder mein Claude Code chalao aur kaho dark mode add kro		M|2-3|11-14	claude_code.start dir=2-3 text=11-14
+budget tracker mein uncommitted changes dekho aur Claude se bolo isko saaf likho		s|1-2\nQ|11-13|$0	git.status dir=1-2 / claude_web.compose text=11-13 context=$0
+please Privacy dabao	a b c d	c|a	click target=a
+display ko internal mode mein daalo abhi		D|internal	display.topology mode=internal
+quiz app project dhundo		f|1-2	fs.find_project project=1-2
+voice notes naam ka folder banao		k|1-2	fs.mkdir name=1-2
+chess engine wala folder hatao jaldi		d|1-2	fs.recycle target=1-2
+zara chess engine compress kro		z|2-3	fs.zip dir=2-3
+Star Miners chalao please		g|1-2	game.launch game=1-2
+zara consulting profile pe phoenix ka pichhle hafte ka GCP bill dikhao		B|5|7d|2	gcp.billing_report project=5-5 range=604800s account=2-2
+zara website redesign repo fetch kar do		h|2-3	git.fetch dir=2-3
+expense tracker mein origin/develop pull karo jaldi		p|1-2|4	git.ff_only dir=1-2 upstream=4-4
+jldi se side project repo ke changes stash kar do		t|3-4	git.stash dir=3-4
+website redesign ka git status bataao		s|1-2	git.status dir=1-2
+jaldi se quiz app ko prod pe switch karo		x|3-4|6	git.switch dir=3-4 branch=6-6
+jldi se pixel art naam ka GitHub repo banao		r|3-4	github.create_repo name=3-4
+zara Nisha ko lab results ke baare mein mail likho		m|2|4-5>	gmail.send to=2-2 text=4-5 >
+plz is thread se latest reel nikalo		l|reel	instagram.latest_shared kind=reel
+instagram mein Aarav se chat kholo abi		I|3	instagram.open_thread thread=3-3
+Nisha ke liye insta pe lab results ke baare mein kuchh likh do		i|1|6-7>	instagram.send thread=1-1 text=6-7 >
+pls bluetooth chalu rakho		b|on	net.bluetooth state=on
+jara wifi on karna		w|on	net.wifi state=on
+Downloads wale toggle pe click kro	a b c	K|c	notion.click target=c
+notion mein habit log page kolo abhi		N|3-4	notion.open page=3-4
+notion pages dikhao abhee		n	notion.search
+tax documents ka venv hata ke zip kar do abhi		Z|1-2	project.clean_zip project=1-2
+tax documents VS Code mein kolo latest dev ke saath		E|1-2	project.open_latest project=1-2
+side project mein python venv hai kyaa abhi		v|1-2	py.find_venvs dir=1-2
+mere DM wali reel Sneha ko bhej do jldi		R|5	reel_to_whatsapp to=5-5
+explorer mein lab reports dikhao		e|3-4	shell.reveal path=3-4
+please mere steam accounts dikhao		A	steam.accounts
+mere paas Zombie Run he kya steam pe abhee		F|3-4	steam.find_game game=3-4
+jara steam pe Cricket League start karo		L|4-5	steam.launch game=4-5
+please steam mein travel account kholo		S|4	steam.switch_account account=4-4
+please is app mein upar scroll karo		T|su	t16.step su
+jaldi se 3 ghante baad volume 80 kro		1|3h\nV|80	trigger.after dur=10800s / audio.volume level=80
+zara shaam 6:45 baje Spotify kholo		2|at 18:45\no|5	trigger.at time=at 18:45 / app.launch app=5-5
+jldi se Firefox kholo aur band hone pe bluetooth off kar do		o|3\n4|$0\nb|off	app.launch app=3-3 / trigger.on_process_exit process=$0 / net.bluetooth state=off
+please Star Miners shuru ho to audio bluetooth speaker pe karo		3|2-3\na|8-9	trigger.on_process_start process=2-3 / audio.output device=8-9
+lab reports VS Code mein kholo jaldi		C|1-2	vscode.open dir=1-2
+google pe kal Pune ka mausam search karo		W|3-6	web.search query=3-6
+Sana ko whatsapp karo abhi call pe hu		7|1|5-8	whatsapp.send chat=1-1 text=5-8
+jara video pe like daal do		Y	youtube.like
+youtube pe space ki documentary dikhao jaldi		y|3-5	youtube.play query=3-5
