@@ -28,6 +28,8 @@ mod pdh;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+mod radios;
+#[cfg(windows)]
 mod secrets;
 #[cfg(windows)]
 mod windows;
@@ -44,6 +46,8 @@ pub use hotkeys::WinHotkeys;
 pub use input::WinInput;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};
+#[cfg(windows)]
+pub use radios::WinRadios;
 #[cfg(windows)]
 pub use secrets::WinSecrets;
 #[cfg(windows)]

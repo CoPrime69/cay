@@ -813,6 +813,30 @@ fn radios_a_disabled_radio_cannot_be_switched() {
 }
 
 #[test]
+fn radios_set_bluetooth_is_read_back_apart_from_wifi() {
+    let (p, f) = setup();
+    p.radios.set_bluetooth(false).unwrap();
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::Off));
+    assert_eq!(p.radios.wifi_state(), Ok(RadioState::On));
+    p.radios.set_bluetooth(true).unwrap();
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::On));
+    assert_eq!(
+        f.radios.log.calls(),
+        ["set_bluetooth(false)", "set_bluetooth(true)"]
+    );
+}
+
+#[test]
+fn radios_a_disabled_bluetooth_radio_cannot_be_switched() {
+    let (p, f) = setup();
+    f.radios.state().bluetooth = RadioState::Disabled;
+    assert_eq!(p.radios.set_bluetooth(true), Err(PlatformError::Denied));
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::Disabled));
+    // Wi-Fi is its own radio.
+    assert_eq!(p.radios.set_wifi(false), Ok(()));
+}
+
+#[test]
 fn settings_record_calls() {
     let (p, f) = setup();
     p.settings.autostart(true).unwrap();
