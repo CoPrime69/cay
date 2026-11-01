@@ -898,7 +898,7 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   and the extension sessions: `StopAll` ends the tasks, frees their locks and emits a `Cancel` for
   each started worker.
 
-## 14. Executor
+## 15. Executor
 
 `cay-core::exec` decides what supervision a step gets and whether its arguments may be used, and
 runs the steps. The decisions are pure: no I/O and no clock. A model fills slots in a plan; it
@@ -955,7 +955,7 @@ decides nothing here.
   (`on_reply` only stops counting it). A composite line fails with a plain message until expansion
   lands.
 
-## 15. GPU queue
+## 16. GPU queue
 
 `cay-core::gpu` is the one sender of every GPU request, one at a time across all children. It is
 pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Cancel`, `Finished`,
