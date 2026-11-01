@@ -48,13 +48,16 @@ GEOMETRY_ATTRS = frozenset({
 TAG_OPEN = re.compile(r"<(?=[a-z/!?])", re.IGNORECASE)
 ACTIVE_TAGS = frozenset({"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "base"})
 CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)|//", re.IGNORECASE)
-CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f]))")
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f])|\r\n|[\r\n\f])")
 
 
 def css_unescape(css):
-    """`css` with its escapes decoded as CSS Syntax reads them: `\\75 rl(` is `url(`, `\\2f` is `/`. A decoded
-    backslash stays `\\\\`, so the result decodes to itself."""
+    """`css` with its escapes decoded as CSS Syntax reads them: `\\75 rl(` is `url(`, `\\2f` is `/`, and a `\\`
+    before a newline, which goes on with a string on the next line, is dropped. A decoded backslash stays `\\\\`,
+    so the result decodes to itself."""
     def char(match):
+        if match.group(1) is None and match.group(2) is None:
+            return ""
         code = int(match.group(1), 16) if match.group(1) else ord(match.group(2))
         c = chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\ufffd"
         return "\\\\" if c == "\\" else c

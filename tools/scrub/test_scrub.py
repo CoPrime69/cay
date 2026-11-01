@@ -222,7 +222,8 @@ class RemovalTest(unittest.TestCase):
                      r'<style>.a{background-image:image-set("https:\2f\2f cdn.acme/u/34028236684/a.png" 1x)}</style>',
                      r'<style>@\69mport "https:\2f\2f cdn.acme/u/34028236684/a.css";.a{}</style>',
                      r'<div style="background:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)"></div>',
-                     r"<svg><style>.a{fill:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)}</style></svg>"]:
+                     r"<svg><style>.a{fill:\75 rl(https:\2f\2f cdn.acme/u/34028236684/a.png)}</style></svg>",
+                     '<style>.a{background-image:image-set("/\\\n/cdn.acme/u/34028236684/a.png" 1x)}</style>']:
             with self.subTest(page=page):
                 out = scrub(page)
                 self.assertNotIn("acme", out)

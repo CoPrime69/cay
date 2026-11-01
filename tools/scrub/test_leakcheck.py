@@ -159,7 +159,9 @@ class ActiveContentTest(unittest.TestCase):
                      r'<style>.a{background-image:image-set("https:\2f\2f cdn.acme/a.png" 1x)}</style>',
                      r'<style>@\69mport "https:\2f\2f cdn.acme/a.css";</style>',
                      r'<div style="background:\75 rl(a.png)"></div>',
-                     r"<svg><style>.a{background:\&#55;5 rl(a.png)}</style></svg>"]:  # the reference is read first
+                     r"<svg><style>.a{background:\&#55;5 rl(a.png)}</style></svg>",  # the reference is read first
+                     '<style>.a{background-image:image-set("/\\\n/cdn.acme/a.png" 1x)}</style>',  # a string goes on
+                     '<div style="background-image:image-set(\'/\\&#13;&#10;/cdn.acme/a.png\' 1x)"></div>']:
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["active"])
         self.assertEqual(kinds(r'<style>[data-u="asha\40 mailbox.acme"]{}</style>'), ["email"])
@@ -169,10 +171,11 @@ class ActiveContentTest(unittest.TestCase):
 
     def test_css_unescape_follows_css_syntax(self):
         # \ and 1 to 6 hex digits with one optional whitespace, or \ and any other character but a newline;
-        # zero, surrogates and code points past U+10FFFF become U+FFFD; a decoded backslash stays escaped.
+        # zero, surrogates and code points past U+10FFFF become U+FFFD; a decoded backslash stays escaped; \ and a
+        # newline, which go on with a string, are dropped.
         self.assertEqual(css_unescape("\\75 rl(\\2f\\2F h\\0 x\\D800 y\\110000 z\\10ffffA"
-                                      "\\41\r\nB\\31  2\\5c\\\\\\\"\\\n!"),
-                         "url(//h\ufffdx\ufffdy\ufffdz\U0010ffffAAB1 2\\\\\\\\\"\\\n!")
+                                      "\\41\r\nB\\31  2\\5c\\\\\\\"\\\n!/\\\r\n/\\\f/\\\\\n"),
+                         "url(//h\ufffdx\ufffdy\ufffdz\U0010ffffAAB1 2\\\\\\\\\"!///\\\\\n")
 
     def test_a_self_closing_style_opens_a_style(self):
         # The HTML parser ignores the / in <style/>, so what follows is CSS up to </style>, tags and all.
