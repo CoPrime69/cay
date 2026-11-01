@@ -15,7 +15,7 @@ use super::gate::{
 use super::provenance::provenance_check;
 use super::testkit::*;
 use super::{StepPlan, TaskProvenance};
-use crate::router::l0::reply::{CardVerb, Reply as H};
+use crate::router::l0::reply::{CardVerb, Closed, Reply as H, vocabulary};
 
 const SENTENCE: &str = "whatsapp Mom running late";
 
@@ -1150,4 +1150,32 @@ fn only_a_delete_may_take_a_local_listing_as_its_target() {
     let mut p = prov(&pl);
     p.record_output(0, m("py.find_venvs"));
     assert!(!check(&p, &s, &plain_preview(C::Unknown)));
+}
+
+#[test]
+fn no_entry_of_the_reply_vocabulary_but_a_send_confirms_a_send() {
+    let now = Instant::now();
+    let (p, s) = good_send();
+    let mut c = card_of(gate(&p, &s, &send_preview("running late"), now));
+    c.armed_at = now - ARM_DELAY;
+    for (phrase, closed) in vocabulary() {
+        let reply = match *closed {
+            Closed::Reply(r) => r,
+            Closed::Number(n) => H::Number(n),
+            Closed::Option(_) | Closed::Badge(_) => continue,
+        };
+        for in_session in [false, true] {
+            for number in [None, Some(1), Some(2)] {
+                c.number = number;
+                let e = on_reply(
+                    Answer::Said { reply, in_session },
+                    std::slice::from_ref(&c),
+                    now,
+                );
+                if e == E::Confirm(c.id) {
+                    assert!(matches!(reply, H::Send(_)), "{phrase:?} confirmed a send");
+                }
+            }
+        }
+    }
 }

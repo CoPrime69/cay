@@ -345,8 +345,9 @@ impl Executor<'_> {
     }
 
     /// Reads the world again under `locks`. The inner `Ok` means nothing changed since `seen`, the
-    /// live target is the one shown, and the locks are still held; a lock taken back meanwhile is
-    /// asked for again and the world read again. The inner `Err` says what changed.
+    /// live target is the one shown, and every lock it needs is held; one taken back meanwhile, or
+    /// missing from the grant, is asked for again and the world read again. The inner `Err` says
+    /// what changed, with the locks given back, so no step waits for a lock while it holds another.
     fn recheck(
         &self,
         run: &TaskRun,
@@ -367,48 +368,53 @@ impl Executor<'_> {
                     ..
                 }
             );
-            if dirty {
-                let why = "There's already text in the message box, so I didn't send.";
-                return Ok(Err(UserText(why.into())));
-            }
             let same = live == *seen.fingerprint
                 && self.names_target(&live, &after)
                 && after.full_text == seen.preview.full_text
                 && after.class == seen.preview.class
                 && after.target == seen.preview.target
                 && again.locks == seen.precheck.locks;
-            if !same {
+            if dirty || !same {
                 let why = match after
                     .target
                     .as_ref()
                     .filter(|_| after.target != seen.preview.target)
                 {
+                    _ if dirty => {
+                        "There's already text in the message box, so I didn't send.".into()
+                    }
                     Some(t) => format!("The chat changed to {}.", t.recipient),
                     None => "This changed, so look at it again.".into(),
                 };
+                self.send(TaskEvent::Sched(SchedCmd::Release {
+                    task: run.id,
+                    locks: seen.precheck.locks.clone(),
+                }));
                 return Ok(Err(UserText(why)));
             }
-            match self.taken_back()? {
-                None => return Ok(Ok((locks, again))),
-                Some(taken) => {
-                    self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
-                        task: run.id,
-                        locks: taken,
-                    }));
-                    locks = self.wait_granted()?;
-                }
+            // A take-back in the same scheduler call as a grant reaches the worker before it and is
+            // dropped there, so the grant itself is checked too.
+            let mut want = self.taken_back()?;
+            want.extend(again.locks.iter().filter(|l| !locks.holds(l)).cloned());
+            if want.is_empty() {
+                return Ok(Ok((locks, again)));
             }
+            self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
+                task: run.id,
+                locks: want,
+            }));
+            locks = self.wait_granted()?;
         }
     }
 
     /// The locks taken back since the last grant. Called just before `run`, so a stop that came
     /// after the grant also ends here.
-    fn taken_back(&self) -> Result<Option<Vec<Lock>>, Stop> {
-        let mut taken: Option<Vec<Lock>> = None;
+    fn taken_back(&self) -> Result<Vec<Lock>, Stop> {
+        let mut taken = Vec::new();
         while let Ok(cmd) = self.from_coord.try_recv() {
             match cmd {
                 WorkerCmd::Cancel => return Err(Stop::Quiet),
-                WorkerCmd::Revoked(l) => taken.get_or_insert_default().extend(l),
+                WorkerCmd::Revoked(l) => taken.extend(l),
                 WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } => {}
             }
         }

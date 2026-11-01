@@ -16,8 +16,8 @@ use cay_skill_api::lock::Lock;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::{
-    CancelToken, Ctx, MemoryView, Outcome, Precheck, Preview, Skill, SkillError, UndoRecord,
-    Verified,
+    CancelToken, Ctx, MemoryView, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError,
+    UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
 
@@ -54,6 +54,9 @@ struct Fake {
     output: Option<String>,
     /// The chat header the page shows now; by default the one the preview names.
     header: Option<String>,
+    /// The account and the app the page shows now; by default the ones the preview names.
+    live_account: Option<String>,
+    live_channel: Option<String>,
     compose_dirty: bool,
     /// `check` reports no live target.
     no_live: bool,
@@ -79,6 +82,8 @@ impl Fake {
             verified: Verified::Yes,
             output: None,
             header: None,
+            live_account: None,
+            live_channel: None,
             compose_dirty: false,
             no_live: false,
             live_element: false,
@@ -104,9 +109,9 @@ impl Fake {
         }
         let hash = |s: &str| ctx.platform.crypto.sha256(&mut s.as_bytes()).unwrap();
         Some(Fingerprint::Chat {
-            channel: t.channel.clone(),
+            channel: self.live_channel.as_ref().unwrap_or(&t.channel).clone(),
             recipient_hash: hash(self.header.as_ref().unwrap_or(&t.recipient)),
-            account_hash: hash(&t.account),
+            account_hash: hash(self.live_account.as_ref().unwrap_or(&t.account)),
             compose_empty: !self.compose_dirty,
         })
     }
@@ -214,6 +219,8 @@ struct Opts {
     after_grant: AfterGrant,
     /// Set once `after_grant` has been sent.
     sent: Arc<AtomicBool>,
+    /// The first grant comes back without `input`, as when `input` is taken back in the same call.
+    short_grant: bool,
 }
 
 impl Default for Opts {
@@ -223,6 +230,7 @@ impl Default for Opts {
             cancel: CancelToken::new(),
             after_grant: AfterGrant::Nothing,
             sent: Arc::default(),
+            short_grant: false,
         }
     }
 }
@@ -239,6 +247,8 @@ struct Ran {
     marked_at_cards: Vec<bool>,
     /// The locks the scheduler held for the task while it verified.
     held_at_verify: Vec<Lock>,
+    /// The locks the task already held each time it asked for some.
+    held_when_asked: Vec<Vec<Lock>>,
 }
 
 /// Runs `plan` on the worker with the real scheduler behind a scripted coordinator.
@@ -261,7 +271,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         to_coord,
         from_coord,
     };
-    let (after_grant, sent) = (o.after_grant, o.sent.clone());
+    let (after_grant, sent, mut short_grant) = (o.after_grant, o.sent.clone(), o.short_grant);
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
         let now = Instant::now();
@@ -280,9 +290,16 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         let mut again: Option<WorkerCmd> = None;
         let mut confirmed = false;
         let (mut marked, mut marked_at_cards, mut held_at_verify) = (false, Vec::new(), Vec::new());
+        let mut held_when_asked = Vec::new();
         for e in events {
             match e {
-                TaskEvent::Sched(cmd) => {
+                TaskEvent::Sched(mut cmd) => {
+                    if let SchedCmd::NeedLocks { task, locks } = &mut cmd {
+                        held_when_asked.push(sched.held_by(*task));
+                        if std::mem::take(&mut short_grant) {
+                            locks.retain(|l| *l != Lock::Input);
+                        }
+                    }
                     let mut out = Vec::new();
                     sched
                         .handle(cmd, now, &mut out)
@@ -373,6 +390,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
             marked,
             marked_at_cards,
             held_at_verify,
+            held_when_asked,
         }
     });
     let run = TaskRun {
@@ -711,6 +729,26 @@ fn a_chat_open_on_someone_else_is_never_sent_to() {
 }
 
 #[test]
+fn a_chat_on_another_account_is_never_sent_to() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.live_account = Some("work".into());
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2, "the card shows again");
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_chat_in_another_app_is_never_sent_to() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.live_channel = Some("Instagram".into());
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2, "the card shows again");
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
 fn a_compose_box_with_text_in_it_is_never_sent_into() {
     let log = new_log();
     let mut f = sender(&log);
@@ -729,6 +767,55 @@ fn a_send_that_reports_no_live_target_is_refused() {
     let r = drive(&good_plan(), vec![Arc::new(f)], vec![]);
     assert_eq!(r.cards, 0);
     assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_send_whose_live_target_is_not_a_chat_is_refused() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.live_element = true;
+    let r = drive(&good_plan(), vec![Arc::new(f)], vec![]);
+    assert_eq!(r.cards, 0);
+    assert_eq!(runs(&log), 0);
+}
+
+fn switch_plan() -> Plan {
+    let t = transcript(WORDS);
+    plan(
+        PlanSource::L0,
+        &t,
+        vec![line("git.switch", Args::default())],
+    )
+}
+
+#[test]
+fn a_grant_short_of_a_lock_is_asked_for_again() {
+    let log = new_log();
+    let mut f = Fake::new("git.switch", &log, plain_preview(C::LocalUndoable));
+    f.locks = vec![win(), Lock::Input];
+    let o = Opts {
+        short_grant: true,
+        ..Opts::default()
+    };
+    let r = drive_with(&switch_plan(), vec![Arc::new(f)], vec![], o);
+    assert_eq!(r.grants, 2);
+    assert!(logged(&log).contains(&"run input window".to_string()));
+    assert_eq!(runs(&log), 1);
+    assert_eq!(r.state, TaskState::Done);
+}
+
+#[test]
+fn a_step_that_changed_holds_no_lock_while_it_asks_again() {
+    let log = new_log();
+    let mut f = Fake::new("git.switch", &log, plain_preview(C::LocalUndoable));
+    f.locks = vec![win(), Lock::Input];
+    let mut bigger = plain_preview(C::LocalUndoable);
+    bigger.lines = vec![PreviewLine::Path("C:/notes".into(), 43)];
+    *f.previews.lock().unwrap() = VecDeque::from([plain_preview(C::LocalUndoable), bigger]);
+    let r = drive(&switch_plan(), vec![Arc::new(f)], vec![]);
+    assert_eq!(r.held_when_asked, [vec![], vec![]]);
+    assert_eq!(runs(&log), 1);
+    assert_eq!(r.state, TaskState::Done);
 }
 
 #[test]
@@ -923,11 +1010,25 @@ fn a_class_that_rose_to_forbidden_on_confirm_never_runs() {
 
 #[test]
 fn a_changed_recipient_shows_the_card_again_whatever_the_live_target_is() {
+    // A click on a page's Send button has an element to re-check, not a chat.
     let log = new_log();
-    let mut f = sender(&log);
+    let mut f = Fake::new("click", &log, send_preview("running late"));
+    f.locks = vec![win(), Lock::Input];
     f.live_element = true;
     rahul_next(&f);
-    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    let t = transcript(WORDS);
+    let elem = arg(
+        ArgValue::Elem(ElemId(ShortId(1)), ListVersion(1)),
+        P::AppList {
+            list: "elements".into(),
+        },
+    );
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("click", args(vec![("target", elem)]))],
+    );
+    let r = drive(&p, vec![Arc::new(f)], YES_THEN_NO.to_vec());
     assert_eq!(r.cards, 2);
     assert_eq!(runs(&log), 0);
 }

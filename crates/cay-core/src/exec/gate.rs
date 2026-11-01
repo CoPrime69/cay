@@ -72,7 +72,10 @@ pub fn gate_for(s: &StepContext, target: Fingerprint, id: CardId, now: Instant) 
         ActionClass::Unknown => (CardKind::Unknown, yes("click"), Some(now + YES_CARD_LIFE)),
         ActionClass::Forbidden => unreachable!("handed back above"),
     };
-    if target == Fingerprint::None {
+    // A declared send re-checks a chat: its header, its account and its compose box.
+    let send_without_chat = s.manifest.side_effect == Some(SideEffect::ExternalSend)
+        && !matches!(target, Fingerprint::Chat { .. });
+    if target == Fingerprint::None || send_without_chat {
         return Gate::Refuse(UserText(
             "I can't re-check the target of this, so I won't do it.".into(),
         ));

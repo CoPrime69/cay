@@ -764,12 +764,13 @@ decides nothing here.
   if the live target, the text, the class or the locks changed, the live chat is not the one the
   card names, or the compose box is not empty, the card is shown again, the change is said, and
   nothing has run. `check` reports the live target in `Precheck::target`, since a send's preview
-  names it from memory; a send with none is refused. An answer counts only for the card as shown
-  when it was given. A step with no card also reads the world again once it holds its locks, and is
-  gated again on any change. A lock the scheduler takes back before `run` is asked for again, and a
-  stop before `run` ends the task. `run` is called at most once per line, and a line that fails ends
-  the task; after a restart the worker starts at the scheduler's saved step, so an earlier line never
-  runs again. After `run`, only `window` and `tab` locks stay through `verify`. `Verified::No` fails
+  names it from memory; a send with none, or a declared send whose live target is not a chat, is
+  refused. An answer counts only for the card as shown when it was given. A step with no card also
+  reads the world again once it holds its locks, and is gated again on any change, with its locks
+  given back first. A lock the scheduler takes back before `run`, or one a grant came back without,
+  is asked for again, and a stop before `run` ends the task. `run` is called at most once per line,
+  and a line that fails ends the task; after a restart the worker starts at the scheduler's saved
+  step, so an earlier line never runs again. After `run`, only `window` and `tab` locks stay through `verify`. `Verified::No` fails
   the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do
   more is stopped, since nothing marked it as one that may act. `SkillRegistry` holds the skill
   objects beside the manifests.

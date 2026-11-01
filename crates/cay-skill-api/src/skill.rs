@@ -281,7 +281,7 @@ pub struct Precheck {
     pub needs_foreground: bool,
     /// What the target looks like now, read live: for a chat its header and account (each the sha256
     /// of its text) and whether the compose box is empty. Re-verify compares it, and a send without
-    /// one is refused.
+    /// one is refused; a skill declared as a send reports a chat.
     pub target: Option<Fingerprint>,
 }
 
