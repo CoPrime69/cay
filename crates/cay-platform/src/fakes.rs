@@ -159,6 +159,8 @@ impl Hotkeys for FakeHotkeys {
 #[derive(Default)]
 pub struct InputState {
     pub last_input_age: Duration,
+    /// Calls of `modifier_held` that say true before it says false.
+    pub modifier_polls: u32,
 }
 
 /// Fake [`Input`]: records what was typed, pressed and clicked; a whole string is one batch.
@@ -214,6 +216,13 @@ impl Input for FakeInput {
     fn last_input_age(&self) -> Duration {
         self.state().last_input_age
     }
+
+    fn modifier_held(&self) -> bool {
+        let mut s = self.state();
+        let held = s.modifier_polls > 0;
+        s.modifier_polls = s.modifier_polls.saturating_sub(1);
+        held
+    }
 }
 
 /// Scripted state of [`FakeA11y`]; a window missing from a map is `NotFound`.
@@ -243,6 +252,17 @@ impl A11y for FakeA11y {
         Ok(all.iter().filter(|e| e.depth <= depth).cloned().collect())
     }
 
+    fn refresh(&self, e: &Element) -> Result<Element> {
+        self.log.query("refresh")?;
+        let s = self.state();
+        s.tree
+            .values()
+            .flatten()
+            .find(|x| x.key == e.key)
+            .cloned()
+            .ok_or(PlatformError::NotFound)
+    }
+
     fn invoke(&self, e: &Element) -> Result<()> {
         self.log.act("invoke", e.key.to_string())
     }
@@ -258,6 +278,10 @@ impl A11y for FakeA11y {
             .get(&w)
             .copied()
             .ok_or(PlatformError::NotFound)
+    }
+
+    fn release(&self) {
+        self.log.record("release", String::new());
     }
 }
 

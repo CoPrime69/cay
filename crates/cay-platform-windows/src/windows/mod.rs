@@ -18,12 +18,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, KillTimer, MSG, OBJID_WINDOW,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_RESTORE, SetForegroundWindow, SetTimer,
-    ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GetForegroundWindow, GetMessageW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_QUIT, WM_TIMER,
 };
 
 use crate::error::{INVALID, last_error};
@@ -72,6 +76,42 @@ impl fmt::Debug for Request {
             Self::Quit => "Quit",
         })
     }
+}
+
+/// Makes this process per-monitor DPI aware, so accessibility boxes and `Input`'s points are the same
+/// physical pixels. It works only before the process's first window; after that it does nothing.
+pub fn set_dpi_aware() {
+    // SAFETY: takes a constant; a second call just fails.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// The visible top-level windows of one process.
+pub fn top_windows_of(pid: u32) -> Vec<WindowId> {
+    struct Found {
+        pid: u32,
+        windows: Vec<WindowId>,
+    }
+    unsafe extern "system" fn each(h: HWND, data: isize) -> i32 {
+        // SAFETY: `data` is the `Found` below, alive and unshared for the whole enumeration.
+        let found = unsafe { &mut *(data as *mut Found) };
+        let mut owner = 0;
+        // SAFETY: reads only; `owner` is a live out-parameter, and a dead handle leaves it 0.
+        let visible = unsafe {
+            GetWindowThreadProcessId(h, &mut owner);
+            IsWindowVisible(h) != 0
+        };
+        if owner == found.pid && visible {
+            found.windows.push(id(h));
+        }
+        1
+    }
+    let mut found = Found {
+        pid,
+        windows: Vec::new(),
+    };
+    // SAFETY: the callback runs only during this call, and `found` outlives it.
+    unsafe { EnumWindows(Some(each), &raw mut found as isize) };
+    found.windows
 }
 
 impl WinWindows {

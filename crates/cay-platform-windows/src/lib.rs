@@ -6,7 +6,11 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(all(windows, feature = "full"))]
+mod a11y;
+#[cfg(all(windows, feature = "full"))]
 pub mod audio;
+#[cfg(all(windows, feature = "full"))]
+mod clipboard;
 #[cfg(all(windows, feature = "full"))]
 pub mod crash;
 #[cfg(all(windows, feature = "full"))]
@@ -39,6 +43,10 @@ mod secrets;
 mod windows;
 
 #[cfg(all(windows, feature = "full"))]
+pub use a11y::WinA11y;
+#[cfg(all(windows, feature = "full"))]
+pub use clipboard::WinClipboard;
+#[cfg(all(windows, feature = "full"))]
 pub use crypto::WinCrypto;
 #[cfg(all(windows, feature = "full"))]
 pub use display::WinDisplay;
@@ -57,4 +65,4 @@ pub use radios::WinRadios;
 #[cfg(all(windows, feature = "full"))]
 pub use secrets::WinSecrets;
 #[cfg(all(windows, feature = "full"))]
-pub use windows::WinWindows;
+pub use windows::{WinWindows, set_dpi_aware, top_windows_of};

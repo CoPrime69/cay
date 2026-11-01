@@ -120,18 +120,33 @@ pub enum HotkeyEvent {
     Up(HotkeyId),
 }
 
+/// An element's state as a list shows it. Disabled is `Element::enabled`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElemState {
+    On,
+    Off,
+    Expanded,
+    Selected,
+}
+
 /// One accessibility element as the OS reports it; `cay-core::perception` turns these into its element list.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Element {
-    /// Backend key for `invoke` and `set_value`; valid only for the reader that returned it.
+    /// Backend key for `invoke`, `set_value` and `refresh`; valid only for the reader that returned
+    /// it, until that reader reads the same window again.
     pub key: u64,
+    /// The role in lower case, in the ARIA spelling where one exists (`link`, `textbox`, `tab`).
     pub role: String,
+    /// Empty for a password field.
     pub name: String,
     pub rect: Rect,
     pub depth: u8,
     pub focused: bool,
     pub enabled: bool,
     pub password: bool,
+    pub state: Option<ElemState>,
+    /// What an editable field holds. Never read from a password field.
+    pub value: Option<String>,
 }
 
 // The name is what the user read on screen, so `Debug` leaves it out.
@@ -146,6 +161,8 @@ impl fmt::Debug for Element {
             .field("focused", &self.focused)
             .field("enabled", &self.enabled)
             .field("password", &self.password)
+            .field("state", &self.state)
+            .field("value", &self.value.as_ref().map(|_| ".."))
             .finish()
     }
 }
