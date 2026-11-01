@@ -189,7 +189,15 @@ code maps like the code), the rest are `Os(code)`.
   hotkey, timer and request messages itself before dispatch, so no Cay code runs as a window
   callback.
   `unregister` returns once the chord is freed, after the `Up` of a chord that was down, and no
-  event follows; dropping `WinHotkeys` frees every chord, ends the loop and joins the thread.
+  new event follows; events already queued, that `Up` included, can still be read after it
+  returns, so a consumer drops events for an id it no longer holds. Ids count up and wrap after
+  `0xBFFF`, the highest `RegisterHotKey` takes from an application, skipping ids in use, so
+  registering Esc for every listen never runs out. Another process can post to the window: a
+  posted `WM_HOTKEY` gives no more than pressing the chord would, a `Down` and the next poll's
+  `Up`; a posted `WM_TIMER` only runs the poll; and a posted `WM_QUIT` ends the loop, after which
+  calls return `Os(ERROR_INVALID_WINDOW_HANDLE)` and the receivers disconnect; Windows refuses
+  such posts from a process of lower integrity (UIPI). Dropping `WinHotkeys` frees every chord,
+  ends the loop and joins the thread.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children
@@ -433,7 +441,9 @@ or Finalising starts a new press.
   focus, so Cay registers Esc through the `Hotkeys` trait only while the pill is listening and
   unregisters it the moment the pill closes; no other key becomes global, and Esc, Enter and
   digits otherwise reach Cay only while the island has focus. In Idle and Finalising, Esc does
-  nothing here.
+  nothing here. If another app already holds Esc as a hotkey, `register` returns `Busy` and the
+  caller must handle it: the pill then shows without Esc, and the capture still ends by its
+  release, the hotkey or the emergency stop.
 - **Wakeups.** `next_wake` says when to send the next tick: the hold threshold, the double-tap
   window or the silence limit. Idle, Holding, Typing and Finalising have no timer, so an idle Cay
   never wakes for the hotkey.

@@ -48,8 +48,8 @@ const GONE: PlatformError = PlatformError::Os(ERROR_INVALID_WINDOW_HANDLE as i64
 /// with nothing down it is parked in `GetMessageW` and never wakes. A chord registered twice, here
 /// or by another app, is `Busy`; a key no virtual-key code names is `Os(ERROR_INVALID_PARAMETER)`.
 /// `unregister` returns after the chord is freed: a chord that was down gets its `Up` first, and
-/// no event follows. Dropping the value frees every chord and ends the thread, which disconnects
-/// the receivers.
+/// no new event follows, but events already queued can still be read after it returns. Dropping
+/// the value frees every chord and ends the thread, which disconnects the receivers.
 #[derive(Debug)]
 pub struct WinHotkeys {
     requests: Sender<Request>,
@@ -266,10 +266,14 @@ impl Pump {
     }
 
     fn register(&mut self, keys: Keys) -> Result<HotkeyId> {
-        if self.next_id > MAX_ID {
+        // Counts on from the last id and wraps after MAX_ID, skipping ids in use, so a freed id
+        // comes back only after every other one, and registering Esc per listen never runs out.
+        let Some(id) = (0..MAX_ID)
+            .map(|i| (self.next_id - 1 + i) % MAX_ID + 1)
+            .find(|id| !self.registered.contains_key(id))
+        else {
             return Err(PlatformError::Busy);
-        }
-        let id = self.next_id;
+        };
         // SAFETY: the window belongs to this thread, as RegisterHotKey requires; `id` is in range.
         let ok = unsafe {
             RegisterHotKey(
@@ -283,7 +287,7 @@ impl Pump {
             // SAFETY: GetLastError only reads this thread's error, set by RegisterHotKey.
             return Err(register_error(unsafe { GetLastError() }));
         }
-        self.next_id += 1;
+        self.next_id = id % MAX_ID + 1;
         self.registered.insert(id, keys);
         Ok(HotkeyId(id))
     }
@@ -348,11 +352,12 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use std::os::windows::io::AsRawHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cay_platform::{Key, Mods};
+    use crossbeam_channel::RecvTimeoutError;
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW, WM_QUIT};
 
     use super::*;
 
@@ -367,6 +372,17 @@ mod tests {
     fn chord(n: u8) -> Chord {
         Chord {
             mods: ALL_MODS,
+            key: Key::F(n),
+        }
+    }
+
+    /// Ctrl+Alt+F`n`, for tests that need more chords than [`chord`] leaves free.
+    fn ctrl_alt(n: u8) -> Chord {
+        Chord {
+            mods: Mods {
+                shift: false,
+                ..ALL_MODS
+            },
             key: Key::F(n),
         }
     }
@@ -469,6 +485,74 @@ mod tests {
         pump.unregister(id);
         // SAFETY: the window belongs to this thread.
         unsafe { DestroyWindow(window) };
+    }
+
+    #[test]
+    fn unregistering_one_held_chord_keeps_polling_the_other() {
+        let window = create_window().unwrap();
+        let (sender, events) = unbounded();
+        let mut pump = Pump::new(window, sender);
+        let a = pump.register(Keys::of(ctrl_alt(13)).unwrap()).unwrap();
+        let b = pump.register(Keys::of(ctrl_alt(14)).unwrap()).unwrap();
+        pump.pressed(a.0);
+        pump.pressed(b.0);
+        pump.unregister(a);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                HotkeyEvent::Down(a),
+                HotkeyEvent::Down(b),
+                HotkeyEvent::Up(a)
+            ]
+        );
+        assert!(ticked(window), "the poll stopped while a chord was down");
+        pump.poll();
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [HotkeyEvent::Up(b)]);
+        assert!(!ticked(window), "the poll timer outlived the release");
+        pump.unregister(b);
+        // SAFETY: the window belongs to this thread.
+        unsafe { DestroyWindow(window) };
+    }
+
+    #[test]
+    fn ids_wrap_after_the_highest_and_skip_those_in_use() {
+        let window = create_window().unwrap();
+        let (sender, _events) = unbounded();
+        let mut pump = Pump::new(window, sender);
+        let first = pump.register(Keys::of(ctrl_alt(15)).unwrap()).unwrap();
+        assert_eq!(first, HotkeyId(1));
+        pump.next_id = MAX_ID;
+        let last = pump.register(Keys::of(ctrl_alt(16)).unwrap()).unwrap();
+        assert_eq!(last, HotkeyId(MAX_ID));
+        // Id 1 is still in use, so the count wraps to 2.
+        let wrapped = pump.register(Keys::of(ctrl_alt(17)).unwrap()).unwrap();
+        assert_eq!(wrapped, HotkeyId(2));
+        for id in [first, last, wrapped] {
+            pump.unregister(id);
+        }
+        // SAFETY: the window belongs to this thread.
+        unsafe { DestroyWindow(window) };
+    }
+
+    #[test]
+    fn a_stopped_thread_gives_errors_not_hangs() {
+        let h = WinHotkeys::new().unwrap();
+        let events = h.events();
+        let id = h.register(ctrl_alt(18)).unwrap();
+        // What other software could post; the loop ends as it does on `Quit`.
+        // SAFETY: the window is alive while `h` is.
+        assert_ne!(unsafe { PostMessageW(h.window as HWND, WM_QUIT, 0, 0) }, 0);
+        let start = Instant::now();
+        while !h.thread.as_ref().unwrap().is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(1), "the loop ran on");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(h.register(ctrl_alt(19)), Err(GONE));
+        h.unregister(id);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
