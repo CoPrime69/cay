@@ -10,3 +10,10 @@ release may change behaviour when its entry says so.
 ### Added
 
 - Repository scaffold: workspace, crate skeletons, contributor files.
+- Composite skills run as their own gated steps, and a generic click takes its class from the element
+  it acts on, so a "Send" button needs "send it" and a "Pay" button is never clicked.
+
+### Changed
+
+- The rules router leaves any double reading to the model instead of picking the pattern with more
+  fixed words, and ignores carrier words such as "please" and "zara" around a command.

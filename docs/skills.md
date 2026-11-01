@@ -44,7 +44,7 @@ a lock, a timeout), choose the more supervised option and give the reason in a c
 | `destructive` | Preview with sizes; waits for "yes" (in a voice session, the card's verb). Deletes go to the Recycle Bin. |
 | `external_send` | Shows recipient, channel, account and the full text; sends only on "send it". |
 | `public` | Preview, then "yes". |
-| `runtime` | Generic clicks and keystrokes only (`click`, `notion.click`, `t16.step`): the classifier picks the class per action from the element. Never chainable, never `trigger_ok`, never a composite step. |
+| `runtime` | Generic clicks and keystrokes only (`click`, `notion.click`, `t16.step`): the classifier picks the class per action from the element, which `check` reports in `Precheck::looked_at`; with none the step stays `Unknown`. Never chainable, never `trigger_ok`, never a composite step. |
 | `purchase` | Never shipped; the classifier uses it to name what Cay refuses. |
 
 When unsure, pick the higher class.

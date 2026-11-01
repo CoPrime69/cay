@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::SkillId;
-use cay_skill_api::manifest::{ArgKind, ArgName, Manifest};
+use cay_skill_api::manifest::{ArgKind, ArgName, Manifest, SideEffect};
 use cay_skill_api::text::Transcript;
 
 use super::Token;
@@ -13,10 +13,100 @@ use crate::grammar::{int_bounds, natural};
 use crate::router::alias::{Aliases, MAX_NAME_CHARS, Snap};
 use crate::router::normalise::{Lexicon, normalise};
 
-/// Words that join two clauses. A slot that catches one may be holding a second command ("launch 007
-/// and turn wifi off" is not a game called "007 and turn wifi off"), so the pattern does not fit and
-/// the model reads the utterance. A pattern's own fixed words may hold one.
-const CONJUNCTIONS: &[&str] = &["and", "aur", "then", "phir"];
+/// Words that open or join a clause. A slot that catches one may be holding a second command or a
+/// condition ("launch 007 and turn wifi off", "switch display to external at 3 pm"), so the pattern
+/// does not fit and the model reads the utterance. A message holding one goes to the model too; a
+/// miss costs time, a wrong plan costs more. A pattern's own fixed words may hold one.
+const CLAUSE_WORDS: &[&str] = &[
+    "and", "aur", "then", "phir", "at", "when", "after", "before", "until", "jab", "baad", "tak",
+];
+
+/// Words that tie a name to something else in the utterance. A name no alias matched that holds one
+/// is a wording the pattern was not written for ("steam se voidfall kholo" is not an app).
+const JOINING_WORDS: &[&str] = &[
+    "on", "in", "to", "from", "with", "for", "by", "se", "pe", "par", "mein", "ko", "ka", "ke",
+    "ki",
+];
+
+/// What Cay's own skills act on. A name no alias matched that holds one probably means that skill:
+/// "open claude code" is not an app launch and "switch screen to dev" is not a git branch.
+const SKILL_NOUNS: &[&str] = &[
+    "classroom",
+    "claude",
+    "steam",
+    "notion",
+    "whatsapp",
+    "instagram",
+    "insta",
+    "gmail",
+    "github",
+    "youtube",
+    "vscode",
+    "display",
+    "screen",
+    "audio",
+    "volume",
+    "wifi",
+    "bluetooth",
+];
+
+/// Words that point at or describe the thing rather than name it ("my speakers", "the wallpapers
+/// folder", "weather bot wala folder"). The slot would keep them in the name, so the model reads it.
+const POINTING_WORDS: &[&str] = &[
+    "my", "the", "this", "that", "mera", "mere", "meri", "wala", "wale", "wali", "folder",
+    "toggle", "button", "tab", "link", "account",
+];
+
+/// Words a message that asks Cay to write it holds ("something about the rent"), and words any free
+/// text about a topic holds ("rent ke baare mein"). The rules never draft, so these words must not be sent as the message. A
+/// name holding one is the same wording split at another word, so a name refuses them too.
+const ABOUT_WORDS: &[&str] = &["something", "about", "kuch"];
+const TOPIC_WORDS: &[&str] = &["baare", "bare"];
+
+/// Closed lists of words said around a command. Each is compared after normalisation, so a spelling
+/// the lexicon maps ("pls", "jara") counts too. Separate lists, so a word that may be a name where it
+/// stands ("abhi" first, "hey" last) stays one.
+const LEADING_CARRIERS: &[&[&str]] = &[&["please"], &["hey"], &["ok"], &["zara"], &["jaldi", "se"]];
+const TRAILING_CARRIERS: &[&[&str]] = &[&["please"], &["now"], &["abhi"], &["jaldi"]];
+
+/// How many tokens at the start are carriers. A carrier joined to the next word ("please,zip") is
+/// left in place, since a slot only starts where a word as said does.
+pub(super) fn leading_carriers(tokens: &[Token]) -> usize {
+    let mut at = 0;
+    while let Some(c) = LEADING_CARRIERS.iter().find(|c| holds_at(tokens, at, c)) {
+        let next = at + c.len();
+        if tokens
+            .get(next)
+            .is_some_and(|k| k.word == tokens[next - 1].word)
+        {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// Where the tokens from `start` end once the carriers at the end are gone.
+pub(super) fn before_trailing_carriers(tokens: &[Token], start: usize) -> usize {
+    let mut end = tokens.len();
+    while let Some(c) = TRAILING_CARRIERS
+        .iter()
+        .find(|c| end >= start + c.len() && holds_at(tokens, end - c.len(), c))
+    {
+        let first = end - c.len();
+        if first > start && tokens[first - 1].word == tokens[first].word {
+            break;
+        }
+        end = first;
+    }
+    end
+}
+
+fn holds_at(tokens: &[Token], at: usize, words: &[&str]) -> bool {
+    tokens
+        .get(at..at + words.len())
+        .is_some_and(|got| got.iter().zip(words).all(|(k, w)| k.norm == *w))
+}
 
 /// The most words a name that matched no alias may have. A name the user has not saved is short; a long
 /// one is more likely a wording the pattern was not written for ("open assignment 3 in classroom on
@@ -53,9 +143,13 @@ struct Slot {
 pub(super) struct Pattern {
     pub skill: SkillId,
     pieces: Vec<Piece>,
-    /// How many fixed words it has: of two patterns that both match, the one with more is more
-    /// specific.
-    pub fixed: usize,
+    /// Its fixed words, sorted, so two patterns can be compared as bags.
+    fixed: Vec<String>,
+    /// Starts with who a send or a public action goes to. A word before it may be the name's own
+    /// first word ("Zara Khan"), so a carrier there leaves the utterance to the model.
+    leading_recipient: bool,
+    /// Ends in the message, whose last word is part of it even if it is a carrier.
+    ends_in_text: bool,
 }
 
 /// What one pattern made of an utterance.
@@ -79,7 +173,12 @@ enum Fill {
 impl Pattern {
     /// `None` if the pattern names an argument the manifest lacks or leaves a brace open (validation
     /// refuses such a manifest, so a loaded set has none).
-    pub fn compile(m: &Manifest, pattern: &str, lexicon: &Lexicon) -> Option<Pattern> {
+    pub fn compile(
+        m: &Manifest,
+        class: SideEffect,
+        pattern: &str,
+        lexicon: &Lexicon,
+    ) -> Option<Pattern> {
         let mut pieces = Vec::new();
         let mut rest = pattern;
         loop {
@@ -100,20 +199,57 @@ impl Pattern {
             }));
             rest = tail;
         }
-        let fixed = pieces
+        let mut fixed: Vec<String> = pieces
             .iter()
-            .filter(|p| matches!(p, Piece::Word(_)))
-            .count();
+            .filter_map(|p| match p {
+                Piece::Word(w) => Some(w.clone()),
+                Piece::Slot(_) => None,
+            })
+            .collect();
+        fixed.sort_unstable();
+        let leading_recipient = matches!(class, SideEffect::ExternalSend | SideEffect::Public)
+            && matches!(pieces.first(), Some(Piece::Slot(s)) if s.kind == ArgKind::Name);
+        let ends_in_text = matches!(
+            pieces.last(),
+            Some(Piece::Slot(s)) if s.kind == ArgKind::Span && &*s.name == "text"
+        );
         Some(Pattern {
             skill: m.id.clone(),
             pieces,
             fixed,
+            leading_recipient,
+            ends_in_text,
         })
     }
 
+    /// Whether this pattern's fixed words hold all of `other`'s and more, each repeat counted. Only
+    /// then is it clearly the more specific of two that match.
+    pub fn contains_fixed_words_of(&self, other: &Pattern) -> bool {
+        if self.fixed.len() <= other.fixed.len() {
+            return false;
+        }
+        let mut mine = self.fixed.iter();
+        other.fixed.iter().all(|w| mine.any(|m| m == w))
+    }
+
+    /// The tokens this pattern reads once the carriers are gone, or `None` if a carrier stands where
+    /// it may be part of a recipient's name. `start` and `end` come from the carrier functions.
+    pub fn without_carriers<'t>(
+        &self,
+        tokens: &'t [Token],
+        start: usize,
+        end: usize,
+    ) -> Option<&'t [Token]> {
+        if start > 0 && self.leading_recipient {
+            return None;
+        }
+        Some(&tokens[start..if self.ends_in_text { tokens.len() } else { end }])
+    }
+
     /// Matches the whole utterance. Every way of sharing the words between the slots is tried, and a
-    /// way whose arguments do not fit their kinds is dropped. One way left is a hit. With several, the
-    /// one way in which every name snapped to an alias is a hit; anything else is ambiguous.
+    /// way whose arguments do not fit their kinds is dropped. If the words can only be shared one way
+    /// and it fits, it is a hit. With several, the one way in which every name snapped to an alias is
+    /// a hit; anything else is ambiguous.
     pub fn apply(&self, tokens: &[Token], t: &Transcript, aliases: &Aliases) -> Outcome {
         let mut splits = Vec::new();
         split(&self.pieces, tokens, 0, &mut Vec::new(), &mut splits);
@@ -129,7 +265,9 @@ impl Pattern {
         if fits.is_empty() && !ambiguous {
             return Outcome::NoMatch;
         }
-        if fits.len() == 1 && !ambiguous {
+        // Several ways to share the words need a name to settle them. A refusal leaving one way does
+        // not: "whatsapp rahul sharma on my way" must not become a message to Rahul.
+        if splits.len() == 1 && fits.len() == 1 && !ambiguous {
             return Outcome::Hit(fits.remove(0).0);
         }
         let mut snapped: Vec<Args> = fits.into_iter().filter(|f| f.1).map(|f| f.0).collect();
@@ -169,7 +307,7 @@ impl Pattern {
             }
             let caught = &tokens[from..=to];
             let words: Vec<&str> = caught.iter().map(|k| k.norm.as_str()).collect();
-            if words.iter().any(|w| CONJUNCTIONS.contains(w)) {
+            if words.iter().any(|w| CLAUSE_WORDS.contains(w)) || describes_instead(spec, &words) {
                 return Fill::Unfit;
             }
             let Some(span) = t.span(caught[0].word, caught[caught.len() - 1].word) else {
@@ -190,7 +328,7 @@ impl Pattern {
                         Arg::new(ArgValue::Alias(id, display), ArgProvenance::Alias(id))
                     }
                     Some(Snap::Several(_)) => return Fill::AmbiguousName,
-                    _ if words.len() > MAX_UNSNAPPED_NAME_WORDS => None,
+                    _ if !plain_name(spec, &words) => None,
                     Some(Snap::None) => {
                         snapped = false;
                         Arg::new(ArgValue::Text(said()), heard)
@@ -230,6 +368,33 @@ impl Pattern {
         }
         Fill::Fits(Args(args), snapped)
     }
+}
+
+/// Whether free text is not the thing itself: it holds a word that says what it is about ("the rent
+/// ke baare mein", "gang something about the rent", where a message is what Cay is asked to write), or
+/// it starts or ends on a joining word, so the pattern cut a wording it was not written for ("google
+/// mein cricket score dekho").
+fn describes_instead(spec: &Slot, words: &[&str]) -> bool {
+    spec.kind == ArgKind::Span
+        && (words.iter().any(|w| TOPIC_WORDS.contains(w))
+            || (&*spec.name == "text" && words.iter().any(|w| ABOUT_WORDS.contains(w)))
+            || [words[0], words[words.len() - 1]]
+                .iter()
+                .any(|w| JOINING_WORDS.contains(w)))
+}
+
+/// Whether words no alias matched can stand as a name: short, and holding nothing that says it is
+/// another wording. Nor does it hold the word its slot is for: in "audacity app" or "roadmap page" the
+/// name may stop before that word, so it is left to the model.
+fn plain_name(spec: &Slot, words: &[&str]) -> bool {
+    words.len() <= MAX_UNSNAPPED_NAME_WORDS
+        && !words.iter().any(|w| {
+            JOINING_WORDS.contains(w)
+                || SKILL_NOUNS.contains(w)
+                || POINTING_WORDS.contains(w)
+                || ABOUT_WORDS.contains(w)
+        })
+        && !words.contains(&&*spec.name)
 }
 
 /// Every way `pieces` can cover `tokens[at..]` exactly, each a list of the slots' token ranges

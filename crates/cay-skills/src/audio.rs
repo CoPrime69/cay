@@ -141,6 +141,7 @@ impl Skill for SwitchOutput {
             locks: Vec::new(),
             sizes: None,
             needs_foreground: false,
+            looked_at: None,
         })
     }
 

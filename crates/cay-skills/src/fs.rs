@@ -93,6 +93,7 @@ impl Skill for Mkdir {
             locks: Vec::new(),
             sizes: None,
             needs_foreground: false,
+            looked_at: None,
         })
     }
 

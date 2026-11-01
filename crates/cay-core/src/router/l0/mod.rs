@@ -2,7 +2,8 @@
 //! otherwise misses so the model router takes it unchanged (docs/architecture.md, "Rules router").
 //!
 //! In order: the closed reply vocabulary (whole utterance only), a manifest's fixed phrases (exact
-//! after normalisation), then its slot patterns. Confidence is binary: a table hits or it does not.
+//! after normalisation), then its slot patterns; the last two read the utterance without the carrier
+//! words around it. Confidence is binary: a table hits or it does not.
 //! The only scored step is alias snapping inside a slot, which needs a clear winner. L0 never picks
 //! between two readings; an ambiguous utterance is a miss.
 
@@ -79,9 +80,9 @@ impl Rules {
                 }
             }
             patterns.extend(
-                m.patterns
-                    .iter()
-                    .filter_map(|p| Pattern::compile(m, p, &lexicon)),
+                m.patterns.iter().filter_map(|p| {
+                    Pattern::compile(m, m.effective_side_effect(skills), p, &lexicon)
+                }),
             );
         }
         Rules {
@@ -140,33 +141,44 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
         };
     }
 
-    match rules.phrases.get(&words.join(" ")) {
+    let start = pattern::leading_carriers(&tokens);
+    let end = pattern::before_trailing_carriers(&tokens, start);
+    let phrase = rules
+        .phrases
+        .get(&words.join(" "))
+        .or_else(|| rules.phrases.get(&words[start..end].join(" ")));
+    match phrase {
         Some(Some(skill)) => return plan(t, skill, Args::default(), rules, ctx),
         Some(None) => return L0Result::Miss,
         None => {}
     }
 
-    // Of the patterns that match, the one with the most fixed words wins; a tie, or an ambiguous
-    // winner, is a miss. Two patterns of one skill that give the same arguments are one reading.
-    let mut best: Option<(usize, Vec<Reading>)> = None;
+    let mut matches: Vec<(&Pattern, Reading)> = Vec::new();
     for pat in &rules.patterns {
-        let reading = match pat.apply(&tokens, t, aliases) {
+        let Some(said) = pat.without_carriers(&tokens, start, end) else {
+            continue;
+        };
+        if said.is_empty() {
+            continue;
+        }
+        let reading = match pat.apply(said, t, aliases) {
             Outcome::NoMatch => continue,
             Outcome::Ambiguous => None,
             Outcome::Hit(args) => Some((&pat.skill, args)),
         };
-        match &mut best {
-            Some((fixed, _)) if pat.fixed < *fixed => {}
-            Some((fixed, readings)) if pat.fixed == *fixed => {
-                if !readings.contains(&reading) || reading.is_none() {
-                    readings.push(reading);
-                }
-            }
-            _ => best = Some((pat.fixed, vec![reading])),
-        }
+        matches.push((pat, reading));
     }
-    match best.map(|(_, r)| r).as_deref() {
-        Some([Some((skill, args))]) => plan(t, skill, args.clone(), rules, ctx),
+    // One reading stands only if every other match reads the same (two patterns of one skill giving
+    // the same arguments are one reading) or is clearly less specific. Any other double match is the
+    // model's: L0 never picks between two readings.
+    let clear = matches.iter().find(|(pat, reading)| {
+        reading.is_some()
+            && matches
+                .iter()
+                .all(|(other, theirs)| theirs == reading || pat.contains_fixed_words_of(other))
+    });
+    match clear {
+        Some((_, Some((skill, args)))) => plan(t, skill, args.clone(), rules, ctx),
         _ => L0Result::Miss,
     }
 }

@@ -15,6 +15,7 @@ use cay_skill_api::text::{Transcript, WordSpan};
 
 use crate::sched::Origin;
 
+pub mod composite;
 pub mod gate;
 pub mod provenance;
 pub mod step;
@@ -123,8 +124,14 @@ impl TaskProvenance {
         }
     }
 
-    /// Notes that a line has run. Its output may name what a later delete touches only if it is a
-    /// listing of this PC's own files: a page or a web API never chooses what is deleted.
+    /// Adds an alias row the plan's own composites name, such as `alias:me`.
+    pub fn name_alias(&mut self, id: i64) {
+        self.alias_ids.insert(id);
+    }
+
+    /// Notes that a step has run; `line` counts the steps of the expanded plan, as an output's `Ref`
+    /// does. Its output may name what a later delete touches only if it is a listing of this PC's own
+    /// files: a page or a web API never chooses what is deleted.
     pub fn record_output(&mut self, line: usize, m: &Manifest) {
         if LOCAL_LISTINGS.contains(&&*m.id.0) {
             self.local_outputs.insert(line);
@@ -172,7 +179,9 @@ impl TaskProvenance {
                 self.alias_ids.contains(id)
                     && !matches!(arg.value(), ArgValue::Alias(AliasId(v), _) if v != id)
             }
-            ArgProvenance::Memory { .. } => true,
+            // A chain's own fixed value. A recipient must also pass `provenance_ok_for_send`, which
+            // refuses this one.
+            ArgProvenance::Memory { .. } | ArgProvenance::Manifest => true,
             ArgProvenance::Ref { .. }
             | ArgProvenance::Page
             | ArgProvenance::AppList { .. }
