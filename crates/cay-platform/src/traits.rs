@@ -168,8 +168,13 @@ pub trait Memory: Send + Sync {
 pub trait Files: Send + Sync {
     /// Moves paths to the Recycle Bin, in order. `stop` is asked before each item and while one
     /// is moving; once it returns true no further item starts, the current one finishes or rolls
-    /// back, and the receipt lists only the items that reached the Bin.
-    fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt>;
+    /// back, and the receipt lists only the items that reached the Bin. A failure puts back what
+    /// moved; the error's `left_in_bin` lists whatever could not be put back.
+    fn recycle(
+        &self,
+        paths: &[PathBuf],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<RecycleReceipt, RecycleError>;
     /// Puts recycled items back.
     fn restore(&self, r: &RecycleReceipt) -> Result<()>;
     /// The Recycle Bin's size limit on a volume, in bytes.

@@ -35,6 +35,13 @@ fn lexicon() -> &'static Lexicon {
     })
 }
 
+/// Nothing pending, with the bridge connected.
+const BRIDGE: Context = Context {
+    list_pending: false,
+    badges_shown: false,
+    bridge: true,
+};
+
 const ALIASES: &[(i64, &str, &str)] = &[
     (1, "whatsapp_chat", "Mom"),
     (2, "whatsapp_chat", "Manan"),
@@ -87,7 +94,7 @@ fn route_with(text: &str, a: &Aliases, ctx: Context) -> L0Result {
 }
 
 fn go(text: &str) -> L0Result {
-    route_with(text, aliases(), Context::default())
+    route_with(text, aliases(), BRIDGE)
 }
 
 fn is_answer(r: &L0Result) -> bool {
@@ -961,19 +968,74 @@ fn every_vocabulary_entry_routes_as_an_answer() {
     }
 }
 
+// ---- the bridge ------------------------------------------------------------------------------
+
+#[test]
+fn a_site_skill_is_a_miss_without_the_bridge_and_a_plan_with_it() {
+    for text in [
+        // A pattern, a fixed phrase, and a composite with a step on a site.
+        "whatsapp Mom, I am on my way",
+        "like this video",
+        "send Mom the latest reel from my dms",
+    ] {
+        let with = route_with(text, aliases(), BRIDGE);
+        assert!(matches!(with, L0Result::Plan(_)), "{text:?}: {with:?}");
+        let without = route_with(text, aliases(), Context::default());
+        assert_eq!(without, L0Result::Miss, "{text:?}");
+    }
+}
+
+#[test]
+fn a_refused_site_skill_does_not_fall_through_to_a_weaker_pattern() {
+    // Skipping the site pattern would let "{game} chalao" launch a game called "youtube pe lofi".
+    let text = "youtube pe lofi chalao";
+    let with = route_with(text, &Aliases::empty(), BRIDGE);
+    assert!(matches!(&with, L0Result::Plan(p) if &*p.lines[0].skill.0 == "youtube.play"));
+    assert_eq!(
+        route_with(text, &Aliases::empty(), Context::default()),
+        L0Result::Miss
+    );
+}
+
+#[test]
+fn a_local_skill_and_a_reply_need_no_bridge() {
+    let local = route_with("wifi off", aliases(), Context::default());
+    assert!(matches!(&local, L0Result::Plan(p) if &*p.lines[0].skill.0 == "net.wifi"));
+    assert!(matches!(
+        route_with("send it", aliases(), Context::default()),
+        L0Result::Reply(_)
+    ));
+}
+
+proptest! {
+    /// Every example of every manifest: without the bridge no plan names a skill the grammar would
+    /// leave out either.
+    #[test]
+    fn without_the_bridge_no_plan_needs_it(i in any::<proptest::sample::Index>()) {
+        let all: Vec<&String> = skills().iter().flat_map(|m| &m.examples).collect();
+        if let L0Result::Plan(p) = route_with(i.get(&all), aliases(), Context::default()) {
+            let m = skills().get(&p.lines[0].skill.0).unwrap();
+            prop_assert!(!crate::grammar::needs_bridge(m, skills()), "{}", m.id.0);
+        }
+    }
+}
+
 // ---- numbers ---------------------------------------------------------------------------------
 
 const LIST: Context = Context {
     list_pending: true,
     badges_shown: false,
+    bridge: false,
 };
 const BADGES: Context = Context {
     list_pending: false,
     badges_shown: true,
+    bridge: false,
 };
 const BOTH: Context = Context {
     list_pending: true,
     badges_shown: true,
+    bridge: false,
 };
 
 #[test]
@@ -1029,10 +1091,13 @@ fn manifest_words() -> Vec<String> {
 }
 
 fn any_context() -> impl Strategy<Value = Context> {
-    (any::<bool>(), any::<bool>()).prop_map(|(list_pending, badges_shown)| Context {
-        list_pending,
-        badges_shown,
-    })
+    (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+        |(list_pending, badges_shown, bridge)| Context {
+            list_pending,
+            badges_shown,
+            bridge,
+        },
+    )
 }
 
 proptest! {

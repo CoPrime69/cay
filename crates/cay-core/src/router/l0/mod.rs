@@ -9,8 +9,8 @@
 mod pattern;
 pub mod reply;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use cay_skill_api::args::Args;
 use cay_skill_api::ids::SkillId;
@@ -22,14 +22,18 @@ use self::pattern::{Outcome, Pattern};
 use self::reply::{Closed, Reply};
 use super::alias::Aliases;
 use super::normalise::{Lexicon, normalise};
+use crate::grammar::needs_bridge;
 
-/// What the island shows right now that a bare number could pick from.
+/// What the island shows right now that a bare number could pick from, and whether a site skill
+/// could run.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// A numbered list is pending: numbered cards, numbered guesses or a question.
     pub list_pending: bool,
     /// The numbered overlay's badges are on screen.
     pub badges_shown: bool,
+    /// Chrome's bridge is connected. Without it a skill that needs it is not a plan.
+    pub bridge: bool,
 }
 
 /// What L0 made of an utterance.
@@ -54,6 +58,8 @@ pub struct Rules {
     /// Normalised phrase → its skill, or `None` when two skills list the same phrase.
     phrases: HashMap<String, Option<SkillId>>,
     patterns: Vec<Pattern>,
+    /// The skills that run only with Chrome's bridge connected.
+    site_skills: HashSet<SkillId>,
 }
 
 impl Rules {
@@ -82,6 +88,11 @@ impl Rules {
             lexicon,
             phrases,
             patterns,
+            site_skills: skills
+                .iter()
+                .filter(|m| needs_bridge(m, skills))
+                .map(|m| m.id.clone())
+                .collect(),
         }
     }
 
@@ -130,7 +141,7 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
     }
 
     match rules.phrases.get(&words.join(" ")) {
-        Some(Some(skill)) => return plan(t, skill, Args::default()),
+        Some(Some(skill)) => return plan(t, skill, Args::default(), rules, ctx),
         Some(None) => return L0Result::Miss,
         None => {}
     }
@@ -155,7 +166,7 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
         }
     }
     match best.map(|(_, r)| r).as_deref() {
-        Some([Some((skill, args))]) => plan(t, skill, args.clone()),
+        Some([Some((skill, args))]) => plan(t, skill, args.clone(), rules, ctx),
         _ => L0Result::Miss,
     }
 }
@@ -163,7 +174,12 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
 /// A matching pattern's skill and arguments; `None` when the pattern itself is ambiguous.
 type Reading<'a> = Option<(&'a SkillId, Args)>;
 
-fn plan(t: &Transcript, skill: &SkillId, args: Args) -> L0Result {
+/// The plan for the skill the tables chose. Without the bridge a skill that needs it is a miss, not
+/// the next best match: "youtube pe lofi chalao" must not launch a game called "youtube pe lofi".
+fn plan(t: &Transcript, skill: &SkillId, args: Args, rules: &Rules, ctx: &Context) -> L0Result {
+    if !ctx.bridge && rules.site_skills.contains(skill) {
+        return L0Result::Miss;
+    }
     L0Result::Plan(Plan {
         source: PlanSource::L0,
         lines: vec![PlanLine {

@@ -484,9 +484,25 @@ fn a_scripted_error_leaves_the_fake_state_unchanged() {
     let paths = [PathBuf::from("C:/tmp/a.txt")];
     assert_eq!(
         p.files.recycle(&paths, &mut || false),
-        Err(PlatformError::Denied)
+        Err(PlatformError::Denied.into())
     );
     assert!(f.files.state().bin.is_empty());
+}
+
+#[test]
+fn a_recycle_that_cannot_put_back_names_what_stayed_in_the_bin() {
+    let (p, f) = setup();
+    f.files.state().strand_next = Some((1, PlatformError::NotFound));
+    let paths = [PathBuf::from("C:/tmp/a.txt"), PathBuf::from("C:/tmp/b.txt")];
+    let e = p.files.recycle(&paths, &mut || false).unwrap_err();
+    assert_eq!(e.cause, PlatformError::NotFound);
+    assert_eq!(e.left_in_bin.items.len(), 1);
+    assert_eq!(e.left_in_bin.items[0].0, paths[0]);
+    assert_eq!(f.files.state().bin, paths[..1]);
+    // The report is a receipt: restoring it empties the Bin, and the script was used up.
+    p.files.restore(&e.left_in_bin).unwrap();
+    assert!(f.files.state().bin.is_empty());
+    assert!(p.files.recycle(&paths, &mut || false).is_ok());
 }
 
 #[test]

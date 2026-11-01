@@ -6,10 +6,14 @@ Word list: the FORBIDDEN_WORDS secret (one term per line), checked in PR_TITLE (
 the [Unreleased] section and the section for VERSION. The terms are private and never printed; when the secret
 is unset (a fork PR, or not configured) this check is skipped with a warning.
 Attribution: only ATTRIBUTION, checked in every commit message in base..head and in PR_BODY (env).
+Banned words: tools/ci/banned_words.sha256 holds one salted SHA-256 per word, so the words stay out of the repo and
+need no secret. They are checked in PR_TITLE, PR_BODY, every commit message, every added line and every changed path
+in base..head, as whole lowercase runs of letters and digits, alone and with the next run joined on.
 Matching is case-insensitive on whole words or phrases. A term joined to a word by `_` or `.` is part of an
 identifier, file name or domain (`acme_web.compose`, `ACME.md`, `acme.ai`) and does not match.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -19,6 +23,8 @@ from pathlib import Path
 from changelog import resolve_commit
 
 ATTRIBUTION = ["co-authored-by", "generated with"]
+BANNED_SALT = "cay-banned:"
+BANNED_FILE = Path(__file__).with_name("banned_words.sha256")
 
 
 def load_terms(text):
@@ -37,6 +43,30 @@ def find(terms, text):
         if re.search(rf"(?<!\w)(?<!\w\.){pattern}(?!\w|\.\w)", text, re.IGNORECASE):
             hits.append(term)
     return hits
+
+
+def banned_hash(word):
+    return hashlib.sha256((BANNED_SALT + word.lower()).encode()).hexdigest()
+
+
+def load_banned():
+    path = Path(os.environ.get("BANNED_FILE", BANNED_FILE))
+    return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+
+def has_banned(banned, text):
+    """Whether text holds a banned word, in any case, inside identifiers and domains, or split as two words."""
+    runs = re.findall(r"[a-z0-9]+", text.lower())
+    words = runs + [a + b for a, b in zip(runs, runs[1:])]
+    return any(banned_hash(word) in banned for word in words)
+
+
+def added_text(base, head):
+    """Every added line and changed path in base..head."""
+    diff = subprocess.run(["git", "diff", "--unified=0", "--no-color", resolve_commit(base), resolve_commit(head)],
+                          check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
+    keep = ("+", "rename to ", "copy to ", "diff --git")
+    return "\n".join(line for line in diff.splitlines() if line.startswith(keep))
 
 
 def changelog_sections(changelog, version):
@@ -70,6 +100,13 @@ def main():
                 failed = True
     else:
         print("::warning::FORBIDDEN_WORDS is empty (fork PR or secret not set); the word list was not checked")
+    banned = load_banned()
+    scanned = {"PR title": os.environ.get("PR_TITLE", ""), **attribution,
+               "the diff": added_text(sys.argv[1], sys.argv[2])}
+    for name, text in scanned.items():
+        if has_banned(banned, text):
+            print(f"::error::{name} contains a banned word (tools/ci/banned_words.sha256)")
+            failed = True
     for name, text in attribution.items():
         for term in find(ATTRIBUTION, text):
             print(f"::error::{name} contains '{term}'; attribution lines are not allowed")

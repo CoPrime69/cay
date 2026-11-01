@@ -30,10 +30,12 @@ const OFF_SCREEN: (i32, i32) = (-20_000, -20_000);
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// Runs a script of steps on the UI thread as frames and inputs arrive, then ends the loop.
+type Until = Box<dyn FnMut(&[IslandInput]) -> bool>;
+
 struct Script {
     inputs: Vec<IslandInput>,
     /// Called on every wake with what has arrived; true ends the loop.
-    until: Box<dyn FnMut(&[IslandInput]) -> bool>,
+    until: Until,
     finished: bool,
     started: Instant,
     keep_alive: Instant,
@@ -58,7 +60,7 @@ impl IslandHandler for Script {
 }
 
 fn run(
-    set_up: impl FnOnce(&WinOverlay, HWND, &UiWaker) -> Box<dyn FnMut(&[IslandInput]) -> bool>,
+    set_up: impl FnOnce(&WinOverlay, HWND, &UiWaker) -> Until,
 ) -> Vec<IslandInput> {
     let (ui, overlay, _tray, waker) = UiLoop::new(UiOptions {
         fixed_origin: Some(OFF_SCREEN),

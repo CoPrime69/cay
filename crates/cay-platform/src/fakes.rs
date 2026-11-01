@@ -683,6 +683,9 @@ pub struct FilesState {
     pub bin: Vec<PathBuf>,
     /// The Recycle Bin's size limit per volume root; an absent volume is `NotFound`.
     pub quotas: HashMap<PathBuf, u64>,
+    /// Makes the next recycle fail with this error after its first `n` paths reached the Bin and
+    /// could not be put back.
+    pub strand_next: Option<(usize, PlatformError)>,
     /// Folders that exist; a path's children are the folders whose parent it is.
     pub dirs: BTreeSet<PathBuf>,
 }
@@ -692,8 +695,25 @@ pub struct FilesState {
 pub type FakeFiles = Fake<FilesState>;
 
 impl Files for FakeFiles {
-    fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt> {
+    fn recycle(
+        &self,
+        paths: &[PathBuf],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<RecycleReceipt, RecycleError> {
         self.log.act("recycle", format!("{paths:?}"))?;
+        let strand = self.state().strand_next.take();
+        if let Some((n, cause)) = strand {
+            let n = n.min(paths.len());
+            self.state().bin.extend_from_slice(&paths[..n]);
+            let now = SystemTime::now();
+            return Err(RecycleError {
+                cause,
+                left_in_bin: RecycleReceipt {
+                    items: paths[..n].iter().map(|p| (p.clone(), now)).collect(),
+                    size: 0,
+                },
+            });
+        }
         let moved: Vec<PathBuf> = paths.iter().take_while(|_| !stop()).cloned().collect();
         let mut s = self.state();
         s.bin.extend_from_slice(&moved);
