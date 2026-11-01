@@ -1,5 +1,5 @@
-//! Invariants over arbitrary event sequences: no GPU child in Dormant or game mode, the RAM cap
-//! (corrected metric) holds in every settled state, and the tier only steps down between
+//! Invariants over arbitrary event sequences: no GPU child in Dormant or game mode, each state's
+//! RAM cap (corrected metric) holds whenever it has settled, and the tier only steps down between
 //! warmings.
 
 use std::collections::{BTreeSet, HashMap};
@@ -102,10 +102,17 @@ fn installed() -> impl Strategy<Value = Vec<Component>> {
 }
 
 fn cfg() -> impl Strategy<Value = ModelCfg> {
-    any::<bool>().prop_map(|srota_on_cpu| ModelCfg {
-        srota_on_cpu,
-        ..ModelCfg::default()
-    })
+    (any::<bool>(), 300u32..2600, 300u32..2600, 300u32..2600).prop_map(
+        |(srota_on_cpu, active, game_mode, vision)| ModelCfg {
+            srota_on_cpu,
+            caps: RamCaps {
+                active,
+                game_mode,
+                vision,
+            },
+            ..ModelCfg::default()
+        },
+    )
 }
 
 /// Checks the machine's own invariants after an event, given that event's commands.
@@ -187,7 +194,6 @@ proptest! {
 // The cap, through the driver and the fakes.
 
 const OWN_PID: u32 = 900;
-const CAP_MIB: u64 = 2048;
 const MIB: u64 = 1 << 20;
 
 /// What Windows would report for one kind of child: its host-side commit, and the VRAM it also
@@ -286,6 +292,7 @@ proptest! {
         usage in 0u64..3000,
         steps in proptest::collection::vec((wait(), platform_event()), 0..80),
     ) {
+        let caps = cfg.caps;
         let (p, f) = gpu_platform(budget, usage);
         let mut now = Instant::now();
         let line = |s: &ChildSpec| LaunchSpec {
@@ -299,7 +306,9 @@ proptest! {
             d.handle(now, e);
             let host = script(&d, &f, &fp);
             if settled(d.machine()) {
-                prop_assert!(host <= CAP_MIB, "{host} MiB in {:?}", d.machine().state());
+                let state = d.machine().state();
+                let cap = u64::from(caps.of(state));
+                prop_assert!(host <= cap, "{host} MiB over {cap} in {state:?}");
             }
             // The driver holds a handle for exactly the children the machine runs.
             let running = d.machine().children().filter(|s| d.pid(s.kind).is_some()).count();
