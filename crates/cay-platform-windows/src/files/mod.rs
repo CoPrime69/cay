@@ -17,8 +17,13 @@ use cay_platform::{Files, PlatformError, RecycleReceipt, Result};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
-use windows_sys::Win32::Foundation::ERROR_FILE_TOO_LARGE;
-use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY, ERROR_FILE_EXISTS, ERROR_FILE_TOO_LARGE,
+    GetLastError,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetLongPathNameW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 use crate::error::{from_hresult, from_io, from_win32, last_error};
 use crate::process::launch::wide;
@@ -124,6 +129,56 @@ impl Files for WinFiles {
         let vol = std::path::absolute(vol).map_err(|e| from_io(&e))?;
         quota::bin_quota(&quota::volume_id(&vol)?)
     }
+
+    fn create_dir(&self, path: &Path) -> Result<()> {
+        fs::create_dir(verbatim(
+            &std::path::absolute(path).map_err(|e| from_io(&e))?,
+        ))
+        .map_err(|e| match e.raw_os_error() {
+            Some(c) if is_taken(c as u32) => PlatformError::Busy,
+            _ => from_io(&e),
+        })
+    }
+
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()> {
+        let from =
+            wide(verbatim(&std::path::absolute(from).map_err(|e| from_io(&e))?).as_os_str())?;
+        let to = wide(verbatim(&std::path::absolute(to).map_err(|e| from_io(&e))?).as_os_str())?;
+        // SAFETY: both are NUL-terminated wide strings that outlive the call. Leaving out
+        // MOVEFILE_REPLACE_EXISTING is what makes an existing `to` an error.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            // SAFETY: reads this thread's last error, with no arguments.
+            let code = unsafe { GetLastError() };
+            return Err(if is_taken(code) {
+                PlatformError::Busy
+            } else {
+                from_win32(code)
+            });
+        }
+        Ok(())
+    }
+
+    fn dir_is_empty(&self, path: &Path) -> Result<bool> {
+        let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
+        let mut entries = fs::read_dir(path).map_err(|e| from_io(&e))?;
+        match entries.next() {
+            None => Ok(true),
+            Some(Ok(_)) => Ok(false),
+            Some(Err(e)) => Err(from_io(&e)),
+        }
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
+        fs::remove_dir(path).map_err(|e| match e.raw_os_error() {
+            Some(c) if c as u32 == ERROR_DIR_NOT_EMPTY => PlatformError::Busy,
+            _ => from_io(&e),
+        })
+    }
+}
+
+fn is_taken(code: u32) -> bool {
+    code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS
 }
 
 /// `Os(ERROR_FILE_TOO_LARGE)` when the sizes on one volume add up to more than its quota, or its
@@ -286,6 +341,38 @@ fn plain(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_are_created_renamed_without_replacing_and_removed_only_when_empty() {
+        let root = std::env::temp_dir().join(format!("cay-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let files = WinFiles;
+        assert_eq!(
+            files.create_dir(&root.join("no").join("parent")),
+            Err(PlatformError::NotFound)
+        );
+        files.create_dir(&root).unwrap();
+        assert_eq!(files.create_dir(&root), Err(PlatformError::Busy));
+        let (a, b) = (root.join("a"), root.join("b"));
+        files.create_dir(&a).unwrap();
+        files.create_dir(&b).unwrap();
+        fs::write(b.join("keep"), "x").unwrap();
+        assert_eq!(files.dir_is_empty(&a), Ok(true));
+        assert_eq!(files.dir_is_empty(&b), Ok(false));
+        assert_eq!(
+            files.dir_is_empty(&root.join("c")),
+            Err(PlatformError::NotFound)
+        );
+        assert_eq!(files.rename_no_replace(&a, &b), Err(PlatformError::Busy));
+        assert!(b.join("keep").exists() && a.exists());
+        let c = root.join("c");
+        files.rename_no_replace(&a, &c).unwrap();
+        assert!(c.is_dir() && !a.exists());
+        assert_eq!(files.remove_empty_dir(&b), Err(PlatformError::Busy));
+        files.remove_empty_dir(&c).unwrap();
+        assert_eq!(files.remove_empty_dir(&c), Err(PlatformError::NotFound));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn prefixes_are_added_and_removed() {

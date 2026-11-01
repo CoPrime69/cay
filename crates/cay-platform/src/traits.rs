@@ -151,6 +151,15 @@ pub trait Files: Send + Sync {
     fn restore(&self, r: &RecycleReceipt) -> Result<()>;
     /// The Recycle Bin's size limit on a volume, in bytes.
     fn bin_quota(&self, vol: &Path) -> Result<u64>;
+    /// Creates one empty folder: `Busy` when the name is taken, `NotFound` when its parent is missing.
+    fn create_dir(&self, path: &Path) -> Result<()>;
+    /// Renames a file or folder, flushed through to disk, and never replaces: `Busy` when `to` exists.
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()>;
+    /// Whether a folder has nothing in it; `NotFound` when `path` is not a folder.
+    fn dir_is_empty(&self, path: &Path) -> Result<bool>;
+    /// Removes an empty folder for good, so only for Cay's own staging: `Busy` when it holds anything,
+    /// `NotFound` when it is gone.
+    fn remove_empty_dir(&self, path: &Path) -> Result<()>;
 }
 
 /// The clipboard, saved and restored around a paste.

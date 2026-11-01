@@ -45,6 +45,11 @@ impl HeldLocks {
         HeldLocks(locks)
     }
 
+    /// No locks, which proves nothing: for a skill that needs none, and for its tests.
+    pub fn none() -> HeldLocks {
+        HeldLocks(Vec::new())
+    }
+
     pub fn holds(&self, lock: &Lock) -> bool {
         self.0.contains(lock)
     }
@@ -72,6 +77,11 @@ mod tests {
         for (l, exclusive) in locks {
             assert_eq!(l.exclusive(), exclusive, "{l:?}");
         }
+    }
+
+    #[test]
+    fn none_holds_nothing() {
+        assert!(!HeldLocks::none().holds(&Lock::Input));
     }
 
     #[test]

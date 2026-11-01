@@ -1,0 +1,469 @@
+//! File skills.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use cay_platform::{KnownFolder, PlatformError};
+use cay_skill_api::args::{ArgValue, Args};
+use cay_skill_api::class::ActionClass;
+use cay_skill_api::manifest::Manifest;
+use cay_skill_api::skill::{
+    Ctx, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError, UndoRecord, Verified,
+};
+use cay_skill_api::text::UserText;
+
+/// `name (2)` to `name (LAST_SUFFIX)` are tried before giving up, so the rename loop always ends.
+const LAST_SUFFIX: u32 = 999;
+
+/// Creates a folder by the write rule: staged as `.<name>.cay-partial`, then renamed without replacing,
+/// so nothing that exists is touched and a stopped run leaves nothing under the real name.
+pub struct Mkdir;
+
+fn fail(text: String) -> SkillError {
+    SkillError::Precondition(UserText(text))
+}
+
+/// `raw` as a single folder name Windows accepts: reserved and control characters stripped, surrounding
+/// spaces and trailing dots trimmed. `None` when nothing is left or the result is a device name such as
+/// `CON`. A result is never a path, so a name cannot leave its parent.
+pub(crate) fn clean_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
+        .collect();
+    let name = kept
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    (!name.is_empty() && !device).then_some(name)
+}
+
+fn name_arg(args: &Args) -> Result<String, SkillError> {
+    let raw = args.text("name").unwrap_or_default();
+    clean_name(raw).ok_or_else(|| fail(format!("\"{raw}\" can't be a folder name.")))
+}
+
+/// The folder asked for, else the saved projects folder, else the Desktop.
+fn parent(args: &Args, ctx: &Ctx) -> Result<PathBuf, SkillError> {
+    let Some(arg) = args.get("parent") else {
+        return match ctx.memory.place("projects", None) {
+            Some(p) => Ok(p.into()),
+            None => Ok(ctx.platform.shell.known_folder(KnownFolder::Desktop)?),
+        };
+    };
+    // Only the user names where a folder goes; a page or an earlier line's output never does.
+    if !args.provenance_ok_for_send("parent") {
+        return Err(fail("I can only use a folder you named.".into()));
+    }
+    match arg.value() {
+        ArgValue::Alias(id, shown) => ctx
+            .memory
+            .aliases("folder")
+            .into_iter()
+            .find(|(row, _, _, negative)| row == id && !negative)
+            .map(|(_, _, target, _)| target.into())
+            .ok_or_else(|| fail(format!("I don't know where {shown} is."))),
+        ArgValue::Text(t) if Path::new(t).is_absolute() => Ok(t.into()),
+        ArgValue::Text(t) => Err(fail(format!("I don't know where {t} is."))),
+        _ => Err(fail("I can only use a folder you named.".into())),
+    }
+}
+
+/// A parent that is gone (a disconnected drive) is the user's to fix, so it gets a sentence.
+fn parent_ready(parent: &Path, ctx: &Ctx) -> Result<(), SkillError> {
+    match ctx.platform.files.dir_is_empty(parent) {
+        Ok(_) => Ok(()),
+        Err(PlatformError::NotFound) => Err(fail(format!(
+            "I can't reach {}. Where should it go?",
+            parent.display()
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn numbered(name: &str, n: u32) -> String {
+    if n == 1 {
+        name.to_string()
+    } else {
+        format!("{name} ({n})")
+    }
+}
+
+impl Skill for Mkdir {
+    fn manifest(&self) -> &Manifest {
+        static M: OnceLock<Manifest> = OnceLock::new();
+        crate::manifest(&M, include_str!("../../../skills/fs.mkdir.toml"))
+    }
+
+    fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
+        name_arg(args)?;
+        parent_ready(&parent(args, ctx)?, ctx)?;
+        Ok(Precheck {
+            ok: true,
+            warnings: Vec::new(),
+            locks: Vec::new(),
+            sizes: None,
+            needs_foreground: false,
+        })
+    }
+
+    fn preview(&self, args: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
+        let name = name_arg(args)?;
+        Ok(Preview {
+            title: UserText(format!("Create {name}")),
+            lines: vec![PreviewLine::Kv(
+                "Folder".into(),
+                parent(args, ctx)?.join(&name).display().to_string(),
+            )],
+            full_text: None,
+            target: None,
+            class: ActionClass::LocalUndoable,
+        })
+    }
+
+    fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
+        let name = name_arg(args)?;
+        let parent = parent(args, ctx)?;
+        let files = &ctx.platform.files;
+        let staging = parent.join(format!(".{name}.cay-partial"));
+        if ctx.cancel.is_cancelled() {
+            return Err(SkillError::Cancelled);
+        }
+        match files.create_dir(&staging) {
+            // An empty leftover of a run that died is as good as a new one.
+            Err(PlatformError::Busy) if files.dir_is_empty(&staging) == Ok(true) => {}
+            other => other?,
+        }
+        for n in 1..=LAST_SUFFIX {
+            if ctx.cancel.is_cancelled() {
+                let _ = files.remove_empty_dir(&staging);
+                return Err(SkillError::Cancelled);
+            }
+            let path = parent.join(numbered(&name, n));
+            match files.rename_no_replace(&staging, &path) {
+                Ok(()) => {
+                    let shown = path.display().to_string();
+                    return Ok(Outcome {
+                        summary: UserText(format!("Created {}", numbered(&name, n))),
+                        output: Some(shown.clone()),
+                        undo: Some(UndoRecord::CreatedPath(path)),
+                        verify_hint: Some(shown),
+                    });
+                }
+                Err(PlatformError::Busy) => {}
+                Err(e) => {
+                    let _ = files.remove_empty_dir(&staging);
+                    return Err(e.into());
+                }
+            }
+        }
+        let _ = files.remove_empty_dir(&staging);
+        Err(fail(format!("Too many folders are called {name}.")))
+    }
+
+    fn verify(&self, out: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
+        let path = PathBuf::from(out.verify_hint.as_deref().unwrap_or_default());
+        match ctx.platform.files.dir_is_empty(&path) {
+            Ok(true) => Ok(Verified::Yes),
+            Ok(false) => Ok(Verified::No(UserText("The new folder isn't empty.".into()))),
+            Err(PlatformError::NotFound) => {
+                Ok(Verified::No(UserText("The folder wasn't created.".into())))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn undo(&self, rec: &UndoRecord, ctx: &Ctx) -> Result<(), SkillError> {
+        let UndoRecord::CreatedPath(path) = rec else {
+            return Err(fail("I can't undo that here.".into()));
+        };
+        let files = &ctx.platform.files;
+        match files.dir_is_empty(path) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(fail(format!(
+                    "{} has files in it now, so I left it.",
+                    path.display()
+                )));
+            }
+            Err(PlatformError::NotFound) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let receipt = files.recycle(std::slice::from_ref(path), &mut || {
+            ctx.cancel.is_cancelled()
+        })?;
+        if receipt.items.is_empty() {
+            return Err(SkillError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Component;
+
+    use cay_skill_api::args::ArgProvenance;
+    use cay_skill_api::ids::AliasId;
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::test_support::{World, args, said};
+
+    const ROOT: &str = "C:/P";
+
+    fn world() -> World {
+        let w = World::new();
+        w.fakes.files.state().dirs.insert(ROOT.into());
+        w
+    }
+
+    fn named(name: &str) -> Args {
+        args(vec![
+            ("name", ArgValue::Text(name.into()), said()),
+            ("parent", ArgValue::Text(ROOT.into()), said()),
+        ])
+    }
+
+    fn under(name: &str) -> PathBuf {
+        Path::new(ROOT).join(name)
+    }
+
+    fn has(w: &World, p: &Path) -> bool {
+        w.fakes.files.state().dirs.contains(p)
+    }
+
+    #[test]
+    fn the_manifest_is_fs_mkdir() {
+        assert_eq!(&*Mkdir.manifest().id.0, "fs.mkdir");
+    }
+
+    #[test]
+    fn check_and_preview_change_nothing() {
+        let w = world();
+        Mkdir.check(&named("bot"), &w.ctx()).unwrap();
+        let p = Mkdir.preview(&named("b<o>t"), &w.ctx()).unwrap();
+        assert_eq!(p.title, UserText("Create bot".into()));
+        assert_eq!(p.class, ActionClass::LocalUndoable);
+        assert!(w.fakes.files.log.calls().is_empty());
+    }
+
+    #[test]
+    fn run_stages_then_renames_without_replacing() {
+        let w = world();
+        let out = Mkdir.run(&named("bot"), &w.ctx()).unwrap();
+        let staging = under(".bot.cay-partial");
+        assert_eq!(
+            w.fakes.files.log.calls(),
+            [
+                format!("create_dir({staging:?})"),
+                format!("rename_no_replace({staging:?}, {:?})", under("bot")),
+            ]
+        );
+        assert!(has(&w, &under("bot")) && !has(&w, &staging));
+        assert_eq!(out.undo, Some(UndoRecord::CreatedPath(under("bot"))));
+        assert_eq!(
+            out.output.as_deref(),
+            Some(&*under("bot").display().to_string())
+        );
+        assert!(matches!(Mkdir.verify(&out, &w.ctx()), Ok(Verified::Yes)));
+    }
+
+    #[test]
+    fn a_taken_name_is_never_replaced_and_gets_the_next_number() {
+        let w = world();
+        w.fakes
+            .files
+            .state()
+            .dirs
+            .extend([under("bot"), under("bot (2)"), under("bot/keep")]);
+        let out = Mkdir.run(&named("bot"), &w.ctx()).unwrap();
+        assert_eq!(out.undo, Some(UndoRecord::CreatedPath(under("bot (3)"))));
+        assert_eq!(out.summary, UserText("Created bot (3)".into()));
+        assert!(has(&w, &under("bot/keep")));
+        assert!(!has(&w, &under(".bot.cay-partial")));
+    }
+
+    #[test]
+    fn an_empty_leftover_staging_folder_is_reused_and_a_full_one_refused() {
+        let w = world();
+        w.fakes.files.state().dirs.insert(under(".bot.cay-partial"));
+        assert!(Mkdir.run(&named("bot"), &w.ctx()).is_ok());
+
+        let w = world();
+        w.fakes
+            .files
+            .state()
+            .dirs
+            .extend([under(".bot.cay-partial"), under(".bot.cay-partial/x")]);
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Platform(PlatformError::Busy))
+        ));
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_staging_folder() {
+        let w = world();
+        w.fakes
+            .files
+            .log
+            .fail_next("rename_no_replace", PlatformError::Denied);
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Platform(PlatformError::Denied))
+        ));
+        assert!(!has(&w, &under(".bot.cay-partial")));
+    }
+
+    #[test]
+    fn every_number_taken_ends_in_a_sentence_and_no_staging_folder() {
+        let w = world();
+        {
+            let mut s = w.fakes.files.state();
+            for n in 1..=LAST_SUFFIX {
+                s.dirs.insert(under(&numbered("bot", n)));
+            }
+        }
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        assert!(!has(&w, &under(".bot.cay-partial")));
+    }
+
+    #[test]
+    fn a_cancel_stops_before_anything_changes() {
+        let w = world();
+        w.cancel.cancel();
+        assert!(matches!(
+            Mkdir.run(&named("bot"), &w.ctx()),
+            Err(SkillError::Cancelled)
+        ));
+        assert!(w.fakes.files.log.calls().is_empty());
+    }
+
+    #[test]
+    fn the_default_parent_is_the_projects_place_then_the_desktop() {
+        let only_name = args(vec![("name", ArgValue::Text("bot".into()), said())]);
+        let mut w = world();
+        w.memory.projects = Some(ROOT.into());
+        let out = Mkdir.run(&only_name, &w.ctx()).unwrap();
+        assert_eq!(out.undo, Some(UndoRecord::CreatedPath(under("bot"))));
+
+        let w = world();
+        w.fakes
+            .shell
+            .state()
+            .folders
+            .insert(KnownFolder::Desktop, ROOT.into());
+        let out = Mkdir.run(&only_name, &w.ctx()).unwrap();
+        assert_eq!(out.undo, Some(UndoRecord::CreatedPath(under("bot"))));
+    }
+
+    #[test]
+    fn an_alias_parent_uses_its_target_and_ignores_a_not_this_one_row() {
+        let a = args(vec![
+            ("name", ArgValue::Text("bot".into()), said()),
+            (
+                "parent",
+                ArgValue::Alias(AliasId(7), "work".into()),
+                ArgProvenance::Alias(AliasId(7)),
+            ),
+        ]);
+        let mut w = world();
+        w.memory.aliases = vec![(AliasId(7), "work".into(), ROOT.into(), true)];
+        assert!(matches!(
+            Mkdir.check(&a, &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        w.memory.aliases = vec![(AliasId(7), "work".into(), ROOT.into(), false)];
+        assert!(Mkdir.check(&a, &w.ctx()).is_ok());
+    }
+
+    #[test]
+    fn a_parent_from_a_page_or_a_missing_drive_is_refused() {
+        let w = world();
+        let page = args(vec![
+            ("name", ArgValue::Text("bot".into()), said()),
+            ("parent", ArgValue::Text(ROOT.into()), ArgProvenance::Page),
+        ]);
+        assert!(matches!(
+            Mkdir.check(&page, &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        let gone = args(vec![
+            ("name", ArgValue::Text("bot".into()), said()),
+            ("parent", ArgValue::Text("/gone".into()), said()),
+        ]);
+        assert!(matches!(
+            Mkdir.check(&gone, &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+    }
+
+    #[test]
+    fn verify_fails_on_a_missing_or_full_folder() {
+        let w = world();
+        let out = Mkdir.run(&named("bot"), &w.ctx()).unwrap();
+        w.fakes.files.state().dirs.insert(under("bot/x"));
+        assert!(matches!(Mkdir.verify(&out, &w.ctx()), Ok(Verified::No(_))));
+        w.fakes.files.state().dirs.clear();
+        assert!(matches!(Mkdir.verify(&out, &w.ctx()), Ok(Verified::No(_))));
+    }
+
+    #[test]
+    fn undo_recycles_an_empty_folder_only() {
+        let w = world();
+        let rec = Mkdir.run(&named("bot"), &w.ctx()).unwrap().undo.unwrap();
+        w.fakes.files.state().dirs.insert(under("bot/new"));
+        assert!(matches!(
+            Mkdir.undo(&rec, &w.ctx()),
+            Err(SkillError::Precondition(_))
+        ));
+        assert!(w.fakes.files.state().bin.is_empty());
+        w.fakes.files.state().dirs.remove(&under("bot/new"));
+        Mkdir.undo(&rec, &w.ctx()).unwrap();
+        assert_eq!(w.fakes.files.state().bin, [under("bot")]);
+        Mkdir.undo(&rec, &w.ctx()).unwrap();
+        assert_eq!(w.fakes.files.state().bin.len(), 1, "already gone is done");
+    }
+
+    #[test]
+    fn bad_names_are_cleaned_or_refused() {
+        assert_eq!(clean_name("  we<ather> bot. "), Some("weather bot".into()));
+        assert_eq!(clean_name("..\\..\\win"), Some("....win".into()));
+        for bad in [
+            "", "   ", "...", "<>", "con", "CON.txt", "lpt1", "Com9.x", "nul ",
+        ] {
+            assert_eq!(clean_name(bad), None, "{bad:?}");
+        }
+        assert_eq!(clean_name("console"), Some("console".into()));
+        assert_eq!(clean_name("a\u{7}b\n"), Some("ab".into()));
+    }
+
+    proptest! {
+        #[test]
+        fn a_clean_name_is_one_legal_component_and_stays_clean(raw in any::<String>()) {
+            if let Some(n) = clean_name(&raw) {
+                prop_assert!(!n.is_empty());
+                prop_assert!(!n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
+                prop_assert!(!n.ends_with(|c: char| c == '.' || c.is_whitespace()));
+                let parts: Vec<_> = Path::new(&n).components().collect();
+                prop_assert_eq!(parts.len(), 1);
+                prop_assert!(matches!(parts[0], Component::Normal(_)));
+                prop_assert_eq!(clean_name(&n), Some(n));
+            }
+        }
+    }
+}

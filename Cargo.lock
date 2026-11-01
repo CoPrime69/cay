@@ -93,6 +93,11 @@ dependencies = [
 [[package]]
 name = "cay-skills"
 version = "0.0.0"
+dependencies = [
+ "cay-platform",
+ "cay-skill-api",
+ "proptest",
+]
 
 [[package]]
 name = "cay-stt"

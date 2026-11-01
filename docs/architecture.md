@@ -45,7 +45,9 @@ renamed with `MoveFileExW(…, MOVEFILE_WRITE_THROUGH)` and never with `MOVEFILE
 On `ERROR_ALREADY_EXISTS` the rename tries `name (2)`, `name (3)` and so on, so an existing file is
 never overwritten and a stopped or failed write leaves no half file under the real name. At start,
 Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
-the same staging and rename, with replace allowed because they are Cay's.
+the same staging and rename, with replace allowed because they are Cay's. `fs.mkdir` follows the
+rule for a folder: an empty `.<name>.cay-partial` folder, then the rename. An empty leftover is
+reused, and a cancel or a failed rename removes it.
 
 ## 4. Skill manifests
 
@@ -289,7 +291,10 @@ code maps like the code), the rest are `Os(code)`.
   5994 MiB, DXGI's own figure. Two matching lines (two identical cards) give no match. Vulkan
   counts an integrated GPU's shared memory (8886 MiB against DXGI's 2031 MiB on that laptop), so
   an integrated GPU does not match; only a discrete GPU is pinned.
-- **Files** (`files`, `WinFiles`). Shell COM through the `windows` crate, on a new
+- **Files** (`files`, `WinFiles`). `create_dir`, `dir_is_empty` and `remove_empty_dir` use the
+  file system directly, and `rename_no_replace` is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and
+  never `MOVEFILE_REPLACE_EXISTING`, so a taken name is `Busy`. The rest is
+  shell COM through the `windows` crate, on a new
   single-threaded-apartment thread per call. `recycle` sizes every path first and refuses the
   whole call when the paths on one volume exceed that volume's Recycle Bin quota, or the quota is
   0, because the shell would destroy them instead. The quota is `MaxCapacity` (MiB) under the

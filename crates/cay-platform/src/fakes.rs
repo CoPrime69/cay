@@ -4,7 +4,7 @@
 //! public fields are the values its queries return. Clones share both, so a test keeps a handle
 //! while the `Platform` owns the boxed copy. Events are injected with [`Channel::send`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -634,17 +634,24 @@ pub struct FilesState {
     pub bin: Vec<PathBuf>,
     /// The Recycle Bin's size limit per volume root; an absent volume is `NotFound`.
     pub quotas: HashMap<PathBuf, u64>,
+    /// Folders that exist; a path's children are the folders whose parent it is.
+    pub dirs: BTreeSet<PathBuf>,
 }
 
-/// Fake [`Files`]: a Recycle Bin as a list of paths, `stop` asked before each one; nothing on
-/// disk changes.
+/// Fake [`Files`]: a Recycle Bin as a list of paths, `stop` asked before each one, and a set of
+/// folders that a recycle takes out and a restore puts back; nothing on disk changes.
 pub type FakeFiles = Fake<FilesState>;
 
 impl Files for FakeFiles {
     fn recycle(&self, paths: &[PathBuf], stop: &mut dyn FnMut() -> bool) -> Result<RecycleReceipt> {
         self.log.act("recycle", format!("{paths:?}"))?;
         let moved: Vec<PathBuf> = paths.iter().take_while(|_| !stop()).cloned().collect();
-        self.state().bin.extend_from_slice(&moved);
+        let mut s = self.state();
+        s.bin.extend_from_slice(&moved);
+        for p in &moved {
+            s.dirs.remove(p);
+        }
+        drop(s);
         let now = SystemTime::now();
         Ok(RecycleReceipt {
             items: moved.into_iter().map(|p| (p, now)).collect(),
@@ -654,9 +661,9 @@ impl Files for FakeFiles {
 
     fn restore(&self, r: &RecycleReceipt) -> Result<()> {
         self.log.act("restore", format!("{:?}", r.items))?;
-        self.state()
-            .bin
-            .retain(|p| !r.items.iter().any(|(q, _)| q == p));
+        let mut s = self.state();
+        s.bin.retain(|p| !r.items.iter().any(|(q, _)| q == p));
+        s.dirs.extend(r.items.iter().map(|(p, _)| p.clone()));
         Ok(())
     }
 
@@ -667,6 +674,55 @@ impl Files for FakeFiles {
             .get(vol)
             .copied()
             .ok_or(PlatformError::NotFound)
+    }
+
+    fn create_dir(&self, path: &Path) -> Result<()> {
+        self.log.act("create_dir", format!("{path:?}"))?;
+        let mut s = self.state();
+        if s.dirs.contains(path) {
+            return Err(PlatformError::Busy);
+        }
+        if !path.parent().is_some_and(|p| s.dirs.contains(p)) {
+            return Err(PlatformError::NotFound);
+        }
+        s.dirs.insert(path.to_path_buf());
+        Ok(())
+    }
+
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()> {
+        self.log
+            .act("rename_no_replace", format!("{from:?}, {to:?}"))?;
+        let mut s = self.state();
+        if s.dirs.contains(to) {
+            return Err(PlatformError::Busy);
+        }
+        if !s.dirs.remove(from) {
+            return Err(PlatformError::NotFound);
+        }
+        s.dirs.insert(to.to_path_buf());
+        Ok(())
+    }
+
+    fn dir_is_empty(&self, path: &Path) -> Result<bool> {
+        self.log.query("dir_is_empty")?;
+        let s = self.state();
+        if !s.dirs.contains(path) {
+            return Err(PlatformError::NotFound);
+        }
+        Ok(!s.dirs.iter().any(|d| d.parent() == Some(path)))
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        self.log.act("remove_empty_dir", format!("{path:?}"))?;
+        let mut s = self.state();
+        if !s.dirs.contains(path) {
+            return Err(PlatformError::NotFound);
+        }
+        if s.dirs.iter().any(|d| d.parent() == Some(path)) {
+            return Err(PlatformError::Busy);
+        }
+        s.dirs.remove(path);
+        Ok(())
     }
 }
 
