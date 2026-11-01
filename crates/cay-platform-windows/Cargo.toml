@@ -7,12 +7,19 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["full"]
+# Every trait. `cay-bridge` turns this off and takes `ipc` alone, which leaves out COM.
+full = ["ipc", "dep:windows", "dep:windows-core"]
+ipc = ["process_info"]
+process_info = []
+
 # Off Windows the crate is empty, so nothing below is built there.
 [target.'cfg(windows)'.dependencies]
 cay-platform = { path = "../cay-platform", version = "0.0.0" }
 crossbeam-channel = "0.5.17"
 # Exact pins (docs/deps.md).
-windows = { version = "=0.62.2", features = [
+windows = { version = "=0.62.2", optional = true, features = [
     "Devices_Radios",
     "Foundation",
     "Win32_Devices_FunctionDiscovery",
@@ -28,23 +35,27 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "=0.62.2"
+windows-core = { version = "=0.62.2", optional = true }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_ErrorReporting",
     "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
+    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
@@ -65,6 +76,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Input_KeyboardAndMouse",

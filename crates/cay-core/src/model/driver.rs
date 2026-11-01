@@ -2,11 +2,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::iter;
+use std::net::{Ipv4Addr, TcpListener};
 use std::time::Instant;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use cay_platform::{ChildHandle, LaunchSpec, MemPriority, Platform, PlatformError, Receiver};
 
+use super::flags::API_KEY_VAR;
 use super::*;
+use crate::llm::{ApiKey, ChildClient};
 
 /// The [`Machine`] wired to `Processes`, `Gpu` and `Memory`. It owns every child's handle, so a
 /// child lives exactly as long as the machine wants it.
@@ -18,6 +23,8 @@ pub struct Driver<'p> {
     /// `cay.exe`'s own pid, counted in the RAM cap.
     own_pid: u32,
     children: BTreeMap<Child, (ChildHandle, Receiver<()>)>,
+    /// The client of each running `llama-server`, holding that launch's port and key.
+    clients: BTreeMap<Child, ChildClient>,
 }
 
 impl<'p> Driver<'p> {
@@ -33,6 +40,7 @@ impl<'p> Driver<'p> {
             launch_line: Box::new(launch_line),
             own_pid,
             children: BTreeMap::new(),
+            clients: BTreeMap::new(),
         }
     }
 
@@ -43,6 +51,11 @@ impl<'p> Driver<'p> {
     /// The pid of a running child.
     pub fn pid(&self, c: Child) -> Option<u32> {
         self.children.get(&c).map(|(h, _)| h.pid)
+    }
+
+    /// The client for a running `llama-server`; it reaches the child once its health check passes.
+    pub fn client(&self, c: Child) -> Option<&ChildClient> {
+        self.clients.get(&c)
     }
 
     /// One receiver per running child that fires when its process ends; pass the pid that fired
@@ -84,7 +97,10 @@ impl<'p> Driver<'p> {
                         }
                     }
                     // Dropping the handle closes the child's job, which ends it.
-                    Command::Kill(c) => drop(self.children.remove(&c)),
+                    Command::Kill(c) => {
+                        self.clients.remove(&c);
+                        drop(self.children.remove(&c));
+                    }
                     Command::Trim => self.trim(true),
                     Command::Untrim => self.trim(false),
                     other => notices.push(other),
@@ -96,18 +112,45 @@ impl<'p> Driver<'p> {
     }
 
     fn spawn(&mut self, spec: &ChildSpec) -> bool {
-        let line = LaunchSpec {
+        let mut line = LaunchSpec {
             priority: spec.priority,
             ..(self.launch_line)(spec)
+        };
+        let client = if spec.kind == Child::Stt {
+            None
+        } else {
+            let Some(client) = self.add_port_and_key(&mut line) else {
+                return false;
+            };
+            Some(client)
         };
         match self.platform.processes.launch(&line) {
             Ok(h) => {
                 let rx = self.platform.processes.watch_exit(h.pid);
                 self.children.insert(spec.kind, (h, rx));
+                self.clients.remove(&spec.kind);
+                self.clients.extend(client.map(|c| (spec.kind, c)));
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Gives a launch a free loopback port and a new 32-byte key, the key in its environment only,
+    /// and returns the client that matches. The port is free now, not reserved: if something takes
+    /// it first the child fails to start, which counts as a failed load.
+    fn add_port_and_key(&self, line: &mut LaunchSpec) -> Option<ChildClient> {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .ok()?
+            .local_addr()
+            .ok()?
+            .port();
+        let mut bytes = [0u8; 32];
+        self.platform.crypto.random(&mut bytes);
+        let key = BASE64.encode(bytes);
+        line.args.extend(["--port".into(), port.to_string().into()]);
+        line.env.push((API_KEY_VAR.into(), key.clone().into()));
+        ChildClient::new(&format!("http://127.0.0.1:{port}"), ApiKey::new(key)).ok()
     }
 
     /// Trimming is best effort: a child that refuses keeps its working set and nothing else

@@ -337,6 +337,8 @@ pub struct AudioState {
     pub aec: AecStatus,
     /// Frames sent here go to the open microphones, which share one queue as `events()` receivers do.
     pub mic: Channel<Frame>,
+    /// Sends here reach `device_changes` receivers.
+    pub changes: Channel<()>,
     open_mics: usize,
 }
 
@@ -346,6 +348,7 @@ impl Default for AudioState {
             devices: Vec::new(),
             aec: AecStatus::On,
             mic: Channel::default(),
+            changes: Channel::default(),
             open_mics: 0,
         }
     }
@@ -375,14 +378,20 @@ impl FakeAudio {
 }
 
 impl Audio for FakeAudio {
-    fn open_mic(&self, want_aec: bool, dev: Option<DeviceId>) -> Result<(MicStream, AecStatus)> {
-        self.log.act("open_mic", format!("{want_aec}, {dev:?}"))?;
+    fn open_mic(&self, want_aec: bool, source: MicSource) -> Result<(MicStream, AecStatus)> {
+        self.log
+            .act("open_mic", format!("{want_aec}, {source:?}"))?;
         let mut s = self.state();
         s.open_mics += 1;
         let capture = FakeCapture {
             state: Arc::clone(&self.state),
         };
         Ok((MicStream::new(s.mic.receiver(), capture), s.aec))
+    }
+
+    fn device_changes(&self) -> Result<Receiver<()>> {
+        self.log.query("device_changes")?;
+        Ok(self.state().changes.receiver())
     }
 
     fn devices(&self) -> Result<Vec<AudioDevice>> {
@@ -534,6 +543,8 @@ impl Gpu for FakeGpu {
 pub struct ProcessesState {
     pub procs: Vec<ProcInfo>,
     pub memory: HashMap<u32, MemInfo>,
+    /// Every launch line, secrets included, for tests that must check them.
+    pub launched: Vec<LaunchSpec>,
     /// Pids of launched children whose `ChildHandle` was dropped while they ran, in order.
     pub killed: Vec<u32>,
     next_pid: u32,
@@ -588,6 +599,7 @@ impl Processes for FakeProcesses {
     fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle> {
         self.log.act("launch", format!("{spec:?}"))?;
         let mut s = self.state();
+        s.launched.push(spec.clone());
         s.next_pid += 1;
         let pid = s.next_pid;
         // The OS reuses pids: this is a new process, not the one that exited.
@@ -1052,26 +1064,41 @@ pub struct IpcState {
     next_id: u64,
 }
 
-/// One end of an in-memory duplex pipe; reads end when the other end drops.
-struct Pipe {
-    tx: Sender<Vec<u8>>,
+/// The read half of an in-memory pipe; reads end when the other side's writer or this side's
+/// writer drops.
+struct PipeReader {
     rx: Receiver<Vec<u8>>,
+    own_writer: Receiver<()>,
     buf: VecDeque<u8>,
 }
 
-impl Read for Pipe {
+impl Read for PipeReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.buf.is_empty() {
-            match self.rx.recv() {
-                Ok(bytes) => self.buf.extend(bytes),
-                Err(_) => return Ok(0),
+            let next = match self.rx.try_recv() {
+                Ok(bytes) => Some(bytes),
+                Err(_) => crossbeam_channel::select! {
+                    recv(self.rx) -> got => got.ok(),
+                    // Only ever disconnects: the writer sends nothing on it.
+                    recv(self.own_writer) -> _ => None,
+                },
+            };
+            match next {
+                Some(bytes) => self.buf.extend(bytes),
+                None => return Ok(0),
             }
         }
         self.buf.read(out)
     }
 }
 
-impl Write for Pipe {
+/// The write half of an in-memory pipe.
+struct PipeWriter {
+    tx: Sender<Vec<u8>>,
+    _alive: Sender<()>,
+}
+
+impl Write for PipeWriter {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         if !b.is_empty() {
             self.tx
@@ -1083,6 +1110,20 @@ impl Write for Pipe {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// One end of a pipe, as a `Conn`.
+fn pipe_end(id: u64, tx: Sender<Vec<u8>>, rx: Receiver<Vec<u8>>) -> Conn {
+    let (alive, own_writer) = bounded(0);
+    Conn {
+        id,
+        reader: Box::new(PipeReader {
+            rx,
+            own_writer,
+            buf: VecDeque::new(),
+        }),
+        writer: Box::new(PipeWriter { tx, _alive: alive }),
     }
 }
 
@@ -1131,26 +1172,10 @@ impl Ipc for FakeIpc {
         let id = s.next_id;
         let (to_server, from_client) = unbounded();
         let (to_client, from_server) = unbounded();
-        let server = Pipe {
-            tx: to_client,
-            rx: from_client,
-            buf: VecDeque::new(),
-        };
-        let client = Pipe {
-            tx: to_server,
-            rx: from_server,
-            buf: VecDeque::new(),
-        };
         listener
-            .send(Conn {
-                id,
-                stream: Box::new(server),
-            })
+            .send(pipe_end(id, to_client, from_client))
             .map_err(|_| PlatformError::NotFound)?;
-        Ok(Conn {
-            id,
-            stream: Box::new(client),
-        })
+        Ok(pipe_end(id, to_server, from_server))
     }
 
     fn client_image(&self, _c: &Conn) -> Result<PathBuf> {

@@ -1,6 +1,7 @@
 //! Router (L0 and the L2 client), planner, grammar builder, scheduler and locks, ModelManager, GPU priority queue, executor, classifier, provenance, cards and memory. Platform-free: builds and tests anywhere against the `cay-platform` fakes.
 
 pub mod exec;
+pub mod ext;
 pub mod gpu;
 pub mod grammar;
 pub mod input;
