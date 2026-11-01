@@ -11,10 +11,16 @@ publish.workspace = true
 cay-skill-api = { path = "../cay-skill-api", version = "0.0.0" }
 # Exact pin: rusqlite minor releases have broken builds before (docs/deps.md).
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+base64 = "0.23.1"
+# Trace compiled out: ureq traces raw request and response bytes, and nothing a user said or a model
+# wrote may reach a log (docs/architecture.md, "Model server client"). Debug and above stay for Cay's logger.
+log = { version = "0.4.34", features = ["max_level_debug"] }
 serde = { version = "1.0.229", features = ["derive"] }
-# float_roundtrip: floats parse back exactly, which the canonical-form check needs.
+# float_roundtrip: floats parse back exactly, which the speech protocol's canonical-form check needs.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 thiserror = "2.0.21"
+# Exact pin: the client implements ureq's `unversioned` transport traits (docs/deps.md).
+ureq = { version = "=3.4.2", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
