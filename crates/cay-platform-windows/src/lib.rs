@@ -6,11 +6,19 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+pub mod crash;
+#[cfg(windows)]
 mod error;
 #[cfg(windows)]
 pub mod files;
 #[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
+mod pdh;
+#[cfg(windows)]
 mod process;
 
+#[cfg(windows)]
+pub use gpu::WinGpu;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};

@@ -1055,13 +1055,19 @@ impl Shell for FakeShell {
 #[derive(Default)]
 pub struct CrashState;
 
-/// Fake [`Crash`]: records `install` and installs nothing.
+/// Fake [`Crash`]: records `install` and installs nothing; the history hook is dropped unrun.
 pub type FakeCrash = Fake<CrashState>;
 
 impl Crash for FakeCrash {
-    fn install(&self, dump_dir: &Path, keep: usize, relaunch: RelaunchPolicy) {
+    fn install(
+        &self,
+        dump_dir: &Path,
+        keep: usize,
+        relaunch: RelaunchPolicy,
+        _history: CrashHistory,
+    ) -> Result<()> {
         self.log
-            .record("install", format!("{dump_dir:?}, {keep}, {relaunch:?}"));
+            .act("install", format!("{dump_dir:?}, {keep}, {relaunch:?}"))
     }
 }
 

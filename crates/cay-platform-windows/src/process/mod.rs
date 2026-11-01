@@ -1,7 +1,6 @@
 //! `Processes` and `Memory` on Win32 (docs/architecture.md, "Windows backend").
 
-mod launch;
-mod pdh;
+pub(crate) mod launch;
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -30,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::error::{from_win32, last_error};
+use crate::pdh;
 
 /// Stack of an exit-watch thread, which only waits.
 const WATCH_STACK: usize = 64 * 1024;
@@ -39,7 +39,8 @@ const MAX_PATH_UNITS: usize = 32_768;
 /// [`Processes`] on Win32.
 ///
 /// - `launch` binds a child to a job of its own that ends it, and every process it starts, when
-///   the `ChildHandle` drops or Cay exits for any reason. An `unbound` child outlives its handle.
+///   the `ChildHandle` drops or Cay exits for any reason. An `unbound` child outlives its handle
+///   and leaves any job Cay runs in that allows breakaway.
 ///   Children get no window (`CREATE_NO_WINDOW`, or `DETACHED_PROCESS` when `detached`), inherit
 ///   only their stdin pipe, and get `env` on top of Cay's environment, never on the command line.
 ///   `exe` is used as given and never searched for on `PATH`, so callers pass a full path; a

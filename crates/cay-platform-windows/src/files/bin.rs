@@ -21,8 +21,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, HMENU, SW_SHOWNORMAL};
 use windows_core::{GUID, Interface, s};
 
-use super::{from_hresult, plain, verbatim};
-use crate::error::from_win32;
+use super::{plain, verbatim};
+use crate::error::{from_hresult, from_win32};
 
 /// The property set of a recycled item's origin (`FMTID_Displaced`).
 const DISPLACED: GUID = GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);

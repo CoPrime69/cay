@@ -10,21 +10,15 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{fs, io, panic, thread};
+use std::{fs, panic, thread};
 
-use cay_platform::{Files, PlatformError, RecycleReceipt, Result};
+use cay_platform::{Files, RecycleReceipt, Result};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
-use windows::Win32::UI::Shell::{
-    COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC,
-    COPYENGINE_E_ACCESSDENIED_READONLY, COPYENGINE_E_PATH_NOT_FOUND_SRC,
-    COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_DEST,
-    COPYENGINE_E_SHARING_VIOLATION_SRC,
-};
 use windows_sys::Win32::Foundation::ERROR_FILE_TOO_LARGE;
 
-use crate::error::from_win32;
+use crate::error::{from_hresult, from_io, from_win32};
 
 /// How often a running recycle asks the caller's `stop` (est.).
 const POLL: Duration = Duration::from_millis(10);
@@ -66,7 +60,7 @@ impl Files for WinFiles {
         let mut items = Vec::with_capacity(paths.len());
         let mut per_volume: HashMap<String, u64> = HashMap::new();
         for p in paths {
-            let path = plain(&std::path::absolute(p).map_err(io_error)?);
+            let path = plain(&std::path::absolute(p).map_err(|e| from_io(&e))?);
             let Some(size) = tree_size(&path, stop)? else {
                 return Ok(stopped);
             };
@@ -108,7 +102,7 @@ impl Files for WinFiles {
     }
 
     fn bin_quota(&self, vol: &Path) -> Result<u64> {
-        let vol = std::path::absolute(vol).map_err(io_error)?;
+        let vol = std::path::absolute(vol).map_err(|e| from_io(&e))?;
         quota::bin_quota(&quota::volume_id(&vol)?)
     }
 }
@@ -119,20 +113,20 @@ fn tree_size(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Option<u64>>
     if stop() {
         return Ok(None);
     }
-    let root = fs::symlink_metadata(verbatim(path)).map_err(io_error)?;
+    let root = fs::symlink_metadata(verbatim(path)).map_err(|e| from_io(&e))?;
     if !root.is_dir() {
         return Ok(Some(root.len()));
     }
     let mut total = 0u64;
     let mut folders = vec![verbatim(path)];
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).map_err(io_error)? {
+        for entry in fs::read_dir(&folder).map_err(|e| from_io(&e))? {
             if stop() {
                 return Ok(None);
             }
-            let entry = entry.map_err(io_error)?;
+            let entry = entry.map_err(|e| from_io(&e))?;
             // A directory entry's metadata never follows a link, and costs no extra call here.
-            let meta = entry.metadata().map_err(io_error)?;
+            let meta = entry.metadata().map_err(|e| from_io(&e))?;
             if meta.is_dir() {
                 folders.push(entry.path());
             } else {
@@ -156,7 +150,7 @@ fn on_sta<T: Send>(f: impl FnOnce() -> Result<T> + Send, mut poll: impl FnMut())
                 caller.unpark();
                 r
             })
-            .map_err(io_error)?;
+            .map_err(|e| from_io(&e))?;
         while !worker.is_finished() {
             poll();
             thread::park_timeout(POLL);
@@ -184,30 +178,6 @@ impl Drop for Apartment {
         // released before this guard drops.
         unsafe { CoUninitialize() }
     }
-}
-
-/// Maps a COM error: the shell copy engine's in-use, denied and not-found codes to their
-/// variant, a wrapped Win32 code (`0x8007xxxx`) as `from_win32` does, anything else to
-/// `Os(hresult)`.
-fn from_hresult(e: windows_core::Error) -> PlatformError {
-    match e.code() {
-        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => {
-            PlatformError::Busy
-        }
-        COPYENGINE_E_ACCESS_DENIED_SRC
-        | COPYENGINE_E_ACCESS_DENIED_DEST
-        | COPYENGINE_E_ACCESSDENIED_READONLY
-        | COPYENGINE_E_REQUIRES_ELEVATION => PlatformError::Denied,
-        COPYENGINE_E_PATH_NOT_FOUND_SRC => PlatformError::NotFound,
-        hr if (hr.0 as u32) >> 16 == 0x8007 => from_win32(hr.0 as u32 & 0xFFFF),
-        hr => PlatformError::Os((hr.0 as u32).into()),
-    }
-}
-
-/// Maps an I/O error by its OS code; one without a code is `Os(0)`.
-fn io_error(e: io::Error) -> PlatformError {
-    e.raw_os_error()
-        .map_or(PlatformError::Os(0), |code| from_win32(code as u32))
 }
 
 /// `path` with the `\\?\` prefix (`\\?\UNC\` for a share), for Cay's own file calls.
@@ -261,16 +231,5 @@ mod tests {
         // Already in the asked form: unchanged.
         assert_eq!(plain(disk), disk);
         assert_eq!(verbatim(&verbatim(disk)), verbatim(disk));
-    }
-
-    #[test]
-    fn hresults_map_to_their_variant() {
-        use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
-        let map = |hr| from_hresult(windows_core::Error::from_hresult(hr));
-        // A file open elsewhere without delete sharing, as an editor holds it.
-        assert_eq!(map(COPYENGINE_E_SHARING_VIOLATION_SRC), PlatformError::Busy);
-        assert_eq!(map(COPYENGINE_E_ACCESS_DENIED_SRC), PlatformError::Denied);
-        assert_eq!(map(E_ACCESSDENIED), PlatformError::Denied);
-        assert_eq!(map(E_FAIL), PlatformError::Os(0x8000_4005));
     }
 }

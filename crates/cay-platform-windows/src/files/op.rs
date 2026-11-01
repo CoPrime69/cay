@@ -16,7 +16,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows_core::{ComObject, Error, HRESULT, HSTRING, PCWSTR, Ref, implement};
 
-use super::{bin, from_hresult};
+use super::bin;
+use crate::error::from_hresult;
 
 /// A path to recycle, plain and absolute, with its size.
 pub(super) struct Item {
