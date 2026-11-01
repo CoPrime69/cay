@@ -27,23 +27,21 @@ impl Lock {
     }
 }
 
-/// The locks the scheduler granted for this step. A skill cannot build one, so holding a `&HeldLocks` in
+/// The locks the scheduler granted for this step. Only the scheduler builds one, so holding a `&HeldLocks` in
 /// its `Ctx` shows the grant happened.
 ///
 /// ```compile_fail,E0423
 /// let locks = cay_skill_api::lock::HeldLocks(vec![]);
 /// ```
-///
-/// ```compile_fail,E0599
-/// let locks = cay_skill_api::lock::HeldLocks::granted(vec![]);
-/// ```
 #[derive(Debug)]
 pub struct HeldLocks(Vec<Lock>);
 
 impl HeldLocks {
-    /// Crate-internal: lets this crate's tests build a `Ctx`.
-    #[cfg(test)]
-    pub(crate) fn granted(locks: Vec<Lock>) -> HeldLocks {
+    /// For `cay-core`'s scheduler only, which calls it when it grants a step's locks. Rust cannot limit a
+    /// public function to one crate, so it is hidden from the docs and `tests/grant_callers.rs` fails on
+    /// any other caller; a skill that calls it forges the proof this type stands for.
+    #[doc(hidden)]
+    pub fn scheduler_grant(locks: Vec<Lock>) -> HeldLocks {
         HeldLocks(locks)
     }
 
@@ -78,7 +76,8 @@ mod tests {
 
     #[test]
     fn holds_only_the_granted_locks() {
-        let held = HeldLocks::granted(vec![Lock::Input, Lock::Window { hwnd: WindowId(9) }]);
+        let held =
+            HeldLocks::scheduler_grant(vec![Lock::Input, Lock::Window { hwnd: WindowId(9) }]);
         assert!(held.holds(&Lock::Input));
         assert!(held.holds(&Lock::Window { hwnd: WindowId(9) }));
         assert!(!held.holds(&Lock::Window { hwnd: WindowId(8) }));
