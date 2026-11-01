@@ -10,6 +10,7 @@ use cay_platform::{Platform, PlatformError};
 use thiserror::Error;
 
 use crate::args::Args;
+use crate::card::Fingerprint;
 use crate::class::ActionClass;
 use crate::ids::{AliasId, ElemId, ListVersion, ProfileId, TabId, TaskId, WindowId};
 use crate::lock::{HeldLocks, Lock};
@@ -278,6 +279,10 @@ pub struct Precheck {
     pub locks: Vec<Lock>,
     pub sizes: Option<Sizes>,
     pub needs_foreground: bool,
+    /// What the target looks like now, read live: for a chat its header and account (each the sha256
+    /// of its text) and whether the compose box is empty. Re-verify compares it, and a send without
+    /// one is refused; a skill declared as a send reports a chat.
+    pub target: Option<Fingerprint>,
 }
 
 /// How much a step touches, for the preview and the Recycle Bin size check.
@@ -690,6 +695,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 sizes: None,
+                target: None,
                 needs_foreground: false,
             })
         }

@@ -35,12 +35,19 @@ name = "cay-bench"
 version = "0.0.0"
 dependencies = [
  "cay-core",
+ "cay-skill-api",
  "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "cay-bridge"
 version = "0.0.0"
+dependencies = [
+ "cay-platform",
+ "cay-platform-windows",
+]
 
 [[package]]
 name = "cay-core"
@@ -63,6 +70,7 @@ name = "cay-platform"
 version = "0.0.0"
 dependencies = [
  "crossbeam-channel",
+ "proptest",
 ]
 
 [[package]]
@@ -94,6 +102,10 @@ dependencies = [
 [[package]]
 name = "cay-skills"
 version = "0.0.0"
+dependencies = [
+ "cay-platform",
+ "cay-skill-api",
+]
 
 [[package]]
 name = "cay-stt"

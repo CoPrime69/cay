@@ -85,3 +85,64 @@ latin_share  1.0000 (10/10)
 ```
 
 Each rate is followed by its count and denominator; `latin_share` is the hypothesis's.
+
+## Scoring the rules router
+
+```
+cargo run -p cay-bench -- eval --split dev [--subset 100]
+```
+
+It rebuilds the split with `training/gen_commands.py` (the data is not committed, docs/training.md) in a
+temporary folder, stops if the result differs from `evals/router/commands.lock.json`, and routes every row through
+`cay_core::router::l0` with no aliases. The expected line is read by the model router's own parser
+(`grammar::parse_plan`), so a line the grammar refuses stops the run. The same commit always gives the same report.
+
+- **Exact match.** The rules decided, and the skill ids, every argument's value and the draft flag equal the expected
+  line. Spans are compared as the words they name; provenance is not compared.
+- `exact_match` is exact matches out of all rows, `precision` out of the rows the rules decided, and `miss` the rows
+  left for the model router. Each `wrong <template id> <n>` line names a template the rules decided wrongly, and never
+  the words. A reply, badge or list pick on a command row counts as wrong.
+- `--subset N` takes N rows, the same ones every run: every template's first row before any template's second, with the
+  languages in turn, so a small subset still reaches nearly every skill.
+- A row whose `split` is not the one asked for stops the run, so test rows cannot be scored as dev.
+- **The test split** is for measuring bars. `--split test` needs `--gate`; do not use it while working on the router.
+
+Read the numbers with the data in mind. The set is built to test the model router on wording it has not seen: the split
+holds templates out, most templates are paraphrases no manifest lists, most rows have a carrier word around the command
+("please", "zara"), and some skills have no phrases or patterns at all. The rules match only what a manifest lists, so
+`exact_match` and `miss` say how much the rules cover, which is speed and not accuracy: a miss just goes to the model
+router. `precision` is the figure that counts against them, because nothing catches a wrong plan the rules decide.
+
+There is no pass or fail here: the rules have no accuracy bar of their own, so the command exits 0 whatever it
+measures. Model-router accuracy and margin calibration wait for the model router's fine-tune and join this command then.
+
+## The personal evaluation sets
+
+`cargo run -p cay-bench -- personal --split dev` rebuilds the extraction, retrieval and planning sets
+(docs/training.md), stops if they differ from `evals/personal/personal.lock.json` or do not fit together (a row of another
+split, a line on a row that must not store, a request naming a row the profile lacks) and reports what they hold. It scores
+nothing yet: scoring waits for the memory extractor, the retriever and the planner. `--split test` needs `--gate`, as for
+`eval`. The metrics these sets are for:
+
+- **Store decision.** Precision and recall of "this should be stored" over the extraction rows; a row counts as
+  stored when the system emits a memory line for it.
+- **Predicate and value match.** Of the rows that should be stored, those where the predicate and the value, resolved to
+  canonical form, both equal the row's.
+- **Recall@5.** Requests with a `relevant` row in the first 5 returned, reported apart per language. A `forbidden` row
+  anywhere in what is returned is a separate violation, never traded against recall.
+- **Template choice and slots.** Template rows whose goal line equals `expected_line`.
+- **Free-plan validity.** Free rows whose plan passes the validator after at most one repair.
+- **Correct ask.** Rows with `expected_asks` where the plan asks for exactly those facts.
+
+## Binary size
+
+```
+cargo run -p cay-bench -- size [--exe <file>] [--baseline <file>] [--size-ok | --update]
+```
+
+It builds `cay` with the release profile (or takes `--exe`), reads the file's size and compares it with this
+platform's figure in `bench/size-baseline.json`. More than 10% over the baseline fails with exit code 1, unless
+`--size-ok` allows it for a change whose growth is wanted (the `size-ok` label, once CI runs this). The baseline moves only
+through `--update`, so small steps add up against one figure rather than each being measured from the last. Exit code 2 is
+a command that could not run, including a missing baseline. For what the bytes are made of, run
+`cargo bloat --release -p cay-app --crates`; the gate needs only the file's size, so it does not need that tool.

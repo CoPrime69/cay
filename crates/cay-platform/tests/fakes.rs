@@ -335,17 +335,17 @@ fn overlay_keeps_the_last_badges() {
 fn audio_mic_yields_injected_frames_with_the_scripted_aec() {
     let (p, f) = setup();
     f.audio.state().aec = AecStatus::Off;
-    let (mic, aec) = p.audio.open_mic(true, None).unwrap();
+    let (mic, aec) = p.audio.open_mic(true, MicSource::Default).unwrap();
     assert_eq!(aec, AecStatus::Off);
     f.audio.state().mic.send([3; FRAME_SAMPLES]);
     assert_eq!(mic.frames.try_recv().unwrap()[0], 3);
-    assert_eq!(f.audio.log.calls(), ["open_mic(true, None)"]);
+    assert_eq!(f.audio.log.calls(), ["open_mic(true, Default)"]);
 }
 
 #[test]
 fn audio_dropping_the_stream_closes_the_mic() {
     let (p, f) = setup();
-    let (mic, _) = p.audio.open_mic(true, None).unwrap();
+    let (mic, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
     assert_eq!(f.audio.open_mics(), 1);
     drop(mic);
     assert_eq!(f.audio.open_mics(), 0);
@@ -355,15 +355,15 @@ fn audio_dropping_the_stream_closes_the_mic() {
 fn audio_a_failed_open_mic_opens_nothing() {
     let (p, f) = setup();
     f.audio.log.fail_next("open_mic", PlatformError::Busy);
-    assert!(p.audio.open_mic(true, None).is_err());
+    assert!(p.audio.open_mic(true, MicSource::Default).is_err());
     assert_eq!(f.audio.open_mics(), 0);
 }
 
 #[test]
 fn audio_open_mics_share_one_frame_queue() {
     let (p, f) = setup();
-    let (a, _) = p.audio.open_mic(true, None).unwrap();
-    let (b, _) = p.audio.open_mic(true, None).unwrap();
+    let (a, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
+    let (b, _) = p.audio.open_mic(true, MicSource::Default).unwrap();
     f.audio.state().mic.send([1; FRAME_SAMPLES]);
     let got = [a.frames.try_recv().is_ok(), b.frames.try_recv().is_ok()];
     assert_eq!(got.iter().filter(|&&r| r).count(), 1);
@@ -829,6 +829,30 @@ fn radios_a_disabled_radio_cannot_be_switched() {
 }
 
 #[test]
+fn radios_set_bluetooth_is_read_back_apart_from_wifi() {
+    let (p, f) = setup();
+    p.radios.set_bluetooth(false).unwrap();
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::Off));
+    assert_eq!(p.radios.wifi_state(), Ok(RadioState::On));
+    p.radios.set_bluetooth(true).unwrap();
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::On));
+    assert_eq!(
+        f.radios.log.calls(),
+        ["set_bluetooth(false)", "set_bluetooth(true)"]
+    );
+}
+
+#[test]
+fn radios_a_disabled_bluetooth_radio_cannot_be_switched() {
+    let (p, f) = setup();
+    f.radios.state().bluetooth = RadioState::Disabled;
+    assert_eq!(p.radios.set_bluetooth(true), Err(PlatformError::Denied));
+    assert_eq!(p.radios.bluetooth_state(), Ok(RadioState::Disabled));
+    // Wi-Fi is its own radio.
+    assert_eq!(p.radios.set_wifi(false), Ok(()));
+}
+
+#[test]
 fn settings_record_calls() {
     let (p, f) = setup();
     p.settings.autostart(true).unwrap();
@@ -923,13 +947,13 @@ fn ipc_connect_reaches_the_listener_both_ways() {
     let listener = p.ipc.listen("cay", Acl::CurrentUser).unwrap();
     let mut client = p.ipc.connect("cay").unwrap();
     let mut server = listener.incoming.try_recv().unwrap();
-    client.stream.write_all(b"hello").unwrap();
+    client.writer.write_all(b"hello").unwrap();
     let mut buf = [0u8; 5];
-    server.stream.read_exact(&mut buf).unwrap();
+    server.reader.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"hello");
-    server.stream.write_all(b"ok").unwrap();
+    server.writer.write_all(b"ok").unwrap();
     let mut buf = [0u8; 2];
-    client.stream.read_exact(&mut buf).unwrap();
+    client.reader.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"ok");
     assert_eq!(
         p.ipc.client_image(&server).unwrap(),
@@ -945,7 +969,7 @@ fn ipc_read_ends_when_the_other_side_drops() {
     let mut server = listener.incoming.try_recv().unwrap();
     drop(client);
     let mut buf = Vec::new();
-    assert_eq!(server.stream.read_to_end(&mut buf).unwrap(), 0);
+    assert_eq!(server.reader.read_to_end(&mut buf).unwrap(), 0);
 }
 
 #[test]
@@ -1029,6 +1053,27 @@ fn session_emits_injected_events() {
         .events
         .send(SessionEvent::RemoteDesktop(true));
     assert_eq!(rx.try_recv(), Ok(SessionEvent::RemoteDesktop(true)));
+}
+
+#[test]
+fn audio_device_changes_arrive_on_their_channel() {
+    let (p, f) = setup();
+    let changes = p.audio.device_changes().unwrap();
+    assert!(changes.try_recv().is_err());
+    f.audio.state().changes.send(());
+    assert!(changes.try_recv().is_ok());
+}
+
+#[test]
+fn ipc_dropping_the_writer_ends_a_read_on_the_same_connection() {
+    let (p, _) = setup();
+    let _listener = p.ipc.listen("cay", Acl::CurrentUser).unwrap();
+    let Conn {
+        mut reader, writer, ..
+    } = p.ipc.connect("cay").unwrap();
+    drop(writer);
+    let mut buf = Vec::new();
+    assert_eq!(reader.read_to_end(&mut buf).unwrap(), 0);
 }
 
 #[test]

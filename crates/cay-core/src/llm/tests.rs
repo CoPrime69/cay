@@ -622,3 +622,26 @@ fn real_server() {
     assert_eq!(result, Err(LlmError::Cancelled));
     client.health(LONG).expect("still healthy after the abort");
 }
+
+#[test]
+fn an_answer_that_is_not_http_is_malformed_not_a_lost_connection() {
+    let big = format!("HTTP/1.1 200 OK\r\nX-Big: {}\r\n\r\n", "a".repeat(200_000));
+    for bytes in [
+        b"not http at all\r\n\r\n".to_vec(),
+        b"HTTP/9.9 abc\r\n\r\n".to_vec(),
+        big.into_bytes(),
+    ] {
+        let server = serve(vec![Step::Raw(bytes)]);
+        let (result, _) = collect(&server, &ChatRequest::route("p", "s", "g"));
+        assert_eq!(result, Err(LlmError::Malformed { len: 0 }));
+    }
+}
+
+#[test]
+fn a_connection_cut_inside_a_chunk_is_still_a_lost_connection() {
+    let mut cut = SSE_HEAD.to_vec();
+    cut.extend_from_slice(b"40\r\ndata: {");
+    let server = serve(vec![Step::Raw(cut)]);
+    let (result, _) = collect(&server, &ChatRequest::route("p", "s", "g"));
+    assert!(matches!(result, Err(LlmError::Io(_))), "{result:?}");
+}

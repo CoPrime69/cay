@@ -422,6 +422,16 @@ impl SkillId {
 }
 
 impl Manifest {
+    /// One manifest from its TOML text, validated. A built-in skill loads its own file with this.
+    pub fn from_toml(text: &str) -> Result<Manifest, ManifestError> {
+        let m: Manifest = toml::from_str(text).map_err(|e| ManifestError::Parse {
+            path: PathBuf::new(),
+            msg: e.to_string(),
+        })?;
+        m.validate()?;
+        Ok(m)
+    }
+
     pub fn is_composite(&self) -> bool {
         self.route == Route::Composite
     }

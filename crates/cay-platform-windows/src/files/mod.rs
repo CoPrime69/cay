@@ -13,12 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, panic, thread};
 
-use cay_platform::{Files, PlatformError, RecycleError, RecycleReceipt, Result};
+use cay_platform::{Files, PlatformError, RecycleError, RecycleReceipt, Result, STAGING_SUFFIX};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
-use windows_sys::Win32::Foundation::ERROR_FILE_TOO_LARGE;
-use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY, ERROR_FILE_EXISTS, ERROR_FILE_TOO_LARGE,
+    GetLastError,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetLongPathNameW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 use crate::error::{from_hresult, from_io, from_win32, last_error};
 use crate::process::launch::wide;
@@ -122,6 +127,104 @@ impl Files for WinFiles {
         let vol = std::path::absolute(vol).map_err(|e| from_io(&e))?;
         quota::bin_quota(&quota::volume_id(&vol)?)
     }
+
+    fn create_dir(&self, path: &Path) -> Result<()> {
+        fs::create_dir(verbatim(
+            &std::path::absolute(path).map_err(|e| from_io(&e))?,
+        ))
+        .map_err(|e| match e.raw_os_error() {
+            Some(c) if is_taken(c as u32) => PlatformError::Busy,
+            _ => from_io(&e),
+        })
+    }
+
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()> {
+        let from =
+            wide(verbatim(&std::path::absolute(from).map_err(|e| from_io(&e))?).as_os_str())?;
+        let to = wide(verbatim(&std::path::absolute(to).map_err(|e| from_io(&e))?).as_os_str())?;
+        // SAFETY: both are NUL-terminated wide strings that outlive the call. Leaving out
+        // MOVEFILE_REPLACE_EXISTING is what makes an existing `to` an error.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            // SAFETY: reads this thread's last error, with no arguments.
+            let code = unsafe { GetLastError() };
+            return Err(if is_taken(code) {
+                PlatformError::Busy
+            } else {
+                from_win32(code)
+            });
+        }
+        Ok(())
+    }
+
+    fn dir_is_empty(&self, path: &Path) -> Result<bool> {
+        let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
+        let mut entries = fs::read_dir(path).map_err(|e| from_io(&e))?;
+        match entries.next() {
+            None => Ok(true),
+            Some(Ok(_)) => Ok(false),
+            Some(Err(e)) => Err(from_io(&e)),
+        }
+    }
+
+    fn remove_staging_dir(&self, path: &Path) -> Result<()> {
+        if !path.to_string_lossy().ends_with(STAGING_SUFFIX) {
+            return Err(PlatformError::Denied);
+        }
+        let path = verbatim(&std::path::absolute(path).map_err(|e| from_io(&e))?);
+        // Removing a junction ignores what its target holds, so "empty" would prove nothing.
+        if fs::symlink_metadata(&path)
+            .map_err(|e| from_io(&e))?
+            .is_symlink()
+        {
+            return Err(PlatformError::Denied);
+        }
+        fs::remove_dir(path).map_err(|e| match e.raw_os_error() {
+            Some(c) if c as u32 == ERROR_DIR_NOT_EMPTY => PlatformError::Busy,
+            _ => from_io(&e),
+        })
+    }
+
+    fn clean_name(&self, raw: &str) -> Option<String> {
+        clean_name(raw)
+    }
+}
+
+/// The longest name [`clean_name`] returns, in UTF-16 units: NTFS's 255 less the staging name's dot and
+/// [`STAGING_SUFFIX`].
+const NAME_MAX: usize = 255 - 1 - STAGING_SUFFIX.len();
+
+/// Reserved and control characters stripped, surrounding spaces and trailing dots trimmed. `None` when
+/// nothing is left, the name is too long, or it is a device name such as `CON`. The `\\?\` prefix on
+/// Cay's paths would let those through, leaving something Explorer can neither open nor delete.
+fn clean_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
+        .collect();
+    let name = kept
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = name.split('.').next().unwrap_or("").trim().to_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    let device = numbered
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        );
+    let fits = name.encode_utf16().count() <= NAME_MAX;
+    (!name.is_empty() && !device && fits).then(|| name.to_string())
+}
+
+fn is_taken(code: u32) -> bool {
+    code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS
 }
 
 /// `Os(ERROR_FILE_TOO_LARGE)` when the sizes on one volume add up to more than its quota, or its
@@ -284,6 +387,118 @@ fn plain(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_are_created_renamed_without_replacing_and_only_staging_is_removed() {
+        let root = std::env::temp_dir().join(format!("cay-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let files = WinFiles;
+        assert_eq!(
+            files.create_dir(&root.join("no").join("parent")),
+            Err(PlatformError::NotFound)
+        );
+        files.create_dir(&root).unwrap();
+        assert_eq!(files.create_dir(&root), Err(PlatformError::Busy));
+        let (a, b) = (root.join("a"), root.join("b"));
+        files.create_dir(&a).unwrap();
+        files.create_dir(&b).unwrap();
+        fs::write(b.join("keep"), "x").unwrap();
+        assert_eq!(files.dir_is_empty(&a), Ok(true));
+        assert_eq!(files.dir_is_empty(&b), Ok(false));
+        let c = root.join("c.cay-partial");
+        assert_eq!(files.dir_is_empty(&c), Err(PlatformError::NotFound));
+        assert_eq!(
+            files.dir_is_empty(&b.join("keep")),
+            Err(PlatformError::NotFound)
+        );
+        assert_eq!(files.rename_no_replace(&a, &b), Err(PlatformError::Busy));
+        assert_eq!(
+            files.rename_no_replace(&a, &b.join("keep")),
+            Err(PlatformError::Busy)
+        );
+        assert_eq!(fs::read(b.join("keep")).unwrap(), b"x");
+        assert!(a.exists());
+        assert_eq!(
+            files.rename_no_replace(&root.join("gone"), &root.join("d")),
+            Err(PlatformError::NotFound)
+        );
+        files.rename_no_replace(&a, &c).unwrap();
+        assert!(c.is_dir() && !a.exists());
+        fs::write(c.join("x"), "x").unwrap();
+        assert_eq!(files.remove_staging_dir(&c), Err(PlatformError::Busy));
+        fs::remove_file(c.join("x")).unwrap();
+        files.create_dir(&a).unwrap();
+        assert_eq!(files.remove_staging_dir(&a), Err(PlatformError::Denied));
+        assert!(a.exists());
+        files.remove_staging_dir(&c).unwrap();
+        assert_eq!(files.remove_staging_dir(&c), Err(PlatformError::NotFound));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_junction_named_like_staging_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("cay-junction-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (target, link) = (root.join("target"), root.join("x.cay-partial"));
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(
+            WinFiles.remove_staging_dir(&link),
+            Err(PlatformError::Denied)
+        );
+        assert!(link.exists() && target.join("keep").exists());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bad_names_are_cleaned_or_refused() {
+        assert_eq!(clean_name("  we<ather> bot. "), Some("weather bot".into()));
+        assert_eq!(clean_name("..\\..\\win"), Some("....win".into()));
+        assert_eq!(clean_name("a\u{7}b\n"), Some("ab".into()));
+        assert_eq!(clean_name("console"), Some("console".into()));
+        assert_eq!(clean_name("comma"), Some("comma".into()));
+        for bad in [
+            "",
+            "   ",
+            "...",
+            "<>",
+            "con",
+            "CON.txt",
+            "lpt1",
+            "Com9.x",
+            "nul ",
+            "COM\u{b9}",
+            "conin$",
+        ] {
+            assert_eq!(clean_name(bad), None, "{bad:?}");
+        }
+        assert!(clean_name(&"a".repeat(NAME_MAX)).is_some());
+        assert_eq!(clean_name(&"a".repeat(NAME_MAX + 1)), None);
+        // Counted the way NTFS counts: an emoji is two units.
+        assert_eq!(clean_name(&"\u{1F600}".repeat(NAME_MAX / 2 + 1)), None);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_clean_name_is_one_legal_component_and_stays_clean(raw in proptest::prelude::any::<String>()) {
+            if let Some(n) = clean_name(&raw) {
+                proptest::prop_assert!(!n.is_empty());
+                proptest::prop_assert!(!n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
+                proptest::prop_assert!(!n.ends_with(|c: char| c == '.' || c.is_whitespace()));
+                let parts: Vec<_> = Path::new(&n).components().collect();
+                proptest::prop_assert_eq!(parts.len(), 1);
+                proptest::prop_assert!(matches!(parts[0], Component::Normal(_)));
+                proptest::prop_assert_eq!(clean_name(&n), Some(n));
+            }
+        }
+    }
 
     #[test]
     fn prefixes_are_added_and_removed() {
