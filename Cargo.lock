@@ -102,6 +102,10 @@ dependencies = [
 [[package]]
 name = "cay-skills"
 version = "0.0.0"
+dependencies = [
+ "cay-platform",
+ "cay-skill-api",
+]
 
 [[package]]
 name = "cay-stt"

@@ -210,6 +210,10 @@ impl fmt::Debug for Badge {
     }
 }
 
+/// What the name of a file or folder ends in while it is being written (docs/architecture.md, "Write
+/// rule").
+pub const STAGING_SUFFIX: &str = ".cay-partial";
+
 /// An audio endpoint's stable id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub String);

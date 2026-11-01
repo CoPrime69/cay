@@ -10,7 +10,7 @@ checks finish in 8 min wall clock or less (est.).
 | Job (check name) | Runner | What it runs |
 | --- | --- | --- |
 | `lint-linux` | `ubuntu-24.04` | `cargo fmt --all --check`; `cargo clippy --all-targets --all-features -- -D warnings` on the platform-free crates (`cay-core`, `cay-skill-api`, `cay-platform`, `cay-bench`) for the Linux target |
-| `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same four crates, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support. `cay-bench`'s tests run the data generators, so they need Python (`python` or `python3`) |
+| `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same four crates and `cay-skills`, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support. `cay-bench`'s tests run the data generators, so they need Python (`python` or `python3`) |
 | `clippy-windows` | `windows-2025` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `test-windows` | `windows-2025` | `cargo nextest run --workspace --all-features`, then `cargo test --workspace --all-features --doc`, because nextest does not run doctests |
 | `gates` | `ubuntu-24.04` | the unit tests of `tools/ci` and of `tools/scrub` (docs/fixtures.md), then the data generators' tests (`training/`, which fail when `evals/router/commands.lock.json` or `evals/personal/personal.lock.json` does not match the inputs), then the gates below |
