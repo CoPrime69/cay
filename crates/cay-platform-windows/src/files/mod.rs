@@ -42,8 +42,8 @@ const POLL: Duration = Duration::from_millis(10);
 ///   does an end without a stop before every item reached the Bin. Each receipt time is when the
 ///   shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
-///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)), and by name, the
-///   Bin's own file telling `report.pdf` from a folder `report` when Windows hides extensions;
+///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)) whose `$I` record
+///   gives the item's whole original path, since a shown name may hide its extension;
 ///   then it invokes each
 ///   one's "undelete" verb and removes the `$I` record the verb leaves behind. It restores nothing
 ///   and is `NotFound` when an item is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when

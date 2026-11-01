@@ -313,10 +313,10 @@ code maps like the code), the rest are `Os(code)`.
   after that folder had started moving returned 0.3 to 1.8 s later, with the folder wholly in the
   Bin, so for a large folder the current item can take longer than 1 s to finish. `restore` finds
   each item in `FOLDERID_RecycleBinFolder` by original path and deletion time (the Bin keeps the
-  time to the second, so the nearest within 2 s) and by name; with extensions hidden a folder
-  `report` and a file `report.pdf` both show as "report", so the item's own file in the Bin,
-  which keeps the original name's suffix from its last dot, tells them apart. It then invokes
-  each item's "undelete" verb: 10 of 10
+  time to the second, so the nearest within 2 s) whose `$I` record gives the item's whole
+  original path: with extensions hidden a folder `report` and a file `report.pdf` both show as
+  "report", and a file `a.txt.txt` as "a.txt", so the shown name cannot tell them apart. It
+  then invokes each item's "undelete" verb: 10 of 10
   restores passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with
   about 100 other items in the Bin, since the Bin is read item by item. The verb leaves the
   item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes

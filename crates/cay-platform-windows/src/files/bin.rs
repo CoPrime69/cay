@@ -36,11 +36,6 @@ const DATE_DELETED: PROPERTYKEY = PROPERTYKEY {
     fmtid: DISPLACED,
     pid: 3,
 };
-/// `System.ItemNameDisplay`: the item's original name.
-const NAME: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
-    pid: 10,
-};
 /// How far a receipt time may be from the Bin's deletion time, which is kept to the second (est.).
 const SLACK: Duration = Duration::from_secs(2);
 /// Bin items read per enumeration call.
@@ -80,12 +75,7 @@ fn find(items: &[(PathBuf, SystemTime)]) -> Result<Vec<Option<(IShellItem, Durat
         .iter()
         .map(|(p, _)| {
             let p = plain(p);
-            let folder = p.parent().map(fold).unwrap_or_default();
-            let name = p
-                .file_name()
-                .map(|n| fold(Path::new(n)))
-                .unwrap_or_default();
-            (folder, name)
+            (p.parent().map(fold).unwrap_or_default(), fold(&p))
         })
         .collect();
     let mut best: Vec<Option<(IShellItem, Duration)>> = vec![None; items.len()];
@@ -106,13 +96,13 @@ fn find(items: &[(PathBuf, SystemTime)]) -> Result<Vec<Option<(IShellItem, Durat
         }
         for entry in batch.into_iter().flatten() {
             // An entry whose origin cannot be read is not one Cay recycled.
-            let Some((folder, name, deleted)) = origin(&entry) else {
+            let Some((folder, deleted)) = origin(&entry) else {
                 continue;
             };
             for (i, (_, at)) in items.iter().enumerate() {
                 let so_far = best[i].as_ref().map(|(_, g)| *g);
                 if let Some(gap) = closer((&wanted[i].0, *at), (&folder, deleted), so_far)
-                    && names_match(&name, &wanted[i].1, || stored(&entry))
+                    && original(&entry).as_deref() == Some(wanted[i].1.as_str())
                 {
                     best[i] = Some((entry.clone(), gap));
                 }
@@ -137,24 +127,29 @@ fn closer(
     (item.0 == entry.0 && gap <= SLACK && so_far.is_none_or(|g| gap < g)).then_some(gap)
 }
 
-/// Whether a Bin entry shown as `shown` is the item first named `name` (both folded). Windows may
-/// hide a known extension in the shown name, so a folder `report` and a file `report.pdf` can
-/// both show as "report"; the entry's own file in the Bin (`stored`, `$R<id>` plus the original
-/// name's suffix from its last dot) tells them apart.
-fn names_match(shown: &str, name: &str, stored: impl FnOnce() -> Option<PathBuf>) -> bool {
-    let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy());
-    if shown != name && stem.as_deref() != Some(shown) {
-        return false;
-    }
-    stored().is_some_and(|file| {
-        file.file_name()
-            .is_some_and(|f| suffix(&fold(Path::new(f))) == suffix(name))
-    })
+/// The original path (folded) that an entry's `$I` record keeps. The shown name cannot tell
+/// look-alikes apart: with extensions hidden a folder `report` and a file `report.pdf` both show
+/// as "report", and a file `a.txt.txt` as "a.txt".
+fn original(entry: &IShellItem) -> Option<String> {
+    let record = fs::read(verbatim(&record_of(&stored(entry)?)?)).ok()?;
+    recorded_path(&record).map(|p| fold(Path::new(&p)))
 }
 
-/// A name's suffix from its last dot, which the Bin's own file keeps ("" for none).
-fn suffix(name: &str) -> &str {
-    name.rfind('.').map_or("", |i| &name[i..])
+/// The path in a version 2 `$I` record, as Windows 10 and later write it: the path from byte 28,
+/// after the version, size, deletion time and the path's length.
+fn recorded_path(record: &[u8]) -> Option<String> {
+    if record.get(..8)? != 2u64.to_le_bytes() {
+        return None;
+    }
+    let units: Vec<u16> = record
+        .get(28..)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16(&units).ok()
 }
 
 /// The entry's own file in the Bin (`$R...`).
@@ -168,22 +163,17 @@ fn stored(entry: &IShellItem) -> Option<PathBuf> {
     path.map(PathBuf::from)
 }
 
-/// The folder an entry was deleted from, its shown name (both folded) and its deletion time.
-fn origin(entry: &IShellItem) -> Option<(String, String, SystemTime)> {
+/// The folder an entry was deleted from (folded) and its deletion time.
+fn origin(entry: &IShellItem) -> Option<(String, SystemTime)> {
     let entry: IShellItem2 = entry.cast().ok()?;
     // SAFETY: the entry is alive and the keys outlive the call.
     let store: IPropertyStore = unsafe {
-        entry.GetPropertyStoreForKeys(&[DELETED_FROM, NAME, DATE_DELETED], GPS_FASTPROPERTIESONLY)
+        entry.GetPropertyStoreForKeys(&[DELETED_FROM, DATE_DELETED], GPS_FASTPROPERTIESONLY)
     }
     .ok()?;
     let folder = Value::get(&store, &DELETED_FROM)?.string()?;
-    let name = Value::get(&store, &NAME)?.string()?;
     let deleted = Value::get(&store, &DATE_DELETED)?.time()?;
-    Some((
-        fold(&plain(Path::new(&folder))),
-        fold(Path::new(&name)),
-        deleted,
-    ))
+    Some((fold(&plain(Path::new(&folder))), deleted))
 }
 
 /// Invokes an entry's "undelete" verb, which moves it back to where it was deleted from.
@@ -362,27 +352,24 @@ mod tests {
     }
 
     #[test]
-    fn a_name_shown_without_its_extension_matches_only_its_own_entry() {
-        let bin = |f: &'static str| move || Some(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1").join(f));
-        // With extensions hidden the folder `report` and the file `report.pdf` both show as
-        // "report"; the Bin's own file keeps the original suffix.
-        assert!(names_match("report", "report", bin("$RAB12CD")));
-        assert!(!names_match("report", "report", bin("$RAB12CD.pdf")));
-        assert!(names_match("report", "report.pdf", bin("$RAB12CD.PDF")));
-        assert!(!names_match("report", "report.pdf", bin("$RAB12CD")));
-        // Extensions shown, and suffixes `Path::extension` does not call one.
-        assert!(names_match("report.pdf", "report.pdf", bin("$RAB12CD.pdf")));
-        assert!(names_match(
-            ".gitignore",
-            ".gitignore",
-            bin("$RAB12CD.gitignore")
-        ));
-        assert!(names_match("proj.v2", "proj.v2", bin("$RAB12CD.v2")));
-        assert!(names_match("a.b", "a.b.txt", bin("$RAB12CD.txt")));
-        assert!(!names_match("a.b", "a.b", bin("$RAB12CD.txt")));
-        assert!(!names_match("other", "report", bin("$RAB12CD")));
-        // An entry whose own file cannot be read is not matched.
-        assert!(!names_match("report", "report", || None));
+    fn a_record_keeps_the_whole_original_path() {
+        let record = |version: u64, path: &str| {
+            let units: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            let mut b = version.to_le_bytes().to_vec();
+            b.extend([0; 16]);
+            b.extend((units.len() as u32).to_le_bytes());
+            b.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+            b
+        };
+        for path in [
+            r"C:\Docs\report.pdf",
+            r"C:\Docs\v1.2 beta",
+            r"C:\Docs\Résumé.PDF",
+        ] {
+            assert_eq!(recorded_path(&record(2, path)).as_deref(), Some(path));
+        }
+        assert_eq!(recorded_path(&record(1, r"C:\Docs\report.pdf")), None);
+        assert_eq!(recorded_path(&record(2, r"C:\Docs\report.pdf")[..20]), None);
     }
 
     #[test]

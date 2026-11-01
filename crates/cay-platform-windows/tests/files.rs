@@ -314,6 +314,27 @@ fn restores_a_folder_and_a_file_that_share_a_shown_name() {
 }
 
 #[test]
+fn restores_names_whose_extension_windows_reads_otherwise() {
+    // A dot followed by a space starts no extension, so the Bin's own files for the first two have
+    // none; with extensions hidden `a.txt.txt` shows as "a.txt".
+    let mut s = Scratch::new("odd-names");
+    let d = s.dir.join("v1.2 beta");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("x.txt"), "x").unwrap();
+    let f = s.file("Report v1.2 final", "r");
+    let a = s.file("a.txt", "a");
+    let aa = s.file("a.txt.txt", "aa");
+    let r = s
+        .recycle(&[d.clone(), f.clone(), a.clone(), aa.clone()], &mut never())
+        .unwrap();
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(d.join("x.txt")).unwrap(), "x");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "r");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(fs::read_to_string(&aa).unwrap(), "aa");
+}
+
+#[test]
 fn a_stop_before_the_first_item_recycles_nothing() {
     let mut s = Scratch::new("stop-first");
     let a = s.file("a.txt", "a");
