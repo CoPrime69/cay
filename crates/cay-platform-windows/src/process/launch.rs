@@ -8,19 +8,22 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{iter, mem, ptr};
 
 use cay_platform::{ChildHandle, LaunchSpec, PipeHandle, PlatformError, ProcPriority, Result};
-use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, IDLE_PRIORITY_CLASS,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, NORMAL_PRIORITY_CLASS,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, IDLE_PRIORITY_CLASS, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, NORMAL_PRIORITY_CLASS, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute,
 };
 
 use crate::error::{INVALID, last_error};
@@ -84,24 +87,41 @@ pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
 
     // SAFETY: `pi` is plain data, so all zeros is valid.
     let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
-    // SAFETY: `app`, `cwd` and `env` are terminated buffers that outlive the call, and `cmdline`
-    // is a mutable terminated buffer as CreateProcessW requires. `si` is a STARTUPINFOW, or a
-    // STARTUPINFOEXW when its `cb` and EXTENDED_STARTUPINFO_PRESENT say so, in which case its
-    // attribute list is initialised and the handle array it points to (`handles`) is alive.
-    let ok = unsafe {
-        CreateProcessW(
-            app.as_ptr(),
-            cmdline.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            inherit,
-            flags,
-            env.as_ref()
-                .map_or(ptr::null(), |e| e.as_ptr().cast::<c_void>()),
-            cwd.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
-            (&raw const si).cast::<STARTUPINFOW>(),
-            &mut pi,
-        )
+    let mut create = |flags| {
+        // SAFETY: `app`, `cwd` and `env` are terminated buffers that outlive the call, and
+        // `cmdline` is a mutable terminated buffer as CreateProcessW requires. `si` is a
+        // STARTUPINFOW, or a STARTUPINFOEXW when its `cb` and EXTENDED_STARTUPINFO_PRESENT say
+        // so, in which case its attribute list is initialised and the handle array it points to
+        // (`handles`) is alive.
+        unsafe {
+            CreateProcessW(
+                app.as_ptr(),
+                cmdline.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                inherit,
+                flags,
+                env.as_ref()
+                    .map_or(ptr::null(), |e| e.as_ptr().cast::<c_void>()),
+                cwd.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+                (&raw const si).cast::<STARTUPINFOW>(),
+                &mut pi,
+            )
+        }
+    };
+    let ok = if spec.unbound {
+        // An unbound child must outlive Cay, so it also leaves any job Cay itself runs in. A job
+        // that forbids breakaway refuses that with ERROR_ACCESS_DENIED; the child then starts
+        // in it, which still outlives Cay, since Cay never holds that job's handle.
+        let ok = create(flags | CREATE_BREAKAWAY_FROM_JOB);
+        // SAFETY: GetLastError only reads this thread's error, just set by CreateProcessW.
+        if ok == 0 && unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+            create(flags)
+        } else {
+            ok
+        }
+    } else {
+        create(flags)
     };
     if ok == 0 {
         return Err(last_error());
@@ -267,7 +287,7 @@ fn is_batch_file(exe: &OsStr) -> bool {
 }
 
 /// `s` as a NUL-terminated wide string; refuses an interior NUL.
-fn wide(s: &OsStr) -> Result<Vec<u16>> {
+pub(crate) fn wide(s: &OsStr) -> Result<Vec<u16>> {
     let mut w: Vec<u16> = s.encode_wide().collect();
     if w.contains(&0) {
         return Err(INVALID);

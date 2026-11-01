@@ -6,6 +6,8 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+pub mod crash;
+#[cfg(windows)]
 mod error;
 #[cfg(windows)]
 mod gpu;
