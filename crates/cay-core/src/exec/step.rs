@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use cay_platform::Platform;
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::card::{Card, Fingerprint};
+use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{CardId, ProfileId, TaskId, WindowId};
 use cay_skill_api::lock::{HeldLocks, Lock};
 use cay_skill_api::manifest::{Manifest, SideEffect};
@@ -30,8 +31,15 @@ const VERIFY_LIMIT: Duration = Duration::from_secs(2);
 pub enum TaskEvent {
     /// Pass this to the scheduler.
     Sched(SchedCmd),
-    /// Show this card. After a re-verify mismatch it is the same card, with the new target.
+    /// Show this card. After a re-verify mismatch it is the same card, with the new target. The
+    /// answer to it names its `armed_at`, so one meant for an earlier showing never counts.
     Card(Box<Card>),
+    /// Say what changed; the card that follows shows the rest.
+    Changed {
+        task: TaskId,
+        line: usize,
+        why: UserText,
+    },
     Verified {
         task: TaskId,
         line: usize,
@@ -59,8 +67,13 @@ pub enum WorkerCmd {
         locks: HeldLocks,
         reverify: bool,
     },
-    /// The result of `on_reply` for this task's card.
-    Card(CardAnswer),
+    /// The result of `on_reply` for this task's card, as shown at `shown` (its `armed_at`).
+    Card {
+        shown: Instant,
+        answer: CardAnswer,
+    },
+    /// The scheduler took these locks back; the worker asks again before it acts.
+    Revoked(Vec<Lock>),
     Cancel,
 }
 
@@ -78,6 +91,9 @@ pub struct TaskRun<'a> {
     pub target: Option<WindowId>,
     /// Set by the coordinator on a stop; a running skill checks it between sub-steps.
     pub cancel: CancelToken,
+    /// The line to start at: the scheduler's saved step after a restart, else 0. Earlier lines have
+    /// run and never run again; their outputs are gone, so a line that needs one fails.
+    pub start: usize,
 }
 
 pub struct Executor<'a> {
@@ -115,8 +131,11 @@ impl Executor<'_> {
     /// Runs the task's lines in order and ends the task. Every line runs at most once: nothing here
     /// retries, and a failed line ends the task.
     pub fn run_task(&self, run: &TaskRun, prov: &mut TaskProvenance) {
-        let mut outputs = Vec::new();
-        for (i, line) in run.plan.lines.iter().enumerate() {
+        let mut outputs = vec![None; run.start];
+        for (i, line) in run.plan.lines.iter().enumerate().skip(run.start) {
+            if run.cancel.is_cancelled() {
+                return;
+            }
             match self.run_line(run, prov, i, line, &outputs) {
                 Ok(output) => outputs.push(output),
                 Err(Stop::Quiet) => return,
@@ -163,6 +182,9 @@ impl Executor<'_> {
             offer_undo,
         } = self.decide(run, prov, i, m, &**skill, &args, timeout)?;
 
+        if run.cancel.is_cancelled() {
+            return Err(Stop::Quiet);
+        }
         let ctx = self.ctx(run, &locks, Instant::now() + timeout);
         // At most one call for this line: no path comes back here.
         let outcome = skill.run(&args, &ctx)?;
@@ -219,6 +241,7 @@ impl Executor<'_> {
     ) -> Result<Decided, Stop> {
         let none = HeldLocks::none();
         let mut shown_before = false;
+        let mut changed = None;
         loop {
             let (precheck, preview) =
                 look(skill, args, &self.ctx(run, &none, Instant::now() + timeout))?;
@@ -230,29 +253,49 @@ impl Executor<'_> {
                 manifest: m,
                 preview: &preview,
             };
-            let fingerprint = self.fingerprint(&preview);
+            // Nothing marked this step as one that may act, so a crash would run it again.
+            if m.side_effect == Some(SideEffect::Read) && sc.class() != ActionClass::Navigate {
+                return Err(Stop::Failed(UserText(
+                    "This should only read, but it would change something, so I stopped.".into(),
+                )));
+            }
+            let fingerprint = self.fingerprint(&precheck, &preview);
             let id = CardId(run.id.0.wrapping_mul(16).wrapping_add(i as u32));
             match gate_for(&sc, fingerprint.clone(), id, Instant::now()) {
                 Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
                 Gate::Run { offer_undo } => {
                     let needs_ask =
                         !precheck.locks.is_empty() || m.side_effect != Some(SideEffect::Read);
-                    let locks = if needs_ask {
-                        self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
-                            task: run.id,
-                            locks: precheck.locks.clone(),
-                        }));
-                        self.wait_granted()?
-                    } else {
-                        HeldLocks::none()
+                    if !needs_ask {
+                        return Ok(Decided {
+                            locks: HeldLocks::none(),
+                            precheck,
+                            offer_undo,
+                        });
+                    }
+                    self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
+                        task: run.id,
+                        locks: precheck.locks.clone(),
+                    }));
+                    let locks = self.wait_granted()?;
+                    // The world may have moved while it waited: gate again on any change.
+                    let seen = Seen {
+                        precheck: &precheck,
+                        preview: &preview,
+                        fingerprint: &fingerprint,
                     };
-                    return Ok(Decided {
-                        locks,
-                        precheck,
-                        offer_undo,
-                    });
+                    if let Ok((locks, precheck)) =
+                        self.recheck(run, skill, args, timeout, locks, seen)?
+                    {
+                        return Ok(Decided {
+                            locks,
+                            precheck,
+                            offer_undo,
+                        });
+                    }
                 }
                 Gate::Card(card) => {
+                    let shown = card.armed_at;
                     let cmd = if shown_before {
                         SchedCmd::CardMismatch { task: run.id }
                     } else {
@@ -262,9 +305,16 @@ impl Executor<'_> {
                         }
                     };
                     self.send(TaskEvent::Sched(cmd));
+                    if let Some(why) = changed.take() {
+                        self.send(TaskEvent::Changed {
+                            task: run.id,
+                            line: i,
+                            why,
+                        });
+                    }
                     self.send(TaskEvent::Card(card));
                     shown_before = true;
-                    if self.wait_card()? == CardAnswer::Declined {
+                    if self.wait_card(shown)? == CardAnswer::Declined {
                         self.send(TaskEvent::Sched(SchedCmd::CardDeclined { task: run.id }));
                         return Err(Stop::Quiet);
                     }
@@ -274,21 +324,113 @@ impl Executor<'_> {
                     }));
                     let locks = self.wait_granted()?;
                     // Every confirm re-checks the target, under the locks, before acting.
-                    let ctx = self.ctx(run, &locks, Instant::now() + timeout);
-                    let (again, after) = look(skill, args, &ctx)?;
-                    let same = self.fingerprint(&after) == fingerprint
-                        && after.full_text == preview.full_text
-                        && after.class == preview.class;
-                    if same {
-                        return Ok(Decided {
-                            locks,
-                            precheck: again,
-                            offer_undo: false,
-                        });
+                    let seen = Seen {
+                        precheck: &precheck,
+                        preview: &preview,
+                        fingerprint: &fingerprint,
+                    };
+                    match self.recheck(run, skill, args, timeout, locks, seen)? {
+                        Ok((locks, precheck)) => {
+                            return Ok(Decided {
+                                locks,
+                                precheck,
+                                offer_undo: false,
+                            });
+                        }
+                        Err(why) => changed = Some(why),
                     }
                 }
             }
         }
+    }
+
+    /// Reads the world again under `locks`. The inner `Ok` means nothing changed since `seen`, the
+    /// live target is the one shown, and the locks are still held; a lock taken back meanwhile is
+    /// asked for again and the world read again. The inner `Err` says what changed.
+    fn recheck(
+        &self,
+        run: &TaskRun,
+        skill: &dyn Skill,
+        args: &Args,
+        timeout: Duration,
+        mut locks: HeldLocks,
+        seen: Seen,
+    ) -> Result<Result<(HeldLocks, Precheck), UserText>, Stop> {
+        loop {
+            let ctx = self.ctx(run, &locks, Instant::now() + timeout);
+            let (again, after) = look(skill, args, &ctx)?;
+            let live = self.fingerprint(&again, &after);
+            let dirty = matches!(
+                live,
+                Fingerprint::Chat {
+                    compose_empty: false,
+                    ..
+                }
+            );
+            if dirty {
+                let why = "There's already text in the message box, so I didn't send.";
+                return Ok(Err(UserText(why.into())));
+            }
+            let same = live == *seen.fingerprint
+                && self.names_target(&live, &after)
+                && after.full_text == seen.preview.full_text
+                && after.class == seen.preview.class
+                && after.target == seen.preview.target
+                && again.locks == seen.precheck.locks;
+            if !same {
+                let why = match after
+                    .target
+                    .as_ref()
+                    .filter(|_| after.target != seen.preview.target)
+                {
+                    Some(t) => format!("The chat changed to {}.", t.recipient),
+                    None => "This changed, so look at it again.".into(),
+                };
+                return Ok(Err(UserText(why)));
+            }
+            match self.taken_back()? {
+                None => return Ok(Ok((locks, again))),
+                Some(taken) => {
+                    self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
+                        task: run.id,
+                        locks: taken,
+                    }));
+                    locks = self.wait_granted()?;
+                }
+            }
+        }
+    }
+
+    /// The locks taken back since the last grant. Called just before `run`, so a stop that came
+    /// after the grant also ends here.
+    fn taken_back(&self) -> Result<Option<Vec<Lock>>, Stop> {
+        let mut taken: Option<Vec<Lock>> = None;
+        while let Ok(cmd) = self.from_coord.try_recv() {
+            match cmd {
+                WorkerCmd::Cancel => return Err(Stop::Quiet),
+                WorkerCmd::Revoked(l) => taken.get_or_insert_default().extend(l),
+                WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } => {}
+            }
+        }
+        Ok(taken)
+    }
+
+    /// A live chat must be the one the card names: its channel, recipient and account.
+    fn names_target(&self, live: &Fingerprint, p: &Preview) -> bool {
+        let Fingerprint::Chat {
+            channel,
+            recipient_hash,
+            account_hash,
+            ..
+        } = live
+        else {
+            return true;
+        };
+        let Some(t) = &p.target else { return true };
+        let hash = |s: &str| self.platform.crypto.sha256(&mut s.as_bytes()).ok();
+        *channel == t.channel
+            && hash(&t.recipient).as_ref() == Some(recipient_hash)
+            && hash(&t.account).as_ref() == Some(account_hash)
     }
 
     fn ctx<'b>(&'b self, run: &TaskRun, locks: &'b HeldLocks, deadline: Instant) -> Ctx<'b> {
@@ -311,36 +453,42 @@ impl Executor<'_> {
         let _ = self.to_coord.send(e);
     }
 
+    /// A second answer to a card, or a take-back of the grant before this one, counts for nothing.
     fn wait_granted(&self) -> Result<HeldLocks, Stop> {
-        match self.from_coord.recv() {
-            Ok(WorkerCmd::Granted { locks, .. }) => Ok(locks),
-            Ok(WorkerCmd::Card(_)) | Ok(WorkerCmd::Cancel) | Err(_) => Err(Stop::Quiet),
+        loop {
+            match self.from_coord.recv() {
+                Ok(WorkerCmd::Granted { locks, .. }) => return Ok(locks),
+                Ok(WorkerCmd::Card { .. }) | Ok(WorkerCmd::Revoked(_)) => {}
+                Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
+            }
         }
     }
 
-    fn wait_card(&self) -> Result<CardAnswer, Stop> {
-        match self.from_coord.recv() {
-            Ok(WorkerCmd::Card(a)) => Ok(a),
-            Ok(WorkerCmd::Granted { .. }) | Ok(WorkerCmd::Cancel) | Err(_) => Err(Stop::Quiet),
+    /// Only an answer to the card as shown now counts: one given before it changed must not confirm
+    /// what the user has not seen.
+    fn wait_card(&self, now_shown: Instant) -> Result<CardAnswer, Stop> {
+        loop {
+            match self.from_coord.recv() {
+                Ok(WorkerCmd::Card { shown, answer }) if shown == now_shown => return Ok(answer),
+                Ok(WorkerCmd::Card { .. })
+                | Ok(WorkerCmd::Granted { .. })
+                | Ok(WorkerCmd::Revoked(_)) => {}
+                Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
+            }
         }
     }
 
-    /// What re-verify compares: the send's target, else the paths and sizes, else everything the
-    /// preview shows. Hashes keep names out of the saved card. `None` if hashing fails, which the
-    /// gate refuses.
-    fn fingerprint(&self, p: &Preview) -> Fingerprint {
+    /// What re-verify compares: what `check` read live, else the paths and sizes, else everything
+    /// the preview shows. A send's preview names its target from memory, so a send with no live
+    /// reading gets `None`, which the gate refuses, as it does when hashing fails.
+    fn fingerprint(&self, pre: &Precheck, p: &Preview) -> Fingerprint {
+        if let Some(live) = &pre.target {
+            return live.clone();
+        }
+        if p.target.is_some() {
+            return Fingerprint::None;
+        }
         let hash = |s: &str| self.platform.crypto.sha256(&mut s.as_bytes()).ok();
-        if let Some(t) = &p.target {
-            return match (hash(&t.recipient), hash(&t.account)) {
-                (Some(recipient_hash), Some(account_hash)) => Fingerprint::Chat {
-                    channel: t.channel.clone(),
-                    recipient_hash,
-                    account_hash,
-                    compose_empty: true,
-                },
-                _ => Fingerprint::None,
-            };
-        }
         let paths: Vec<_> = p
             .lines
             .iter()
@@ -363,6 +511,14 @@ impl Executor<'_> {
             None => Fingerprint::None,
         }
     }
+}
+
+/// What the worker last read, which a re-check compares against.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    precheck: &'a Precheck,
+    preview: &'a Preview,
+    fingerprint: &'a Fingerprint,
 }
 
 struct Decided {

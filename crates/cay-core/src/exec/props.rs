@@ -248,6 +248,40 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// With a send and a delete both waiting, whichever reply arrives: only "send it" confirms the
+    /// send, and it never confirms the delete. Every case starts past the gate.
+    #[test]
+    fn among_several_cards_only_send_it_confirms_the_send(
+        a in answer(),
+        numbered in any::<bool>(),
+    ) {
+        let t = transcript(WORDS);
+        let body = args(vec![("chat", said(&t, 2, 2)), ("text", said(&t, 3, 4))]);
+        let pl = plan(PlanSource::L0, &t, vec![line("whatsapp.send", body.clone())]);
+        let s = StepPlan::new(m("whatsapp.send"), body, None, false);
+        let now = Instant::now();
+        let mut send = card_of(gate(&prov(&pl), &s, &send_preview("running late"), now));
+        send.armed_at = now - ARM_DELAY;
+        send.number = numbered.then_some(1);
+        let mut delete = send.clone();
+        delete.id = CardId(2);
+        delete.number = numbered.then_some(2);
+        delete.accepts = Reply::Yes { verb: "delete it".into(), verb_hi: "delete karo".into() };
+        let e = on_reply(a, &[send, delete], now);
+        if e == ReplyEffect::Confirm(CardId(1)) {
+            prop_assert!(is_send_it(&a), "{:?} confirmed the send", a);
+        }
+        if e == ReplyEffect::Confirm(CardId(2))
+            && let Answer::Said { reply, .. } = a
+        {
+            prop_assert!(!matches!(reply, H::Send(_)), "{:?} confirmed the delete", reply);
+        }
+    }
+}
+
 /// So the first property is not vacuous: its happy path really confirms.
 #[test]
 fn the_happy_path_does_confirm() {

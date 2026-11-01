@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{AliasId, SkillId, TaskId};
-use cay_skill_api::manifest::{Manifest, ManifestSet, Route, SideEffect};
+use cay_skill_api::manifest::{Manifest, ManifestSet, SideEffect};
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::Preview;
 use cay_skill_api::text::{Transcript, WordSpan};
@@ -27,6 +27,10 @@ mod step_tests;
 mod testkit;
 #[cfg(test)]
 mod tests;
+
+/// The reads whose output is paths found on this PC. `route = "skill"` is not enough: `notion.search`
+/// has it too.
+const LOCAL_LISTINGS: &[&str] = &["fs.find_project", "py.find_venvs"];
 
 /// One step about to run. Its class is computed here and cannot be set from outside.
 #[derive(Clone, Debug)]
@@ -96,11 +100,13 @@ impl TaskProvenance {
                 skills.extend(m.steps.iter().map(|s| s.skill.clone()));
             }
             for arg in line.args.0.values() {
-                if let ArgValue::Alias(AliasId(id), _) = arg.value() {
-                    alias_ids.insert(*id);
-                }
-                if let ArgProvenance::Alias(AliasId(id)) = arg.prov() {
-                    alias_ids.insert(*id);
+                // Only what the user's words or an alias row chose counts as named.
+                match (arg.value(), arg.prov()) {
+                    (ArgValue::Alias(AliasId(id), _), ArgProvenance::Transcript(_))
+                    | (_, ArgProvenance::Alias(AliasId(id))) => {
+                        alias_ids.insert(*id);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -117,10 +123,10 @@ impl TaskProvenance {
         }
     }
 
-    /// Notes that a line has run. Its output may name what a later delete touches only if it came
-    /// from a read on this PC: a page never chooses what is deleted.
+    /// Notes that a line has run. Its output may name what a later delete touches only if it is a
+    /// listing of this PC's own files: a page or a web API never chooses what is deleted.
     pub fn record_output(&mut self, line: usize, m: &Manifest) {
-        if m.route == Route::Skill && m.side_effect == Some(SideEffect::Read) {
+        if LOCAL_LISTINGS.contains(&&*m.id.0) {
             self.local_outputs.insert(line);
         }
     }

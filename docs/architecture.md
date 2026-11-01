@@ -753,18 +753,27 @@ decides nothing here.
   a step names at most one. Text from a page, a list or an earlier line, and a model's draft (which
   carries `Page`), may sit only in a `text` or `ref` argument, whole inside the card's full text.
   What a send sends is always on the card. Other arguments come from the user; the one exception is
-  a delete's target, which may be the output of a read on this PC (`TaskProvenance::record_output`),
-  never of a page.
+  a delete's target, which may be a listing of this PC's own files (`TaskProvenance::record_output`),
+  never a page's or a web API's output.
 - **Who holds it.** `TaskProvenance` is built from the plan and kept by the task's worker, not on
   the scheduler's task, which decides locks and slots and never reads arguments.
 - **Step loop.** `Executor::run_task` runs on the task's worker and reaches the scheduler only by
   sending it commands. Each line: resolve earlier outputs (as text labelled with that line, never
   the user's words), `check` and `preview` with no lock, gate, then take the locks. A card releases
   everything while it waits. On confirm the worker takes its locks again and reads the world again:
-  if the target, the text or the class changed, the card is shown again and nothing has run. `run`
-  is called at most once per line, and a line that fails ends the task. After `run`, only `window`
-  and `tab` locks stay through `verify`. `Verified::No` fails the task; `Unknown` is reported and
-  the task goes on. `SkillRegistry` holds the skill objects beside the manifests.
-- **Not here yet.** Composite expansion, the runtime classifier, the action log, resuming at a
-  saved step, and the file-based registry loader. A composite line fails with a plain message until
-  expansion lands.
+  if the live target, the text, the class or the locks changed, the live chat is not the one the
+  card names, or the compose box is not empty, the card is shown again, the change is said, and
+  nothing has run. `check` reports the live target in `Precheck::target`, since a send's preview
+  names it from memory; a send with none is refused. An answer counts only for the card as shown
+  when it was given. A step with no card also reads the world again once it holds its locks, and is
+  gated again on any change. A lock the scheduler takes back before `run` is asked for again, and a
+  stop before `run` ends the task. `run` is called at most once per line, and a line that fails ends
+  the task; after a restart the worker starts at the scheduler's saved step, so an earlier line never
+  runs again. After `run`, only `window` and `tab` locks stay through `verify`. `Verified::No` fails
+  the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do
+  more is stopped, since nothing marked it as one that may act. `SkillRegistry` holds the skill
+  objects beside the manifests.
+- **Not here yet.** Composite expansion, the runtime classifier, the action log, the file-based
+  registry loader, model calls inside a step, releasing `input` between batches during `run` with
+  the foreground check before each, and ending or folding a card when it expires (`on_reply` only
+  stops counting it). A composite line fails with a plain message until expansion lands.

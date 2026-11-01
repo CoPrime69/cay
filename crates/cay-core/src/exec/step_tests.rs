@@ -1,13 +1,17 @@
 //! The step loop against fake skills and the real scheduler, with a scripted coordinator.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use proptest::prelude::*;
+
 use cay_skill_api::args::{ArgProvenance as P, ArgValue, Args};
+use cay_skill_api::card::Fingerprint;
 use cay_skill_api::class::ActionClass as C;
-use cay_skill_api::ids::{AliasId, SkillId, TaskId, WindowId};
+use cay_skill_api::ids::{AliasId, ElemId, ListVersion, ShortId, SkillId, TaskId, WindowId};
 use cay_skill_api::lock::Lock;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::plan::{Plan, PlanSource};
@@ -48,6 +52,20 @@ struct Fake {
     run_err: bool,
     verified: Verified,
     output: Option<String>,
+    /// The chat header the page shows now; by default the one the preview names.
+    header: Option<String>,
+    compose_dirty: bool,
+    /// `check` reports no live target.
+    no_live: bool,
+    /// `check` reports a live target that is not a chat.
+    live_element: bool,
+    /// What `check` asks for once it already holds a lock.
+    later_locks: Option<Vec<Lock>>,
+    cancels: Option<CancelToken>,
+    /// The re-check waits for this, so a message sent after a grant is there before it looks.
+    hold: Option<Arc<AtomicBool>>,
+    /// The recipient of the last preview.
+    world: Arc<Mutex<String>>,
 }
 
 impl Fake {
@@ -60,7 +78,37 @@ impl Fake {
             run_err: false,
             verified: Verified::Yes,
             output: None,
+            header: None,
+            compose_dirty: false,
+            no_live: false,
+            live_element: false,
+            later_locks: None,
+            cancels: None,
+            hold: None,
+            world: Arc::default(),
         }
+    }
+
+    fn live(&self, ctx: &Ctx) -> Option<Fingerprint> {
+        let q = self.previews.lock().unwrap();
+        let t = q[0].target.as_ref()?;
+        if self.no_live {
+            return None;
+        }
+        if self.live_element {
+            return Some(Fingerprint::Element {
+                id: ElemId(ShortId(1)),
+                version: ListVersion(1),
+                name_hash: [1; 32],
+            });
+        }
+        let hash = |s: &str| ctx.platform.crypto.sha256(&mut s.as_bytes()).unwrap();
+        Some(Fingerprint::Chat {
+            channel: t.channel.clone(),
+            recipient_hash: hash(self.header.as_ref().unwrap_or(&t.recipient)),
+            account_hash: hash(&t.account),
+            compose_empty: !self.compose_dirty,
+        })
     }
 
     fn note(&self, what: &str, ctx: &Ctx) {
@@ -85,12 +133,23 @@ impl Skill for Fake {
     }
     fn check(&self, _: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
         self.note("check", ctx);
+        let holding = ctx.locks.holds(&win()) || ctx.locks.holds(&Lock::Input);
+        if holding && let Some(h) = &self.hold {
+            while !h.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        }
+        let locks = match &self.later_locks {
+            Some(l) if holding => l.clone(),
+            _ => self.locks.clone(),
+        };
         Ok(Precheck {
             ok: true,
             warnings: Vec::new(),
-            locks: self.locks.clone(),
+            locks,
             sizes: None,
             needs_foreground: false,
+            target: self.live(ctx),
         })
     }
     fn preview(&self, _: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
@@ -101,10 +160,16 @@ impl Skill for Fake {
         } else {
             q[0].clone()
         };
+        if let Some(t) = &p.target {
+            t.recipient.clone_into(&mut self.world.lock().unwrap());
+        }
         Ok(p)
     }
     fn run(&self, _: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
         self.note("run", ctx);
+        if let Some(c) = &self.cancels {
+            c.cancel();
+        }
         if self.run_err {
             return Err(SkillError::Timeout);
         }
@@ -127,17 +192,61 @@ impl Skill for Fake {
 #[derive(Copy, Clone)]
 enum Say {
     Answer(CardAnswer),
+    /// The same answer again, right after the grant it led to: a double press or a repeated word.
+    AgainAfterGrant(CardAnswer),
+    /// The same answer twice at once, before any grant.
+    Twice(CardAnswer),
     Cancel,
+}
+
+/// What the coordinator does right after a grant that follows a confirm.
+#[derive(Copy, Clone)]
+enum AfterGrant {
+    Nothing,
+    /// The scheduler's batch time runs out.
+    TakeInputBack,
+    Stop,
+}
+
+struct Opts {
+    start: usize,
+    cancel: CancelToken,
+    after_grant: AfterGrant,
+    /// Set once `after_grant` has been sent.
+    sent: Arc<AtomicBool>,
+}
+
+impl Default for Opts {
+    fn default() -> Opts {
+        Opts {
+            start: 0,
+            cancel: CancelToken::new(),
+            after_grant: AfterGrant::Nothing,
+            sent: Arc::default(),
+        }
+    }
 }
 
 struct Ran {
     state: TaskState,
     cards: usize,
+    grants: usize,
+    titles: Vec<String>,
     events: Vec<String>,
+    /// Whether any saved row said the step may have acted.
+    marked: bool,
+    /// The saved row's mark each time a card was shown.
+    marked_at_cards: Vec<bool>,
+    /// The locks the scheduler held for the task while it verified.
+    held_at_verify: Vec<Lock>,
 }
 
 /// Runs `plan` on the worker with the real scheduler behind a scripted coordinator.
 fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
+    drive_with(plan, skills, says, Opts::default())
+}
+
+fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts) -> Ran {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills");
     let manifests = ManifestSet::load_dir(dir.as_ref()).unwrap();
     let reg = SkillRegistry::new(skills, manifests).unwrap();
@@ -152,6 +261,7 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
         to_coord,
         from_coord,
     };
+    let (after_grant, sent) = (o.after_grant, o.sent.clone());
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
         let now = Instant::now();
@@ -165,8 +275,11 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
             .handle(SchedCmd::Submit { task: ID, spec }, now, &mut out)
             .unwrap();
         let mut says = VecDeque::from(says);
-        let (mut cards, mut log) = (0, Vec::new());
+        let (mut cards, mut grants, mut titles, mut log) = (0, 0, Vec::new(), Vec::new());
         let mut state = TaskState::Queued;
+        let mut again: Option<WorkerCmd> = None;
+        let mut confirmed = false;
+        let (mut marked, mut marked_at_cards, mut held_at_verify) = (false, Vec::new(), Vec::new());
         for e in events {
             match e {
                 TaskEvent::Sched(cmd) => {
@@ -174,22 +287,65 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
                     sched
                         .handle(cmd, now, &mut out)
                         .expect("a command the scheduler takes");
+                    let mut granted = false;
                     for ev in out {
                         match ev {
                             SchedEvent::Granted {
                                 locks, reverify, ..
                             } => {
+                                grants += 1;
+                                granted = true;
                                 let _ = commands.send(WorkerCmd::Granted { locks, reverify });
                             }
                             SchedEvent::State(_, st) => state = st,
+                            SchedEvent::Persist(row) => marked |= row.may_have_run,
                             _ => {}
                         }
                     }
+                    if granted && let Some(c) = again.take() {
+                        let _ = commands.send(c);
+                    }
+                    if granted && confirmed {
+                        confirmed = false;
+                        match after_grant {
+                            AfterGrant::Nothing => {}
+                            AfterGrant::Stop => {
+                                let _ = commands.send(WorkerCmd::Cancel);
+                            }
+                            AfterGrant::TakeInputBack => {
+                                let mut out = Vec::new();
+                                let later = now + crate::sched::INPUT_BATCH;
+                                sched.handle(SchedCmd::Tick, later, &mut out).unwrap();
+                                for ev in out {
+                                    if let SchedEvent::Revoked { locks, .. } = ev {
+                                        let _ = commands.send(WorkerCmd::Revoked(locks));
+                                    }
+                                }
+                            }
+                        }
+                        sent.store(true, Ordering::Release);
+                    }
                 }
-                TaskEvent::Card(_) => {
+                TaskEvent::Card(c) => {
                     cards += 1;
-                    let cmd = match says.pop_front().expect("a scripted reply") {
-                        Say::Answer(a) => WorkerCmd::Card(a),
+                    marked_at_cards.push(sched.snapshot().iter().any(|s| s.may_have_run));
+                    titles.push(c.title.0.clone());
+                    let shown = c.armed_at;
+                    let card = |answer| WorkerCmd::Card { shown, answer };
+                    confirmed = true;
+                    let say = says
+                        .pop_front()
+                        .unwrap_or(Say::Answer(CardAnswer::Declined));
+                    let cmd = match say {
+                        Say::Answer(a) => card(a),
+                        Say::AgainAfterGrant(a) => {
+                            again = Some(card(a));
+                            card(a)
+                        }
+                        Say::Twice(a) => {
+                            let _ = commands.send(card(a));
+                            card(a)
+                        }
                         Say::Cancel => {
                             let mut out = Vec::new();
                             sched.handle(SchedCmd::Cancel(ID), now, &mut out).unwrap();
@@ -199,15 +355,24 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
                     };
                     let _ = commands.send(cmd);
                 }
-                TaskEvent::Verified { verified, .. } => log.push(format!("{verified:?}")),
+                TaskEvent::Verified { verified, .. } => {
+                    held_at_verify = sched.held_by(ID);
+                    log.push(format!("{verified:?}"));
+                }
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),
                 TaskEvent::Failed { why, .. } => log.push(format!("failed: {}", why.0)),
+                TaskEvent::Changed { why, .. } => log.push(format!("changed: {}", why.0)),
             }
         }
         Ran {
             state,
             cards,
+            grants,
+            titles,
             events: log,
+            marked,
+            marked_at_cards,
+            held_at_verify,
         }
     });
     let run = TaskRun {
@@ -215,7 +380,8 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
         plan,
         profile: None,
         target: None,
-        cancel: CancelToken::new(),
+        cancel: o.cancel,
+        start: o.start,
     };
     let mut prov = TaskProvenance::new(plan, set());
     exec.run_task(&run, &mut prov);
@@ -326,7 +492,17 @@ fn a_changed_target_shows_the_card_again_and_runs_once_on_the_next_confirm() {
     assert_eq!(r.cards, 2);
     let runs = logged(&log).iter().filter(|c| c.starts_with("run")).count();
     assert_eq!(runs, 1);
+    assert_eq!(
+        r.marked_at_cards,
+        [false, false],
+        "a re-shown card has not acted"
+    );
     assert_eq!(r.state, TaskState::Done);
+    assert!(
+        r.events
+            .iter()
+            .any(|e| e == "changed: The chat changed to Rahul.")
+    );
 }
 
 #[test]
@@ -398,6 +574,7 @@ fn input_is_released_before_verify_and_the_window_is_kept() {
         "the release is a command the scheduler takes"
     );
     assert!(r.events.contains(&"undo offer=true".to_string()));
+    assert_eq!(r.held_at_verify, [win()]);
 }
 
 #[test]
@@ -476,4 +653,343 @@ fn a_registry_refuses_a_skill_with_no_manifest() {
     let empty = ManifestSet::new(Vec::new()).unwrap();
     let e = SkillRegistry::new(vec![f], empty).err().unwrap();
     assert_eq!(e, SkillId("git.status".into()));
+}
+
+fn runs(log: &Arc<Mutex<Vec<String>>>) -> usize {
+    logged(log).iter().filter(|c| c.starts_with("run")).count()
+}
+
+const YES_THEN_NO: [Say; 2] = [
+    Say::Answer(CardAnswer::Confirmed),
+    Say::Answer(CardAnswer::Declined),
+];
+
+fn rahul_next(f: &Fake) {
+    let mut changed = send_preview("running late");
+    changed.target.as_mut().unwrap().recipient = "Rahul".into();
+    *f.previews.lock().unwrap() = VecDeque::from([send_preview("running late"), changed]);
+}
+
+#[test]
+fn an_answer_to_the_old_card_never_confirms_the_changed_one() {
+    let log = new_log();
+    let f = sender(&log);
+    rahul_next(&f);
+    let r = drive(
+        &good_plan(),
+        vec![Arc::new(f)],
+        vec![
+            Say::AgainAfterGrant(CardAnswer::Confirmed),
+            Say::Answer(CardAnswer::Declined),
+        ],
+    );
+    assert_eq!(r.cards, 2);
+    assert_eq!(runs(&log), 0, "the user never saw Rahul's card confirmed");
+    assert_eq!(r.state, TaskState::Stopped);
+}
+
+#[test]
+fn a_double_answer_neither_strands_the_task_nor_runs_twice() {
+    let log = new_log();
+    let r = drive(
+        &good_plan(),
+        vec![Arc::new(sender(&log))],
+        vec![Say::Twice(CardAnswer::Confirmed)],
+    );
+    assert_eq!(runs(&log), 1);
+    assert_eq!(r.state, TaskState::Done);
+}
+
+#[test]
+fn a_chat_open_on_someone_else_is_never_sent_to() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.header = Some("Rahul".into());
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2, "the card shows again");
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_compose_box_with_text_in_it_is_never_sent_into() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.compose_dirty = true;
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2);
+    assert_eq!(runs(&log), 0);
+    assert!(r.events.iter().any(|e| e.contains("message box")));
+}
+
+#[test]
+fn a_send_that_reports_no_live_target_is_refused() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.no_live = true;
+    let r = drive(&good_plan(), vec![Arc::new(f)], vec![]);
+    assert_eq!(r.cards, 0);
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn locks_that_changed_show_the_card_again() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.later_locks = Some(vec![Lock::Window { hwnd: WindowId(8) }, Lock::Input]);
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2);
+    assert_eq!(runs(&log), 0);
+}
+
+fn after_grant(what: AfterGrant) -> (Arc<Mutex<Vec<String>>>, Ran) {
+    let log = new_log();
+    let sent = Arc::new(AtomicBool::new(false));
+    let mut f = sender(&log);
+    f.hold = Some(sent.clone());
+    let o = Opts {
+        after_grant: what,
+        sent,
+        ..Opts::default()
+    };
+    let says = vec![Say::Answer(CardAnswer::Confirmed)];
+    let r = drive_with(&good_plan(), vec![Arc::new(f)], says, o);
+    (log, r)
+}
+
+#[test]
+fn input_taken_back_before_run_is_asked_for_again() {
+    let (log, r) = after_grant(AfterGrant::TakeInputBack);
+    assert_eq!(r.grants, 2);
+    assert!(logged(&log).contains(&"run input window".to_string()));
+    assert_eq!(runs(&log), 1);
+    assert_eq!(r.state, TaskState::Done);
+}
+
+#[test]
+fn a_stop_after_the_grant_never_runs() {
+    let (log, _) = after_grant(AfterGrant::Stop);
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_stop_during_a_line_runs_no_later_line() {
+    let log = new_log();
+    let cancel = CancelToken::new();
+    let mut first = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    first.cancels = Some(cancel.clone());
+    let second = Fake::new("py.find_venvs", &log, plain_preview(C::Navigate));
+    let t = transcript(WORDS);
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![
+            line("git.status", Args::default()),
+            line("py.find_venvs", Args::default()),
+        ],
+    );
+    let o = Opts {
+        cancel,
+        ..Opts::default()
+    };
+    drive_with(&p, vec![Arc::new(first), Arc::new(second)], vec![], o);
+    assert_eq!(runs(&log), 1);
+}
+
+fn two_lines(second: Args) -> Plan {
+    let t = transcript(WORDS);
+    plan(
+        PlanSource::L0,
+        &t,
+        vec![
+            line("git.fetch", Args::default()),
+            line("git.status", second),
+        ],
+    )
+}
+
+#[test]
+fn after_a_restart_an_earlier_line_never_runs_again() {
+    let log = new_log();
+    let mut done = Fake::new("git.fetch", &log, plain_preview(C::LocalUndoable));
+    done.run_err = true;
+    let next = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    let o = Opts {
+        start: 1,
+        ..Opts::default()
+    };
+    let p = two_lines(Args::default());
+    let r = drive_with(&p, vec![Arc::new(done), Arc::new(next)], vec![], o);
+    assert_eq!(runs(&log), 1);
+    assert_eq!(r.state, TaskState::Done);
+}
+
+#[test]
+fn after_a_restart_an_output_that_is_gone_fails_the_line() {
+    let log = new_log();
+    let next = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    let refd = args(vec![("dir", arg(ArgValue::Ref(0), P::Ref { line: 0 }))]);
+    let o = Opts {
+        start: 1,
+        ..Opts::default()
+    };
+    let r = drive_with(&two_lines(refd), vec![Arc::new(next)], vec![], o);
+    assert_eq!(runs(&log), 0);
+    assert!(matches!(r.state, TaskState::Failed { .. }));
+}
+
+#[test]
+fn a_local_write_that_became_a_delete_while_it_waited_gets_its_card() {
+    let log = new_log();
+    let mut f = Fake::new("git.switch", &log, plain_preview(C::LocalUndoable));
+    f.locks = vec![win()];
+    *f.previews.lock().unwrap() = VecDeque::from([
+        plain_preview(C::LocalUndoable),
+        plain_preview(C::Destructive),
+    ]);
+    let t = transcript(WORDS);
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("git.switch", Args::default())],
+    );
+    let r = drive(
+        &p,
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+    );
+    assert_eq!(r.cards, 1);
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_read_that_would_do_more_is_stopped() {
+    let log = new_log();
+    let f = Fake::new("git.status", &log, plain_preview(C::Destructive));
+    let r = drive(&read_plan(), vec![Arc::new(f)], vec![]);
+    assert_eq!(r.cards, 0);
+    assert_eq!(runs(&log), 0);
+    assert!(matches!(r.state, TaskState::Failed { .. }));
+}
+
+#[test]
+fn a_confirmed_step_is_marked_before_it_runs_and_offers_no_quick_undo() {
+    let log = new_log();
+    let r = drive(
+        &good_plan(),
+        vec![Arc::new(sender(&log))],
+        vec![Say::Answer(CardAnswer::Confirmed)],
+    );
+    assert!(r.marked);
+    assert!(r.events.contains(&"undo offer=false".to_string()));
+}
+
+#[test]
+fn a_local_write_with_no_locks_is_still_marked_before_it_runs() {
+    let log = new_log();
+    let f = Fake::new("git.fetch", &log, plain_preview(C::LocalUndoable));
+    let t = transcript(WORDS);
+    let p = plan(PlanSource::L0, &t, vec![line("git.fetch", Args::default())]);
+    let r = drive(&p, vec![Arc::new(f)], vec![]);
+    assert_eq!(r.grants, 1);
+    assert!(r.marked);
+}
+
+#[test]
+fn a_read_is_never_marked() {
+    let log = new_log();
+    let mut f = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    f.locks = vec![win()];
+    assert!(!drive(&read_plan(), vec![Arc::new(f)], vec![]).marked);
+}
+
+#[test]
+fn a_class_that_rose_to_forbidden_on_confirm_never_runs() {
+    let log = new_log();
+    let mut f = Fake::new("fs.recycle", &log, plain_preview(C::Destructive));
+    f.locks = vec![win()];
+    *f.previews.lock().unwrap() =
+        VecDeque::from([plain_preview(C::Destructive), plain_preview(C::Forbidden)]);
+    let t = transcript(WORDS);
+    let a = args(vec![("target", said(&t, 2, 2))]);
+    let p = plan(PlanSource::L0, &t, vec![line("fs.recycle", a)]);
+    let r = drive(
+        &p,
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Confirmed)],
+    );
+    assert_eq!(runs(&log), 0);
+    assert!(matches!(r.state, TaskState::Failed { .. }));
+}
+
+#[test]
+fn a_changed_recipient_shows_the_card_again_whatever_the_live_target_is() {
+    let log = new_log();
+    let mut f = sender(&log);
+    f.live_element = true;
+    rahul_next(&f);
+    let r = drive(&good_plan(), vec![Arc::new(f)], YES_THEN_NO.to_vec());
+    assert_eq!(r.cards, 2);
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_stop_during_a_line_shows_no_later_card() {
+    let log = new_log();
+    let cancel = CancelToken::new();
+    let mut first = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    first.cancels = Some(cancel.clone());
+    let t = transcript(WORDS);
+    let a = args(vec![("chat", said(&t, 2, 2)), ("text", said(&t, 3, 4))]);
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![
+            line("git.status", Args::default()),
+            line("whatsapp.send", a),
+        ],
+    );
+    let o = Opts {
+        cancel,
+        ..Opts::default()
+    };
+    let r = drive_with(&p, vec![Arc::new(first), Arc::new(sender(&log))], vec![], o);
+    assert_eq!(r.cards, 0);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Whatever the page does between looks and whatever arrives twice, a send runs at most once,
+    /// and only to the recipient on the last card shown, each showing with its own "send it".
+    #[test]
+    fn a_send_goes_only_to_the_last_card_shown(
+        names in proptest::collection::vec(prop_oneof![Just("Mom"), Just("Rahul")], 1..5),
+        says in proptest::collection::vec(0u8..4, 0..6),
+    ) {
+        let log = new_log();
+        let f = sender(&log);
+        let world = f.world.clone();
+        let previews = names.iter().map(|n| {
+            let mut p = send_preview("running late");
+            p.target.as_mut().unwrap().recipient = (*n).into();
+            p
+        });
+        *f.previews.lock().unwrap() = previews.collect();
+        let says: Vec<Say> = says.iter().map(|k| match k {
+            0 => Say::Answer(CardAnswer::Confirmed),
+            1 => Say::AgainAfterGrant(CardAnswer::Confirmed),
+            2 => Say::Twice(CardAnswer::Confirmed),
+            _ => Say::Answer(CardAnswer::Declined),
+        }).collect();
+        let fresh = says.iter().take_while(|s| !matches!(s, Say::Answer(CardAnswer::Declined))).count();
+        let r = drive(&good_plan(), vec![Arc::new(f)], says);
+        let ran = runs(&log);
+        prop_assert!(ran <= 1);
+        if ran == 1 {
+            let last = r.titles.last().unwrap();
+            let to = world.lock().unwrap().clone();
+            prop_assert!(last.contains(&to), "{last} but ran to {to}");
+            prop_assert!(r.cards <= fresh, "{} cards, {fresh} answers", r.cards);
+        }
+    }
 }

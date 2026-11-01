@@ -713,7 +713,7 @@ fn a_trigger_task_never_creates_a_card() {
     assert!(matches!(g, Gate::Refuse(_)), "{g:?}");
 }
 
-// T16's actions have no manifest arguments.
+// A generic step's actions have no manifest arguments.
 
 #[test]
 fn t16_actions_are_checked_by_their_names() {
@@ -1070,4 +1070,84 @@ kind = "custom"
     };
     assert!(check_with(one));
     assert!(!check_with(both));
+}
+
+#[test]
+fn a_named_alias_comes_only_from_the_users_words_or_an_alias_row() {
+    let t = transcript("whatsapp Mom running late");
+    let listed = arg(
+        ArgValue::Alias(AliasId(9), "Boss".into()),
+        P::AppList {
+            list: "elements".into(),
+        },
+    );
+    let pl = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("git.status", args(vec![("dir", listed)]))],
+    );
+    let a = args(vec![
+        (
+            "chat",
+            arg(
+                ArgValue::Alias(AliasId(9), "Boss".into()),
+                P::Alias(AliasId(9)),
+            ),
+        ),
+        ("text", said(&t, 3, 4)),
+    ]);
+    let s = StepPlan::new(m("whatsapp.send"), a, None, false);
+    let mut pl2 = pl.clone();
+    pl2.lines.push(line("whatsapp.send", Args::default()));
+    assert!(!check(&prov(&pl2), &s, &send_preview("running late")));
+}
+
+#[test]
+fn a_web_apis_output_never_names_a_delete() {
+    let (mut p, s) = chain_delete(text("C:/p/venv", P::Ref { line: 1 }));
+    p.record_output(1, m("notion.search"));
+    assert!(!check(&p, &s, &plain_preview(C::Destructive)));
+}
+
+#[test]
+fn a_send_with_no_recipient_on_its_card_is_refused() {
+    let (p, s) = good_send();
+    let mut pv = send_preview("running late");
+    pv.target.as_mut().unwrap().recipient = " ".into();
+    assert!(matches!(gate(&p, &s, &pv, Instant::now()), Gate::Refuse(_)));
+}
+
+#[test]
+fn make_it_public_is_a_verb_a_session_can_say() {
+    let now = Instant::now();
+    let mut c = yes_card(now, 1, None);
+    c.accepts = yes("make it public", "public karo");
+    let cards = [c];
+    let reply = session(H::Verb(CardVerb::Public, None));
+    assert_eq!(on_reply(reply, &cards, now), E::Confirm(CardId(1)));
+    let other = session(H::Verb(CardVerb::Post, None));
+    assert_eq!(on_reply(other, &cards, now), E::NeedsReply(CardId(1)));
+}
+
+#[test]
+fn a_manifest_that_is_not_the_steps_is_refused_even_if_its_arguments_fit() {
+    let t = transcript(SENTENCE);
+    let a = args(vec![("text", said(&t, 3, 4))]);
+    let pl = plan(PlanSource::L0, &t, vec![line("whatsapp.send", a.clone())]);
+    let s = StepPlan::new(m("whatsapp.send"), a, None, false);
+    let (p, pv) = (prov(&pl), send_preview("running late"));
+    let mut c = ctx(&p, &s, &pv);
+    c.manifest = m("claude_web.compose");
+    assert!(provenance_check(&c).is_err());
+}
+
+#[test]
+fn only_a_delete_may_take_a_local_listing_as_its_target() {
+    let t = transcript(SENTENCE);
+    let a = args(vec![("dir", text("C:/p", P::Ref { line: 0 }))]);
+    let pl = plan(PlanSource::L0, &t, vec![line("git.switch", a.clone())]);
+    let s = StepPlan::new(m("git.switch"), a, None, false);
+    let mut p = prov(&pl);
+    p.record_output(0, m("py.find_venvs"));
+    assert!(!check(&p, &s, &plain_preview(C::Unknown)));
 }

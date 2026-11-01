@@ -83,7 +83,12 @@ pub fn gate_for(s: &StepContext, target: Fingerprint, id: CardId, now: Instant) 
             .full_text
             .as_ref()
             .filter(|t| !t.0.trim().is_empty());
-        let (Some(full), Some(to)) = (full, s.preview.target.as_ref()) else {
+        let to = s
+            .preview
+            .target
+            .as_ref()
+            .filter(|t| !t.recipient.trim().is_empty());
+        let (Some(full), Some(to)) = (full, to) else {
             return Gate::Refuse(UserText(
                 "I can't show what this would send, so I won't send it.".into(),
             ));
@@ -276,5 +281,6 @@ fn verb_phrase(v: CardVerb) -> &'static str {
         CardVerb::Like => "like it",
         CardVerb::Post => "post it",
         CardVerb::Click => "click it",
+        CardVerb::Public => "make it public",
     }
 }
