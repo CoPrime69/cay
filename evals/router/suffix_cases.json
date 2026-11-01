@@ -1,0 +1,7 @@
+[
+  {"words": ["turn", "wifi", "off"], "elements": [],
+   "suffix": "context: app=- window=- list=0 | transcript: 1:turn 2:wifi 3:off"},
+  {"words": ["press", "Save"],
+   "elements": [{"id": "a", "role": "button", "name": "Save"}, {"id": "b", "role": "link", "name": "Home page"}],
+   "suffix": "context: app=- window=- list=2 | elements: a button Save; b link Home page | transcript: 1:press 2:Save"}
+]

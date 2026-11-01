@@ -103,35 +103,9 @@ pub fn pick(rows: &[Row], subset: Option<usize>) -> Vec<usize> {
 
 /// What the rules make of one row, against its expected line read by the model router's own parser.
 pub fn score(row: &Row, set: &ManifestSet, rules: &Rules) -> Result<Verdict, String> {
-    let words = row
-        .words
-        .iter()
-        .map(|w| Word {
-            w: w.clone(),
-            t0: None,
-            t1: None,
-        })
-        .collect();
-    let transcript = Transcript {
-        words,
-        script_share: 1.0,
-        utt_id: 0,
-    };
+    let transcript = transcript_of(row);
     let list = element_list(row)?;
-    let request = Request {
-        transcript: &transcript,
-        list: list.as_ref(),
-        mode: Mode::Route {
-            chain: true,
-            triggers: true,
-        },
-        bridge: true,
-        // Only a clock time reads this, and the rules never produce one.
-        now: LocalNow {
-            utc: UNIX_EPOCH,
-            offset_s: 0,
-        },
-    };
+    let request = request_for(&transcript, list.as_ref());
     let expected = parse_plan(&row.expected_line, set, &request, PlanSource::L0)
         .map_err(|e| format!("{}: {e}", row.template_id))?;
     let ctx = Context {
@@ -147,7 +121,46 @@ pub fn score(row: &Row, set: &ManifestSet, rules: &Rules) -> Result<Verdict, Str
     )
 }
 
-fn element_list(row: &Row) -> Result<Option<ElementList>, String> {
+/// A row's words as the router's input.
+pub(crate) fn transcript_of(row: &Row) -> Transcript {
+    let words = row
+        .words
+        .iter()
+        .map(|w| Word {
+            w: w.clone(),
+            t0: None,
+            t1: None,
+        })
+        .collect();
+    Transcript {
+        words,
+        script_share: 1.0,
+        utt_id: 0,
+    }
+}
+
+/// A full route request: chains and triggers allowed, the bridge up.
+pub(crate) fn request_for<'a>(
+    transcript: &'a Transcript,
+    list: Option<&'a ElementList>,
+) -> Request<'a> {
+    Request {
+        transcript,
+        list,
+        mode: Mode::Route {
+            chain: true,
+            triggers: true,
+        },
+        bridge: true,
+        // A clock time resolves against this, and equal lines resolve to equal times.
+        now: LocalNow {
+            utc: UNIX_EPOCH,
+            offset_s: 0,
+        },
+    }
+}
+
+pub(crate) fn element_list(row: &Row) -> Result<Option<ElementList>, String> {
     if row.elements.is_empty() {
         return Ok(None);
     }
@@ -175,7 +188,7 @@ fn element_list(row: &Row) -> Result<Option<ElementList>, String> {
 
 /// Equal in what "exact match" counts: skills, argument values and the draft flag. Provenance is not
 /// part of it: the parser gives a router-chosen value the whole command, the rules the slot's words.
-fn same_plan(a: &Plan, b: &Plan) -> bool {
+pub(crate) fn same_plan(a: &Plan, b: &Plan) -> bool {
     fn values(l: &PlanLine) -> impl Iterator<Item = (&ArgName, &ArgValue)> {
         l.args.0.iter().map(|(name, arg)| (name, arg.value()))
     }

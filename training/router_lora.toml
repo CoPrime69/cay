@@ -1,0 +1,61 @@
+# Settings for training/router_lora.py (docs/training.md). The base model and the llama.cpp build are pinned by
+# revision and hash. A change under [lora], [train] or a profile makes a checkpoint from before unresumable.
+
+[base]
+repo = "Qwen/Qwen3-1.7B"
+revision = "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
+small_files = ["config.json", "generation_config.json", "merges.txt", "model.safetensors.index.json",
+               "tokenizer_config.json", "vocab.json", "LICENSE"]
+
+# The Hub's own SHA-256 of each large file.
+[base.files]
+"model-00001-of-00002.safetensors" = "169ad53ec313c3a34b06c0809216e4fc072cce444a5d4ff2b59690d064130ed5"
+"model-00002-of-00002.safetensors" = "912becff8d60672aa8628ef08c05898d9adf17c2ad4ae3caf99b065622fdeff9"
+"tokenizer.json" = "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+
+# The same build the model children run. The Windows binaries are given on the command line.
+[llama]
+build = "b11714"
+linux_url = "https://github.com/ggml-org/llama.cpp/releases/download/b11714/llama-b11714-bin-ubuntu-x64.tar.gz"
+linux_sha256 = "639059a1106e706810486285ec6d1d92c961f3f920ef78bbdd1ee359428679d0"
+source_url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b11714.tar.gz"
+source_sha256 = "4f15ef015d01ada3a342c495f7ded7836f604debe644ba7bfafc31f200b55f07"
+
+[lora]
+r = 16
+alpha = 32
+dropout = 0.05
+targets = ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+[train]
+seed = 20261102
+epochs = 3
+lr = 0.0002
+warmup_updates = 30
+clip = 1.0
+refresh_every = 50
+
+# batch x accumulate is 8 everywhere, so one setting of the learning rate fits all three.
+[profile.laptop]
+device = "cuda"
+batch = 1
+accumulate = 8
+log_every = 100
+checkpoint_every = 1000
+
+[profile.kaggle]
+device = "cuda"
+batch = 4
+accumulate = 2
+log_every = 25
+checkpoint_every = 250
+
+# A few steps on a handful of rows, on the CPU: proves the pipeline, not the model.
+[profile.smoke]
+device = "cpu"
+batch = 1
+accumulate = 2
+rows = 6
+max_steps = 4
+log_every = 2
+checkpoint_every = 2

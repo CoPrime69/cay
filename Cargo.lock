@@ -35,6 +35,7 @@ name = "cay-bench"
 version = "0.0.0"
 dependencies = [
  "cay-core",
+ "cay-platform",
  "cay-skill-api",
  "proptest",
  "serde",
