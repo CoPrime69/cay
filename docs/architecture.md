@@ -230,6 +230,18 @@ code maps like the code), the rest are `Os(code)`.
   into the island are the caller's to discount, and the age wraps with the tick after 49.7 days. The
   foreground check before a send is the executor's, in `between` for typing. Nothing typed reaches
   a log or `Debug`: a pending unit prints as `..`.
+- **Windows** (`windows`, `WinWindows`). One thread owns the `SetWinEventHook` hooks and runs
+  `bring_forward`, so task workers never touch a window; they wait on a channel for the answer.
+  A hook callback only posts a message to that thread, with no data, and the thread reads the OS's
+  own state, so a forged post causes a look and nothing more. Foreground changes are hooked
+  everywhere and rectangle changes only in the foreground process, re-hooked when it changes; a
+  rectangle is looked at no more than once a second, with one timer so a burst's last change still
+  counts. A repeat focus and a plain move give no event; `Fullscreen` fires on changing to cover the
+  monitor. `bring_forward` restores a minimized window and is `Denied` unless the window is in
+  front afterwards. `allow_set_foreground` refuses `u32::MAX`, which Windows reads as any process.
+  `foreground` and `title` only read, and another process's title is read without a message to it.
+  The hooks run until `WinWindows` is dropped, so while Dormant any foreground change is a wakeup
+  unless the owner drops it.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
   neither breakaway limit, then resumed, so it never runs outside the job and its own children

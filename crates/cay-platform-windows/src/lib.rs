@@ -25,6 +25,8 @@ mod input;
 mod pdh;
 #[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(windows)]
 pub use display::WinDisplay;
@@ -36,3 +38,5 @@ pub use hotkeys::WinHotkeys;
 pub use input::WinInput;
 #[cfg(windows)]
 pub use process::{WinMemory, WinProcesses};
+#[cfg(windows)]
+pub use windows::WinWindows;
