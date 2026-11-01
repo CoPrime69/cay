@@ -41,6 +41,10 @@ dependencies = [
 [[package]]
 name = "cay-bridge"
 version = "0.0.0"
+dependencies = [
+ "cay-platform",
+ "cay-platform-windows",
+]
 
 [[package]]
 name = "cay-core"
@@ -63,6 +67,7 @@ name = "cay-platform"
 version = "0.0.0"
 dependencies = [
  "crossbeam-channel",
+ "proptest",
 ]
 
 [[package]]

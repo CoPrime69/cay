@@ -533,15 +533,13 @@ pub enum Acl {
     CurrentUser,
 }
 
-/// A byte stream over a pipe connection.
-pub trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
-
-/// One pipe connection.
+/// One pipe connection, in two halves so one thread can read while another writes. Dropping the
+/// writer ends a read blocked on the reader.
 pub struct Conn {
     /// Backend id, for `client_image`.
     pub id: u64,
-    pub stream: Box<dyn Stream>,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
 }
 
 impl fmt::Debug for Conn {

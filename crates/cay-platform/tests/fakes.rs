@@ -867,13 +867,13 @@ fn ipc_connect_reaches_the_listener_both_ways() {
     let listener = p.ipc.listen("cay", Acl::CurrentUser).unwrap();
     let mut client = p.ipc.connect("cay").unwrap();
     let mut server = listener.incoming.try_recv().unwrap();
-    client.stream.write_all(b"hello").unwrap();
+    client.writer.write_all(b"hello").unwrap();
     let mut buf = [0u8; 5];
-    server.stream.read_exact(&mut buf).unwrap();
+    server.reader.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"hello");
-    server.stream.write_all(b"ok").unwrap();
+    server.writer.write_all(b"ok").unwrap();
     let mut buf = [0u8; 2];
-    client.stream.read_exact(&mut buf).unwrap();
+    client.reader.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"ok");
     assert_eq!(
         p.ipc.client_image(&server).unwrap(),
@@ -889,7 +889,7 @@ fn ipc_read_ends_when_the_other_side_drops() {
     let mut server = listener.incoming.try_recv().unwrap();
     drop(client);
     let mut buf = Vec::new();
-    assert_eq!(server.stream.read_to_end(&mut buf).unwrap(), 0);
+    assert_eq!(server.reader.read_to_end(&mut buf).unwrap(), 0);
 }
 
 #[test]
@@ -982,4 +982,16 @@ fn audio_device_changes_arrive_on_their_channel() {
     assert!(changes.try_recv().is_err());
     f.audio.state().changes.send(());
     assert!(changes.try_recv().is_ok());
+}
+
+#[test]
+fn ipc_dropping_the_writer_ends_a_read_on_the_same_connection() {
+    let (p, _) = setup();
+    let _listener = p.ipc.listen("cay", Acl::CurrentUser).unwrap();
+    let Conn {
+        mut reader, writer, ..
+    } = p.ipc.connect("cay").unwrap();
+    drop(writer);
+    let mut buf = Vec::new();
+    assert_eq!(reader.read_to_end(&mut buf).unwrap(), 0);
 }

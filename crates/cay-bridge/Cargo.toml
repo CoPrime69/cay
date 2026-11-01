@@ -12,3 +12,10 @@ name = "cay-bridge"
 path = "src/main.rs"
 
 [dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0" }
+
+[target.'cfg(windows)'.dependencies]
+cay-platform-windows = { path = "../cay-platform-windows", version = "0.0.0", default-features = false, features = ["ipc"] }
+
+[dev-dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0", features = ["fakes"] }

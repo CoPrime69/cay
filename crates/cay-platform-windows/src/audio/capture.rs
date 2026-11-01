@@ -333,8 +333,10 @@ fn pump(
                 // until ReleaseBuffer. Read as bytes because their alignment is not promised.
                 let bytes = unsafe { slice::from_raw_parts(data, count as usize * 2) };
                 let samples = bytes
-                    .chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]));
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b));
                 framer.push(samples, &mut emit);
             }
             // SAFETY: releases exactly what GetBuffer returned.

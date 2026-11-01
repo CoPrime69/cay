@@ -1,9 +1,10 @@
-//! Platform traits and plain types (docs/architecture.md, "Platform boundary"). No OS types
+//! Platform traits, plain types and the bridge pipe's frame format (docs/architecture.md, "Platform boundary"). No OS types
 //! appear in any signature; each trait has an in-memory fake behind the `fakes` feature.
 
 #![forbid(unsafe_code)]
 
 mod error;
+mod frame;
 mod traits;
 mod types;
 
@@ -12,6 +13,7 @@ pub mod fakes;
 
 pub use crossbeam_channel::Receiver;
 pub use error::{PlatformError, Result};
+pub use frame::{BRIDGE_PIPE, FrameError, MAX_FRAME, read_frame, write_frame};
 pub use traits::*;
 pub use types::*;
 

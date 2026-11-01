@@ -5,30 +5,36 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod audio;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod crash;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod display;
 #[cfg(windows)]
 mod error;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub mod files;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod gpu;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod hotkeys;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ipc"))]
+mod ipc;
+#[cfg(all(windows, feature = "full"))]
 mod pdh;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 mod process;
+#[cfg(all(windows, feature = "process_info"))]
+pub mod process_info;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use display::WinDisplay;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use gpu::WinGpu;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "full"))]
 pub use hotkeys::WinHotkeys;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ipc"))]
+pub use ipc::WinIpc;
+#[cfg(all(windows, feature = "full"))]
 pub use process::{WinMemory, WinProcesses};

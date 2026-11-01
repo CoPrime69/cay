@@ -14,6 +14,9 @@ fakes = []
 [dependencies]
 crossbeam-channel = "0.5.17"
 
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
 [[test]]
 name = "fakes"
 required-features = ["fakes"]

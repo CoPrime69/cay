@@ -110,8 +110,10 @@ mod tests {
     fn cues_differ_and_the_stop_cue_is_the_loudest() {
         let peak = |c| {
             wav(c)[44..]
-                .chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b).unsigned_abs())
                 .max()
                 .unwrap()
         };
