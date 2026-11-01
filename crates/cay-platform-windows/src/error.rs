@@ -1,16 +1,20 @@
 //! Win32 error codes and COM `HRESULT`s to `PlatformError`.
 
 use cay_platform::PlatformError;
+#[cfg(feature = "full")]
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, E_NOINTERFACE, E_NOTIMPL, REGDB_E_CLASSNOTREG,
 };
+#[cfg(feature = "full")]
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED};
+#[cfg(feature = "full")]
 use windows::Win32::UI::Shell::{
     COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC,
     COPYENGINE_E_ACCESSDENIED_READONLY, COPYENGINE_E_PATH_NOT_FOUND_SRC,
     COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_DEST,
     COPYENGINE_E_SHARING_VIOLATION_SRC,
 };
+#[cfg(feature = "full")]
 use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_CALL_NOT_IMPLEMENTED, ERROR_DIRECTORY,
@@ -37,6 +41,7 @@ pub(crate) fn from_win32(code: u32) -> PlatformError {
 /// code (`0x8007xxxx`) as [`from_win32`] does, DXGI's not found and unsupported and the shell
 /// copy engine's in-use, denied and not-found codes to their variants, a COM class or interface
 /// this Windows build lacks to `Unsupported`, anything else to `Os(hresult)`.
+#[cfg(feature = "full")]
 pub(crate) fn from_hresult(hr: impl Into<HRESULT>) -> PlatformError {
     match hr.into() {
         DXGI_ERROR_NOT_FOUND | COPYENGINE_E_PATH_NOT_FOUND_SRC => PlatformError::NotFound,
@@ -90,6 +95,7 @@ mod tests {
         assert_eq!(from_win32(193), PlatformError::Os(193));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn hresults_and_io_errors_map_to_their_variant() {
         use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};

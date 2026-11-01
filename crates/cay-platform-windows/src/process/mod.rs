@@ -13,7 +13,7 @@ use cay_platform::{
     Processes, Receiver, Result,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -23,13 +23,14 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::Threading::{
     INFINITE, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, MEMORY_PRIORITY_NORMAL,
-    MEMORY_PRIORITY_VERY_LOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, ProcessMemoryPriority,
-    QueryFullProcessImageNameW, SetPriorityClass, SetProcessInformation, WaitForSingleObject,
+    MEMORY_PRIORITY_VERY_LOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, ProcessMemoryPriority, SetPriorityClass,
+    SetProcessInformation, WaitForSingleObject,
 };
 
 use crate::error::{from_win32, last_error};
 use crate::pdh;
+use crate::process_info::{image_path, open};
 
 /// Stack of an exit-watch thread, which only waits.
 const WATCH_STACK: usize = 64 * 1024;
@@ -185,35 +186,4 @@ impl Memory for WinMemory {
         };
         if ok == 0 { Err(last_error()) } else { Ok(()) }
     }
-}
-
-/// Opens process `pid`; `NotFound` when no process has that pid.
-fn open(pid: u32, access: u32) -> Result<OwnedHandle> {
-    // SAFETY: no preconditions; failure returns null, checked next.
-    let raw = unsafe { OpenProcess(access, 0, pid) };
-    if raw.is_null() {
-        // SAFETY: GetLastError only reads this thread's error, just set by OpenProcess.
-        return Err(match unsafe { GetLastError() } {
-            ERROR_INVALID_PARAMETER => PlatformError::NotFound,
-            code => from_win32(code),
-        });
-    }
-    // SAFETY: a new handle that nothing else owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-/// The full Win32 path of process `pid`'s image, if Windows lets Cay read it.
-fn image_path(pid: u32, buf: &mut [u16]) -> Option<PathBuf> {
-    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
-    let mut len = buf.len() as u32;
-    // SAFETY: `buf` holds `len` units; on success `len` is the count written, without the NUL.
-    let ok = unsafe {
-        QueryFullProcessImageNameW(
-            process.as_raw_handle(),
-            PROCESS_NAME_WIN32,
-            buf.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    (ok != 0).then(|| PathBuf::from(OsString::from_wide(&buf[..len as usize])))
 }

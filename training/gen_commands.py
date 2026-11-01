@@ -7,7 +7,7 @@ the seed, the row counts and each file's SHA-256 in evals/router/commands.lock.j
 of the data. The same inputs and seed always give the same bytes. docs/training.md describes the rows and the
 split rule.
 
-Usage: python training/gen_commands.py [--out DIR]
+Usage: python training/gen_commands.py [--out DIR] [--lock FILE]
 Standard library only (Python 3.12).
 """
 
@@ -693,6 +693,7 @@ def lock_for(splits, inputs):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"output folder (default {DEFAULT_OUT})")
+    parser.add_argument("--lock", type=Path, default=LOCK, help=f"lock file to write (default {LOCK})")
     args = parser.parse_args(argv)
     try:
         inputs = load_inputs()
@@ -704,14 +705,14 @@ def main(argv=None):
     for split, rows in splits.items():
         (args.out / f"{split}.jsonl").write_bytes(serialise(rows))
     lock = lock_for(splits, inputs)
-    LOCK.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
+    args.lock.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     print(f"seed {inputs.settings.seed}, generator {GENERATOR_VERSION}")
     print("split  " + "  ".join(f"{lang:>7}" for lang in inputs.languages) + "  sha256")
     for name, entry in lock["files"].items():
         counts = "  ".join(f"{entry['rows'][lang]:>7}" for lang in inputs.languages)
         print(f"{name.removesuffix('.jsonl'):<5}  {counts}  {entry['sha256']}")
-    print(f"wrote {args.out} and {LOCK.relative_to(ROOT).as_posix()}")
+    print(f"wrote {args.out} and {args.lock}")
     return 0
 
 

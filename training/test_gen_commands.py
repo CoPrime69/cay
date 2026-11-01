@@ -4,12 +4,16 @@ The route-line parser below exists only for these tests: it reads a line back wi
 so a line the generator gets wrong (a wrong arity, a span off by one, two readings) fails here.
 """
 
+import contextlib
 import copy
+import io
 import itertools
 import json
 import re
+import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 
 import gen_commands as gen
 
@@ -424,6 +428,18 @@ class DeterminismTest(unittest.TestCase):
         committed = json.loads(gen.LOCK.read_text(encoding="utf-8"))
         self.assertEqual(gen.lock_for(FULL, INPUTS), committed,
                          "rerun python training/gen_commands.py and commit evals/router/commands.lock.json")
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_lock_option_writes_there_and_leaves_the_committed_lock_alone(self):
+        before = gen.LOCK.read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            out, lock = Path(folder, "data"), Path(folder, "other.lock.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gen.main(["--out", str(out), "--lock", str(lock)]), 0)
+            self.assertEqual(json.loads(lock.read_text(encoding="utf-8")), json.loads(before))
+            self.assertTrue((out / "dev.jsonl").exists())
+        self.assertEqual(gen.LOCK.read_bytes(), before)
 
 
 class ValidationTest(unittest.TestCase):

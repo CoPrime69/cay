@@ -35,6 +35,7 @@ pub enum CardVerb {
     Like,
     Post,
     Click,
+    Public,
 }
 
 /// What an entry of the vocabulary means before the precedence rule places a number.
@@ -69,6 +70,7 @@ const VERBS: &[(&str, CardVerb)] = &[
     ("like", CardVerb::Like),
     ("post", CardVerb::Post),
     ("click", CardVerb::Click),
+    ("public", CardVerb::Public),
 ];
 const NUMBER_WORDS: [&str; 9] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -122,6 +124,10 @@ fn build() -> HashMap<String, Closed> {
         add(format!("{verb} karo"), reply(Reply::Verb(v, None)));
     }
     add("hata do".into(), reply(Reply::Verb(CardVerb::Delete, None)));
+    add(
+        "make it public".into(),
+        reply(Reply::Verb(CardVerb::Public, None)),
+    );
     for n in 1..=MAX_LIST_NUMBER {
         add(n.to_string(), Closed::Number(n));
         add(format!("option {n}"), Closed::Option(n));

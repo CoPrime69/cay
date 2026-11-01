@@ -1,5 +1,11 @@
-//! The bench runner's library: evaluation metrics and the `eval-text` command. Text is normalised
-//! with `cay_core::router::normalise`, the rules router's own definition. Never shipped.
+//! The bench runner's library: evaluation metrics and the `eval-text`, `eval`, `personal` and `size`
+//! commands.
+//! Text is normalised with `cay_core::router::normalise`, the rules router's own definition. Never
+//! shipped.
 
+pub mod dataset;
+pub mod eval;
 pub mod eval_text;
 pub mod metrics;
+pub mod personal;
+pub mod size;
