@@ -158,7 +158,6 @@ fn only_the_foreground_skills_need_the_foreground() {
         "app.launch",
         "claude_code.open",
         "claude_web.compose",
-        "click",
         "gmail.send",
         "instagram.send",
         "notion.open",

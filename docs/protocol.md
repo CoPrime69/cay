@@ -6,7 +6,8 @@ object with `v` (wire version, 1), `id` (set by the requester, echoed in the rep
 requester for every action; the extension is the requester only for `hello` and events. No message can make `cay.exe`
 run a skill.
 
-The extension is generic: it reads and acts on any page the same way, with nothing keyed to a site.
+The extension is an optional, faster path: Chrome also works through UI Automation without it. It is generic: it
+reads and acts on any page the same way, with nothing keyed to a site.
 
 ## Handshake
 
