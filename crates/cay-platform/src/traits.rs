@@ -213,12 +213,16 @@ pub trait Power: Send + Sync {
     fn events(&self) -> Receiver<PowerEvent>;
 }
 
-/// Wi-Fi radio.
+/// The Wi-Fi and Bluetooth radios.
 pub trait Radios: Send + Sync {
     /// The Wi-Fi radio's state.
     fn wifi_state(&self) -> Result<RadioState>;
     /// Turns Wi-Fi on or off.
     fn set_wifi(&self, on: bool) -> Result<()>;
+    /// The Bluetooth radio's state.
+    fn bluetooth_state(&self) -> Result<RadioState>;
+    /// Turns Bluetooth on or off.
+    fn set_bluetooth(&self, on: bool) -> Result<()>;
 }
 
 /// OS-side settings only; Cay's own settings are settings.toml.

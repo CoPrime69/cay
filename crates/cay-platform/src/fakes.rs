@@ -866,17 +866,20 @@ impl Power for FakePower {
 /// Scripted state of [`FakeRadios`].
 pub struct RadiosState {
     pub wifi: RadioState,
+    pub bluetooth: RadioState,
 }
 
 impl Default for RadiosState {
     fn default() -> Self {
         Self {
             wifi: RadioState::On,
+            bluetooth: RadioState::On,
         }
     }
 }
 
-/// Fake [`Radios`]: `set_wifi` switches the state it reports; a `Disabled` radio is `Denied`.
+/// Fake [`Radios`]: `set_wifi` and `set_bluetooth` switch the state they report; a `Disabled` radio
+/// is `Denied`.
 pub type FakeRadios = Fake<RadiosState>;
 
 impl Radios for FakeRadios {
@@ -892,6 +895,21 @@ impl Radios for FakeRadios {
             return Err(PlatformError::Denied);
         }
         s.wifi = if on { RadioState::On } else { RadioState::Off };
+        Ok(())
+    }
+
+    fn bluetooth_state(&self) -> Result<RadioState> {
+        self.log.query("bluetooth_state")?;
+        Ok(self.state().bluetooth)
+    }
+
+    fn set_bluetooth(&self, on: bool) -> Result<()> {
+        self.log.act("set_bluetooth", on.to_string())?;
+        let mut s = self.state();
+        if s.bluetooth == RadioState::Disabled {
+            return Err(PlatformError::Denied);
+        }
+        s.bluetooth = if on { RadioState::On } else { RadioState::Off };
         Ok(())
     }
 }

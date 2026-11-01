@@ -30,8 +30,8 @@ by a Windows job object, so no child outlives it.
 Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-skills` → both;
 `cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
-(its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`) and
-`cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
+(its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`),
+`cay-skill-api` and `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
 depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
 sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
 the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
@@ -134,7 +134,7 @@ implementation into one `Platform` value and hands it to the core.
   test scripts an error, returns the values set in its state, and emits events a test injects.
   A call that changes state is read back, so a skill's verify step works against the fakes
   (`set_default` moves each default-device role it is given, `set_mode`, `set_topology`,
-  `set_wifi`; a disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
+  `set_wifi`, `set_bluetooth`; a disabled radio stays disabled). Queries that take a window, an adapter or a volume answer for
   that one only (title, element tree, integrity, VRAM budget, device match, Recycle Bin quota),
   and an unknown one is `NotFound` or `None`, so a check of the wrong target fails; a device
   matches only a device list that names it. The fake `verify_p256` accepts only the message,
@@ -441,6 +441,28 @@ code maps like the code), the rest are `Os(code)`.
   name or EDID. On the baseline laptop, with a debug build, the first read in a process took 3.3
   to 6.2 ms and later reads of the active paths under 0.03 ms, and of all paths (`mode`) under
   0.1 ms; a mode change took 0.15 to 0.53 s and the exact restore 0.12 s.
+- **Radios** (`radios`, `WinRadios`). `Radios` covers Wi-Fi and Bluetooth through
+  `Windows.Devices.Radios`. A read lists the machine's radios of that kind and reports on if any
+  is on, else off if any can be switched, else disabled, because a USB adapter beside the built-in
+  one is still a Wi-Fi radio; none is `NotFound`, and a Windows with no radios API is `Unsupported`.
+  A radio whose state Windows calls unknown cannot be controlled, so it counts as disabled. A
+  switch asks `RequestAccessAsync` only when a radio has to move, calls `SetStateAsync` on every
+  radio of that kind that is not disabled, and returns once each reports the new state, on
+  `StateChanged` or at a last read after 5 s (est.). Already in that state is `Ok`; only disabled
+  radios is `Denied`; access turned off in Settings is `NeedsConsent`, any other refusal `Denied`;
+  no new state in time is `Os(ERROR_TIMEOUT)`, and the switch may still land, so the caller reads
+  the state and does not retry. Radios already switched stay switched when a later one fails, and
+  once the caller has stopped waiting no further radio starts to move.
+  Every call runs on a thread of its own in the process's multithreaded apartment, and the caller
+  waits at most 15 s (est.), so any thread may call and a stuck OS call parks that one thread and no
+  worker. The first call adds a reference that keeps that apartment alive for the rest of the
+  process: the `windows` crate caches the radios class's factory, and the last thread leaving the
+  apartment would otherwise unload the class under it, so the next call crashes. On the
+  baseline laptop, with a debug build, a read took 19 to 57 ms the first time in a process and 1
+  to 23 ms after that; `RequestAccessAsync` from an unpackaged, unsigned test executable answers
+  `Allowed` without a prompt. The default tests only read; every test that calls a switch is
+  ignored, so `SetStateAsync` from an unpackaged executable has not been run yet. The Native Wifi fallback (`WlanDisconnect` and the profile's auto-connect)
+  is not built; it comes only if that hand run finds the radios API refused.
 
 ## 8. Model server client
 
@@ -678,7 +700,8 @@ its tables from the manifests and the romanisation-variant lexicon, and is rebui
 changes; `l0::route` only reads them. On the baseline laptop, release build, 50 skills and 500
 aliases: building the tables takes about 0.4 ms, and routing about 0.02 ms at the median, 0.3 ms at
 p95 and 1.5 ms for a 200-word typed message (`routing_stays_under_ten_milliseconds_…` holds a 10 ms
-bar in a release build and 100 ms in the debug build CI runs).
+bar in a release build and 100 ms in the debug build CI runs). `cay-bench eval` measures its accuracy
+over the synthetic command set (docs/evals.md).
 
 - **Normalisation.** Lowercase, apostrophes deleted, other punctuation turned into spaces, each
   word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md).
