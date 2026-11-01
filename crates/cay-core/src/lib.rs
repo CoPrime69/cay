@@ -5,4 +5,5 @@ pub mod input;
 pub mod llm;
 pub mod memory;
 pub mod model;
+pub mod router;
 pub mod speech;

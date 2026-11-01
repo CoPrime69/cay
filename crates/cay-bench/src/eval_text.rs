@@ -3,8 +3,8 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::lexicon::Lexicon;
 use crate::metrics::{ErrorRate, Share, cer, latin_share, wer};
+use cay_core::router::normalise::Lexicon;
 
 pub const USAGE: &str =
     "usage: cay-bench eval-text --lexicon <lexicon.tsv> <reference.txt> <hypothesis.txt>";

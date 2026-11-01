@@ -1,14 +1,47 @@
-//! The romanisation-variant lexicon (`evals/lexicon.tsv`): spellings of the same romanised word
-//! mapped to one canonical spelling before text is scored.
+//! Text normalisation, the one definition the rules router matches with and the bench scores with
+//! (docs/evals.md, "Text normalisation"): lowercase, apostrophes deleted, every other punctuation mark
+//! turned into a space, then each word mapped through the romanisation-variant lexicon.
 //!
-//! Format: one `variant<TAB>canonical` pair per line. Blank lines and lines starting with `#`
-//! are ignored. Both fields must already be normalised words (lowercase, no punctuation, no
-//! whitespace), a variant appears once, differs from its canonical form, and is never another
-//! entry's canonical form, so one lookup always reaches the final spelling: chains and cycles
+//! The lexicon (`evals/lexicon.tsv`) maps spellings of the same romanised word to one canonical
+//! spelling ("kro" to "karo"). Format: one `variant<TAB>canonical` pair per line. Blank lines and
+//! lines starting with `#` are ignored. Both fields must already be normalised words (lowercase, no
+//! punctuation, no whitespace), a variant appears once, differs from its canonical form, and is never
+//! another entry's canonical form, so one lookup always reaches the final spelling: chains and cycles
 //! are rejected.
 
 use std::collections::HashMap;
 use std::path::Path;
+
+/// Lowercases `text`, removes punctuation, splits on whitespace and maps each word through
+/// `lexicon`. Apostrophes are deleted ("don't" becomes "dont"); every other punctuation mark
+/// becomes a space ("ok,bhejo" becomes "ok bhejo").
+pub fn normalise(text: &str, lexicon: &Lexicon) -> Vec<String> {
+    strip_punctuation(&text.to_lowercase())
+        .split_whitespace()
+        .map(|w| lexicon.canonical(w).to_string())
+        .collect()
+}
+
+/// Deletes apostrophes and turns every other punctuation mark into a space. Also deletes the
+/// byte order mark, which Windows tools put at the start of UTF-8 files and which would
+/// otherwise stick to the first word.
+pub fn strip_punctuation(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !matches!(c, '\'' | '\u{2019}' | '\u{FEFF}'))
+        .map(|c| if is_punctuation(c) { ' ' } else { c })
+        .collect()
+}
+
+/// ASCII punctuation, the General Punctuation block, Latin-1 punctuation and the Devanagari
+/// danda and double danda. Devanagari vowel signs and other combining marks are kept.
+fn is_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}')
+        || matches!(
+            c,
+            '¡' | '§' | '«' | '¶' | '·' | '»' | '¿' | '\u{0964}' | '\u{0965}'
+        )
+}
 
 /// A validated variant-to-canonical map. The default lexicon is empty and maps nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,15 +161,55 @@ impl Lexicon {
 
 /// A word that normalisation leaves exactly as it is, so the lexicon can match it.
 fn is_normalised(word: &str) -> bool {
-    word == word.to_lowercase()
-        && crate::metrics::strip_punctuation(word)
-            .split_whitespace()
-            .eq([word])
+    word == word.to_lowercase() && strip_punctuation(word).split_whitespace().eq([word])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalise_lowercases_strips_punctuation_and_maps_variants() {
+        let l = Lexicon::parse("kro\tkaro\nhe\thai\n").unwrap();
+        assert_eq!(
+            normalise("Ye file Kro, please!  He?", &l),
+            ["ye", "file", "karo", "please", "hai"]
+        );
+    }
+
+    #[test]
+    fn normalise_deletes_apostrophes_and_splits_on_other_marks() {
+        let l = Lexicon::default();
+        assert_eq!(normalise("That's all", &l), ["thats", "all"]);
+        assert_eq!(normalise("don't ok,bhejo", &l), ["dont", "ok", "bhejo"]);
+        assert_eq!(normalise("“kya” — haan…", &l), ["kya", "haan"]);
+        assert_eq!(normalise("ये है।", &l), ["ये", "है"]);
+        assert_eq!(normalise("don\u{2019}t", &l), ["dont"]);
+        assert_eq!(normalise("ok\u{2030}haan\u{2049}", &l), ["ok", "haan"]);
+        assert_eq!(normalise("\u{FEFF}18:30", &l), ["18", "30"]);
+    }
+
+    #[test]
+    fn normalise_keeps_devanagari_vowel_signs() {
+        assert_eq!(
+            normalise("फ़ाइल खोलो", &Lexicon::default()),
+            ["फ़ाइल", "खोलो"]
+        );
+    }
+
+    #[test]
+    fn punctuation_alone_is_no_words() {
+        assert!(normalise(" ?! — … ", &Lexicon::default()).is_empty());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn normalise_is_idempotent(text in "\\PC{0,40}") {
+            let l = Lexicon::parse("kro\tkaro\nhe\thai\n").unwrap();
+            let once = normalise(&text, &l).join(" ");
+            proptest::prop_assert_eq!(normalise(&once, &l).join(" "), once);
+        }
+    }
 
     #[test]
     fn maps_variants_and_passes_other_words_through() {

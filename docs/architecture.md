@@ -559,3 +559,61 @@ grammar lets the model emit only lines the parser reads.
   and that the grammar and the parser agree on damaged ones. The rows are the test's fixtures, so
   they live beside it; `evals/router/` keeps the router's accuracy data. An ignored test sends the
   grammars to a real llama-server through `llm::ChildClient`.
+
+## 12. Rules router
+
+`cay-core::router::l0` routes an utterance without the model when a fixed table decides it;
+otherwise it returns `Miss` and the model router takes the utterance unchanged. `Rules::new` builds
+its tables from the manifests and the romanisation-variant lexicon, and is rebuilt when either
+changes; `l0::route` only reads them. On the baseline laptop, release build, 50 skills and 500
+aliases: building the tables takes about 0.4 ms, and routing about 0.02 ms at the median, 0.3 ms at
+p95 and 1.5 ms for a 200-word typed message (`routing_stays_under_ten_milliseconds_…` holds a 10 ms
+bar in a release build and 100 ms in the debug build CI runs).
+
+- **Normalisation.** Lowercase, apostrophes deleted, other punctuation turned into spaces, each
+  word mapped through `evals/lexicon.tsv`: the rules the evals score with (docs/evals.md).
+  `router::normalise` holds the normaliser and the lexicon loader, and `cay-bench` scores with them.
+- **Order.** The closed reply vocabulary first, then a manifest's `phrases` (exact after
+  normalisation), then its `patterns`.
+- **Replies.** `l0::reply` holds the one reply vocabulary: send, yes, a card's own verb ("delete
+  it", "hata do"), no, "cancel all", numbers, and session control. An utterance is a reply only
+  when the whole normalised utterance is an entry, at most four words, so "haan, aur Rahul ko bhi
+  bhej" is a new command. Which card a reply applies to, the arm delay and "yes never confirms a
+  send" are the card layer's; L0 only names the reply.
+- **Numbers.** A bare number picks from the pending numbered list (cards, numbered guesses or a
+  question) if there is one, else the overlay badge, else it is a reply. "click 7" and "badge 7"
+  always mean the badge; "option 7" always the list.
+- **Patterns.** A `{slot}` takes the words between fixed words. Every way of sharing the words
+  between slots is tried; one way that fits the argument kinds is a hit, and with several, the one
+  where every name snapped to an alias. Of two matching patterns the one with more fixed words
+  wins ("open {page} in notion" over "open {app}"); a tie is a miss, so L0 never chooses between
+  two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
+  a name that matched no alias may be at most three words; either way the pattern does not fit.
+  A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
+  a message. Element, duration, output and flag arguments are the model's.
+- **Value words.** An enum slot takes one of its argument's values, or a word that names one:
+  "chalu" and "band" for `on` and `off`, "mirror", "laptop only" and "second screen" for the display
+  modes, each only where the argument lists that value. They live in the router, not the lexicon:
+  the lexicon holds spellings of one word, and the evals and the command generator use it too.
+- **Labels.** "click Projects" against the names of the elements on screen is not matched yet:
+  `Context` carries no element list until the overlay supplies one, so such an utterance misses
+  and the model reads it.
+- **App-provided lists.** Audio devices, Steam accounts and other lists an app provides are not
+  snapped in L0 yet: no such list reaches `Context`, so a name not saved as an alias stays as the
+  words said and the skill matches it against the list.
+- **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
+  those words; a snapped name is the alias, with `Alias` provenance.
+- **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's
+  kind, negatives left out. An exact match wins; otherwise each alias scores 1 minus its edit
+  distance over the longer length, after a fold that meets common romanisation variants ("Manaan",
+  "Mannan" and "Manan" alike), and a name that matches only some of an alias's words ("Rahul"
+  against "Rahul Bhai") scores less than a whole match. One alias above the threshold and clear of
+  the next is the snap; two close ones are `Several`, which L0 turns into a miss, never a pick. The
+  thresholds are estimates until the dev split calibrates them. Ties are not broken by use counts
+  yet: alias rows carry none until the memory aliases table supplies them, so a near-tie is
+  `Several`.
+- **Why not `frizbee`.** It is a local-alignment scorer built for filtering long lists as you type:
+  it ignores alias text the name does not cover, so a misheard "Rahool" scores alike against
+  "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.
+  At this size (hundreds of short names) it is no faster: matching one name against 56 aliases takes
+  35 to 100 µs with either. The edit distance needs no dependency and no `unsafe`.
