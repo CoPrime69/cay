@@ -1,4 +1,10 @@
-use cay_platform::{Capabilities, Platform, PlatformError};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use cay_platform::{
+    Badge, Capabilities, ClipSnapshot, Element, Platform, PlatformError, Rect, RecycleReceipt,
+    Scene, Toast,
+};
 
 #[test]
 fn platform_is_send_and_sync() {
@@ -13,6 +19,59 @@ fn platform_error_is_std_error_with_text() {
     assert_eq!(e.to_string(), "os error 5");
     assert_eq!(PlatformError::NeedsConsent.to_string(), "needs consent");
     assert_eq!(PlatformError::Cancelled.to_string(), "cancelled");
+}
+
+#[test]
+fn debug_output_leaves_out_what_the_user_saw_or_kept() {
+    let shown = [
+        format!(
+            "{:?}",
+            Element {
+                role: "button".into(),
+                name: "Send to Mom".into(),
+                ..Element::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            Scene {
+                pill: Some("WhatsApp Mom".into()),
+                chips: vec!["Mom".into()],
+                ..Scene::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            Badge {
+                label: "Mom".into(),
+                rect: Rect::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            RecycleReceipt {
+                items: vec![(PathBuf::from("C:/Mom/notes.txt"), SystemTime::UNIX_EPOCH)],
+                size: 3,
+            }
+        ),
+        format!(
+            "{:?}",
+            ClipSnapshot {
+                text: Some("Mom's number".into()),
+                image: None,
+            }
+        ),
+        format!(
+            "{:?}",
+            Toast {
+                title: "Sent".into(),
+                body: "to Mom".into(),
+            }
+        ),
+    ];
+    for s in shown {
+        assert!(!s.contains("Mom"), "{s}");
+    }
 }
 
 #[test]

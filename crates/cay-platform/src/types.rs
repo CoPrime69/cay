@@ -110,7 +110,7 @@ pub enum HotkeyEvent {
 }
 
 /// One accessibility element as the OS reports it; `cay-core::perception` turns these into its element list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Element {
     /// Backend key for `invoke` and `set_value`; valid only for the reader that returned it.
     pub key: u64,
@@ -121,6 +121,22 @@ pub struct Element {
     pub focused: bool,
     pub enabled: bool,
     pub password: bool,
+}
+
+// The name is what the user read on screen, so `Debug` leaves it out.
+impl fmt::Debug for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Element")
+            .field("key", &self.key)
+            .field("role", &self.role)
+            .field("name", &"..")
+            .field("rect", &self.rect)
+            .field("depth", &self.depth)
+            .field("focused", &self.focused)
+            .field("enabled", &self.enabled)
+            .field("password", &self.password)
+            .finish()
+    }
 }
 
 /// A process's integrity level; Cay never types into a window above its own.
@@ -151,18 +167,39 @@ pub enum Anchor {
 }
 
 /// What the island draws; text only until the island milestone gives each part its view type.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Scene {
     pub pill: Option<String>,
     pub card: Option<String>,
     pub chips: Vec<String>,
 }
 
+// The island's text can quote the command, a recipient or a draft, so `Debug` shows only which
+// parts are set.
+impl fmt::Debug for Scene {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scene")
+            .field("pill", &self.pill.as_ref().map(|_| ".."))
+            .field("card", &self.card.as_ref().map(|_| ".."))
+            .field("chips", &self.chips.len())
+            .finish()
+    }
+}
+
 /// A short id drawn over an on-screen element.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Badge {
     pub label: String,
     pub rect: Rect,
+}
+
+impl fmt::Debug for Badge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Badge")
+            .field("label", &"..")
+            .field("rect", &self.rect)
+            .finish()
+    }
 }
 
 /// An audio endpoint's stable id.
@@ -381,19 +418,39 @@ pub enum MemPriority {
 }
 
 /// What a recycle moved to the Recycle Bin, enough to restore it (the undo record's shape).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecycleReceipt {
     pub items: Vec<(PathBuf, SystemTime)>,
     /// Total bytes recycled.
     pub size: u64,
 }
 
+// The paths name the user's files, so `Debug` counts them.
+impl fmt::Debug for RecycleReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecycleReceipt")
+            .field("items", &self.items.len())
+            .field("size", &self.size)
+            .finish()
+    }
+}
+
 /// The clipboard's contents before Cay pasted, to put back after.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClipSnapshot {
     pub text: Option<String>,
     /// An image in the backend's own encoding.
     pub image: Option<Vec<u8>>,
+}
+
+// The clipboard holds what the user copied, so `Debug` shows only what is present.
+impl fmt::Debug for ClipSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipSnapshot")
+            .field("text", &self.text.as_ref().map(|_| ".."))
+            .field("image", &self.image.as_ref().map(Vec::len))
+            .finish()
+    }
 }
 
 /// The tray icon's state.
@@ -407,10 +464,17 @@ pub enum TrayIcon {
 }
 
 /// A tray notification.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Toast {
     pub title: String,
     pub body: String,
+}
+
+// A toast can name a task's target or recipient, so `Debug` leaves its text out.
+impl fmt::Debug for Toast {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Toast(..)")
+    }
 }
 
 /// One entry of the tray menu.

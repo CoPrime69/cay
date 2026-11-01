@@ -112,6 +112,10 @@ implementation into one `Platform` value and hands it to the core.
   `Denied`, `NotFound`, `Busy`, `Os(code)`, `NoLock` (debug builds) and `Cancelled` (the caller
   stopped the call, such as typing on a stop). The platform crate never retries; the caller maps
   the error to a message. `Os` carries only a numeric code, never a path or a name.
+- **User text.** The `Debug` of a type here that carries what the user saw or kept prints `..` or
+  a count in its place, as the skill API's types do: an `Element`'s name, a `Scene`, a `Badge`, a
+  `Toast`, a `ClipSnapshot` and a `RecycleReceipt`'s paths. A fake's call record and a stray
+  `{:?}` then cannot leak it. `LaunchSpec` hides its environment values (see Children).
 - **Capabilities.** `Platform::capabilities()` says which optional OS features exist (AEC query,
   radios API, cancellable recycle, undelete verb, default-device setting, UIA, VRAM budget, GPU
   counters, console attach). The core asks it instead of using `cfg` checks.
