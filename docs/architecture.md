@@ -178,7 +178,7 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   the id out of `episodes`, because SQLite can give a later alias the same id.
   `forget_everything` writes a mark, deletes both key credentials, then empties those tables, the
   personal tables, `episodes`, saved tasks (they hold the user's plans and cards) and the latency and
-  undo logs, makes new keys, vacuums, and truncates the write-ahead log; update state, the schema
+  undo logs, makes new keys, vacuums, removes any `cay.db.nokey-*` file, and truncates the write-ahead log; update state, the schema
   version and the state history stay, and hold no user text. A crash after the mark leaves nothing
   readable, and `open_sealed` finishes the job. If the first delete fails nothing changes. It fails with
   `DbError::LogInUse` while another connection holds the log, and may be called again. The action log
@@ -192,11 +192,19 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   transaction. `Sealer::open` counts what does not open, and the panel shows it as unreadable.
   Lookup hashes are HMAC-SHA256 under the lookup key, built on `Crypto::sha256`, over the normalised
   name. `lock` overwrites the keys for Dormant; `with_one_use_key` unwraps them for one use there.
-- **Opening with keys.** `Memory::open_sealed` makes the keys on first start. A key that is gone or
-  no longer opens for this user, beside sealed rows, renames the file and its log to
-  `cay.db.nokey-<ms>`, starts a new store and new keys, and returns where it went so the island says
-  `MEMORY_KEY_MISSING` once. A credential store error stops the open and moves nothing. A store in
-  memory writes no credential: with no keys it seals under a session key.
+- **Opening with keys.** `Memory::open_sealed` makes the keys on first start. A credential that is
+  gone, beside sealed rows, renames the file and its log to `cay.db.nokey-<ms>` (never over an older
+  one, and all or nothing), starts a new store, makes the missing key and keeps one that still opens,
+  and returns where the file went so the island says `MEMORY_KEY_MISSING` once. A key that is there
+  and does not open (DPAPI also says so in states Windows recovers from, such as after a password
+  reset) or a credential store error stops the open and moves nothing: the island says
+  `MEMORY_KEY_DENIED`, the session runs in memory, and the next start tries again.
+  `Memory::start_fresh` is the user's way out of a key that stays dead. A store in memory writes no
+  credential: with no keys it seals under a session key. While another program writes a credential,
+  Credential Manager can answer "not found" for one that is there and can lose a write it reported as
+  done (measured about once in a thousand tries with two writers). So a key that reads as gone beside
+  sealed rows is read five more times over half a second before anything moves, a new key is read back
+  and written again if it did not stay, and a forget writes new keys over whatever a delete left.
 - **Values in the panel.** `fact_set`, `fact_value`, `alias_learn`, `alias_edit` and `alias_value` seal
   and open. `Aliases::from_store` fills the snapper from `alias_table` and the use counts;
   `Aliases::zero` overwrites it for Dormant. Learning the same name and target counts a use; a
@@ -205,8 +213,10 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   with a `memory_audit` row that holds no content. `Writer::propose` takes a `Candidate` through the
   secret filter (`looks_secret`: passwords, PIN and OTP phrasing, CVV, Luhn-valid card numbers, Aadhaar
   and PAN forms; refused with `MEMORY_SECRET_REFUSED`), the taint rule (a tainted instruction,
-  relationship, recipient, address or account is dropped), the note rule (no predicate and no explicit
-  "remember that" asks), the duplicate check and the conflict rules, then stores it active or pending.
+  relationship, note, recipient, address or account is dropped, by its predicate as well as its kind),
+  the note rule (no predicate and no explicit "remember that" asks), the code rule (`looks_like_code`:
+  a word kept as said that has the shape of a code asks first, nothing is written until `keep_code`),
+  the duplicate check and the conflict rules, then stores it active or pending.
   A typed statement's text is made from its predicate and value, so no sentence can be stored as one;
   only an explicit note keeps the user's words. Tainted and learned rows stay pending in every
   learning mode; `confirm` makes a tainted one `confirmed` with a sealed `from_untrusted` bit. Two told
@@ -214,12 +224,13 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   superseded and kept 30 days for `undo`; a learned value never replaces a told one. The setting
   "don't learn" drops what was not explicit. Notes come from a template over verified fields; a page or
   email field must have passed its card and match its pattern, and taints the note. `prune` applies
-  retention. The vocabulary is `skills/predicates.toml` (`cay_skill_api::predicates`), which the skill
+  retention; `to_review` lists what has gone unused for a year. The vocabulary is `skills/predicates.toml` (`cay_skill_api::predicates`), which the skill
   loader and the command generator skip. The model call stays behind `know::extract::Extractor`;
   `parse_mem_line` reads its line. No `Debug` here prints what a row says.
 - **Retrieval.** `know::MemIndex` is built from the opened active memories, notes, open agenda items
-  and entity names, and overwrites them on drop; a deadline makes the build give up, and that command
-  goes on with facts and aliases only. A request first looks for named entities (the alias snapper's
+  and entity names, and overwrites them on drop, as a build that gives up does; a deadline makes the
+  build give up, and that command goes on with facts and aliases only. The owner drops the index when
+  a row is deleted, so a deleted row leaves it at once. A request first looks for named entities (the alias snapper's
   matching), then the given domain's about-you rows and active instructions, then BM25 over normalised
   words plus each predicate's label, domain and `terms`. Rows are scored 3 for a structural match, 1 for
   normalised BM25, 0.5 for recency and 0.5 for log uses, and cut to 40 tokens on the fast path or 600 for

@@ -7,6 +7,7 @@ use std::io::Read;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use cay_platform::{Crypto, DataKey, PlatformError, Secrets, wipe};
 
@@ -14,6 +15,12 @@ use super::DbError;
 
 pub const DATA_KEY_NAME: &str = "Cay/data_key";
 pub const LOOKUP_KEY_NAME: &str = "Cay/lookup_key";
+
+/// How many times a new key is written and read back, and the wait between. While another program
+/// writes a credential, Credential Manager can lose a write it reported as done (docs/architecture.md,
+/// "Opening with keys"), and a value sealed under a lost key is lost with it.
+const KEY_WRITES: u32 = 3;
+const KEY_WRITE_WAIT: Duration = Duration::from_millis(50);
 
 /// A table with sealed columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +191,10 @@ impl Sealer {
         self.keys.is_some()
     }
 
-    /// Unwraps both keys. [`DbError::KeyMissing`] when one is gone or no longer opens for this
-    /// user; [`DbError::Keys`] when the credential store or DPAPI failed, which says nothing about
-    /// the keys and must never lead to a fresh store.
+    /// Unwraps both keys. [`DbError::KeyMissing`] when a credential is gone. [`DbError::Keys`] when
+    /// the credential store or DPAPI failed, or a key is there and does not open (`Denied`). DPAPI
+    /// gives that too in states Windows recovers from, such as after a password reset, so it says
+    /// nothing final about the keys and must never lead to a fresh store unasked.
     pub fn unlock(&mut self) -> Result<(), DbError> {
         if self.keys.is_some() {
             return Ok(());
@@ -289,7 +297,7 @@ impl Sealer {
         self.crypto.uuid_v7()
     }
 
-    /// `None` for a key that is gone or will not open for this user.
+    /// `None` for a key that is gone.
     fn read_key(&self, name: &str) -> Result<Option<DataKey>, DbError> {
         let Some(secrets) = &self.secrets else {
             return Ok(None);
@@ -297,32 +305,50 @@ impl Sealer {
         let Some(wrapped) = secrets.get(name).map_err(DbError::Keys)? else {
             return Ok(None);
         };
-        match DataKey::from_wrapped(&*self.crypto, &wrapped) {
-            Ok(key) => Ok(Some(key)),
-            Err(PlatformError::Denied) => Ok(None),
-            Err(e) => Err(DbError::Keys(e)),
-        }
+        DataKey::from_wrapped(&*self.crypto, &wrapped)
+            .map(Some)
+            .map_err(DbError::Keys)
     }
 
     fn put_new_key(&self, name: &str) -> Result<DataKey, DbError> {
         let key = DataKey::generate(&*self.crypto);
-        if let Some(secrets) = &self.secrets {
-            let wrapped = key.wrap(&*self.crypto).map_err(DbError::Keys)?;
+        let Some(secrets) = &self.secrets else {
+            return Ok(key);
+        };
+        let wrapped = key.wrap(&*self.crypto).map_err(DbError::Keys)?;
+        for _ in 0..KEY_WRITES {
             secrets.put(name, &wrapped).map_err(DbError::Keys)?;
+            if secrets.get(name).map_err(DbError::Keys)?.as_ref() == Some(&wrapped) {
+                return Ok(key);
+            }
+            std::thread::sleep(KEY_WRITE_WAIT);
         }
-        Ok(key)
+        Err(DbError::Keys(PlatformError::Busy))
     }
 
-    /// Keeps the keys that still open and makes the others, then holds both.
+    /// New keys over whatever is there, so a delete that wrongly said "not found" cannot leave an
+    /// old key in use after a forget.
+    pub(crate) fn make_new_keys(&mut self) -> Result<(), DbError> {
+        let data = self.put_new_key(DATA_KEY_NAME)?;
+        let lookup = self.put_new_key(LOOKUP_KEY_NAME)?;
+        self.keys = Some(Keys { data, lookup });
+        Ok(())
+    }
+
+    fn key_or_new(&self, name: &str) -> Result<DataKey, DbError> {
+        match self.read_key(name) {
+            Ok(Some(key)) => Ok(key),
+            Ok(None) | Err(DbError::Keys(PlatformError::Denied)) => self.put_new_key(name),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Keeps the keys that open, replaces the others, then holds both. A key that does not open is
+    /// replaced for good, so this runs only with no sealed row in the store, or when the user chose
+    /// a new memory.
     pub(crate) fn create_missing_keys(&mut self) -> Result<(), DbError> {
-        let data = match self.read_key(DATA_KEY_NAME)? {
-            Some(key) => key,
-            None => self.put_new_key(DATA_KEY_NAME)?,
-        };
-        let lookup = match self.read_key(LOOKUP_KEY_NAME)? {
-            Some(key) => key,
-            None => self.put_new_key(LOOKUP_KEY_NAME)?,
-        };
+        let data = self.key_or_new(DATA_KEY_NAME)?;
+        let lookup = self.key_or_new(LOOKUP_KEY_NAME)?;
         self.keys = Some(Keys { data, lookup });
         Ok(())
     }
@@ -488,13 +514,16 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_no_longer_opens_counts_as_missing() {
+    fn a_key_that_does_not_open_is_not_a_missing_key() {
         let (mut sealer, s) = unlocked();
         sealer.lock();
         s.state()
             .store
             .insert(DATA_KEY_NAME.into(), Secret(b"not wrapped".to_vec()));
-        assert!(matches!(sealer.unlock(), Err(DbError::KeyMissing)));
+        assert!(matches!(
+            sealer.unlock(),
+            Err(DbError::Keys(PlatformError::Denied))
+        ));
     }
 
     #[test]

@@ -60,9 +60,10 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     /// No key is held (Dormant): take the one-use key path. Nothing was written.
     Locked,
-    /// A key is gone from the credential store or no longer opens for this user.
+    /// A key is gone from the credential store.
     KeyMissing,
-    /// The credential store or the OS's encryption failed; the keys may be fine.
+    /// The credential store or the OS's encryption failed, or a key did not open (`Denied`); the
+    /// keys may be fine at the next try.
     Keys(PlatformError),
     /// A name with no words in it cannot be looked up. Nothing was written.
     EmptyName,
@@ -72,6 +73,8 @@ pub enum DbError {
     /// Another connection is reading the write-ahead log, so deleted pages could not be dropped
     /// from it. The rows are gone; try again once that reader ends.
     LogInUse,
+    /// A file set aside after a lost key could not be removed. The rows are gone; try again.
+    SetAsideInUse,
 }
 
 impl fmt::Display for DbError {
@@ -88,6 +91,7 @@ impl fmt::Display for DbError {
             DbError::EmptyName => f.write_str("the name has no words"),
             DbError::BadSkillId => f.write_str("not a skill id"),
             DbError::LogInUse => f.write_str("a reader is holding the write-ahead log"),
+            DbError::SetAsideInUse => f.write_str("a file set aside earlier could not be removed"),
         }
     }
 }
@@ -101,7 +105,8 @@ impl std::error::Error for DbError {
             | DbError::Keys(_)
             | DbError::EmptyName
             | DbError::BadSkillId
-            | DbError::LogInUse => None,
+            | DbError::LogInUse
+            | DbError::SetAsideInUse => None,
             DbError::Sqlite(e) => Some(e),
         }
     }
@@ -152,6 +157,11 @@ impl Memory {
 /// What the user sees once, after a store whose key is gone was set aside.
 pub const MEMORY_KEY_MISSING: &str = "I couldn't unlock my memory, so I've started a new one. The old file is kept in the data folder.";
 
+/// What the user sees when a key is there and does not open: [`Memory::open_sealed`] moved nothing,
+/// this session keeps nothing, and the next start tries again. [`Memory::start_fresh`] is their way
+/// out.
+pub const MEMORY_KEY_DENIED: &str = "I can't unlock my memory right now, so I won't keep anything this session. Your memory is safe, and I'll try again next time.";
+
 /// Tables with `_enc` columns: a row in any of them needs the keys.
 const SEALED_TABLES: &[&str] = &[
     "facts",
@@ -168,6 +178,12 @@ const SEALED_TABLES: &[&str] = &[
     "agenda",
     "grants",
 ];
+
+/// How many more times a key that reads as gone beside sealed rows is read, and the wait between.
+/// While another program writes a credential, Credential Manager can answer "not found" for one that
+/// is there, and acting on that would part the user from their memory.
+const MISSING_KEY_READS: u32 = 5;
+const MISSING_KEY_WAIT: Duration = Duration::from_millis(100);
 
 /// The store and its keys, ready for use.
 #[derive(Debug)]
@@ -188,9 +204,12 @@ impl fmt::Debug for Memory {
 impl Memory {
     /// Opens the store and its keys, making the keys on first start. `now` is Unix milliseconds. A
     /// key that is gone while sealed rows exist sets the file aside as `<name>.nokey-<now>` and
-    /// starts a new store. A forget that a crash interrupted is finished here. A store in memory
-    /// never writes a credential: with no keys it uses a session key, so the file it could not
-    /// open is not orphaned by new ones.
+    /// starts a new store, keeping a key that still opens, so nothing that could be read is lost. A
+    /// key that is there and does not open while sealed rows exist returns
+    /// `DbError::Keys(Denied)` and touches nothing: show [`MEMORY_KEY_DENIED`] and run this session
+    /// in memory. A forget that a crash interrupted is finished here. A store in memory never
+    /// writes a credential: with no keys it uses a session key, so the file it could not open is
+    /// not orphaned by new ones.
     pub fn open_sealed(
         path: &Path,
         crypto: Arc<dyn Crypto>,
@@ -210,7 +229,9 @@ impl Memory {
         if opened != Opened::File {
             return match sealer.unlock() {
                 Ok(()) => done(mem, sealer, opened, None),
-                Err(DbError::KeyMissing) => done(mem, Sealer::session_only(crypto), opened, None),
+                Err(DbError::KeyMissing | DbError::Keys(PlatformError::Denied)) => {
+                    done(mem, Sealer::session_only(crypto), opened, None)
+                }
                 Err(e) => Err(e),
             };
         }
@@ -218,27 +239,86 @@ impl Memory {
             mem.forget_everything(&mut sealer)?;
             return done(mem, sealer, opened, None);
         }
-        match sealer.unlock() {
-            Err(DbError::KeyMissing) => {}
+        let denied = match sealer.unlock() {
             Ok(()) => return done(mem, sealer, opened, None),
+            Err(DbError::KeyMissing) => false,
+            Err(DbError::Keys(PlatformError::Denied)) => true,
             Err(e) => return Err(e),
-        }
+        };
         if !mem.has_sealed_rows()? {
             sealer.create_missing_keys()?;
             return done(mem, sealer, opened, None);
         }
+        if denied {
+            return Err(DbError::Keys(PlatformError::Denied));
+        }
+        for _ in 0..MISSING_KEY_READS {
+            std::thread::sleep(MISSING_KEY_WAIT);
+            match sealer.unlock() {
+                Ok(()) => return done(mem, sealer, opened, None),
+                Err(DbError::KeyMissing) => {}
+                Err(e) => return Err(e),
+            }
+        }
         // Closing checkpoints the log, so normally the one file moves.
         drop(mem);
+        Self::begin_again(path, crypto, sealer, now)
+    }
+
+    /// The user chose a new memory over one whose key does not open. No connection to `path` may be
+    /// open. The file is set aside as a lost key's is, and the keys that do not open are replaced,
+    /// which cannot be undone.
+    pub fn start_fresh(
+        path: &Path,
+        crypto: Arc<dyn Crypto>,
+        secrets: Arc<dyn Secrets>,
+        now: i64,
+    ) -> Result<Unlocked, DbError> {
+        Self::begin_again(path, crypto.clone(), Sealer::new(crypto, secrets), now)
+    }
+
+    fn begin_again(
+        path: &Path,
+        crypto: Arc<dyn Crypto>,
+        mut sealer: Sealer,
+        now: i64,
+    ) -> Result<Unlocked, DbError> {
         let Ok(moved) = set_aside(path, now) else {
-            let why = Opened::InMemory(Fallback::Unwritable);
-            let sealer = Sealer::session_only(crypto);
-            return done(Self::open_in_memory()?, sealer, why, None);
+            return Ok(Unlocked {
+                mem: Self::open_in_memory()?,
+                sealer: Sealer::session_only(crypto),
+                opened: Opened::InMemory(Fallback::Unwritable),
+                started_fresh: None,
+            });
         };
         let (mem, opened) = Self::open(path)?;
-        sealer.delete_data_key()?;
-        sealer.delete_lookup_key()?;
         sealer.create_missing_keys()?;
-        done(mem, sealer, opened, Some(moved))
+        Ok(Unlocked {
+            mem,
+            sealer,
+            opened,
+            started_fresh: Some(moved),
+        })
+    }
+
+    /// "Forget everything" reaches the files set aside after a lost key too: their rows still show
+    /// counts and times, and a key that was kept may still open them until the forget deletes it.
+    pub(super) fn remove_set_aside_files(&self) -> Result<(), DbError> {
+        let Some(path) = self.conn.path().filter(|p| !p.is_empty()).map(Path::new) else {
+            return Ok(());
+        };
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(());
+        };
+        let prefix = format!("{}{SET_ASIDE}", name.to_string_lossy());
+        let entries = std::fs::read_dir(dir).map_err(|_| DbError::SetAsideInUse)?;
+        for entry in entries {
+            let entry = entry.map_err(|_| DbError::SetAsideInUse)?;
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                std::fs::remove_file(entry.path()).map_err(|_| DbError::SetAsideInUse)?;
+            }
+        }
+        Ok(())
     }
 
     fn has_sealed_rows(&self) -> Result<bool, DbError> {
@@ -256,20 +336,38 @@ impl Memory {
     }
 }
 
-/// Renames the file and any log beside it, which must never meet a new file of the old name.
+/// What a set-aside file's name has after the store's, before the time.
+const SET_ASIDE: &str = ".nokey-";
+
+/// Renames the file and any log beside it, which must never meet a new file of the old name. A
+/// rename replaces what it lands on, so this steps past an older set-aside file. If a log will not
+/// move, everything goes back, so a file and its log are never parted.
 fn set_aside(path: &Path, now: i64) -> std::io::Result<PathBuf> {
     let with = |base: &Path, suffix: &str| {
         let mut name = base.as_os_str().to_owned();
         name.push(suffix);
         PathBuf::from(name)
     };
-    let moved = with(path, &format!(".nokey-{now}"));
+    let mut at = now;
+    while with(path, &format!("{SET_ASIDE}{at}")).exists() {
+        at += 1;
+    }
+    let moved = with(path, &format!("{SET_ASIDE}{at}"));
     std::fs::rename(path, &moved)?;
+    let mut done = vec![(moved.clone(), path.to_owned())];
     for side in ["-wal", "-shm"] {
         let old = with(path, side);
-        if old.exists() {
-            std::fs::rename(old, with(&moved, side))?;
+        if !old.exists() {
+            continue;
         }
+        let new = with(&moved, side);
+        if let Err(e) = std::fs::rename(&old, &new) {
+            for (from, to) in done.iter().rev() {
+                let _ = std::fs::rename(from, to);
+            }
+            return Err(e);
+        }
+        done.push((new, old));
     }
     Ok(moved)
 }

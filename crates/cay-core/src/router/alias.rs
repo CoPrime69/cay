@@ -82,6 +82,12 @@ impl fmt::Debug for Aliases {
     }
 }
 
+impl Drop for Aliases {
+    fn drop(&mut self) {
+        self.zero();
+    }
+}
+
 /// The outcome of snapping one name.
 #[derive(Clone, PartialEq)]
 pub enum Snap {
@@ -149,10 +155,16 @@ impl Aliases {
 
     /// Dormant: overwrites the decrypted names and empties the table.
     pub fn zero(&mut self) {
-        for row in self.rows.drain(..) {
+        for mut row in self.rows.drain(..) {
             wipe_string(row.alias.spoken);
             wipe_string(row.alias.display);
             wipe_string(row.norm);
+            row.whole.fill('\0');
+            std::hint::black_box(&row.whole);
+            for word in &mut row.folded {
+                word.fill('\0');
+                std::hint::black_box(&word);
+            }
         }
     }
 

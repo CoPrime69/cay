@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use cay_core::memory::seal::{DATA_KEY_NAME, LOOKUP_KEY_NAME};
 use cay_core::memory::{FactSource, Label, Memory, NewAlias, Reading, Sealer};
@@ -66,8 +66,17 @@ fn in_file(path: &std::path::Path, needle: &[u8]) -> bool {
 
 const KEY: Label = Label::new("k");
 
+/// Credential Manager can lose a write or answer "not found" while another thread writes, so these
+/// tests take turns; `Memory` is built for the rarer case of another program doing it.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn values_are_nowhere_plain_and_forgetting_removes_the_credentials_first() {
+    let _turn = one_at_a_time();
     let dir = temp_dir("plain");
     let path = dir.join("cay.db");
     let creds = TestCredentials::new("plain");
@@ -115,6 +124,7 @@ fn values_are_nowhere_plain_and_forgetting_removes_the_credentials_first() {
 
 #[test]
 fn a_deleted_credential_starts_fresh_and_keeps_the_old_file() {
+    let _turn = one_at_a_time();
     let dir = temp_dir("fresh");
     let path = dir.join("cay.db");
     let creds = TestCredentials::new("fresh");
@@ -129,6 +139,37 @@ fn a_deleted_credential_starts_fresh_and_keeps_the_old_file() {
     assert_eq!(u.started_fresh, Some(dir.join("cay.db.nokey-2")));
     assert!(dir.join("cay.db.nokey-2").is_file());
     assert!(u.mem.known().unwrap().facts.is_empty());
+    drop(u);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_credential_that_does_not_open_moves_nothing_and_opens_once_it_is_back() {
+    let _turn = one_at_a_time();
+    let dir = temp_dir("denied");
+    let path = dir.join("cay.db");
+    let creds = TestCredentials::new("denied");
+    let u = Memory::open_sealed(&path, Arc::new(WinCrypto), creds.clone(), 1).unwrap();
+    u.mem
+        .fact_set(&u.sealer, &KEY, "old", FactSource::Asked, 1)
+        .unwrap();
+    drop(u);
+    let good = creds.get(DATA_KEY_NAME).unwrap().unwrap();
+    creds
+        .put(DATA_KEY_NAME, &Secret(b"not wrapped".to_vec()))
+        .unwrap();
+    let got = Memory::open_sealed(&path, Arc::new(WinCrypto), creds.clone(), 2);
+    assert!(matches!(
+        got,
+        Err(cay_core::memory::DbError::Keys(PlatformError::Denied))
+    ));
+    assert!(path.is_file() && !dir.join("cay.db.nokey-2").exists());
+    creds.put(DATA_KEY_NAME, &good).unwrap();
+    let u = Memory::open_sealed(&path, Arc::new(WinCrypto), creds.clone(), 3).unwrap();
+    assert!(matches!(
+        u.mem.fact_value(&u.sealer, &KEY).unwrap(),
+        Some(Reading::Value(_))
+    ));
     drop(u);
     let _ = std::fs::remove_dir_all(&dir);
 }

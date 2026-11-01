@@ -19,11 +19,14 @@ use crate::memory::DbError;
 
 pub use notes::{FieldPattern, FieldSource, NoteField, NoteLinks};
 pub use retrieve::{ContextBlock, MemIndex, MemLine, RetrievalPath, RetrievalQuery, Retriever};
-pub use secret::looks_secret;
+pub use secret::{looks_like_code, looks_secret};
 pub use writer::{ImportMemory, MemoryRowView, MemoryWriter, Writer};
 
 /// The one line for a secret told to Cay.
 pub const MEMORY_SECRET_REFUSED: &str = "I don't keep passwords, PINs, OTPs or card numbers.";
+
+/// What Cay asks about a word that has the shape of a code but says nothing of what it opens.
+pub const MEMORY_CODE_QUESTION: &str = "That looks like a code or a password. Should I keep it?";
 
 /// A statement's text may be at most this many characters.
 pub const MAX_STATEMENT_CHARS: usize = 200;
@@ -228,6 +231,9 @@ pub enum WriteDecision {
     },
     /// It maps to no predicate: ask whether to keep it as a note. Nothing was written.
     AskNote,
+    /// What would be kept word for word looks like a code: ask [`MEMORY_CODE_QUESTION`], and only a
+    /// Yes goes to [`Writer::keep_code`]. Nothing was written.
+    AskCode,
     Dropped(DropReason),
     RefusedSecret,
 }

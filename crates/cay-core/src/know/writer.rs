@@ -8,7 +8,7 @@ use cay_skill_api::predicates::{Predicate, Predicates, Sensitivity, ValueSpec};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::notes::{NoteField, NoteLinks, render};
-use super::secret::looks_secret;
+use super::secret::{looks_like_code, looks_secret};
 use super::{
     AuditSource, Candidate, DropReason, EntityId, EntityKind, KnowError, MAX_STATEMENT_CHARS,
     MemKind, MemSource, MemStatus, Meta, StoredValue, Uid, WriteDecision,
@@ -24,6 +24,11 @@ const CONFLICT_WINDOW_MS: i64 = 30 * DAY_MS;
 const UNDO_KEEP_MS: i64 = 30 * DAY_MS;
 const NOTE_KEEP_MS: i64 = 180 * DAY_MS;
 const AUDIT_KEEP_MS: i64 = 365 * DAY_MS;
+const REVIEW_AFTER_MS: i64 = 365 * DAY_MS;
+
+/// Who someone is to the user, and what Cay must do: from the user's own words only, whatever kind
+/// a model's line calls them.
+const YOUR_WORDS_ONLY: &[&str] = &["person.relationship", "general.instruction"];
 
 /// Writes memories. The plan's contract; [`Writer`] is the store's implementation.
 pub trait MemoryWriter {
@@ -137,12 +142,157 @@ fn could_name_someone(p: &Predicate, value: &StoredValue) -> bool {
     matches!(p.value, ValueSpec::Text { identity: true }) || looks_like_address(&value.show())
 }
 
+fn holds_secret(c: &Candidate) -> bool {
+    let shown = c
+        .value
+        .as_ref()
+        .and_then(StoredValue::from_arg)
+        .map(|v| v.show());
+    looks_secret(&c.text) || shown.as_deref().is_some_and(looks_secret)
+}
+
 /// A typed statement's text, made here so that no sentence the user said can ever become it.
 fn statement_text(p: &Predicate, value: &StoredValue) -> String {
     format!("{}: {}", p.label(), value.show())
 }
 
 impl Writer<'_> {
+    /// A tainted candidate that is dropped, never offered. A note is the user's words, so one that
+    /// came from a page is not a note.
+    fn forbidden_when_tainted(&self, c: &Candidate) -> bool {
+        let Some(id) = c.predicate.as_deref() else {
+            return true;
+        };
+        if matches!(c.kind, MemKind::Instruction | MemKind::Relationship)
+            || YOUR_WORDS_ONLY.contains(&id)
+        {
+            return true;
+        }
+        match (
+            self.preds.get(id),
+            c.value.as_ref().and_then(StoredValue::from_arg),
+        ) {
+            (Some(p), Some(v)) => could_name_someone(p, &v),
+            _ => looks_like_address(&c.text),
+        }
+    }
+
+    /// Whether what would be kept word for word has the shape of a code.
+    fn keeps_a_code(&self, c: &Candidate) -> bool {
+        match (c.predicate.as_deref(), &c.value) {
+            (None, _) => looks_like_code(&c.text),
+            (Some(id), Some(ArgValue::Text(value))) => {
+                let free_text = self
+                    .preds
+                    .get(id)
+                    .is_some_and(|p| matches!(p.value, ValueSpec::Text { .. }));
+                free_text && looks_like_code(value)
+            }
+            _ => false,
+        }
+    }
+
+    /// The user said Yes to [`MEMORY_CODE_QUESTION`](super::MEMORY_CODE_QUESTION). Every other rule
+    /// still holds.
+    pub fn keep_code(
+        &mut self,
+        c: Candidate,
+        mode: crate::memory::LearnMode,
+    ) -> Result<WriteDecision, KnowError> {
+        self.write_candidate(c, mode, true)
+    }
+
+    fn write_candidate(
+        &mut self,
+        c: Candidate,
+        mode: crate::memory::LearnMode,
+        code_ok: bool,
+    ) -> Result<WriteDecision, KnowError> {
+        use crate::memory::LearnMode;
+        self.check_unlocked()?;
+        if holds_secret(&c) {
+            return Ok(WriteDecision::RefusedSecret);
+        }
+        if c.tainted && self.forbidden_when_tainted(&c) {
+            return Ok(WriteDecision::Dropped(DropReason::TaintedForbiddenKind));
+        }
+        // A note is the user's words, verbatim, only after an explicit "remember that ...".
+        if c.predicate.is_none() && !c.explicit {
+            return Ok(WriteDecision::AskNote);
+        }
+        if c.this_task_only && !c.explicit {
+            return Ok(WriteDecision::Dropped(DropReason::ThisTaskOnly));
+        }
+        if !code_ok && self.keeps_a_code(&c) {
+            return Ok(if c.tainted {
+                WriteDecision::Dropped(DropReason::TaintedForbiddenKind)
+            } else {
+                WriteDecision::AskCode
+            });
+        }
+        let (meta, text, value) = self.shape(&c)?;
+        let held_back = c.tainted
+            || c.source == MemSource::Learned
+            || (mode == LearnMode::AskFirst && !c.explicit);
+        if mode == LearnMode::Off && !c.explicit && !held_back {
+            return Ok(WriteDecision::Dropped(DropReason::LearningOff));
+        }
+        let live = self.live_rows(c.subject, c.predicate.as_deref())?;
+        let same = |e: &Existing| match &value {
+            Some(v) => e.value.as_ref() == Some(v),
+            None => e.text.as_deref() == Some(text.as_str()),
+        };
+        if live.iter().any(same) {
+            return Ok(WriteDecision::Dropped(DropReason::Duplicate));
+        }
+        let tx = self.mem.conn.unchecked_transaction()?;
+        let others: Vec<&Existing> = if meta.many {
+            Vec::new()
+        } else {
+            live.iter().filter(|e| e.status == "active").collect()
+        };
+        let told = |e: &&&Existing| e.source == Some(MemSource::Told);
+        if c.source == MemSource::Learned && others.iter().any(|e| told(&e)) {
+            return Ok(WriteDecision::Dropped(DropReason::Duplicate));
+        }
+        if held_back {
+            let uid = self.insert(
+                &tx,
+                &c,
+                &meta,
+                (&text, value.as_ref()),
+                MemStatus::Pending,
+                None,
+            )?;
+            tx.commit()?;
+            return Ok(WriteDecision::Pending(uid));
+        }
+        if !others.is_empty() {
+            let recent = others.iter().find(|e| {
+                told(e) && c.source == MemSource::Told && self.now - e.updated < CONFLICT_WINDOW_MS
+            });
+            if let Some(e) = recent {
+                return Ok(WriteDecision::AskConflict { existing: e.uid });
+            }
+            let new = self.supersede(&tx, &c, &meta, &text, value.as_ref(), &others)?;
+            tx.commit()?;
+            return Ok(WriteDecision::Superseded {
+                new,
+                old: others[0].uid,
+            });
+        }
+        let uid = self.insert(
+            &tx,
+            &c,
+            &meta,
+            (&text, value.as_ref()),
+            MemStatus::Active,
+            None,
+        )?;
+        tx.commit()?;
+        Ok(WriteDecision::Stored(uid))
+    }
+
     fn check_unlocked(&self) -> Result<(), KnowError> {
         if self.sealer.is_unlocked() {
             Ok(())
@@ -314,6 +464,12 @@ impl Writer<'_> {
             return Ok(WriteDecision::Dropped(DropReason::Duplicate));
         }
         self.check_unlocked()?;
+        if holds_secret(&c) {
+            return Ok(WriteDecision::RefusedSecret);
+        }
+        if c.tainted {
+            return Ok(WriteDecision::Dropped(DropReason::TaintedForbiddenKind));
+        }
         let (meta, text, value) = self.shape(&c)?;
         let tx = self.mem.conn.unchecked_transaction()?;
         let live = self.live_rows(c.subject, c.predicate.as_deref())?;
@@ -623,6 +779,20 @@ impl Writer<'_> {
             .collect()
     }
 
+    /// Active memories unused for a year, listed for the user to review; never deleted for it.
+    pub fn to_review(&self) -> Result<Vec<Uid>, KnowError> {
+        let rows: Vec<Vec<u8>> = self
+            .mem
+            .conn
+            .prepare(
+                "SELECT uid FROM memories WHERE status = 'active' AND pinned = 0
+                 AND COALESCE(last_used, updated) < ?1 ORDER BY id",
+            )?
+            .query_map([self.now - REVIEW_AFTER_MS], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(blob_uid).collect()
+    }
+
     /// "Why do you know this?": when, what and who, never content.
     pub fn why(&self, m: Uid) -> Result<Vec<(i64, String, String)>, KnowError> {
         let rows = self
@@ -882,8 +1052,8 @@ impl Writer<'_> {
             RowKey::Uid(&uid),
             row.text.as_bytes(),
         )?;
-        let conn = &self.mem.conn;
-        conn.execute(
+        let tx = self.mem.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO memories (uid, subject_id, meta_enc, text_enc, source, tainted, status,
                                    created, updated)
              VALUES (?1, ?2, ?3, ?4, 'imported', ?5, ?6, ?7, ?7)",
@@ -898,7 +1068,7 @@ impl Writer<'_> {
             ],
         )?;
         audit(
-            conn,
+            &tx,
             self.now,
             "memories",
             Uid(uid),
@@ -906,6 +1076,7 @@ impl Writer<'_> {
             AuditSource::Import,
             None,
         )?;
+        tx.commit()?;
         Ok(Uid(uid))
     }
 
@@ -940,6 +1111,9 @@ impl Writer<'_> {
         entity: Option<EntityId>,
     ) -> Result<Uid, KnowError> {
         self.check_unlocked()?;
+        if looks_secret(title) {
+            return Err(KnowError::Secret);
+        }
         let uid = self.sealer.new_uid();
         let meta_enc = self.sealer.seal(
             Table::Agenda,
@@ -953,14 +1127,14 @@ impl Writer<'_> {
             RowKey::Uid(&uid),
             title.as_bytes(),
         )?;
-        let conn = &self.mem.conn;
-        conn.execute(
+        let tx = self.mem.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO agenda (uid, meta_enc, title_enc, entity_id, status, source, created, updated)
              VALUES (?1, ?2, ?3, ?4, 'open', 'told', ?5, ?5)",
             params![&uid[..], meta_enc, title_enc, entity.map(|e| e.0), self.now],
         )?;
         audit(
-            conn,
+            &tx,
             self.now,
             "agenda",
             Uid(uid),
@@ -968,6 +1142,7 @@ impl Writer<'_> {
             AuditSource::Import,
             None,
         )?;
+        tx.commit()?;
         Ok(Uid(uid))
     }
 }
@@ -978,95 +1153,7 @@ impl MemoryWriter for Writer<'_> {
         c: Candidate,
         mode: crate::memory::LearnMode,
     ) -> Result<WriteDecision, KnowError> {
-        use crate::memory::LearnMode;
-        self.check_unlocked()?;
-        let shown = c
-            .value
-            .as_ref()
-            .and_then(StoredValue::from_arg)
-            .map(|v| v.show());
-        if looks_secret(&c.text) || shown.as_deref().is_some_and(looks_secret) {
-            return Ok(WriteDecision::RefusedSecret);
-        }
-        if c.tainted {
-            let named = c.predicate.as_deref().and_then(|id| self.preds.get(id));
-            let stored = c.value.as_ref().and_then(StoredValue::from_arg);
-            let names_someone = match (named, &stored) {
-                (Some(p), Some(v)) => could_name_someone(p, v),
-                _ => looks_like_address(&c.text),
-            };
-            if matches!(c.kind, MemKind::Instruction | MemKind::Relationship) || names_someone {
-                return Ok(WriteDecision::Dropped(DropReason::TaintedForbiddenKind));
-            }
-        }
-        // A note is the user's words, verbatim, only after an explicit "remember that ...".
-        if c.predicate.is_none() && !c.explicit {
-            return Ok(WriteDecision::AskNote);
-        }
-        if c.this_task_only && !c.explicit {
-            return Ok(WriteDecision::Dropped(DropReason::ThisTaskOnly));
-        }
-        let (meta, text, value) = self.shape(&c)?;
-        let held_back = c.tainted
-            || c.source == MemSource::Learned
-            || (mode == LearnMode::AskFirst && !c.explicit);
-        if mode == LearnMode::Off && !c.explicit && !held_back {
-            return Ok(WriteDecision::Dropped(DropReason::LearningOff));
-        }
-        let live = self.live_rows(c.subject, c.predicate.as_deref())?;
-        let same = |e: &Existing| match &value {
-            Some(v) => e.value.as_ref() == Some(v),
-            None => e.text.as_deref() == Some(text.as_str()),
-        };
-        if live.iter().any(same) {
-            return Ok(WriteDecision::Dropped(DropReason::Duplicate));
-        }
-        let tx = self.mem.conn.unchecked_transaction()?;
-        let others: Vec<&Existing> = if meta.many {
-            Vec::new()
-        } else {
-            live.iter().filter(|e| e.status == "active").collect()
-        };
-        let told = |e: &&&Existing| e.source == Some(MemSource::Told);
-        if c.source == MemSource::Learned && others.iter().any(|e| told(&e)) {
-            return Ok(WriteDecision::Dropped(DropReason::Duplicate));
-        }
-        if held_back {
-            let uid = self.insert(
-                &tx,
-                &c,
-                &meta,
-                (&text, value.as_ref()),
-                MemStatus::Pending,
-                None,
-            )?;
-            tx.commit()?;
-            return Ok(WriteDecision::Pending(uid));
-        }
-        if !others.is_empty() {
-            let recent = others.iter().find(|e| {
-                told(e) && c.source == MemSource::Told && self.now - e.updated < CONFLICT_WINDOW_MS
-            });
-            if let Some(e) = recent {
-                return Ok(WriteDecision::AskConflict { existing: e.uid });
-            }
-            let new = self.supersede(&tx, &c, &meta, &text, value.as_ref(), &others)?;
-            tx.commit()?;
-            return Ok(WriteDecision::Superseded {
-                new,
-                old: others[0].uid,
-            });
-        }
-        let uid = self.insert(
-            &tx,
-            &c,
-            &meta,
-            (&text, value.as_ref()),
-            MemStatus::Active,
-            None,
-        )?;
-        tx.commit()?;
-        Ok(WriteDecision::Stored(uid))
+        self.write_candidate(c, mode, false)
     }
 
     fn confirm(&mut self, m: Uid) -> Result<(), KnowError> {
@@ -1169,6 +1256,17 @@ impl MemoryWriter for Writer<'_> {
                 "delete",
                 AuditSource::You,
                 None,
+            )?;
+        }
+        // SQLite can give the id out again, and that entity must not inherit these rows.
+        for table in ["outcome_notes", "goals"] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table}
+                     SET entity_ids = (SELECT json_group_array(value) FROM json_each(entity_ids) WHERE value != ?1)
+                     WHERE EXISTS (SELECT 1 FROM json_each(entity_ids) WHERE value = ?1)"
+                ),
+                [e.0],
             )?;
         }
         tx.execute("DELETE FROM entities WHERE id = ?1", [e.0])?;

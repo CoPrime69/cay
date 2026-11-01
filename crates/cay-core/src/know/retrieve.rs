@@ -82,6 +82,12 @@ pub struct MemLine {
     pub from_untrusted: bool,
 }
 
+impl Drop for MemLine {
+    fn drop(&mut self) {
+        wipe_string(std::mem::take(&mut self.text));
+    }
+}
+
 impl fmt::Debug for MemLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MemLine")
@@ -142,18 +148,22 @@ impl fmt::Debug for MemIndex {
     }
 }
 
+fn wipe_rows(rows: &mut Vec<IndexRow>, postings: &mut HashMap<String, Vec<(u32, u16)>>) {
+    for row in rows.drain(..) {
+        wipe_string(row.text);
+        wipe_string(row.domain);
+    }
+    for (term, _) in postings.drain() {
+        wipe_string(term);
+    }
+}
+
 impl Drop for MemIndex {
     fn drop(&mut self) {
-        for row in self.rows.drain(..) {
-            wipe_string(row.text);
-        }
-        for (term, _) in self.postings.drain() {
-            wipe_string(term);
-        }
+        wipe_rows(&mut self.rows, &mut self.postings);
         for (_, name) in self.entity_names.drain() {
             wipe_string(name);
         }
-        self.names.zero();
     }
 }
 
@@ -176,6 +186,14 @@ fn predicate_terms(preds: &Predicates, lexicon: &Lexicon) -> HashMap<String, Vec
         .collect()
 }
 
+/// One more of a word in row `index`, which is the last row its list can have.
+fn count_word(posts: &mut Vec<(u32, u16)>, index: u32) {
+    match posts.last_mut() {
+        Some((row, count)) if *row == index => *count = count.saturating_add(1),
+        _ => posts.push((index, 1)),
+    }
+}
+
 struct Builder<'a> {
     sealer: &'a Sealer,
     lexicon: &'a Lexicon,
@@ -184,6 +202,13 @@ struct Builder<'a> {
     postings: HashMap<String, Vec<(u32, u16)>>,
     lengths: Vec<u32>,
     deadline: Option<Instant>,
+}
+
+/// A build that gives up holds as much opened text as one that finishes.
+impl Drop for Builder<'_> {
+    fn drop(&mut self) {
+        wipe_rows(&mut self.rows, &mut self.postings);
+    }
 }
 
 impl Builder<'_> {
@@ -195,22 +220,27 @@ impl Builder<'_> {
     fn push(&mut self, row: IndexRow, predicate: Option<&str>) {
         let index = self.rows.len() as u32;
         let mut words = normalise(&row.text, self.lexicon);
-        if let Some(extra) = predicate.and_then(|p| self.terms.get(p)) {
-            words.extend(extra.iter().cloned());
-        }
-        self.lengths.push(words.len() as u32);
-        words.sort_unstable();
-        let mut i = 0;
-        while i < words.len() {
-            let run = words[i..].iter().take_while(|w| **w == words[i]).count();
-            self.postings
-                .entry(std::mem::take(&mut words[i]))
-                .or_default()
-                .push((index, run.min(usize::from(u16::MAX)) as u16));
-            for w in &mut words[i + 1..i + run] {
-                wipe_string(std::mem::take(w));
+        let extra = predicate.and_then(|p| self.terms.get(p));
+        self.lengths
+            .push((words.len() + extra.map_or(0, Vec::len)) as u32);
+        for word in words.drain(..) {
+            match self.postings.get_mut(&word) {
+                Some(posts) => {
+                    count_word(posts, index);
+                    wipe_string(word);
+                }
+                None => {
+                    self.postings.insert(word, vec![(index, 1)]);
+                }
             }
-            i += run;
+        }
+        for term in extra.into_iter().flatten() {
+            match self.postings.get_mut(term) {
+                Some(posts) => count_word(posts, index),
+                None => {
+                    self.postings.insert(term.clone(), vec![(index, 1)]);
+                }
+            }
         }
         self.rows.push(row);
     }
@@ -243,7 +273,10 @@ impl MemIndex {
             return Ok(None);
         }
         let (names, entity_names) = name_table(mem, sealer, &lexicon)?;
-        let (rows, postings, lengths) = (b.rows, b.postings, b.lengths);
+        let rows = std::mem::take(&mut b.rows);
+        let postings = std::mem::take(&mut b.postings);
+        let lengths = std::mem::take(&mut b.lengths);
+        drop(b);
         let average_length =
             lengths.iter().map(|&n| n as f32).sum::<f32>() / lengths.len().max(1) as f32;
         Ok(Some(MemIndex {

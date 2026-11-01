@@ -206,6 +206,9 @@ impl Memory {
 
     /// A fact's value, for the panel; `None` when there is no such fact.
     pub fn fact_value(&self, sealer: &Sealer, key: &Label) -> Result<Option<Reading>, DbError> {
+        if !sealer.is_unlocked() {
+            return Err(DbError::Locked);
+        }
         let sealed: Option<Vec<u8>> = self
             .conn
             .query_row(
@@ -297,6 +300,9 @@ impl Memory {
         sealer: &Sealer,
         id: AliasId,
     ) -> Result<Option<(Reading, Reading)>, DbError> {
+        if !sealer.is_unlocked() {
+            return Err(DbError::Locked);
+        }
         let row = self
             .conn
             .query_row(
@@ -471,21 +477,26 @@ impl Memory {
 
     /// "Forget everything": deletes both keys first, so a crash at any later point leaves nothing
     /// readable in the file, its log or its free pages, then empties every table that holds what
-    /// the user said or did, makes new keys, vacuums and truncates the write-ahead log. The schema
-    /// version, update state and state history stay; none holds user text. A mark written first
-    /// lets [`Memory::open_sealed`] finish a forget that a crash cut short.
+    /// the user said or did, makes new keys, vacuums, removes any file set aside after a lost key
+    /// and truncates the write-ahead log. The schema version, update state and state history stay;
+    /// none holds user text. A mark written first lets [`Memory::open_sealed`] finish a forget that
+    /// a crash cut short. The caller drops its `MemIndex` and zeroes its `Aliases` too.
     ///
     /// An error may come after the keys or rows went, so the caller must not claim it worked and
     /// may call again: [`DbError::LogInUse`] means old pages remain until a reader ends.
     pub fn forget_everything(&self, sealer: &mut Sealer) -> Result<(), DbError> {
+        let resuming = self.forget_interrupted()?;
         self.conn.execute(
             "INSERT OR REPLACE INTO update_state (k, v) VALUES (?1, '1')",
             [FORGETTING],
         )?;
         if let Err(e) = sealer.delete_data_key() {
-            // Nothing is gone yet, and the user was told it failed: do not finish it at next start.
-            self.conn
-                .execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
+            // Nothing is gone yet, and the user is told it failed: do not finish it at next start.
+            // A forget a crash cut short stays marked: nobody told the user it did not happen.
+            if !resuming {
+                self.conn
+                    .execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
+            }
             return Err(e);
         }
         sealer.delete_lookup_key()?;
@@ -500,8 +511,9 @@ impl Memory {
         )?;
         tx.execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
         tx.commit()?;
-        sealer.create_missing_keys()?;
+        sealer.make_new_keys()?;
         self.conn.execute_batch("VACUUM")?;
+        self.remove_set_aside_files()?;
         if self.truncate_log()? {
             Ok(())
         } else {
