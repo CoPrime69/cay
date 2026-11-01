@@ -462,6 +462,9 @@ bar in a release build and 100 ms in the debug build CI runs).
 - **Labels.** "click Projects" against the names of the elements on screen is not matched yet:
   `Context` carries no element list until the overlay supplies one, so such an utterance misses
   and the model reads it.
+- **App-provided lists.** Audio devices, Steam accounts and other lists an app provides are not
+  snapped in L0 yet: no such list reaches `Context`, so a name not saved as an alias stays as the
+  words said and the skill matches it against the list.
 - **Provenance.** A slot's text is the words as said, with `Transcript` provenance over exactly
   those words; a snapped name is the alias, with `Alias` provenance.
 - **Alias snapping.** `router::alias` matches a name against the user's aliases of the slot's
@@ -470,7 +473,9 @@ bar in a release build and 100 ms in the debug build CI runs).
   "Mannan" and "Manan" alike), and a name that matches only some of an alias's words ("Rahul"
   against "Rahul Bhai") scores less than a whole match. One alias above the threshold and clear of
   the next is the snap; two close ones are `Several`, which L0 turns into a miss, never a pick. The
-  thresholds are estimates until the dev split calibrates them.
+  thresholds are estimates until the dev split calibrates them. Ties are not broken by use counts
+  yet: alias rows carry none until the memory aliases table supplies them, so a near-tie is
+  `Several`.
 - **Why not `frizbee`.** It is a local-alignment scorer built for filtering long lists as you type:
   it ignores alias text the name does not cover, so a misheard "Rahool" scores alike against
   "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.
