@@ -867,9 +867,20 @@ decides nothing here.
   the task; `Unknown` is reported and the task goes on. A `read` skill whose preview says it would do
   more is stopped, since nothing marked it as one that may act. `SkillRegistry` holds the skill
   objects beside the manifests.
-- **Not here yet.** Composite expansion, the runtime classifier, the action log, the file-based
+- **Composites.** `exec::composite` expands a composite line into its manifest's `[[steps]]` before
+  the loop starts, and each step takes its class, card and locks from its own manifest; the composite
+  has no class of its own. `$arg` copies the line's argument with its provenance. `$n` and `$n.field`
+  are the output of step `n` (a field is a string, or a list of exactly one: several venvs stop the
+  chain before the delete), labelled with that step's index in the expanded plan, which is the
+  number `record_output`, the events and the saved step all count, so a delete's target can come only
+  from a local listing. `alias:me` is the one live row of that name in the argument's table, and is
+  added to the aliases the plan names; none or two stop the chain. A fixed value has `Manifest`
+  provenance, which steers a step and never names a recipient. A step whose required input comes only
+  from an absent optional argument is skipped; a reference to it stops the chain. The flag forms (a
+  negated account, the Wi-Fi trigger pair) are not built, so a line carrying a flag is refused
+  rather than run without it.
+- **Not here yet.** The runtime classifier, the action log, the file-based
   registry loader, model calls inside a step, releasing `input` between batches during `run` with
   the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
   `run` fails the line, and nothing retries it), and ending or folding a card when it expires
-  (`on_reply` only stops counting it). A composite line fails with a plain message until expansion
-  lands.
+  (`on_reply` only stops counting it).

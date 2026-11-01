@@ -79,6 +79,8 @@ pub enum ArgProvenance {
     AppList { list: Arc<str> },
     /// A saved trigger's own arguments.
     Trigger(TriggerId),
+    /// A fixed value in a composite's manifest. Never a page's or a model's, and never a recipient.
+    Manifest,
 }
 
 impl Arg {

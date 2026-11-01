@@ -1,6 +1,7 @@
 //! The step loop, on the task's worker thread: check, preview, gate, locks, run, verify. It talks to
 //! the coordinator only through channels, so it reaches the scheduler through its commands.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -10,14 +11,15 @@ use cay_skill_api::card::{Card, Fingerprint};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{CardId, ProfileId, TaskId, WindowId};
 use cay_skill_api::lock::{HeldLocks, Lock};
-use cay_skill_api::manifest::{Manifest, SideEffect};
-use cay_skill_api::plan::{Plan, PlanLine};
+use cay_skill_api::manifest::{ArgName, Manifest, SideEffect};
+use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{
     CancelToken, Ctx, ExtensionApi, MemoryView, Precheck, Preview, PreviewLine, Skill, SkillError,
     UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
 
+use super::composite::{Step, expand_plan, output_field};
 use super::gate::{Gate, gate_for};
 use super::{StepContext, StepPlan, TaskProvenance};
 use crate::sched::SchedCmd;
@@ -91,8 +93,9 @@ pub struct TaskRun<'a> {
     pub target: Option<WindowId>,
     /// Set by the coordinator on a stop; a running skill checks it between sub-steps.
     pub cancel: CancelToken,
-    /// The line to start at: the scheduler's saved step after a restart, else 0. Earlier lines have
-    /// run and never run again; their outputs are gone, so a line that needs one fails.
+    /// The step of the expanded plan to start at: the scheduler's saved step after a restart, else
+    /// 0. Earlier steps have run and never run again; their outputs are gone, so a step that needs
+    /// one fails.
     pub start: usize,
 }
 
@@ -128,29 +131,39 @@ impl From<SkillError> for Stop {
 }
 
 impl Executor<'_> {
-    /// Runs the task's lines in order and ends the task. Every line runs at most once: nothing here
-    /// retries, and a failed line ends the task.
+    /// Expands the plan, runs its steps in order and ends the task. Every step runs at most once:
+    /// nothing here retries, and a failed step ends the task. The `line` of every event counts these
+    /// steps, so a composite's are told apart.
     pub fn run_task(&self, run: &TaskRun, prov: &mut TaskProvenance) {
+        let expanded = expand_plan(run.plan, self.reg.manifests(), self.memory);
+        let expanded = match expanded {
+            Ok(e) => e,
+            Err(why) => return self.fail(run, run.start, why),
+        };
+        for id in expanded.named_aliases {
+            prov.name_alias(id);
+        }
         let mut outputs = vec![None; run.start];
-        for (i, line) in run.plan.lines.iter().enumerate().skip(run.start) {
+        for (i, step) in expanded.steps.iter().enumerate().skip(run.start) {
             if run.cancel.is_cancelled() {
                 return;
             }
-            match self.run_line(run, prov, i, line, &outputs) {
+            match self.run_line(run, prov, i, step, &outputs) {
                 Ok(output) => outputs.push(output),
                 Err(Stop::Quiet) => return,
-                Err(Stop::Failed(why)) => {
-                    self.send(TaskEvent::Failed {
-                        task: run.id,
-                        line: i,
-                        why,
-                    });
-                    self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
-                    return;
-                }
+                Err(Stop::Failed(why)) => return self.fail(run, i, why),
             }
         }
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));
+    }
+
+    fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
+        self.send(TaskEvent::Failed {
+            task: run.id,
+            line,
+            why,
+        });
+        self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
     }
 
     fn run_line(
@@ -158,17 +171,18 @@ impl Executor<'_> {
         run: &TaskRun,
         prov: &mut TaskProvenance,
         i: usize,
-        line: &PlanLine,
+        step: &Step,
         outputs: &[Option<String>],
     ) -> Result<Option<String>, Stop> {
         let missing = || Stop::Failed(UserText("I can't do that yet.".into()));
+        let line = &step.line;
         let m = self
             .reg
             .manifests()
             .get(&line.skill.0)
             .ok_or_else(missing)?;
         let skill = self.reg.get(&line.skill).ok_or_else(missing)?;
-        let args = resolve(&line.args, outputs)?;
+        let args = resolve(&line.args, &step.fields, outputs)?;
         let timeout = Duration::from_millis(u64::from(m.timeout_ms));
         self.send(TaskEvent::Sched(SchedCmd::StepStarted {
             task: run.id,
@@ -260,7 +274,7 @@ impl Executor<'_> {
                 )));
             }
             let fingerprint = self.fingerprint(&precheck, &preview);
-            let id = CardId(run.id.0.wrapping_mul(16).wrapping_add(i as u32));
+            let id = CardId(run.id.0.wrapping_mul(256).wrapping_add(i as u32));
             match gate_for(&sc, fingerprint.clone(), id, Instant::now()) {
                 Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
                 Gate::Run { offer_undo } => {
@@ -559,13 +573,25 @@ fn look(skill: &dyn Skill, args: &Args, ctx: &Ctx) -> Result<(Precheck, Preview)
     Ok((precheck, preview))
 }
 
-/// An earlier line's output becomes text labelled with that line, never the user's words.
-fn resolve(args: &Args, outputs: &[Option<String>]) -> Result<Args, Stop> {
+/// An earlier step's output, or the field of it a composite names, becomes text labelled with that
+/// step, never the user's words.
+fn resolve(
+    args: &Args,
+    fields: &BTreeMap<ArgName, String>,
+    outputs: &[Option<String>],
+) -> Result<Args, Stop> {
     let mut out = args.clone();
-    for arg in out.0.values_mut() {
+    for (name, arg) in &mut out.0 {
         if let ArgValue::Ref(line) = arg.value() {
             let line = *line;
-            let text = outputs.get(line).cloned().flatten();
+            let text = outputs
+                .get(line)
+                .cloned()
+                .flatten()
+                .and_then(|t| match fields.get(name) {
+                    Some(field) => output_field(&t, field),
+                    None => Some(t),
+                });
             let resolved =
                 text.and_then(|t| Arg::new(ArgValue::Text(t), ArgProvenance::Ref { line }));
             *arg = resolved.ok_or_else(|| {

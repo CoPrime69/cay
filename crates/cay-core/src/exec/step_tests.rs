@@ -30,13 +30,14 @@ use crate::skills::SkillRegistry;
 const WORDS: &str = "whatsapp Mom running late";
 const ID: TaskId = TaskId(1);
 
-struct NoMemory;
-impl MemoryView for NoMemory {
+/// Holds only the user's own Instagram row, which `alias:me` names.
+struct Memory;
+impl MemoryView for Memory {
     fn fact(&self, _: &str) -> Option<String> {
         None
     }
     fn aliases(&self, _: &str) -> Vec<(AliasId, String, String, bool)> {
-        Vec::new()
+        vec![(AliasId(50), "me".into(), "My own".into(), false)]
     }
     fn place(&self, _: &str, _: Option<&str>) -> Option<String> {
         None
@@ -69,6 +70,8 @@ struct Fake {
     hold: Option<Arc<AtomicBool>>,
     /// The recipient of the last preview.
     world: Arc<Mutex<String>>,
+    /// The text arguments `run` was given, as "name=value".
+    ran_with: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -91,6 +94,7 @@ impl Fake {
             cancels: None,
             hold: None,
             world: Arc::default(),
+            ran_with: Arc::default(),
         }
     }
 
@@ -170,8 +174,15 @@ impl Skill for Fake {
         }
         Ok(p)
     }
-    fn run(&self, _: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
+    fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
         self.note("run", ctx);
+        for name in args.0.keys() {
+            let value = args.text(name).unwrap_or("?");
+            self.ran_with
+                .lock()
+                .unwrap()
+                .push(format!("{name}={value}"));
+        }
         if let Some(c) = &self.cancels {
             c.cancel();
         }
@@ -266,7 +277,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
     let exec = Executor {
         reg: &reg,
         platform: &platform,
-        memory: &NoMemory,
+        memory: &Memory,
         ext: None,
         to_coord,
         from_coord,
@@ -1099,4 +1110,182 @@ proptest! {
             prop_assert!(r.cards <= fresh, "{} cards, {fresh} answers", r.cards);
         }
     }
+}
+
+// ---- composites ------------------------------------------------------------------------------
+
+fn step_fake(
+    id: &str,
+    log: &Arc<Mutex<Vec<String>>>,
+    preview: Preview,
+    output: Option<&str>,
+) -> Fake {
+    let mut f = Fake::new(id, log, preview);
+    f.output = output.map(String::from);
+    f
+}
+
+const ZIP_WORDS: &str = "status of intern app then zip project A";
+
+/// A plain line, so a composite's `$n` and the task's step numbers differ, then `project.clean_zip`.
+fn zip_plan() -> Plan {
+    let t = transcript(ZIP_WORDS);
+    let status = line("git.status", args(vec![("dir", said(&t, 3, 4))]));
+    let chain = line("project.clean_zip", args(vec![("project", said(&t, 7, 8))]));
+    plan(PlanSource::L0, &t, vec![status, chain])
+}
+
+fn zip_skills(log: &Arc<Mutex<Vec<String>>>) -> (Vec<Arc<dyn Skill>>, Arc<Mutex<Vec<String>>>) {
+    let read = plain_preview(C::Navigate);
+    let recycle = step_fake("fs.recycle", log, plain_preview(C::Destructive), None);
+    let seen = recycle.ran_with.clone();
+    let skills: Vec<Arc<dyn Skill>> = vec![
+        Arc::new(step_fake("git.status", log, read.clone(), None)),
+        Arc::new(step_fake(
+            "fs.find_project",
+            log,
+            read.clone(),
+            Some(r#"{"path":"C:/p"}"#),
+        )),
+        Arc::new(step_fake(
+            "py.find_venvs",
+            log,
+            read,
+            Some(r#"{"paths":["C:/p/.venv"]}"#),
+        )),
+        Arc::new(recycle),
+        Arc::new(step_fake(
+            "fs.zip",
+            log,
+            plain_preview(C::LocalUndoable),
+            None,
+        )),
+    ];
+    (skills, seen)
+}
+
+#[test]
+fn a_composites_delete_waits_for_yes_and_takes_its_target_from_the_local_listing() {
+    let log = Arc::default();
+    let (skills, seen) = zip_skills(&log);
+    let ran = drive(
+        &zip_plan(),
+        skills,
+        vec![Say::Answer(CardAnswer::Confirmed)],
+    );
+    assert_eq!(ran.state, TaskState::Done, "{:?}", ran.events);
+    assert_eq!(ran.cards, 1, "only the delete waits");
+    assert_eq!(*seen.lock().unwrap(), ["target=C:/p/.venv"]);
+    let runs = logged(&log).iter().filter(|l| l.starts_with("run")).count();
+    assert_eq!(runs, 5);
+}
+
+#[test]
+fn declining_a_composites_delete_stops_the_rest_of_the_chain() {
+    let log = Arc::default();
+    let (skills, _) = zip_skills(&log);
+    let ran = drive(&zip_plan(), skills, vec![Say::Answer(CardAnswer::Declined)]);
+    assert_eq!(ran.cards, 1);
+    let runs = logged(&log).iter().filter(|l| l.starts_with("run")).count();
+    assert_eq!(runs, 3, "the three reads, and no delete or zip");
+}
+
+#[test]
+fn a_composites_several_venvs_stop_the_chain_before_the_delete() {
+    let log = Arc::default();
+    let read = plain_preview(C::Navigate);
+    let skills: Vec<Arc<dyn Skill>> = vec![
+        Arc::new(step_fake("git.status", &log, read.clone(), None)),
+        Arc::new(step_fake(
+            "fs.find_project",
+            &log,
+            read.clone(),
+            Some(r#"{"path":"C:/p"}"#),
+        )),
+        Arc::new(step_fake(
+            "py.find_venvs",
+            &log,
+            read,
+            Some(r#"{"paths":["C:/p/a","C:/p/b"]}"#),
+        )),
+    ];
+    let ran = drive(&zip_plan(), skills, Vec::new());
+    assert!(matches!(ran.state, TaskState::Failed { .. }));
+    assert_eq!(ran.cards, 0);
+}
+
+#[test]
+fn a_composites_send_gets_its_own_send_card_with_a_chat_from_the_users_words() {
+    let log = Arc::default();
+    let words = "send Manan the latest reel from my dms";
+    let t = transcript(words);
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("reel_to_whatsapp", args(vec![("to", said(&t, 2, 2))]))],
+    );
+    let read = plain_preview(C::Navigate);
+    let send = step_fake("whatsapp.send", &log, send_preview("https://reel/1"), None);
+    let seen = send.ran_with.clone();
+    let skills: Vec<Arc<dyn Skill>> = vec![
+        Arc::new(step_fake("instagram.open_thread", &log, read.clone(), None)),
+        Arc::new(step_fake(
+            "instagram.latest_shared",
+            &log,
+            read,
+            Some(r#"{"url":"https://reel/1"}"#),
+        )),
+        Arc::new(send),
+    ];
+    let ran = drive(&p, skills, vec![Say::Answer(CardAnswer::Confirmed)]);
+    assert_eq!(ran.state, TaskState::Done, "{:?}", ran.events);
+    assert_eq!(ran.cards, 1);
+    assert_eq!(ran.titles[0], "WhatsApp \u{2192} Mom (college)");
+    assert_eq!(*seen.lock().unwrap(), ["chat=Manan", "text=https://reel/1"]);
+}
+
+#[test]
+fn a_composites_send_never_goes_out_of_a_card_that_does_not_show_its_text() {
+    let log = Arc::default();
+    let words = "send Manan the latest reel from my dms";
+    let t = transcript(words);
+    let p = plan(
+        PlanSource::L0,
+        &t,
+        vec![line("reel_to_whatsapp", args(vec![("to", said(&t, 2, 2))]))],
+    );
+    let read = plain_preview(C::Navigate);
+    let skills: Vec<Arc<dyn Skill>> = vec![
+        Arc::new(step_fake("instagram.open_thread", &log, read.clone(), None)),
+        Arc::new(step_fake(
+            "instagram.latest_shared",
+            &log,
+            read,
+            Some(r#"{"url":"https://other/2"}"#),
+        )),
+        Arc::new(step_fake(
+            "whatsapp.send",
+            &log,
+            send_preview("https://reel/1"),
+            None,
+        )),
+    ];
+    let ran = drive(&p, skills, vec![Say::Answer(CardAnswer::Confirmed)]);
+    assert_eq!(ran.cards, 0);
+    assert!(matches!(ran.state, TaskState::Failed { .. }));
+    assert!(!logged(&log).iter().any(|l| l == "run input"));
+}
+
+#[test]
+fn a_restart_inside_a_composite_goes_on_from_the_saved_step_and_never_repeats_one() {
+    let log = Arc::default();
+    let (skills, _) = zip_skills(&log);
+    let o = Opts {
+        start: 4,
+        ..Opts::default()
+    };
+    let ran = drive_with(&zip_plan(), skills, Vec::new(), o);
+    // Step 4 is the zip, whose `$0.path` output went with the crash, so it fails without running.
+    assert!(matches!(ran.state, TaskState::Failed { .. }));
+    assert!(!logged(&log).iter().any(|l| l.starts_with("run")));
 }
