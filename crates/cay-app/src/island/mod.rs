@@ -535,7 +535,7 @@ impl Island {
         };
         let id = only.card.id;
         match key {
-            Key::Enter if !modified => self.press(id, repeat, now, out),
+            Key::Enter if !modified => self.press(id, Key::Enter, repeat, now, out),
             Key::Escape if self.armed(only, now) => {
                 out.push(Effect::Send(UiCommand::Dismiss { card: id, at: now }));
             }
@@ -572,7 +572,7 @@ impl Island {
             .find(|c| c.card.number == Some(n))
             .map(|c| c.card.id)
         {
-            self.press(id, repeat, now, out);
+            self.press(id, Key::Char(char::from(b'0' + n)), repeat, now, out);
             return;
         }
         let open = self.cards.iter().find(|c| match &c.card.accepts {
@@ -654,14 +654,14 @@ impl Island {
         }
     }
 
-    fn press(&mut self, id: CardId, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+    fn press(&mut self, id: CardId, key: Key, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
         let Some(c) = self.cards.iter().find(|c| c.card.id == id) else {
             return;
         };
         if !self.armed(c, now) {
             return;
         }
-        let key_held = repeat || c.held.contains(&Key::Enter);
+        let key_held = repeat || c.held.contains(&key);
         if key_held {
             return;
         }

@@ -59,9 +59,7 @@ impl IslandHandler for Script {
     }
 }
 
-fn run(
-    set_up: impl FnOnce(&WinOverlay, HWND, &UiWaker) -> Until,
-) -> Vec<IslandInput> {
+fn run(set_up: impl FnOnce(&WinOverlay, HWND, &UiWaker) -> Until) -> Vec<IslandInput> {
     let (ui, overlay, _tray, waker) = UiLoop::new(UiOptions {
         fixed_origin: Some(OFF_SCREEN),
     })
@@ -265,11 +263,13 @@ fn a_frame_is_presented_and_timed() {
 
 #[test]
 fn an_accessibility_client_reads_fills_and_presses_the_field() {
+    let client = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let keep = client.clone();
     let inputs = run(|overlay, hwnd, _| {
         overlay.show(Anchor::Primary, typing(1, "old")).unwrap();
         let raw = hwnd.0 as usize;
         // UI Automation must not run on the thread that owns the window.
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             // SAFETY: this thread starts its own apartment, and each call takes live interfaces.
             unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
@@ -303,11 +303,14 @@ fn an_accessibility_client_reads_fills_and_presses_the_field() {
                 invoke.Invoke().unwrap();
             }
         });
+        *keep.lock().unwrap() = Some(handle);
         Box::new(|inputs| {
             inputs
                 .iter()
                 .any(|i| matches!(i, IslandInput::Control(ControlId(1))))
         })
     });
+    // The client must finish with COM before the process can end around it.
+    client.lock().unwrap().take().unwrap().join().unwrap();
     assert!(inputs.contains(&IslandInput::SetText("open notepad".into())));
 }

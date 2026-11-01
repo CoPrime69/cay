@@ -1066,3 +1066,29 @@ The island is built in three layers, so its look can change without touching wha
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
   list lands. A focused control has no ring, so Tab and Space do nothing yet.
 
+## 18. Coordinator
+
+`cay-app::coord` is the one thread that joins the hotkey machine, the rules router, the scheduler,
+the workers and the island. It owns their state, talks to everything through channels, and waits only
+in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
+
+- **Hotkeys.** The main and stop chords are registered at start; one another app holds is said once and
+  the tray still works. An event for an id no longer registered is dropped. A closed event channel
+  counts as every key released. Esc is registered only while the listening island shows, never over
+  a card, and is freed the moment that ends.
+- **Typed lines.** The rules route a line. A plan becomes a task; a miss says models aren't available
+  until the model path lands. A line from the text box is never a reply, since no card shows beside it.
+- **Answers.** Each carries the time of its input, and a typed reply the time of its first key, so
+  what began before a card armed never counts however late it arrives. Expired cards are taken out at the
+  real time first. `on_reply` decides; a card's expiry ends its task as "not done".
+- **Typing rule without a hook.** While a step waits for `input`, the coordinator reads the age of
+  the user's last input. Input within 300 ms (est.) of the island's own gesture is that gesture.
+- **Stop.** The stop hotkey or button lets go of held keys, plays the cue, stops every task in one
+  scheduler call and cancels each worker.
+- **Undo** is a task of its own, so a stop ends it like any other.
+- **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. Task rows are
+  not written, so nothing resumes after a restart. Memory and aliases are empty; a card's `Pick`,
+  "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
+  (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,
+  and most of `Platform` beyond the backends listed in "Windows backend", which refuse with `Unsupported`.
+

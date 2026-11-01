@@ -914,6 +914,29 @@ fn a_digit_presses_the_card_with_that_number() {
 }
 
 #[test]
+fn a_digit_held_when_the_numbered_card_appeared_does_not_press_it() {
+    let mut t = T::new();
+    let now = t.now;
+    t.focus();
+    t.down(Key::Char('1'), false);
+    let mut a = delete(1, now);
+    a.number = Some(1);
+    t.ev(UiEvent::Card(a));
+    t.tick(ARM);
+    let out = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert!(commands(&out).is_empty());
+    t.input(IslandInput::KeyUp(Key::Char('1')));
+    let out = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert_eq!(commands(&out).len(), 1);
+}
+
+#[test]
 fn a_card_gone_leaves_the_rest_and_the_island_hides_after_the_last() {
     let mut t = T::new();
     let now = t.now;

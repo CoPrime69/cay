@@ -33,6 +33,7 @@ keys! {
     CARD_NEEDS = "card_needs",
     NO_CARD = "no_card",
     HOTKEY_BUSY = "hotkey_busy",
+    UNDOING = "undoing",
 }
 
 fn table() -> &'static Table {

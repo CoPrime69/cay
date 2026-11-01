@@ -21,12 +21,16 @@ use cay_platform::{
     Scene, Toast, Tray, TrayIcon, View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetSystemMetricsForDpi,
@@ -252,6 +256,22 @@ impl Tray for WinTray {
         self.overlay.send(Cmd::Menu(items.to_vec()));
     }
 }
+
+/// Held for the process's life. `Err` when another `cay.exe` for this user holds it.
+pub fn already_running() -> Result<Instance> {
+    // SAFETY: the name is static; the handle is owned by the value returned.
+    let handle = unsafe { CreateMutexW(None, false, w!("Local\\CayApp")) }.map_err(from_hresult)?;
+    // SAFETY: reads this thread's last error, set by the call above.
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // SAFETY: this value owns the handle and nothing else uses it.
+        let _ = unsafe { CloseHandle(handle) };
+        return Err(PlatformError::Busy);
+    }
+    Ok(Instance(handle))
+}
+
+/// See [`already_running`]; the OS frees it when the process ends.
+pub struct Instance(#[allow(dead_code)] HANDLE);
 
 /// Wakes the UI thread from any thread.
 #[derive(Clone)]

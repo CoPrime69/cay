@@ -77,13 +77,24 @@ impl fmt::Debug for Request {
 impl WinWindows {
     /// Starts the window thread and its foreground hook.
     pub fn new() -> Result<Self> {
+        Self::start(true)
+    }
+
+    /// Without the rectangle hook, whose callback wakes this thread for every cursor and caret move
+    /// in the foreground process. For a Cay with nothing that reads `Fullscreen` or `Resized`, so
+    /// that idle costs no wakeups.
+    pub fn focus_only() -> Result<Self> {
+        Self::start(false)
+    }
+
+    fn start(track_moves: bool) -> Result<Self> {
         let (requests, inbox) = unbounded();
         let (sender, events) = unbounded();
         let (ready_tx, ready) = bounded(1);
         let thread = thread::Builder::new()
             .name("cay-windows".into())
             .stack_size(STACK)
-            .spawn(move || run(&inbox, &sender, &ready_tx))
+            .spawn(move || run(&inbox, &sender, &ready_tx, track_moves))
             .map_err(|e| crate::error::from_io(&e))?;
         let thread_id = ready.recv().map_err(|_| GONE)??;
         Ok(Self {
@@ -264,7 +275,12 @@ fn bring_forward(w: WindowId) -> Result<()> {
     Ok(())
 }
 
-fn run(inbox: &Receiver<Request>, events: &Sender<WindowEvent>, ready: &Sender<Result<u32>>) {
+fn run(
+    inbox: &Receiver<Request>,
+    events: &Sender<WindowEvent>,
+    ready: &Sender<Result<u32>>,
+    track_moves: bool,
+) {
     // SAFETY: creates this thread's message queue before its id is handed out; `msg` is live.
     let thread_id = unsafe {
         let mut msg: MSG = zeroed();
@@ -296,7 +312,7 @@ fn run(inbox: &Receiver<Request>, events: &Sender<WindowEvent>, ready: &Sender<R
         if w.is_null() {
             return;
         }
-        if needs_rehook(pid, hooked_pid) {
+        if track_moves && needs_rehook(pid, hooked_pid) {
             unhook(move_hook);
             move_hook = set_hook(EVENT_OBJECT_LOCATIONCHANGE, pid);
             hooked_pid = pid;
