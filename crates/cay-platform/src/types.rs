@@ -463,6 +463,46 @@ impl fmt::Debug for RecycleReceipt {
     }
 }
 
+/// Why a recycle failed, and what it left in the Recycle Bin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecycleError {
+    pub cause: PlatformError,
+    /// What went to the Bin and could not be put back, ready for [`Files::restore`] once the cause
+    /// is cleared. Empty when every path is where it was. Its `Debug` counts the paths.
+    ///
+    /// [`Files::restore`]: crate::Files::restore
+    pub left_in_bin: RecycleReceipt,
+}
+
+impl From<PlatformError> for RecycleError {
+    fn from(cause: PlatformError) -> Self {
+        RecycleError {
+            cause,
+            left_in_bin: RecycleReceipt {
+                items: Vec::new(),
+                size: 0,
+            },
+        }
+    }
+}
+
+impl fmt::Display for RecycleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}; {} items left in the Recycle Bin",
+            self.cause,
+            self.left_in_bin.items.len()
+        )
+    }
+}
+
+impl std::error::Error for RecycleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 /// The clipboard's contents before Cay pasted, to put back after.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClipSnapshot {

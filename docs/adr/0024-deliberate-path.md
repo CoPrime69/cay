@@ -8,7 +8,7 @@
 ## Context
 
 The router returns one grammar line in under a second; it does not plan goals that need research,
-comparison, questions and follow-through. Prakhar allows about 2 s for reasoning and more RAM where it
+comparison, questions and follow-through. The maintainer allows about 2 s for reasoning and more RAM where it
 materially helps, while the <1 s bar for commands stays. On the baseline laptop the router (1.65 GB) and
 Srota (1.77–1.81 GB) share 6 GB of VRAM. Free VRAM is 5.2–5.6 GB in Optimus mode and 4.3–5.2 GB in MUX
 mode, with a 0.5 GB margin kept (plan section 3.7). Plan section 23.9.2 has the arithmetic.
@@ -91,7 +91,7 @@ Option 1.
   - correct asks ≥0.95;
   - routing within 1 point of S5;
   - a free-plan card ≤3.4 s p95 typed.
-- **If A misses.** If A's free plans miss and the 4B (B′) meets the bar, Prakhar chooses between B′ and
+- **If A misses.** If A's free plans miss and the 4B (B′) meets the bar, the maintainer chooses between B′ and
   templates only (question 45). The cap rises only in that state, and only on his answer (question 46).
 - **The cap.** The 2 GB cap's value stays in every state. The cap check holds it per state, so a
   free-planning state or a strong-GPU tier after v1 (options 2 or 4 on ≥8 GB of VRAM) can carry its own

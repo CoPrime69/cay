@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from forbidden_words import changelog_sections, find, load_terms
+from forbidden_words import BANNED_FILE, banned_hash, changelog_sections, find, has_banned, load_terms
 from test_changelog import git
 
 SCRIPT = str(Path(__file__).with_name("forbidden_words.py"))
@@ -71,9 +71,31 @@ class FindTest(unittest.TestCase):
         self.assertEqual(find(terms, footer), ["acme", "generated with"])
 
 
+class BannedTest(unittest.TestCase):
+    BANNED = {banned_hash("acmecorp")}
+
+    def test_any_case_inside_identifiers_and_domains(self):
+        for text in ["ACMECORP", "see acmecorp.nl", "fn acmecorp_view()", "acmecorp-island", "path/acmecorp/x.rs"]:
+            self.assertTrue(has_banned(self.BANNED, text), text)
+
+    def test_split_in_two_words(self):
+        for text in ["acme corp", "acme-corp", "Acme_Corp", "acme\ncorp"]:
+            self.assertTrue(has_banned(self.BANNED, text), text)
+
+    def test_a_longer_word_and_clean_text_pass(self):
+        for text in ["acmecorporation", "preacmecorp", "acme", "release: 0.4.0", ""]:
+            self.assertFalse(has_banned(self.BANNED, text), text)
+
+    def test_the_committed_list_holds_only_hashes(self):
+        lines = BANNED_FILE.read_text(encoding="utf-8").split()
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertRegex(line, r"^[0-9a-f]{64}$")
+
+
 class MainTest(unittest.TestCase):
     def run_script(self, title="", words="acme\n", body="", messages=("Add a thing",), base_message="Base",
-                   changelog="## [Unreleased]\n", base=None):
+                   changelog="## [Unreleased]\n", base=None, added=None):
         """Run the script in a temp repo whose range base..HEAD holds one commit per message."""
         with tempfile.TemporaryDirectory() as root:
             Path(root, "VERSION").write_text("0.0.0\n", encoding="utf-8")
@@ -83,10 +105,36 @@ class MainTest(unittest.TestCase):
             base_sha = git(root, "rev-parse", "HEAD") if base is None else base
             for message in messages:
                 git(root, "commit", "-q", "--allow-empty", "-m", message)
-            env = {**os.environ, "PR_TITLE": title, "PR_BODY": body, "FORBIDDEN_WORDS": words}
+            for name, text in (added or {}).items():
+                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, name).write_text(text, encoding="utf-8")
+            if added:
+                git(root, "add", "-A")
+                git(root, "commit", "-q", "-m", "Add files")
+            banned = Path(root, ".git", "banned.sha256")
+            banned.write_text(banned_hash("zorblatt") + "\n", encoding="utf-8")
+            env = {**os.environ, "PR_TITLE": title, "PR_BODY": body, "FORBIDDEN_WORDS": words,
+                   "BANNED_FILE": str(banned)}
             return subprocess.run(
                 [sys.executable, SCRIPT, base_sha, "HEAD"], cwd=root, env=env, capture_output=True, text=True
             )
+
+    def test_banned_word_fails_wherever_it_appears_without_being_printed(self):
+        cases = [dict(title="Add Zorblatt island"), dict(body="like zorblatt.nl"), dict(messages=("Copy zorb latt",)),
+                 dict(added={"src/a.rs": "// from zorblatt\n"}), dict(added={"docs/zorblatt_notes.md": "clean\n"})]
+        for case in cases:
+            out = self.run_script(**case)
+            self.assertEqual(out.returncode, 1, case)
+            self.assertIn("banned word", out.stdout, case)
+            self.assertNotIn("zorblatt", out.stdout.lower(), case)
+
+    def test_clean_files_pass(self):
+        out = self.run_script(added={"src/a.rs": "clean\n"})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
     def test_clean_run_passes_without_a_warning(self):
         out = self.run_script()
@@ -151,7 +199,3 @@ class ChangelogSectionsTest(unittest.TestCase):
         text = changelog_sections(LOG, "0.9.0")
         self.assertIn("Faster router", text)
         self.assertNotIn("Added a thing", text)
-
-
-if __name__ == "__main__":
-    unittest.main()

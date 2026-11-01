@@ -274,6 +274,24 @@ pub enum ManifestError {
     BlankEntry { id: String, field: &'static str },
     #[error("{id}: pattern slot {{{slot}}} is not an argument")]
     PatternSlotUnknown { id: String, slot: String },
+    #[error("{id}: pattern {pattern:?} leaves out required argument {arg}")]
+    PatternArgMissing {
+        id: String,
+        pattern: String,
+        arg: String,
+    },
+    #[error("{id}: pattern {pattern:?} has slot {slot} twice")]
+    PatternSlotRepeated {
+        id: String,
+        pattern: String,
+        slot: String,
+    },
+    #[error("{id}: pattern {pattern:?} has slot {slot}, whose kind the rules router cannot fill")]
+    PatternSlotKind {
+        id: String,
+        pattern: String,
+        slot: String,
+    },
     #[error("{id}: pattern {pattern:?} has a brace that opens or closes no slot")]
     PatternBrace { id: String, pattern: String },
     #[error("{id}: argument name {arg:?} is not a-z, 0-9 and _ starting with a letter")]
@@ -396,6 +414,13 @@ pub enum ManifestError {
     ForegroundMissing { id: String, skill: String },
 }
 
+impl SkillId {
+    /// Dot-separated parts of a-z, 0-9 and `_`, each starting with a letter.
+    pub fn is_well_formed(&self) -> bool {
+        self.0.split('.').all(is_ident)
+    }
+}
+
 impl Manifest {
     /// One manifest from its TOML text, validated. A built-in skill loads its own file with this.
     pub fn from_toml(text: &str) -> Result<Manifest, ManifestError> {
@@ -419,7 +444,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), ManifestError> {
         use ManifestError as E;
         let id = || self.id.0.to_string();
-        if !self.id.0.split('.').all(is_ident) {
+        if !self.id.is_well_formed() {
             return Err(E::BadId(id()));
         }
         if ShortId::parse(self.short).is_none() {
@@ -526,13 +551,16 @@ impl Manifest {
         Ok(())
     }
 
-    /// Every `{slot}` must name an argument, and every brace must open or close one.
+    /// Every `{slot}` must name an argument, once, of a kind the rules router can fill, every brace
+    /// must open or close one, and every required argument must have one: a pattern that left one
+    /// out would be a plan the skill cannot run.
     fn validate_pattern(&self, p: &str) -> Result<(), ManifestError> {
         let id = || self.id.0.to_string();
         let brace = || ManifestError::PatternBrace {
             id: id(),
             pattern: p.to_string(),
         };
+        let mut slots = Vec::new();
         let mut pieces = p.split('{');
         if pieces.next().is_some_and(|lit| lit.contains('}')) {
             return Err(brace());
@@ -544,10 +572,37 @@ impl Manifest {
             if lit.contains('}') {
                 return Err(brace());
             }
-            if self.arg(slot).is_none() {
+            let Some(arg) = self.arg(slot) else {
                 return Err(ManifestError::PatternSlotUnknown {
                     id: id(),
                     slot: slot.to_string(),
+                });
+            };
+            if slots.contains(&slot) {
+                return Err(ManifestError::PatternSlotRepeated {
+                    id: id(),
+                    pattern: p.to_string(),
+                    slot: slot.to_string(),
+                });
+            }
+            if matches!(
+                arg.kind,
+                ArgKind::Elem | ArgKind::Dur | ArgKind::Ref | ArgKind::Flag
+            ) {
+                return Err(ManifestError::PatternSlotKind {
+                    id: id(),
+                    pattern: p.to_string(),
+                    slot: slot.to_string(),
+                });
+            }
+            slots.push(slot);
+        }
+        for (name, arg) in &self.args {
+            if !arg.optional && !slots.contains(&&**name) {
+                return Err(ManifestError::PatternArgMissing {
+                    id: id(),
+                    pattern: p.to_string(),
+                    arg: name.to_string(),
                 });
             }
         }
@@ -951,6 +1006,75 @@ args = { to = "$to", text = "$0.url" }
         let mut m = send();
         m.args.push((name.into(), spec));
         m
+    }
+
+    fn with_pattern(m: &mut Manifest, pattern: &str) {
+        m.patterns = vec![pattern.into()];
+    }
+
+    #[test]
+    fn a_pattern_must_hold_every_required_argument() {
+        let mut m = send();
+        with_pattern(&mut m, "message {to}");
+        assert_eq!(
+            err(&m),
+            ManifestError::PatternArgMissing {
+                id: id(),
+                pattern: "message {to}".into(),
+                arg: "text".into(),
+            }
+        );
+        // An optional argument may stay out.
+        m.args
+            .iter_mut()
+            .find(|(n, _)| &**n == "text")
+            .unwrap()
+            .1
+            .optional = true;
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn every_pattern_is_checked_for_required_arguments_not_only_the_first() {
+        let mut m = send();
+        m.patterns = vec!["message {to} {text}".into(), "message {to}".into()];
+        assert!(matches!(err(&m), ManifestError::PatternArgMissing { .. }));
+    }
+
+    #[test]
+    fn a_slot_may_appear_only_once() {
+        let mut m = send();
+        with_pattern(&mut m, "{to} {text} and {to}");
+        assert_eq!(
+            err(&m),
+            ManifestError::PatternSlotRepeated {
+                id: id(),
+                pattern: "{to} {text} and {to}".into(),
+                slot: "to".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_slot_of_a_kind_the_rules_cannot_fill_is_refused() {
+        for kind in [ArgKind::Elem, ArgKind::Dur, ArgKind::Ref, ArgKind::Flag] {
+            let mut m = with_arg("extra", arg(kind));
+            with_pattern(&mut m, "{to} {text} {extra}");
+            assert_eq!(
+                err(&m),
+                ManifestError::PatternSlotKind {
+                    id: id(),
+                    pattern: "{to} {text} {extra}".into(),
+                    slot: "extra".into(),
+                },
+                "{kind:?}"
+            );
+        }
+        for kind in [ArgKind::Span, ArgKind::Name, ArgKind::Int] {
+            let mut m = with_arg("extra", arg(kind));
+            with_pattern(&mut m, "{to} {text} {extra}");
+            m.validate().unwrap();
+        }
     }
 
     #[test]

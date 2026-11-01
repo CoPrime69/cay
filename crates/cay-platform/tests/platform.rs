@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use cay_platform::{
-    Badge, Capabilities, ClipSnapshot, Element, Platform, PlatformError, Rect, RecycleReceipt,
-    Scene, Toast,
+    Badge, Capabilities, ClipSnapshot, Element, Platform, PlatformError, Rect, RecycleError,
+    RecycleReceipt, Scene, Toast,
 };
 
 #[test]
@@ -52,6 +52,23 @@ fn debug_output_leaves_out_what_the_user_saw_or_kept() {
             RecycleReceipt {
                 items: vec![(PathBuf::from("C:/Mom/notes.txt"), SystemTime::UNIX_EPOCH)],
                 size: 3,
+            }
+        ),
+        format!(
+            "{:?} {}",
+            RecycleError {
+                cause: PlatformError::NotFound,
+                left_in_bin: RecycleReceipt {
+                    items: vec![(PathBuf::from("C:/Mom/notes.txt"), SystemTime::UNIX_EPOCH)],
+                    size: 3,
+                },
+            },
+            RecycleError {
+                cause: PlatformError::NotFound,
+                left_in_bin: RecycleReceipt {
+                    items: vec![(PathBuf::from("C:/Mom/notes.txt"), SystemTime::UNIX_EPOCH)],
+                    size: 3,
+                },
             }
         ),
         format!(

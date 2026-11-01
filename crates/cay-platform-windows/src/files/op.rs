@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use cay_platform::{PlatformError, Result};
+use cay_platform::{PlatformError, RecycleError, RecycleReceipt, Result};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
@@ -25,15 +25,17 @@ pub(super) struct Item {
     pub(super) size: u64,
 }
 
-/// Recycles `items` in order and returns the index and recycle time of each one that reached
-/// the Bin: when the shell started moving it, which is the time the Bin keeps (moving a large
+/// Recycles `items` in order and returns a receipt of each one that reached the Bin, with its
+/// recycle time: when the shell started moving it, which is the time the Bin keeps (moving a large
 /// folder takes over a second, so the time it ends would be too late to match). Once `stop` is
 /// set the sink refuses the next item or progress step, and what moved so far is returned. The
 /// sink also refuses an item the shell is about to destroy rather than recycle, which ends the
 /// operation with `Unsupported`. Any failure other than a stop, or an end without a stop before
-/// every item reached the Bin, puts back what moved and returns the error, or the put-back's own
-/// error when that fails.
-pub(super) fn recycle(items: &[Item], stop: Arc<AtomicBool>) -> Result<Vec<(usize, SystemTime)>> {
+/// every item reached the Bin, puts back what moved and returns the error ([`put_back`]).
+pub(super) fn recycle(
+    items: &[Item],
+    stop: Arc<AtomicBool>,
+) -> std::result::Result<RecycleReceipt, RecycleError> {
     // SAFETY: COM is initialised on this thread (`on_sta`); the result is an owned interface.
     let op: IFileOperation =
         unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER) }
@@ -53,7 +55,7 @@ pub(super) fn recycle(items: &[Item], stop: Arc<AtomicBool>) -> Result<Vec<(usiz
     }
     // Setting the operation up can take a few hundred ms; a stop asked meanwhile ends it here.
     if stop.load(Ordering::Relaxed) {
-        return Ok(Vec::new());
+        return Ok(receipt(items, &[]));
     }
     let sink = ComObject::new(Sink {
         stop: Arc::clone(&stop),
@@ -73,18 +75,42 @@ pub(super) fn recycle(items: &[Item], stop: Arc<AtomicBool>) -> Result<Vec<(usiz
     let moved = sink.moved.take();
     let stopped = stop.load(Ordering::Relaxed);
     if let Err(e) = verdict(done, stopped, sink.refused.get(), moved.len(), items.len()) {
-        // An error leaves every path where it was. One that cannot be put back stays in the
-        // Bin, so nothing is lost, and the call fails with why it could not, not with `e`.
-        let back: Vec<_> = moved
+        return Err(put_back(items, moved, e, bin::restore_counted));
+    }
+    Ok(receipt(items, &moved))
+}
+
+/// Puts back what moved after a failed recycle. `restore` says how many of the items it was given
+/// it put back, in order, and how it ended. The error is `first` unless the put-back failed; then
+/// it is the put-back's own, with everything still not put back as the report.
+fn put_back(
+    items: &[Item],
+    moved: Vec<(usize, SystemTime)>,
+    first: PlatformError,
+    restore: impl FnOnce(&[(PathBuf, SystemTime)]) -> (usize, Result<()>),
+) -> RecycleError {
+    if moved.is_empty() {
+        return first.into();
+    }
+    let back = receipt(items, &moved);
+    match restore(&back.items) {
+        (_, Ok(())) => first.into(),
+        (done, Err(cause)) => RecycleError {
+            cause,
+            left_in_bin: receipt(items, &moved[done..]),
+        },
+    }
+}
+
+/// The receipt for the moved items.
+fn receipt(items: &[Item], moved: &[(usize, SystemTime)]) -> RecycleReceipt {
+    RecycleReceipt {
+        items: moved
             .iter()
             .map(|&(i, at)| (items[i].path.clone(), at))
-            .collect();
-        if !back.is_empty() {
-            bin::restore(&back)?;
-        }
-        return Err(e);
+            .collect(),
+        size: moved.iter().map(|&(i, _)| items[i].size).sum(),
     }
-    Ok(moved)
 }
 
 /// Whether an operation that moved `moved` of its `total` items succeeded: `Ok` keeps what moved,
@@ -275,6 +301,58 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::E_FAIL;
+
+    fn three() -> (Vec<Item>, Vec<(usize, SystemTime)>) {
+        let item = |name: &str, size| Item {
+            path: PathBuf::from(name),
+            size,
+        };
+        let items = vec![item("a", 1), item("b", 2), item("c", 4)];
+        let at = |s| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        (items, vec![(0, at(10)), (2, at(11))])
+    }
+
+    #[test]
+    fn a_put_back_that_works_leaves_nothing_and_keeps_the_first_error() {
+        let (items, moved) = three();
+        let e = put_back(&items, moved, PlatformError::Busy, |back| {
+            assert_eq!(back.len(), 2);
+            (back.len(), Ok(()))
+        });
+        assert_eq!(e, PlatformError::Busy.into());
+    }
+
+    #[test]
+    fn a_put_back_that_fails_names_every_item_left_in_the_bin() {
+        let (items, moved) = three();
+        let e = put_back(&items, moved.clone(), PlatformError::Busy, |_| {
+            (0, Err(PlatformError::NotFound))
+        });
+        assert_eq!(e.cause, PlatformError::NotFound);
+        assert_eq!(e.left_in_bin, receipt(&items, &moved));
+        assert_eq!(e.left_in_bin.size, 5);
+        assert_eq!(e.left_in_bin.items[1], (PathBuf::from("c"), moved[1].1));
+    }
+
+    #[test]
+    fn a_put_back_that_stops_partway_names_only_what_stayed() {
+        let (items, moved) = three();
+        let e = put_back(&items, moved.clone(), PlatformError::Busy, |_| {
+            (1, Err(PlatformError::Denied))
+        });
+        assert_eq!(e.cause, PlatformError::Denied);
+        assert_eq!(e.left_in_bin, receipt(&items, &moved[1..]));
+        assert_eq!(e.left_in_bin.size, 4);
+    }
+
+    #[test]
+    fn nothing_moved_asks_for_no_put_back() {
+        let (items, _) = three();
+        let e = put_back(&items, Vec::new(), PlatformError::Busy, |_| {
+            panic!("nothing to put back")
+        });
+        assert_eq!(e, PlatformError::Busy.into());
+    }
 
     #[test]
     fn a_stop_keeps_what_moved_and_any_other_short_end_fails() {
