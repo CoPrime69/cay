@@ -40,7 +40,7 @@ impl ToSql for Label {
 }
 
 /// Reads back a label Cay wrote. Private, so outside code still has only [`Label::new`].
-fn label(r: &Row<'_>, i: usize) -> rusqlite::Result<Label> {
+pub(super) fn label(r: &Row<'_>, i: usize) -> rusqlite::Result<Label> {
     Ok(Label(Cow::Owned(r.get(i)?)))
 }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cay_platform::{PlatformError, Result};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, FILETIME, PROPERTYKEY};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, FILETIME, PROPERTYKEY};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToBSTR, PropVariantToFileTime,
@@ -46,18 +46,48 @@ const LAST_ID: u32 = 0x7FFF;
 /// Puts `items` back where they were deleted from. Restores nothing when one is no longer in the
 /// Bin (`NotFound`) or its original path is taken (`Os(ERROR_ALREADY_EXISTS)`). Each path is
 /// checked again just before its own undelete, so one taken meanwhile stops the restore there
-/// and leaves it and the rest in the Bin.
+/// and leaves it and the rest in the Bin. So does an item the verb left in the Bin while reporting
+/// success, as it does when its original folder cannot be made: `Os(ERROR_CANCELLED)`.
 pub(super) fn restore(items: &[(PathBuf, SystemTime)]) -> Result<()> {
+    restore_counted(items).1
+}
+
+/// [`restore`], which also says how many of `items`, in order, it put back before it ended.
+pub(super) fn restore_counted(items: &[(PathBuf, SystemTime)]) -> (usize, Result<()>) {
+    let targets = match targets(items) {
+        Ok(targets) => targets,
+        Err(e) => return (0, Err(e)),
+    };
+    put_each(&targets, undelete)
+}
+
+/// Puts each target back in order, counting only those whose path is there afterwards.
+fn put_each<T>(
+    targets: &[(&PathBuf, T)],
+    undelete: impl Fn(&T) -> Result<()>,
+) -> (usize, Result<()>) {
+    for (done, (path, entry)) in targets.iter().enumerate() {
+        let put = vacant(path).and_then(|()| undelete(entry)).and_then(|()| {
+            fs::symlink_metadata(verbatim(path))
+                .map(|_| ())
+                .map_err(|_| from_win32(ERROR_CANCELLED.0))
+        });
+        if let Err(e) = put {
+            return (done, Err(e));
+        }
+    }
+    (targets.len(), Ok(()))
+}
+
+/// Each item's Bin entry, checked: its original path is free and it is still in the Bin.
+fn targets(items: &[(PathBuf, SystemTime)]) -> Result<Vec<(&PathBuf, IShellItem)>> {
     let mut targets = Vec::with_capacity(items.len());
     for ((path, _), found) in items.iter().zip(find(items)?) {
         let (entry, _) = found.ok_or(PlatformError::NotFound)?;
         vacant(path)?;
         targets.push((path, entry));
     }
-    targets.iter().try_for_each(|(path, entry)| {
-        vacant(path)?;
-        undelete(entry)
-    })
+    Ok(targets)
 }
 
 /// `Os(ERROR_ALREADY_EXISTS)` when something occupies `path`: undelete over it opens a "Replace
@@ -293,6 +323,57 @@ fn fold(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five paths in a new folder, none of them there yet.
+    fn five(tag: &str) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("cay-bin-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = (0..5).map(|i| dir.join(format!("{i}.txt"))).collect();
+        (dir, paths)
+    }
+
+    #[test]
+    fn the_count_is_of_items_whose_paths_are_back_in_order() {
+        let (dir, paths) = five("count");
+        let targets: Vec<_> = paths.iter().map(|p| (p, p)).collect();
+        // The verb works for all.
+        let put = |p: &&PathBuf| fs::write(p, "x").map_err(|e| crate::error::from_io(&e));
+        assert_eq!(put_each(&targets, put), (5, Ok(())));
+        for p in &paths {
+            fs::remove_file(p).unwrap();
+        }
+        // The verb fails on the third.
+        let put = |p: &&PathBuf| {
+            if **p == paths[2] {
+                return Err(PlatformError::Denied);
+            }
+            fs::write(p, "x").map_err(|e| crate::error::from_io(&e))
+        };
+        assert_eq!(put_each(&targets, put), (2, Err(PlatformError::Denied)));
+        // The first two are now taken, so the first one stops it.
+        assert_eq!(
+            put_each(&targets, put),
+            (0, Err(from_win32(ERROR_ALREADY_EXISTS.0)))
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_verb_that_says_ok_and_moves_nothing_is_not_counted() {
+        let (dir, paths) = five("noop");
+        let targets: Vec<_> = paths.iter().map(|p| (p, p)).collect();
+        let put = |p: &&PathBuf| {
+            if **p != paths[1] {
+                fs::write(p, "x").unwrap();
+            }
+            Ok(())
+        };
+        let (done, end) = put_each(&targets, put);
+        assert_eq!(done, 1);
+        assert_eq!(end, Err(PlatformError::Os(1223)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn filetimes_convert_to_system_time() {

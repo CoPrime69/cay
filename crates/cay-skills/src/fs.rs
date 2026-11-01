@@ -185,9 +185,11 @@ impl Skill for Mkdir {
             Err(PlatformError::NotFound) => return Ok(()),
             Err(e) => return Err(e.into()),
         }
-        let receipt = files.recycle(std::slice::from_ref(path), &mut || {
-            ctx.cancel.is_cancelled()
-        })?;
+        let receipt = files
+            .recycle(std::slice::from_ref(path), &mut || {
+                ctx.cancel.is_cancelled()
+            })
+            .map_err(|e| e.cause)?;
         if receipt.items.is_empty() {
             return Err(SkillError::Cancelled);
         }
@@ -461,7 +463,7 @@ mod tests {
             &self,
             paths: &[PathBuf],
             stop: &mut dyn FnMut() -> bool,
-        ) -> cay_platform::Result<RecycleReceipt> {
+        ) -> std::result::Result<RecycleReceipt, cay_platform::RecycleError> {
             self.0.recycle(paths, stop)
         }
         fn restore(&self, r: &RecycleReceipt) -> cay_platform::Result<()> {

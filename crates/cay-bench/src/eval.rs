@@ -134,8 +134,12 @@ pub fn score(row: &Row, set: &ManifestSet, rules: &Rules) -> Result<Verdict, Str
     };
     let expected = parse_plan(&row.expected_line, set, &request, PlanSource::L0)
         .map_err(|e| format!("{}: {e}", row.template_id))?;
+    let ctx = Context {
+        bridge: true,
+        ..Context::default()
+    };
     Ok(
-        match l0::route(&transcript, rules, &Aliases::empty(), &Context::default()) {
+        match l0::route(&transcript, rules, &Aliases::empty(), &ctx) {
             L0Result::Miss => Verdict::Miss,
             L0Result::Plan(plan) if same_plan(&plan, &expected) => Verdict::Exact,
             _ => Verdict::Wrong,
