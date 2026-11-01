@@ -20,7 +20,7 @@ fn req(kind: CallKind, newest: bool) -> GpuRequest<&'static str> {
         "body",
         3 * SEC,
         Child::Router,
-        Arc::new(HeldLocks::none()),
+        Arc::new(HeldLocks::scheduler_grant(vec![Lock::Model])),
     )
 }
 
@@ -366,33 +366,31 @@ fn deadlines_have_a_floor_and_a_miss_is_reported_once_for_the_active_request() {
 }
 
 #[test]
-fn a_task_step_needs_the_model_lock_and_never_the_input_lock() {
-    let mut q = Q::new();
-    let mut r = req(CallKind::Click, false);
-    r.task = Some(TaskId(1));
-    let (id, acts) = q.q.submit(r, q.now);
-    assert_eq!(
-        acts,
-        [Action::Finished {
-            id,
-            outcome: GpuOutcome::NoLock
-        }]
-    );
-    for (locks, runs) in [
-        (vec![Lock::Model], true),
+fn every_request_needs_the_model_lock_and_never_the_input_lock() {
+    let cases = [
+        (vec![], false),
         (vec![Lock::Input], false),
         (vec![Lock::Model, Lock::Input], false),
-    ] {
-        let mut q = Q::new();
-        let mut r = req(CallKind::Click, false);
-        r.task = Some(TaskId(1));
-        r.locks = Arc::new(HeldLocks::scheduler_grant(locks));
-        let (id, acts) = q.q.submit(r, q.now);
-        assert_eq!(acts[0] == start(id), runs);
+        (vec![Lock::Model], true),
+    ];
+    for (locks, runs) in cases {
+        for task in [None, Some(TaskId(1))] {
+            let mut q = Q::new();
+            let mut r = req(CallKind::Click, false);
+            r.task = task;
+            r.locks = Arc::new(HeldLocks::scheduler_grant(locks.clone()));
+            let (id, acts) = q.q.submit(r, q.now);
+            let want = if runs {
+                start(id)
+            } else {
+                Action::Finished {
+                    id,
+                    outcome: GpuOutcome::NoLock,
+                }
+            };
+            assert_eq!(acts, [want]);
+        }
     }
-    // A request of the coordinator's own, with no task, holds nothing and runs.
-    let (b, acts) = q.add(CallKind::Route, true);
-    assert_eq!(acts, [start(b)]);
 }
 
 #[test]

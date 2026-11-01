@@ -80,13 +80,13 @@ pub struct ReqId(pub u64);
 /// One request. `B` is what the transport sends; its `Debug` never prints it.
 pub struct GpuRequest<B> {
     pub kind: CallKind,
-    pub prio: Prio,
+    /// Set only by [`GpuRequest::new`], so a kind can't be queued above its priority.
+    prio: Prio,
     pub task: Option<TaskId>,
     pub body: B,
     pub deadline: Duration,
     pub target: Child,
-    /// The step's grant. A task's request must hold the shared `model` lock and nothing that a model
-    /// call may not be held across; one of the coordinator's own, with no task, holds none.
+    /// The step's grant: the shared `model` lock, and never `input`.
     pub locks: Arc<HeldLocks>,
 }
 
@@ -134,7 +134,7 @@ pub enum GpuOutcome {
     ChildGone,
     /// A stale partial, never sent.
     Dropped,
-    /// A task's request without the right lock, never sent.
+    /// A request without the right lock, never sent.
     NoLock,
     /// The child answered with an error; it is still there.
     Failed(LlmError),
@@ -200,7 +200,8 @@ impl<B> GpuQueue<B> {
         let id = ReqId(self.next_id);
         self.next_id += 1;
         let mut out = Vec::new();
-        if req.task.is_some() && (!req.locks.holds(&Lock::Model) || req.locks.holds(&Lock::Input)) {
+        // No path reaches a child without the scheduler, and `input` is never held across a model call.
+        if !req.locks.holds(&Lock::Model) || req.locks.holds(&Lock::Input) {
             out.push(finished(id, GpuOutcome::NoLock));
             return (id, out);
         }
