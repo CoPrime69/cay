@@ -236,6 +236,8 @@ struct Opts {
     sent: Arc<AtomicBool>,
     /// The first grant comes back without `input`, as when `input` is taken back in the same call.
     short_grant: bool,
+    /// Manifests other than the shipped ones.
+    manifests_in: Option<std::path::PathBuf>,
 }
 
 impl Default for Opts {
@@ -246,6 +248,7 @@ impl Default for Opts {
             after_grant: AfterGrant::Nothing,
             sent: Arc::default(),
             short_grant: false,
+            manifests_in: None,
         }
     }
 }
@@ -273,8 +276,8 @@ fn drive(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>) -> Ran {
 
 fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts) -> Ran {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills");
-    let manifests = ManifestSet::load_dir(dir.as_ref()).unwrap();
-    let reg = SkillRegistry::new(skills, manifests).unwrap();
+    let load = || ManifestSet::load_dir(o.manifests_in.as_deref().unwrap_or(dir.as_ref())).unwrap();
+    let reg = SkillRegistry::new(skills, load()).unwrap();
     let (platform, _fakes) = cay_platform::fakes::platform();
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
@@ -413,10 +416,10 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         plan,
         profile: None,
         target: None,
-        cancel: o.cancel,
+        cancel: o.cancel.clone(),
         start: o.start,
     };
-    let mut prov = TaskProvenance::new(plan, set());
+    let mut prov = TaskProvenance::new(plan, &load());
     exec.run_task(&run, &mut prov);
     drop(exec);
     coord.join().unwrap()
@@ -1433,4 +1436,53 @@ fn a_classified_element_raises_a_manifest_class_and_never_lowers_it() {
         vec![Say::Answer(CardAnswer::Declined)],
     );
     assert_eq!(ran.cards, 1);
+}
+
+#[test]
+fn a_chains_alias_constant_counts_as_named_when_its_send_is_gated() {
+    let dir = std::env::temp_dir().join(format!("cay-chain-me-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../skills/whatsapp.send.toml"
+    );
+    std::fs::copy(src, dir.join("whatsapp.send.toml")).unwrap();
+    let chain = "id = \"c.me\"\nshort = \"A\"\nsummary = \"Test\"\nexamples = [\"x\"]\n\
+                 route = \"composite\"\nforeground = [\"whatsapp.send\"]\n\
+                 [[steps]]\nskill = \"whatsapp.send\"\n\
+                 args = { chat = \"alias:me\", text = \"hello\" }\n";
+    std::fs::write(dir.join("c.me.toml"), chain).unwrap();
+    let log = Arc::default();
+    let f = Fake::new("whatsapp.send", &log, send_preview("hello"));
+    let t = transcript("say hello");
+    let p = plan(PlanSource::L0, &t, vec![line("c.me", Args::default())]);
+    let o = Opts {
+        manifests_in: Some(dir.clone()),
+        ..Opts::default()
+    };
+    let ran = drive_with(
+        &p,
+        vec![Arc::new(f)],
+        vec![Say::Answer(CardAnswer::Declined)],
+        o,
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(ran.cards, 1, "{:?}", ran.events);
+}
+
+#[test]
+fn a_chain_that_cannot_be_expanded_fails_the_task_before_anything_runs() {
+    let log = Arc::default();
+    let t = transcript("launch 007 with wifi off");
+    let wifi = cay_skill_api::args::Arg::new(
+        ArgValue::Flag("wifi".into()),
+        P::Transcript(t.span(4, 5).unwrap()),
+    )
+    .unwrap();
+    let a = args(vec![("game", said(&t, 2, 2)), ("wifi", wifi)]);
+    let p = plan(PlanSource::L0, &t, vec![line("game.launch", a)]);
+    let find = Fake::new("steam.find_game", &log, plain_preview(C::Navigate));
+    let ran = drive(&p, vec![Arc::new(find)], Vec::new());
+    assert!(matches!(ran.state, TaskState::Failed { .. }));
+    assert!(logged(&log).is_empty());
 }
