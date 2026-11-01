@@ -37,7 +37,7 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked -p cay-core -p cay-skill-api -p cay-platform --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench --all-targets --all-features -- -D warnings
 
   # Proves the OS-free crates build and pass their tests without Windows (not Linux support);
   # lint-linux lints the same crates.
@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform --all-features
+      - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench --all-features
 
   clippy-windows:
     runs-on: windows-2025
@@ -113,7 +113,7 @@ jobs:
       - name: Unit tests for tools/scrub
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tools/scrub -p 'test_*.py'
-      - name: Command generator tests and lock file
+      - name: Data generator tests and lock files
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s training
       - name: versioncheck

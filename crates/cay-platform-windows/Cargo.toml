@@ -20,6 +20,8 @@ cay-platform = { path = "../cay-platform", version = "0.0.0" }
 crossbeam-channel = "0.5.17"
 # Exact pins (docs/deps.md).
 windows = { version = "=0.62.2", optional = true, features = [
+    "Devices_Radios",
+    "Foundation",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_DXCore",

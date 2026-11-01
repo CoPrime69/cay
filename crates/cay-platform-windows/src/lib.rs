@@ -32,6 +32,8 @@ mod process;
 #[cfg(all(windows, feature = "process_info"))]
 pub mod process_info;
 #[cfg(all(windows, feature = "full"))]
+mod radios;
+#[cfg(all(windows, feature = "full"))]
 mod secrets;
 #[cfg(all(windows, feature = "full"))]
 mod windows;
@@ -50,6 +52,8 @@ pub use input::WinInput;
 pub use ipc::WinIpc;
 #[cfg(all(windows, feature = "full"))]
 pub use process::{WinMemory, WinProcesses};
+#[cfg(all(windows, feature = "full"))]
+pub use radios::WinRadios;
 #[cfg(all(windows, feature = "full"))]
 pub use secrets::WinSecrets;
 #[cfg(all(windows, feature = "full"))]

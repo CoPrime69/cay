@@ -290,6 +290,18 @@ impl Task {
         )
     }
 
+    fn holds_slot(&self) -> bool {
+        self.started
+            && !self.finished()
+            && !matches!(
+                self.state,
+                TaskState::WaitingCard { .. }
+                    | TaskState::Paused {
+                        why: PauseWhy::Parked | PauseWhy::Restarted,
+                    }
+            )
+    }
+
     fn limit(&self) -> Duration {
         match self.spec.kind {
             TaskKind::Loop => LOOP_TIME_LIMIT,
@@ -424,11 +436,11 @@ impl Scheduler {
         &self.queue
     }
 
+    /// Tasks holding a running slot. A task waiting on a card or parked holds none, and one the user
+    /// answers takes a slot back at once, even above [`MAX_RUNNING`]: their answer never waits
+    /// behind other work. Queued tasks start only below the cap, so it comes back down.
     pub fn running(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| t.started && !t.finished())
-            .count()
+        self.tasks.iter().filter(|t| t.holds_slot()).count()
     }
 
     pub fn snapshot(&self) -> Vec<SavedTask> {

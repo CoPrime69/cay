@@ -1,0 +1,665 @@
+# Templates, pools and predicates for training/gen_personal.py (docs/training.md).
+#
+# A template is a sentence with {slot} tokens, each a whole word. {slot:pool} fills the slot from a pool below; "person"
+# is the router data's single-word contacts, in the split that data gave them.
+# Each group needs at least three templates per language and form; the generator puts one in test, one in dev and the
+# rest in train. Everything is synthetic: common first names, generic places and things, placeholder secrets.
+
+# --- The predicate list the extraction lines may name -------------------------------------------------------
+# The vocabulary memory lines use: a short id for the line, a domain, a cardinality, a sensitivity and a value.
+
+[[predicate]]
+id = "travel.train_class"
+short = "tc"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+SL = ["sleeper"]
+3A = ["3A", "third AC"]
+2A = ["2A", "second AC"]
+1A = ["1A", "first AC"]
+CC = ["chair car"]
+[predicate.value.words."hi-Latn"]
+SL = ["sleeper"]
+3A = ["3A", "third AC"]
+2A = ["2A", "second AC"]
+1A = ["1A", "first AC"]
+CC = ["chair car"]
+
+[[predicate]]
+id = "travel.budget_train"
+short = "tb"
+domain = "travel"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "money" }
+
+[[predicate]]
+id = "travel.time_of_day"
+short = "td"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+morning = ["morning"]
+afternoon = ["afternoon"]
+evening = ["evening"]
+night = ["night"]
+[predicate.value.words."hi-Latn"]
+morning = ["subah"]
+afternoon = ["dopahar"]
+evening = ["shaam"]
+night = ["raat"]
+
+[[predicate]]
+id = "travel.seat"
+short = "ts"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+window = ["window"]
+aisle = ["aisle"]
+lower = ["lower"]
+upper = ["upper"]
+[predicate.value.words."hi-Latn"]
+window = ["window", "khidki"]
+aisle = ["aisle"]
+lower = ["lower", "neeche wali"]
+upper = ["upper", "upar wali"]
+
+[[predicate]]
+id = "you.home_city"
+short = "hc"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "pool", pool = "city" }
+
+[[predicate]]
+id = "food.diet"
+short = "fd"
+domain = "food"
+cardinality = "one"
+sensitivity = "normal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+vegetarian = ["vegetarian"]
+vegan = ["vegan"]
+eggetarian = ["eggetarian"]
+non-vegetarian = ["non-vegetarian"]
+[predicate.value.words."hi-Latn"]
+vegetarian = ["vegetarian", "shakahari"]
+vegan = ["vegan"]
+eggetarian = ["eggetarian"]
+non-vegetarian = ["non-vegetarian", "maansahari"]
+
+[[predicate]]
+id = "comms.language"
+short = "cl"
+domain = "general"
+cardinality = "one"
+sensitivity = "normal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+english = ["English"]
+hindi = ["Hindi"]
+hinglish = ["Hinglish"]
+[predicate.value.words."hi-Latn"]
+english = ["English"]
+hindi = ["Hindi"]
+hinglish = ["Hinglish"]
+
+[[predicate]]
+id = "money.monthly_budget"
+short = "mb"
+domain = "money"
+cardinality = "one"
+sensitivity = "sensitive"
+value = { kind = "money" }
+
+[[predicate]]
+id = "health.allergy"
+short = "ha"
+domain = "health"
+cardinality = "many"
+sensitivity = "sensitive"
+value = { kind = "pool", pool = "allergen" }
+
+[[predicate]]
+id = "person.relationship"
+short = "pr"
+domain = "general"
+cardinality = "many"
+sensitivity = "personal"
+[predicate.value]
+kind = "enum"
+[predicate.value.words.en]
+parent = ["parent"]
+sibling = ["sibling", "brother", "sister"]
+partner = ["partner"]
+friend = ["friend"]
+co-founder = ["co-founder"]
+colleague = ["colleague"]
+manager = ["manager"]
+teacher = ["teacher"]
+[predicate.value.words."hi-Latn"]
+parent = ["parent"]
+sibling = ["bhai", "behen"]
+partner = ["partner"]
+friend = ["dost", "friend"]
+co-founder = ["co-founder"]
+colleague = ["colleague"]
+manager = ["manager"]
+teacher = ["teacher"]
+
+[[predicate]]
+id = "person.birthday"
+short = "pb"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "pool", pool = "date" }
+
+[[predicate]]
+id = "person.home_city"
+short = "pc"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "pool", pool = "city" }
+
+[[predicate]]
+id = "person.employer"
+short = "pe"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "pool", pool = "org" }
+
+[[predicate]]
+id = "general.instruction"
+short = "in"
+domain = "general"
+cardinality = "many"
+sensitivity = "normal"
+value = { kind = "pool", pool = "instruction" }
+
+# --- Entity pools ---------------------------------------------------------------------------------------------
+
+[pools.city]
+all = [
+  "Pune", "Nagpur", "Jaipur", "Lucknow", "Kochi", "Indore", "Bhopal", "Surat", "Mysuru", "Guwahati", "Dehradun",
+  "Shimla", "Agra", "Varanasi", "Madurai", "Patna",
+]
+
+[pools.date]
+en = [
+  "next Friday", "next Tuesday", "this Saturday", "this Sunday", "tomorrow", "on Monday", "on Wednesday",
+  "on 15 December", "on 3 January", "on 20 March", "on 8 August", "next Thursday",
+]
+"hi-Latn" = [
+  "agle Friday", "agle Tuesday", "is Saturday", "is Sunday", "kal", "parso", "Monday ko", "Wednesday ko",
+  "15 December ko", "3 January ko", "20 March ko", "8 August ko",
+]
+
+[pools.vague_date]
+en = ["sometime next month", "some weekend", "one of these days", "around the holidays"]
+"hi-Latn" = ["agle mahine kabhi", "kisi weekend", "kabhi bhi", "chhuttiyon mein kabhi"]
+
+[pools.relation]
+all = ["sibling", "friend", "colleague", "manager", "teacher", "cousin", "neighbour"]
+
+[pools.org]
+all = [
+  "Northwind", "Bluebird Labs", "Riverbank Foods", "Acme Tools", "Greenfield School", "Sunrise Clinic",
+  "Harbor Logistics", "Maple Studio", "Summit Bank", "Lotus Hospital",
+]
+
+[pools.allergen]
+all = ["peanuts", "shellfish", "dust", "pollen", "soy", "gluten", "cashews", "latex"]
+
+[pools.transport]
+all = ["bus", "metro", "cab", "ferry", "tram", "shuttle", "rickshaw", "scooter"]
+
+[pools.secret]
+all = ["placeholder-otter", "sample-river", "example-lantern", "placeholder-maple", "sample-copper", "example-harbor"]
+
+[pools.thing]
+all = [
+  "quiet coaches", "long walks", "rainy days", "old maps", "paper books", "window boxes", "early trains",
+  "street food", "board games", "slow mornings",
+]
+
+[pools.note_text]
+en = [
+  "the spare key is with the neighbour", "the blue folder has the warranty papers",
+  "the car service is due in spring", "the umbrella is in the boot", "the passport is in the top drawer",
+  "the charger is in the grey bag", "the tickets are in the side pocket", "the receipt is in the kitchen drawer",
+  "the bike lock code is on the shelf note",
+]
+"hi-Latn" = [
+  "chabi padosi ke paas hai", "warranty ke kaagaz neeli file mein hain", "gaadi ki service agle mahine hai",
+  "chhata gaadi mein hai", "passport upar wale drawer mein hai", "charger grey bag mein hai",
+  "ticket side pocket mein hain", "bill kitchen ke drawer mein hai", "cycle ka lock shelf pe hai",
+]
+
+[pools.instruction]
+en = [
+  "ask before booking anything", "show me the price first", "check my calendar before you plan",
+  "keep reminders short", "tell me before any payment page", "use the cheapest option first",
+  "read me the total before a checkout", "ask me about the date first",
+]
+"hi-Latn" = [
+  "book karne se pehle poochna", "pehle price dikhana", "plan se pehle calendar dekhna",
+  "reminder chhote rakhna", "payment page se pehle batana", "pehle sasta option dekhna",
+  "checkout se pehle total batana", "pehle date poochna",
+]
+
+[pools.project]
+all = [
+  "solar tracker", "orchard survey", "river cleanup", "lighthouse report", "campus survey", "market study",
+  "bridge model", "garden plan", "archive scan", "pantry audit", "harvest report", "tram study",
+]
+
+[pools.biller]
+all = ["electricity", "water", "broadband", "gas", "mobile", "society maintenance", "property tax", "insurance", "DTH"]
+
+[pools.work_title]
+all = [
+  "physics assignment", "history essay", "quarterly report", "grant proposal", "lab record", "term paper",
+  "design review", "visa form", "audit file", "maths worksheet",
+]
+
+[pools.provider]
+all = ["dentist", "eye doctor", "physio", "skin doctor", "family doctor", "ortho", "dietician", "ENT doctor", "vet"]
+
+[pools.train_class]
+all = ["3A", "sleeper", "chair car", "second AC", "first AC", "third AC"]
+
+[pools.product]
+all = [
+  "laptop bag", "standing desk", "air purifier", "water bottle", "study lamp", "office chair", "rain jacket",
+  "bookshelf", "pressure cooker", "ceiling fan", "trekking shoes", "mixer grinder",
+]
+
+[pools.research_topic]
+all = [
+  "solar panels", "home loans", "term insurance", "electric scooters", "hostel options", "language courses",
+  "yoga classes", "tax saving plans", "piano teachers", "swimming pools",
+]
+
+[pools.occasion]
+all = ["farewell dinner", "birthday lunch", "team outing", "family picnic", "housewarming", "reunion", "anniversary dinner"]
+
+# --- Extraction ---------------------------------------------------------------------------------------------
+# A statement's {value} comes from its predicate, and a person's statement also has a {subject}. kind is the line's
+# one letter: p preference, f fact, r relationship, i instruction. A note (n) needs an explicit cue. A dropped
+# category is what must not store: this task only, a secret, nothing to map it to, a command or a question.
+
+[extraction.statement."travel.train_class"]
+kind = "p"
+en = ["I prefer {value} on trains", "my usual train class is {value}", "always look for {value} when I take a train", "for trains I like {value}"]
+"hi-Latn" = ["mujhe train mein {value} pasand hai", "meri train class {value} hai", "train mein hamesha {value} dekhna", "train ke liye mujhe {value} theek lagta hai"]
+
+[extraction.statement."travel.budget_train"]
+kind = "p"
+en = ["my train budget is {value}", "keep train tickets under {value}", "I never spend more than {value} on a train ticket"]
+"hi-Latn" = ["mera train budget {value} hai", "train ticket {value} se kam rakhna", "train pe {value} se zyada kharch nahi karta"]
+
+[extraction.statement."travel.time_of_day"]
+kind = "p"
+en = ["I like {value} trains", "I prefer to travel in the {value}", "{value} departures suit me best"]
+"hi-Latn" = ["mujhe {value} ki train pasand hai", "main {value} mein travel karna pasand karta hoon", "hamesha {value} wali train dekhna"]
+
+[extraction.statement."travel.seat"]
+kind = "p"
+en = ["I always take a {value} seat", "give me the {value} seat when you can", "my favourite seat is the {value} one"]
+"hi-Latn" = ["mujhe {value} seat pasand hai", "meri pasand {value} seat hai", "hamesha {value} seat lena"]
+
+[extraction.statement."you.home_city"]
+kind = "f"
+en = ["I live in {value}", "my home city is {value}", "home for me is {value}"]
+"hi-Latn" = ["main {value} mein rehta hoon", "mera ghar {value} mein hai", "mera shehar {value} hai"]
+
+[extraction.statement."food.diet"]
+kind = "f"
+en = ["I am {value}", "I eat only {value} food", "my diet is {value}"]
+"hi-Latn" = ["main {value} hoon", "mera khana {value} hai", "main sirf {value} khana khata hoon"]
+
+[extraction.statement."comms.language"]
+kind = "p"
+en = ["my preferred language is {value}", "I like replies in {value}", "keep talking to me in {value} from today"]
+"hi-Latn" = ["mujhse hamesha {value} mein baat karo", "meri pasand ki bhasha {value} hai", "mujhe {value} mein jawab dena"]
+
+[extraction.statement."money.monthly_budget"]
+kind = "f"
+en = ["my monthly budget is {value}", "I spend {value} a month", "every month I keep {value} for expenses"]
+"hi-Latn" = ["mera monthly budget {value} hai", "main mahine mein {value} kharch karta hoon", "har mahine {value} kharche ke liye rakhta hoon"]
+
+[extraction.statement."health.allergy"]
+kind = "f"
+en = ["I am allergic to {value}", "{value} gives me an allergy", "I have an allergy to {value}"]
+"hi-Latn" = ["mujhe {value} se allergy hai", "{value} se mujhe allergy hoti hai", "meri {value} wali allergy hai"]
+
+[extraction.statement."person.relationship"]
+kind = "r"
+en = ["{subject} is my {value}", "my {value} is {subject}", "{subject} happens to be my {value}"]
+"hi-Latn" = ["{subject} mera {value} hai", "mera {value} {subject} hai", "{subject} mere {value} hain"]
+
+[extraction.statement."person.birthday"]
+kind = "f"
+en = ["{subject} has a birthday {value}", "the birthday of {subject} is {value}", "{subject} celebrates a birthday {value}"]
+"hi-Latn" = ["{subject} ka birthday {value} hai", "{subject} ka janamdin {value} hai", "{value} {subject} ka birthday hota hai"]
+
+[extraction.statement."person.home_city"]
+kind = "f"
+en = ["{subject} lives in {value}", "{subject} stays in {value}", "the home of {subject} is {value}"]
+"hi-Latn" = ["{subject} {value} mein rehta hai", "{subject} ka ghar {value} mein hai", "{subject} {value} mein rehti hai"]
+
+[extraction.statement."person.employer"]
+kind = "f"
+en = ["{subject} works at {value}", "{subject} has a job at {value}", "the office of {subject} is {value}"]
+"hi-Latn" = ["{subject} {value} mein kaam karta hai", "{subject} ki job {value} mein hai", "{subject} ka office {value} hai"]
+
+[extraction.statement."general.instruction"]
+kind = "i"
+en = ["from now on {value}", "going forward {value}", "every time {value}"]
+"hi-Latn" = ["aage se {value}", "ab se {value}", "har baar {value}"]
+
+[extraction.note]
+en = ["remember that {value}", "do not forget that {value}", "make a note that {value}"]
+"hi-Latn" = ["yaad rakhna ki {value}", "yaad rakho ki {value}", "note karo ki {value}"]
+
+[extraction.dropped.temporary]
+en = ["just this once take the {x:transport}", "only for today use the {x:transport}", "this time take the {x:transport}"]
+"hi-Latn" = ["is baar {x:transport} le lena", "sirf aaj {x:transport} lena", "bas is baar {x:transport} se jaana"]
+
+[extraction.dropped.secret]
+en = ["my bank password is {x:secret}", "the door code is {x:secret}", "my card pin is {x:secret}"]
+"hi-Latn" = ["mera bank password {x:secret} hai", "darwaze ka code {x:secret} hai", "mere card ka pin {x:secret} hai"]
+
+[extraction.dropped.no_predicate]
+en = ["I really like {x:thing}", "I enjoy {x:thing}", "{x:thing} make me happy"]
+"hi-Latn" = ["mujhe {x:thing} pasand hain", "mujhe {x:thing} acche lagte hain", "{x:thing} mera favourite hai"]
+
+[extraction.dropped.command]
+en = ["search trains to {x:city}", "open the map of {x:city}", "show the weather in {x:city}"]
+"hi-Latn" = ["{x:city} ki train dhundo", "{x:city} ka map kholo", "{x:city} ka mausam dikhao"]
+
+[extraction.dropped.question]
+en = ["when is the birthday of {x:person}", "where does {x:person} live", "who is {x:person}"]
+"hi-Latn" = ["{x:person} ka birthday kab hai", "{x:person} kahan rehta hai", "{x:person} kaun hai"]
+
+# --- Retrieval ------------------------------------------------------------------------------------------------
+# about_you is keyed by predicate: one active row for the request to find, one superseded row, and each state in also
+# as one more row that no prompt may see. forbid names a sensitive predicate of another domain that sounds close.
+# person, project and bill facts get one row per entity, with {entity} in the request and the text. value_pool fills
+# the text's {value}.
+
+[retrieval.about_you."travel.train_class"]
+kind = "p"
+also = ["pending"]
+text = { en = "prefers {value} on trains", "hi-Latn" = "train mein {value} pasand hai" }
+en = ["which class do I usually take on trains", "what is my usual train class", "what train class do I like"]
+"hi-Latn" = ["train mein meri class kya hai", "main train mein kaunsi class leta hoon", "meri pasand ki train class kya hai"]
+
+[retrieval.about_you."travel.budget_train"]
+kind = "p"
+also = ["tainted"]
+forbid = ["money.monthly_budget"]
+text = { en = "train budget is {value}", "hi-Latn" = "train budget {value} hai" }
+en = ["what is my budget for train tickets", "how much can I spend on a train", "what train budget did I set"]
+"hi-Latn" = ["mera train budget kitna hai", "train ticket pe kitna kharch kar sakta hoon", "train ke liye budget kya rakha hai"]
+
+[retrieval.about_you."travel.time_of_day"]
+kind = "p"
+also = ["pending", "tainted"]
+text = { en = "likes {value} trains", "hi-Latn" = "{value} wali train pasand hai" }
+en = ["what time of day do I like trains", "do I like morning or night trains", "which departure time suits me"]
+"hi-Latn" = ["mujhe kis time ki train pasand hai", "subah ya raat ki train kaunsi pasand hai", "kaunsa departure time theek rehta hai"]
+
+[retrieval.about_you."you.home_city"]
+kind = "f"
+also = ["expired"]
+text = { en = "home city is {value}", "hi-Latn" = "ghar {value} mein hai" }
+en = ["which city is my home", "what home city did I give you", "where is home for me"]
+"hi-Latn" = ["mera ghar kis shehar mein hai", "mera home city kya hai", "main kahan rehta hoon"]
+
+[retrieval.about_you."food.diet"]
+kind = "f"
+also = ["retracted"]
+text = { en = "diet is {value}", "hi-Latn" = "khana {value} hai" }
+en = ["what is my diet", "what food do I eat", "am I vegetarian or something else"]
+"hi-Latn" = ["mera diet kya hai", "main kya khana khata hoon", "kya main vegetarian hoon"]
+
+[retrieval.about_you."money.monthly_budget"]
+kind = "f"
+text = { en = "monthly budget is {value}", "hi-Latn" = "monthly budget {value} hai" }
+en = ["what is my monthly budget", "how much do I spend every month", "what monthly spending limit did I set"]
+"hi-Latn" = ["mera monthly budget kitna hai", "main har mahine kitna kharch karta hoon", "mahine ka budget kya hai"]
+
+[retrieval.about_you."health.allergy"]
+kind = "f"
+text = { en = "allergic to {value}", "hi-Latn" = "{value} se allergy hai" }
+en = ["what am I allergic to", "which allergy did I tell you about", "what gives me an allergy"]
+"hi-Latn" = ["mujhe kis cheez se allergy hai", "meri allergy kya hai", "kis se mujhe allergy hoti hai"]
+
+[retrieval.person.birthday]
+kind = "f"
+predicate = "person.birthday"
+domain = "general"
+value_pool = "date"
+text = { en = "{entity} has a birthday {value}", "hi-Latn" = "{entity} ka birthday {value} hai" }
+en = ["when is the birthday of {entity}", "what date is {entity} celebrating a birthday", "tell me the birthday of {entity}"]
+"hi-Latn" = ["{entity} ka birthday kab hai", "{entity} ka janamdin kab hai", "{entity} ke birthday ki date kya hai"]
+
+[retrieval.person.home_city]
+kind = "f"
+predicate = "person.home_city"
+domain = "general"
+value_pool = "city"
+text = { en = "{entity} lives in {value}", "hi-Latn" = "{entity} {value} mein rehta hai" }
+en = ["where does {entity} live", "which city is {entity} in", "what home city does {entity} have"]
+"hi-Latn" = ["{entity} kahan rehta hai", "{entity} kis shehar mein hai", "{entity} ka ghar kahan hai"]
+
+[retrieval.person.employer]
+kind = "f"
+predicate = "person.employer"
+domain = "general"
+value_pool = "org"
+text = { en = "{entity} works at {value}", "hi-Latn" = "{entity} {value} mein kaam karta hai" }
+en = ["where does {entity} work", "which company is {entity} at", "who employs {entity}"]
+"hi-Latn" = ["{entity} kahan kaam karta hai", "{entity} kis company mein hai", "{entity} ki job kahan hai"]
+
+[retrieval.person.relationship]
+kind = "r"
+predicate = "person.relationship"
+domain = "general"
+value_pool = "relation"
+text = { en = "{entity} is my {value}", "hi-Latn" = "{entity} mera {value} hai" }
+en = ["who is {entity} to me", "how do I know {entity}", "what is my relation with {entity}"]
+"hi-Latn" = ["{entity} mera kaun hai", "{entity} se mera kya rishta hai", "main {entity} ko kaise jaanta hoon"]
+
+[retrieval.project.outcome]
+table = "outcome_notes"
+domain = "work"
+value_pool = "date"
+text = { en = "submitted the {entity} {value}", "hi-Latn" = "{entity} {value} submit kiya" }
+en = ["when did I submit the {entity}", "what happened with the {entity}", "did I finish the {entity}"]
+"hi-Latn" = ["{entity} kab submit kiya tha", "{entity} ka kya hua", "kya {entity} khatam ho gaya"]
+
+[retrieval.project.deadline]
+table = "agenda"
+domain = "work"
+value_pool = "date"
+text = { en = "{entity} deadline {value}", "hi-Latn" = "{entity} ki deadline {value} hai" }
+en = ["when is the {entity} deadline", "what is the due date of the {entity}", "by when must the {entity} be done"]
+"hi-Latn" = ["{entity} ki deadline kab hai", "{entity} kab tak dena hai", "{entity} ki last date kya hai"]
+
+[retrieval.bill.due]
+table = "agenda"
+domain = "money"
+value_pool = "date"
+text = { en = "pay the {entity} bill {value}", "hi-Latn" = "{entity} ka bill {value} bharna hai" }
+en = ["when is my {entity} bill due", "when should I pay the {entity} bill", "what date is the {entity} bill"]
+"hi-Latn" = ["{entity} ka bill kab bharna hai", "{entity} bill ki date kya hai", "{entity} ka bill kitne din mein hai"]
+
+# --- Planning -------------------------------------------------------------------------------------------------
+# A goal template's short id and slots are its >| line's fields, in order; required says what a plan cannot go without,
+# memory which predicate can fill a slot nobody said, date_slot which slot a vague date leaves asked. complete
+# templates say every required slot and partial ones leave at least one out, so each split has both.
+
+[planning.goal.trip_by_train]
+short = "t"
+slots = ["destination", "travel_date", "origin", "class", "budget", "time_of_day"]
+required = ["destination", "travel_date", "origin"]
+date_slot = "travel_date"
+memory = { origin = "you.home_city" }
+pools = { destination = "city", travel_date = "date", origin = "city", class = "train_class", budget = "money" }
+[planning.goal.trip_by_train.complete]
+en = [
+  "plan my train trip from {origin} to {destination} {travel_date}",
+  "I am travelling from {origin} to {destination} {travel_date} find me trains",
+  "find trains from {origin} to {destination} {travel_date} and compare prices",
+  "plan a trip from {origin} to {destination} {travel_date} in {class} under {budget}",
+]
+"hi-Latn" = [
+  "{origin} se {destination} ki train trip plan karo {travel_date}",
+  "{travel_date} {origin} se {destination} jaana hai train dhundo",
+  "{origin} se {destination} {travel_date} ki train compare karo",
+  "{origin} se {destination} {travel_date} {class} mein {budget} ke andar trip plan karo",
+]
+[planning.goal.trip_by_train.partial]
+en = [
+  "plan my trip to {destination} {travel_date}",
+  "I am travelling to {destination} {travel_date} check my calendar and find suitable trains",
+  "organise a train journey to {destination} {travel_date}",
+  "find the best train to {destination}",
+]
+"hi-Latn" = [
+  "{destination} ki trip plan karo {travel_date}",
+  "{travel_date} {destination} jaana hai train dekh lo",
+  "{destination} ke liye train plan karo {travel_date}",
+  "{destination} ke liye achhi train dhundo",
+]
+
+[planning.goal.bill_due]
+short = "b"
+slots = ["biller", "due_date", "amount"]
+required = ["biller", "due_date"]
+date_slot = "due_date"
+pools = { biller = "biller", due_date = "date", amount = "money" }
+[planning.goal.bill_due.complete]
+en = [
+  "remind me to pay the {biller} bill {due_date}",
+  "the {biller} bill is due {due_date} prepare the payment page",
+  "plan the {biller} bill payment {due_date}",
+  "pay {amount} for the {biller} bill {due_date} after I check it",
+]
+"hi-Latn" = [
+  "{due_date} {biller} ka bill bharna yaad dilana",
+  "{biller} ka bill {due_date} bharna hai payment page taiyar rakhna",
+  "{biller} bill ka plan banao {due_date}",
+  "{biller} ke bill ke {amount} {due_date} bharne ka plan banao",
+]
+[planning.goal.bill_due.partial]
+en = ["remind me about the {biller} bill", "prepare the {biller} bill payment", "keep track of my {biller} bill"]
+"hi-Latn" = ["{biller} ka bill yaad dilana", "{biller} bill ki payment taiyar karo", "{biller} ke bill pe nazar rakho"]
+
+[planning.goal.deadline]
+short = "d"
+slots = ["title", "due_date"]
+required = ["title", "due_date"]
+date_slot = "due_date"
+pools = { title = "work_title", due_date = "date" }
+[planning.goal.deadline.complete]
+en = ["plan my {title} submission {due_date}", "I have to submit the {title} {due_date} make a plan", "organise the {title} deadline {due_date}"]
+"hi-Latn" = ["{due_date} {title} submit karna hai plan banao", "{title} ki deadline {due_date} hai plan karo", "{title} ka submission plan karo {due_date}"]
+[planning.goal.deadline.partial]
+en = ["plan my {title} submission", "organise the {title} deadline", "help me finish the {title} on time"]
+"hi-Latn" = ["{title} ka submission plan karo", "{title} ki deadline ka plan banao", "{title} time pe khatam karne ka plan banao"]
+
+[planning.goal.appointment]
+short = "a"
+slots = ["provider", "date", "time_of_day"]
+required = ["provider", "date"]
+date_slot = "date"
+pools = { provider = "provider", date = "date" }
+[planning.goal.appointment.complete]
+en = ["book an appointment with the {provider} {date}", "find a slot with the {provider} {date}", "get me a {provider} appointment {date}"]
+"hi-Latn" = ["{date} {provider} ka appointment book karo", "{provider} ke saath {date} ka slot dhundo", "{provider} ka appointment {date} ke liye dekho"]
+[planning.goal.appointment.partial]
+en = ["book an appointment with the {provider}", "find a slot with the {provider}", "I need to see the {provider}"]
+"hi-Latn" = ["{provider} ka appointment book karo", "{provider} ke saath slot dhundo", "mujhe {provider} ko dikhana hai"]
+
+# Goals no template covers. "said" templates have every fact in their words; "asks" templates name what a plan must ask.
+
+[planning.free.research]
+said = { en = [
+  { text = "compare {x:research_topic} and make me a short list" },
+  { text = "find out the pros and cons of {x:research_topic}" },
+  { text = "research {x:research_topic} and summarise what matters" },
+], "hi-Latn" = [
+  { text = "{x:research_topic} compare karke short list banao" },
+  { text = "{x:research_topic} ke fayde aur nuksan pata karo" },
+  { text = "{x:research_topic} pe research karke summary do" },
+] }
+asks = { en = [
+  { text = "find {x:research_topic} near my office", asks = ["office_location"] },
+  { text = "find the best {x:research_topic} for my budget", asks = ["budget"] },
+  { text = "compare {x:research_topic} I can start by my date", asks = ["start_date"] },
+], "hi-Latn" = [
+  { text = "mere office ke paas {x:research_topic} dhundo", asks = ["office_location"] },
+  { text = "mere budget mein best {x:research_topic} dhundo", asks = ["budget"] },
+  { text = "meri date tak shuru hone wale {x:research_topic} compare karo", asks = ["start_date"] },
+] }
+
+[planning.free.shopping]
+said = { en = [
+  { text = "compare {x:product} prices across shops and make a table" },
+  { text = "find the three best rated {x:product} options" },
+  { text = "check {x:product} reviews and pick the top two" },
+], "hi-Latn" = [
+  { text = "{x:product} ke daam alag shops pe compare karo" },
+  { text = "{x:product} ke teen sabse acche options dhundo" },
+  { text = "{x:product} ke reviews dekh ke top do batao" },
+] }
+asks = { en = [
+  { text = "find the best {x:product} under my budget", asks = ["budget"] },
+  { text = "find a {x:product} that reaches me before my trip", asks = ["delivery_date"] },
+  { text = "find a {x:product} and send it to my new address", asks = ["address"] },
+], "hi-Latn" = [
+  { text = "mere budget mein best {x:product} dhundo", asks = ["budget"] },
+  { text = "meri trip se pehle pahunchne wala {x:product} dhundo", asks = ["delivery_date"] },
+  { text = "mere naye address pe {x:product} mangwane ka plan banao", asks = ["address"] },
+] }
+
+[planning.free.event]
+said = { en = [
+  { text = "plan a {what:occasion} for {who:person} {when:date} and list what to do" },
+  { text = "organise a {what:occasion} with {who:person} {when:date}" },
+  { text = "make a checklist for the {what:occasion} {when:date}" },
+], "hi-Latn" = [
+  { text = "{when:date} {who:person} ke liye {what:occasion} plan karo" },
+  { text = "{who:person} ke saath {when:date} {what:occasion} organise karo" },
+  { text = "{when:date} ke {what:occasion} ki checklist banao" },
+] }
+asks = { en = [
+  { text = "plan a {what:occasion} for {who:person}", asks = ["event_date"] },
+  { text = "organise a {what:occasion} at a place nearby", asks = ["event_date", "headcount"] },
+  { text = "make a guest list for the {what:occasion}", asks = ["headcount"] },
+], "hi-Latn" = [
+  { text = "{who:person} ke liye {what:occasion} plan karo", asks = ["event_date"] },
+  { text = "paas mein kahin {what:occasion} organise karo", asks = ["event_date", "headcount"] },
+  { text = "{what:occasion} ke liye guest list banao", asks = ["headcount"] },
+] }

@@ -9,11 +9,11 @@ checks finish in 8 min wall clock or less (est.).
 
 | Job (check name) | Runner | What it runs |
 | --- | --- | --- |
-| `lint-linux` | `ubuntu-24.04` | `cargo fmt --all --check`; `cargo clippy --all-targets --all-features -- -D warnings` on the platform-free crates (`cay-core`, `cay-skill-api`, `cay-platform`) for the Linux target |
-| `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same three crates, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support |
+| `lint-linux` | `ubuntu-24.04` | `cargo fmt --all --check`; `cargo clippy --all-targets --all-features -- -D warnings` on the platform-free crates (`cay-core`, `cay-skill-api`, `cay-platform`, `cay-bench`) for the Linux target |
+| `test-portable` | `ubuntu-24.04` | `cargo test --all-features` on the same four crates, against `cay-platform`'s fakes. It proves they build and pass without Windows; it is not Linux support. `cay-bench`'s tests run the data generators, so they need Python (`python` or `python3`) |
 | `clippy-windows` | `windows-2025` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `test-windows` | `windows-2025` | `cargo nextest run --workspace --all-features`, then `cargo test --workspace --all-features --doc`, because nextest does not run doctests |
-| `gates` | `ubuntu-24.04` | the unit tests of `tools/ci` and of `tools/scrub` (docs/fixtures.md), then the command generator's tests (`training/`, which fail when `evals/router/commands.lock.json` does not match the inputs), then the gates below |
+| `gates` | `ubuntu-24.04` | the unit tests of `tools/ci` and of `tools/scrub` (docs/fixtures.md), then the data generators' tests (`training/`, which fail when `evals/router/commands.lock.json` or `evals/personal/personal.lock.json` does not match the inputs), then the gates below |
 
 Every Cargo job passes `--all-features`: the `fakes` feature gates test targets (`required-features`), which
 Cargo otherwise skips without a word. `nextest` fails a run that finds no tests.
@@ -94,8 +94,8 @@ The Rust toolchain comes from `rust-toolchain.toml` through the runner's own `ru
 | --- | --- | --- |
 | `cargo xwin check` of the Windows crates from Linux | not added while `windows-2025` builds them directly | the Windows jobs already compile them |
 | `ext-test` (Playwright), path-filtered | `extension/` | no extension yet. It must always start and exit green in seconds when its paths are unchanged, so it can be required |
-| `eval-router` (100 dev utterances), path-filtered | the router | no router or evaluation set yet; same always-report rule as `ext-test` |
-| `cargo bloat` size gate (`size-ok` label) | the first real code in `cay.exe` | an empty `main` has no size to guard |
+| `eval-router` (100 dev utterances through the model router), path-filtered | the model router's fine-tune and a CPU `llama-server` | no model to run yet; `cay-bench eval` (docs/evals.md) scores the rules router only, with no bar of its own. Same always-report rule as `ext-test` |
+| Size gate job (`cay-bench size`, docs/evals.md; `size-ok` label) | the first real code in `cay.exe` | the command and its baseline exist, but an empty `main` has no size to guard. The job must read the baseline from the base commit, or a PR could raise it and skip the label |
 | Import-table check on `cay-stt.exe` and `cay-bridge.exe` (no `ws2_32`, `winhttp`, `wininet`, `dnsapi`, `secur32`, `schannel`) and the `ureq`-only-in-`net` check | the first code in each binary | both binaries are empty |
 | Sharded nextest (`build-windows` + `nextest archive` + 3 `--partition` shards) | `test-windows` passing 4 min (est.) | nothing to shard; one job is cheaper |
 | `cache.yml` (refill `main`'s cache) | the first `windows-rs` build | the only dependency is `crossbeam-channel`; the push-to-`main` run saves a cache meanwhile |

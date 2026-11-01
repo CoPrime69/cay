@@ -10,6 +10,7 @@ nothing a user said or typed is in it.
 ```
 python training/gen_commands.py                 # writes training/data/{train,dev,test}.jsonl
 python training/gen_commands.py --out <folder>  # somewhere else
+python training/gen_commands.py --lock <file>   # write the lock elsewhere, leaving the committed one alone
 python -m unittest discover -s training         # the generator's tests
 ```
 
@@ -20,7 +21,7 @@ SHA-256. The same inputs and seed always give the same bytes.
 (`evals/router/generator.toml`: seed, rows per split, holdout shares, variant rate) and
 `evals/router/commands.lock.json`, which records the generator version, the seed, the row counts and the
 SHA-256 of each output file. The data itself is not committed (`training/data/` is ignored): commit the hash,
-not the data. Every run rewrites the lock file; a change to a manifest, template, pool, the lexicon or a setting
+not the data. A run rewrites the lock file unless `--lock` names another; a change to a manifest, template, pool, the lexicon or a setting
 changes the hashes, and the tests fail until the new lock file is committed. Bump `GENERATOR_VERSION` when a
 code change alters the output.
 
@@ -97,6 +98,52 @@ A line is the skill's short id, then one `|`-separated field per argument given,
   `L|2-3`, `4|$0`, `w|on`. Only a chainable skill may be followed by another line.
 - `t16.step` carries one or two actions instead of arguments: `k<id>` (click), `t<id>|<span>` (type the span
   into the element), `e` (Enter), `su` and `sd` (scroll up and down): `T|tb|5-6|e`.
+
+## Personal evaluation sets
+
+`training/gen_personal.py` builds three more sets beside the router data, for the memory and planning layer: memory
+extraction, memory retrieval and goal planning. All synthetic, in English and romanised Hinglish, with the same split rule
+below. Nothing from a real person's life is in them.
+
+```
+python training/gen_personal.py                 # writes training/data/personal/
+python -m unittest discover -s training         # the generators' tests
+cargo run -p cay-bench -- personal --split dev  # loads a split and checks it against the lock
+```
+
+**What is committed:** the generator, its templates, pools and predicate list (`training/personal.toml`), its settings
+(`evals/personal/generator.toml`) and `evals/personal/personal.lock.json` with each file's row counts and SHA-256; not
+the data. Names come from the router data's contact pool, and each person stays in the split that data gave them,
+because one fine-tune trains on both; these sets' other entity pools share nothing with the router's. The predicate list
+is the extraction lines' vocabulary until the shipped one exists, and three of the goal templates' slots
+(`bill_due`, `deadline`, `appointment`) are this set's own choice until the shipped templates exist.
+
+| File | Rows per language (train, dev, test) | One row is |
+| --- | --- | --- |
+| `extraction.<split>.jsonl` | 50, 50, 100 | a sentence, whether to store it and the line that stores it |
+| `retrieval.<split>.jsonl` | 40, 40, 70 | a request and the profile rows it must and must not reach |
+| `planning.<split>.jsonl` | 20, 20, 35 | a goal, its route line and what a plan must ask |
+| `profile.jsonl` | one file, about 285 rows | the memories, notes, agenda items and entities the requests run over |
+
+Every row has `id`, `utterance`, `words`, `lang`, `template_id`, `entity_ids` and `split`, as the router rows do, except that
+a profile row is not a request. Beyond those:
+
+- **Extraction.** `store` says whether it should be stored, `expected_line` is `+|<kind>|<predicate short id>|<value
+  span>|<subject span>` or null, and `kind` is `p` preference, `f` fact, `r` relationship, `i` instruction or `n` note.
+  `predicate`, `value` (canonical, such as `3A` for "third AC") and `subject` give the same answer in words. A note has an
+  empty predicate and always an explicit cue. `category` is `statement`, `note`, or why nothing is stored: `temporary`,
+  `secret`, `no_predicate`, `command` or `question`. The secrets are placeholders.
+- **Retrieval.** `relevant` lists the profile ids a request must find; `forbidden` lists the ones that sound close and must
+  never reach a prompt: stale, pending, expired, retracted or tainted rows, or a sensitive row of another `domain`. A
+  profile row carries `table`, `subject`, `domain`, `predicate`, `text`, `status`, `tainted`, `sensitivity` and `lang`.
+- **Planning.** `form` is `template` or `free`. `expected_line` is `>|<template short id>|<slot spans>`, in the template's slot
+  order, with a slot not said left empty and trailing ones left out, or `>|*|<span of the goal>`. `slots` maps each slot to its
+  span and `said` to its words. `memory` is what the context holds for this row, by predicate, and `expected_asks` what
+  a plan must ask: a required slot neither said nor remembered, or a date said too vaguely to use. `variant` is `full`,
+  `memory_fills`, `missing_fact` or `ambiguous`.
+
+Scoring these needs what they measure: the extractor and the planner (the merged fine-tune) and the retriever. The bars
+live with those; `cay-bench personal` only loads and checks the data today.
 
 ## The split rule
 
