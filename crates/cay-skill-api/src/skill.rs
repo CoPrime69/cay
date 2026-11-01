@@ -293,7 +293,6 @@ pub struct Precheck {
 pub struct LookedAt {
     pub element: Element,
     pub form: Option<FormInfo>,
-    pub site_has_adapter: bool,
 }
 
 /// The form an element belongs to, as far as it decides a class.

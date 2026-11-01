@@ -11,7 +11,8 @@ release may change behaviour when its entry says so.
 
 - Repository scaffold: workspace, crate skeletons, contributor files.
 - Composite skills run as their own gated steps, and a generic click takes its class from the element
-  it acts on, so a "Send" button needs "send it" and a "Pay" button is never clicked.
+  it acts on, so a "Send" button needs "send it", a "Pay" button is never clicked, and any other
+  button or menu item waits for "yes" on every site.
 
 ### Changed
 

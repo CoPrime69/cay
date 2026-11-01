@@ -26,6 +26,10 @@ pub struct Expanded {
     pub named_aliases: Vec<i64>,
 }
 
+/// A card's id is its task's times 256 plus its step, so a longer plan would share one with another
+/// task's card.
+const MAX_STEPS: usize = 256;
+
 /// Expands every line. Refuses, with what to tell the user, rather than run a chain with a part of
 /// it missing.
 pub fn expand_plan(
@@ -40,19 +44,27 @@ pub fn expand_plan(
     // The step that gives each plan line's output.
     let mut line_output: Vec<Option<usize>> = Vec::new();
     for line in &plan.lines {
-        match set.get(&line.skill.0).filter(|m| m.is_composite()) {
-            Some(m) => expand_composite(line, m, set, memory, &mut out)?,
-            None => out.steps.push(Step {
-                line: plain_line(line, &line_output)?,
-                fields: BTreeMap::new(),
-            }),
-        }
-        line_output.push(out.steps.len().checked_sub(1));
+        let line = plain_line(line, &line_output)?;
+        let output = match set.get(&line.skill.0).filter(|m| m.is_composite()) {
+            Some(m) => expand_composite(&line, m, set, memory, &mut out)?,
+            None => {
+                out.steps.push(Step {
+                    line,
+                    fields: BTreeMap::new(),
+                });
+                Some(out.steps.len() - 1)
+            }
+        };
+        line_output.push(output);
+    }
+    if out.steps.len() > MAX_STEPS {
+        return Err(cannot());
     }
     Ok(out)
 }
 
-/// A plan line's references name plan lines; a step's name steps.
+/// A plan line's references name plan lines; a step's name steps. A composite's line goes through here
+/// too, since `$arg` copies its arguments into its steps.
 fn plain_line(line: &PlanLine, line_output: &[Option<usize>]) -> Result<PlanLine, UserText> {
     let step_of = |l: usize| line_output.get(l).copied().flatten().ok_or_else(no_output);
     let mut new = line.clone();
@@ -67,20 +79,22 @@ fn plain_line(line: &PlanLine, line_output: &[Option<usize>]) -> Result<PlanLine
     Ok(new)
 }
 
+/// Returns the step that gives the line's output: its last, unless that one is skipped.
 fn expand_composite(
     line: &PlanLine,
     m: &Manifest,
     set: &ManifestSet,
     memory: &dyn MemoryView,
     out: &mut Expanded,
-) -> Result<(), UserText> {
-    // The flag forms (a negated account, a trigger pair) are not built: acting without them would
-    // quietly do something other than what was asked.
-    if line
-        .args
-        .0
-        .values()
-        .any(|a| matches!(a.value(), ArgValue::Flag(_)))
+) -> Result<Option<usize>, UserText> {
+    // The flag forms (a negated account, a trigger pair) are not built, and no step takes a line's
+    // `refs`: acting without them would quietly do something other than what was asked.
+    if !line.refs.is_empty()
+        || line
+            .args
+            .0
+            .values()
+            .any(|a| matches!(a.value(), ArgValue::Flag(_)))
     {
         return Err(cannot());
     }
@@ -93,7 +107,7 @@ fn expand_composite(
             out.steps.len() - 1
         }));
     }
-    Ok(())
+    Ok(step_at.last().copied().flatten())
 }
 
 /// `None`: the step's required input comes only from an optional argument that is absent, so it is
@@ -329,6 +343,75 @@ mod tests {
         let last = &e.steps[4].line;
         assert_eq!(last.args.get("query").unwrap().value(), &ArgValue::Ref(3));
         assert_eq!(last.refs, vec![("text".into(), 3)]);
+    }
+
+    #[test]
+    fn a_reference_in_a_composites_argument_counts_steps_like_any_other() {
+        let words = "zip project A then zip that";
+        let refd = Arg::new(ArgValue::Ref(0), ArgProvenance::Ref { line: 0 }).unwrap();
+        let second = line("project.clean_zip", args(vec![("project", refd)]));
+        let p = plan_of(words, vec![clean_zip(words, 3, 3), second]);
+        let e = expand_plan(&p, set(), &none()).unwrap();
+        // Plan line 0 ends at step 3: step 0 of the chain must not stand in for it.
+        let a = e.steps[4].line.args.get("project").unwrap();
+        assert_eq!(a.value(), &ArgValue::Ref(3));
+        assert_eq!(a.prov(), &ArgProvenance::Ref { line: 3 });
+    }
+
+    #[test]
+    fn a_forward_reference_in_a_composites_argument_stops_the_plan() {
+        let words = "zip that";
+        let refd = Arg::new(ArgValue::Ref(0), ArgProvenance::Ref { line: 0 }).unwrap();
+        let only = line("project.clean_zip", args(vec![("project", refd)]));
+        assert!(expand_plan(&plan_of(words, vec![only]), set(), &none()).is_err());
+    }
+
+    #[test]
+    fn a_reference_on_a_composite_line_is_not_dropped() {
+        let words = "git status then zip project A";
+        let t = transcript(words);
+        let first = line("git.status", args(vec![("dir", said(&t, 2, 2))]));
+        let second = PlanLine {
+            refs: vec![("project".into(), 0)],
+            ..clean_zip(words, 6, 6)
+        };
+        assert!(expand_plan(&plan_of(words, vec![first, second]), set(), &none()).is_err());
+    }
+
+    #[test]
+    fn a_later_reference_never_takes_a_step_of_an_earlier_line() {
+        // Every step of this chain is skipped, so a line after it has nothing to refer to.
+        let dir = std::env::temp_dir().join(format!("cay-empty-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills");
+        for f in ["git.status", "web.search"] {
+            fs::copy(format!("{src}/{f}.toml"), dir.join(format!("{f}.toml"))).unwrap();
+        }
+        fs::write(
+            dir.join("c.none.toml"),
+            "id = \"c.none\"\nshort = \"A\"\nsummary = \"Test\"\nexamples = [\"x\"]\n\
+             route = \"composite\"\n[args]\nd = { kind = \"name\", optional = true }\n\
+             [[steps]]\nskill = \"git.status\"\nargs = { dir = \"$d\" }\n",
+        )
+        .unwrap();
+        let chains = ManifestSet::load_dir(&dir).unwrap();
+        let words = "status and go";
+        let t = transcript(words);
+        let first = line("git.status", args(vec![("dir", said(&t, 1, 1))]));
+        let refd = Arg::new(ArgValue::Ref(1), ArgProvenance::Ref { line: 1 }).unwrap();
+        let third = line("web.search", args(vec![("query", refd)]));
+        let p = plan_of(words, vec![first, line("c.none", Args::default()), third]);
+        assert!(expand_plan(&p, &chains, &none()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn more_steps_than_a_card_id_can_tell_apart_stop_the_plan() {
+        let words = "status";
+        let t = transcript(words);
+        let one = line("git.status", args(vec![("dir", said(&t, 1, 1))]));
+        let many = vec![one; 257];
+        assert!(expand_plan(&plan_of(words, many), set(), &none()).is_err());
     }
 
     #[test]

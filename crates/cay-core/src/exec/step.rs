@@ -263,7 +263,7 @@ impl Executor<'_> {
             let classified = precheck
                 .looked_at
                 .as_ref()
-                .map(|l| classify(&l.element, l.form.as_ref(), l.site_has_adapter));
+                .map(|l| classify(&l.element, l.form.as_ref()));
             let step = StepPlan::new(m, args.clone(), classified, false);
             let sc = StepContext {
                 task: run.id,
@@ -279,7 +279,7 @@ impl Executor<'_> {
                 )));
             }
             let fingerprint = self.fingerprint(&precheck, &preview);
-            let id = CardId(run.id.0.wrapping_mul(256).wrapping_add(i as u32));
+            let id = card_id(run.id, i);
             match gate_for(&sc, fingerprint.clone(), id, Instant::now()) {
                 Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
                 Gate::Run { offer_undo } => {
@@ -394,7 +394,9 @@ impl Executor<'_> {
                 && after.full_text == seen.preview.full_text
                 && after.class == seen.preview.class
                 && after.target == seen.preview.target
-                && again.locks == seen.precheck.locks;
+                && again.locks == seen.precheck.locks
+                // A page can relabel an element after the look: the class was read from this one.
+                && again.looked_at == seen.precheck.looked_at;
             if dirty || !same {
                 let why = match after
                     .target
@@ -576,6 +578,11 @@ fn look(skill: &dyn Skill, args: &Args, ctx: &Ctx) -> Result<(Precheck, Preview)
     }
     let preview = skill.preview(args, ctx)?;
     Ok((precheck, preview))
+}
+
+/// One id per step of a task, told apart from every other task's (`composite::MAX_STEPS`).
+pub(super) fn card_id(task: TaskId, step: usize) -> CardId {
+    CardId(task.0.wrapping_mul(256).wrapping_add(step as u32))
 }
 
 /// An earlier step's output, or the field of it a composite names, becomes text labelled with that

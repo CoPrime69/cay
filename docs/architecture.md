@@ -860,7 +860,8 @@ over the synthetic command set (docs/evals.md).
   "please", "hey", "ok", "zara", "jaldi se" in front, "please", "now", "abhi", "jaldi" behind. The
   reply vocabulary still needs the whole utterance, so "please send it" confirms nothing. A pattern
   ending in the message keeps its last word ("run it now" is the message), and a carrier before a
-  leading recipient is a miss, since "Zara Khan" may be a name.
+  name that a send or a public action starts or ends on is a miss, since "Zara Khan" and "Rahul Abhi"
+  may be names.
 - **Refusals.** A slot does not fit if it holds a clause word ("and", "aur", "then", "phir", "at",
   "when", "after", "before", "until", "jab", "baad", "tak"): it may be holding a second command or
   a condition. Free text does not fit if it starts or ends on a joining word or says what it is
@@ -1028,16 +1029,22 @@ decides nothing here.
 - **Runtime classes.** A `runtime` skill's `check` reports the element it would act on in
   `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
   form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
-  lower it. Closed tables hold the verbs in English, romanised Hindi and Devanagari, matched as
-  whole words: pay, buy, checkout, book, login and any form with a password or one-time-code field
-  are handed back; send, post, publish, share, comment, reply, "bhejo" and "bhej do" wait for "send
-  it", which a click with no full text to show cannot get; delete, remove, "hatao", "hata do",
-  "mitao" get a delete card; like, follow, star, subscribe a public card; submit, confirm, accept,
-  and a click that submits a form, wait for "yes". The riskiest signal wins. Links, tabs, menus and
-  scrolling, and Enter in a search box, are navigation unless a verb says otherwise; Enter in a
-  compose box is a send. A plain named button is navigation only on a site with an adapter; on any
-  other site it waits for "yes". So does a name the tables cannot read (empty, or not ASCII with no
-  verb), since page text can only ever match a table, never lower a class.
+  lower it. Closed tables hold the verbs in English, romanised Hindi, Devanagari and the common
+  European and Indonesian words, matched as whole words: pay, buy, checkout, book, login, sign-up and
+  any form with a password or one-time-code field are handed back; send, forward, post, publish,
+  share, comment, reply wait for "send it", which a click with no full text to show cannot get;
+  delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
+  that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
+  and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
+  only a link, tab, menu or scrollbar with a name the tables can read, and Enter in a search box,
+  run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
+  So does a name the tables cannot read (empty, or not ASCII with no verb). The re-check before
+  acting compares the element, so a label changed after the look shows again or is handed back.
+  **What this cannot see:** page text only ever matches a table, so it cannot lower a class, but a
+  page can label a link "Projects", or use a language the tables lack, and have it send. The first
+  skill that reports `looked_at` must pass the untrimmed accessible name, or padding pushes a verb
+  out of it.
 - **Not here yet.** The action log, the file-based
   registry loader, model calls inside a step, releasing `input` between batches during `run` with
   the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
