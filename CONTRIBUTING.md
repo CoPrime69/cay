@@ -3,8 +3,8 @@
 Thanks for helping. Before you change something, read the part of `docs/architecture.md` that
 covers it: that file describes what is built and the rules the code follows.
 
-Cay is in early development, so some paths named below (`docs/deps.md`, `docs/skills.md`,
-`skills/`, `extension/`, `tools/scrub`) arrive with the first pull request that needs them.
+Cay is in early development, so some paths named below (`extension/`) arrive with the first pull
+request that needs them.
 
 ## How we work
 

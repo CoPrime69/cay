@@ -110,6 +110,9 @@ jobs:
       - name: Unit tests for tools/ci
         if: ${{ !cancelled() }} # run every gate, so one run reports every failure
         run: python3 -m unittest discover -s tools/ci -p 'test_*.py'
+      - name: Unit tests for tools/scrub
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tools/scrub -p 'test_*.py'
       - name: Command generator tests and lock file
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s training
