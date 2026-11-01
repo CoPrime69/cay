@@ -592,6 +592,39 @@ mod tests {
     }
 
     #[test]
+    fn rows_still_in_the_log_of_a_crashed_build_survive_migration_three() {
+        let dir = TestDir::new();
+        let (from, to) = (dir.path().join("from.db"), dir.path().join("cay.db"));
+        file_at_version_two(&from);
+        // Copied while the writer is open and has not checkpointed: what a crash leaves.
+        let writer = Connection::open(&from).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint = 0;
+                 INSERT INTO facts (key, value_enc, source, created, updated)
+                     VALUES ('in_log', x'07', 'asked', 1, 1);",
+            )
+            .unwrap();
+        let log = |p: &Path| p.with_extension("db-wal");
+        assert!(std::fs::metadata(log(&from)).unwrap().len() > 0);
+        std::fs::copy(&from, &to).unwrap();
+        std::fs::copy(log(&from), log(&to)).unwrap();
+
+        let (mem, opened) = Memory::open(&to).unwrap();
+        assert_eq!(opened, Opened::File);
+        assert_eq!(user_version(&mem.conn), 3);
+        let value: Vec<u8> = mem
+            .conn
+            .query_row(
+                "SELECT value_enc FROM facts WHERE key = 'in_log'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, [7]);
+    }
+
+    #[test]
     fn a_failed_migration_three_leaves_version_two_as_it_was() {
         let dir = TestDir::new();
         let path = dir.path().join("cay.db");

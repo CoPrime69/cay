@@ -593,6 +593,11 @@ pub fn wipe(b: &mut [u8]) {
 /// The 256-bit key that seals the store's values. It is boxed so a move leaves no copy behind,
 /// wiped on drop, and neither printable nor cloneable. On disk it exists only wrapped for the
 /// current user.
+///
+/// ```compile_fail
+/// fn cloneable<T: Clone>() {}
+/// cloneable::<cay_platform::DataKey>();
+/// ```
 pub struct DataKey(Box<[u8; 32]>);
 
 impl DataKey {
