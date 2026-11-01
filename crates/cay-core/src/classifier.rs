@@ -70,6 +70,11 @@ const COMMITS: &[&str] = &["submit", "confirm", "accept"];
 /// Plain navigation: runs on any site, unless a verb above says otherwise.
 const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "menuitem", "scrollbar", "treeitem"];
 
+/// Whether a role is plain navigation, which a form's fields say nothing about.
+pub(crate) fn is_navigation_role(role: &str) -> bool {
+    NAVIGATION_ROLES.contains(&role)
+}
+
 /// The class of acting on `el`. A form with a password or one-time-code field is never touched. A
 /// plain named button is `Navigate` only on a site with an adapter; on any other site everything but
 /// plain navigation waits for "yes". A name the tables cannot read (not plain ASCII, no verb) waits too.

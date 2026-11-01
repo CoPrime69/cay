@@ -10,6 +10,9 @@ release may change behaviour when its entry says so.
 ### Added
 
 - Repository scaffold: workspace, crate skeletons, contributor files.
+- Cay can read and use any app's screen: UI Automation on Windows, one action on one element at a time,
+  read back after each. A message in any app goes to the chat the screen shows, only if that is who you
+  named, only on "send it", and is checked in the chat afterwards.
 - Composite skills run as their own gated steps, and a generic click takes its class from the element
   it acts on, so a "Send" button needs "send it" and a "Pay" button is never clicked.
 

@@ -6,6 +6,7 @@ pub mod class;
 pub mod ids;
 pub mod lock;
 pub mod manifest;
+pub mod notes;
 pub mod plan;
 pub mod skill;
 pub mod text;

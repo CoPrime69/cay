@@ -51,6 +51,19 @@ pub struct Ctx<'a> {
     pub profile: Option<ProfileId>,
     /// The window the command was given in.
     pub target: Option<WindowId>,
+    /// While `run` holds `input`, how it gives `input` up and gets it back. `None` otherwise.
+    pub turns: Option<&'a dyn InputTurns>,
+}
+
+/// `input` is held for one batch of at most 40 ms, never across a read or a wait, so a step that
+/// drives input gives it up between batches. `Ctx::locks` still names `input` after that, so a step
+/// calls [`InputTurns::ensure`] just before every `Input` call and uses it as `type_text`'s `between`.
+pub trait InputTurns {
+    /// Gives `input` back, for a read or a wait.
+    fn give_back(&self);
+    /// Comes back holding `input`, waiting for it if it was given or taken back, with the target
+    /// window still in front if the step needs that: `Denied` if it is not, `Cancelled` on a stop.
+    fn ensure(&self) -> Result<(), PlatformError>;
 }
 
 /// The read side of Cay's memory. Writes go through the executor, never through a skill.
@@ -795,6 +808,7 @@ mod tests {
             bench: false,
             profile: None,
             target: Some(WindowId(9)),
+            turns: None,
         };
         let skill: &dyn Skill = &Echo(manifest());
         assert_eq!(&*skill.manifest().id.0, "test.echo");

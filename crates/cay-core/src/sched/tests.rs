@@ -629,3 +629,33 @@ fn a_parked_task_holds_no_running_slot() {
     h.cmd(SchedCmd::KeepGoing(t(1)));
     assert_eq!(h.s.running(), 1);
 }
+
+#[test]
+fn a_step_holding_its_window_takes_input_ahead_of_a_step_waiting_for_that_window() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    assert!(granted(&h.need(1, &[win(1)]), 1));
+    assert!(!granted(&h.need(2, &[win(1), Lock::Input]), 2));
+    assert!(
+        granted(&h.need(1, &[Lock::Input]), 1),
+        "the waiting step cannot run until this one lets its window go"
+    );
+    assert!(h.holds(1, &win(1)) && h.holds(1, &Lock::Input));
+}
+
+#[test]
+fn a_holder_asking_for_input_still_waits_its_turn_behind_a_step_that_can_run() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    h.command(3);
+    assert!(granted(&h.need(1, &[win(1)]), 1));
+    assert!(granted(&h.need(3, &[Lock::Input]), 3));
+    assert!(!granted(&h.need(2, &[Lock::Input]), 2));
+    assert!(!granted(&h.need(1, &[Lock::Input]), 1));
+    let ev = h.release(3, &[Lock::Input]);
+    assert!(granted(&ev, 2), "the earlier request goes first");
+    assert!(!granted(&ev, 1));
+    assert!(granted(&h.release(2, &[Lock::Input]), 1));
+}

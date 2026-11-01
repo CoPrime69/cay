@@ -899,6 +899,13 @@ impl Scheduler {
             .is_some_and(|u| now.saturating_duration_since(u) < TYPING_QUIET)
     }
 
+    /// A step that holds its other locks asking only for `input`, the one lock a step may wait for
+    /// while it holds others. Nothing holding `input` ever waits, so no cycle can form, and whatever
+    /// waits behind it for a lock it holds could not run yet anyway.
+    fn adds_input(&self, r: &Request) -> bool {
+        r.locks == [Lock::Input] && self.held.iter().any(|(_, t)| *t == r.task)
+    }
+
     fn free_for(&self, r: &Request) -> bool {
         r.locks
             .iter()
@@ -929,7 +936,9 @@ impl Scheduler {
             if let Some(state) = self.withheld(r, now) {
                 self.set_state(task, state, now, out);
                 i += 1;
-            } else if self.free_for(r) && !r.locks.iter().any(|l| blocked.contains(l)) {
+            } else if self.free_for(r)
+                && (self.adds_input(r) || !r.locks.iter().any(|l| blocked.contains(l)))
+            {
                 self.grant(i, now, out);
             } else {
                 let (since, on) = (r.asked, r.locks.clone());

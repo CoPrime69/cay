@@ -1,0 +1,15 @@
+# Optional facts about apps, as data: Cay works an app with no note. See docs/skills.md, "App notes".
+# Named .txt because every .toml in this folder is a skill manifest.
+
+[[app]]
+title_contains = "WhatsApp"
+channel = "WhatsApp"
+
+[[app]]
+title_contains = "Gmail"
+channel = "Gmail"
+send_key = "ctrl_enter"
+
+[[app]]
+title_contains = "Instagram"
+channel = "Instagram"

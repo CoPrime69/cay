@@ -1,0 +1,23 @@
+# Send one message in whatever app is on screen, with no adapter. The recipient is read live from the
+# screen and must match the name the user gave; the text goes in only after "send it".
+id          = "screen.send"
+short       = "G"
+summary     = "Send a message in the chat open on screen in any app"
+examples    = ["message Manan here: running late", "yahan Manan ko bolo main aa raha hoon"]
+route       = "skill"
+side_effect = "external_send"
+undo        = "none"
+timeout_ms  = 15000
+locks       = ["window:{hwnd}", "input"]
+needs_foreground = true
+trigger_ok  = false
+languages   = ["en", "hi-Latn"]
+drafts      = true
+chainable   = false
+
+[args]
+chat = { kind = "name", description = "who the message is for" }
+text = { kind = "span", description = "the message" }
+
+[verify]
+kind = "custom"   # a re-read finds the text in the chat and the box empty

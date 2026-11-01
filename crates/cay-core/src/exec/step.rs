@@ -1,11 +1,12 @@
 //! The step loop, on the task's worker thread: check, preview, gate, locks, run, verify. It talks to
 //! the coordinator only through channels, so it reaches the scheduler through its commands.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use cay_platform::Platform;
+use cay_platform::{Platform, PlatformError};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::card::{Card, Fingerprint};
 use cay_skill_api::class::ActionClass;
@@ -14,8 +15,8 @@ use cay_skill_api::lock::{HeldLocks, Lock};
 use cay_skill_api::manifest::{ArgName, Manifest, SideEffect};
 use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{
-    CancelToken, Ctx, ExtensionApi, MemoryView, Precheck, Preview, PreviewLine, Skill, SkillError,
-    UndoRecord, Verified,
+    CancelToken, Ctx, ExtensionApi, InputTurns, MemoryView, Precheck, Preview, PreviewLine, Skill,
+    SkillError, UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
 
@@ -60,6 +61,12 @@ pub enum TaskEvent {
         task: TaskId,
         line: usize,
         why: UserText,
+    },
+    /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
+    Asked {
+        task: TaskId,
+        why: UserText,
+        did: Vec<UserText>,
     },
 }
 
@@ -107,10 +114,12 @@ pub struct Executor<'a> {
     pub ext: Option<&'a dyn ExtensionApi>,
     pub to_coord: Sender<TaskEvent>,
     pub from_coord: Receiver<WorkerCmd>,
+    /// Time spent waiting on locks and cards so far, which a screen task's clock leaves out.
+    pub waited: Cell<Duration>,
 }
 
 /// Why a task stopped early.
-enum Stop {
+pub(super) enum Stop {
     /// The coordinator stopped it, or the user declined; the scheduler already knows or is told.
     Quiet,
     Failed(UserText),
@@ -158,7 +167,7 @@ impl Executor<'_> {
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));
     }
 
-    fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
+    pub(super) fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
         self.send(TaskEvent::Failed {
             task: run.id,
             line,
@@ -167,7 +176,7 @@ impl Executor<'_> {
         self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
     }
 
-    fn run_line(
+    pub(super) fn run_line(
         &self,
         run: &TaskRun,
         prov: &mut TaskProvenance,
@@ -200,7 +209,18 @@ impl Executor<'_> {
         if run.cancel.is_cancelled() {
             return Err(Stop::Quiet);
         }
-        let ctx = self.ctx(run, &locks, Instant::now() + timeout);
+        let turns = Turns {
+            exec: self,
+            task: run.id,
+            target: run.target.filter(|_| precheck.needs_foreground),
+            needs: precheck.locks.clone(),
+            held: Cell::new(true),
+            cancel: run.cancel.clone(),
+        };
+        let mut ctx = self.ctx(run, &locks, Instant::now() + timeout);
+        if precheck.locks.contains(&Lock::Input) {
+            ctx.turns = Some(&turns);
+        }
         // At most one call for this line: no path comes back here.
         let outcome = skill.run(&args, &ctx)?;
 
@@ -294,7 +314,7 @@ impl Executor<'_> {
                     }
                     self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
                         task: run.id,
-                        locks: precheck.locks.clone(),
+                        locks: without_input(&precheck.locks),
                     }));
                     let locks = self.wait_granted()?;
                     // The world may have moved while it waited: gate again on any change.
@@ -339,7 +359,7 @@ impl Executor<'_> {
                     }
                     self.send(TaskEvent::Sched(SchedCmd::CardConfirmed {
                         task: run.id,
-                        locks: precheck.locks.clone(),
+                        locks: without_input(&precheck.locks),
                     }));
                     let locks = self.wait_granted()?;
                     // Every confirm re-checks the target, under the locks, before acting.
@@ -363,12 +383,13 @@ impl Executor<'_> {
         }
     }
 
-    /// Reads the world again under `locks`. The inner `Ok` means nothing changed since `seen`, the
-    /// live target is the one shown, and every lock it needs is held; if one was taken back meanwhile
-    /// or is missing from the grant, all of them are given back and asked for again at once, and the
-    /// world read again. The inner `Err` says what changed, with the locks given back. No step waits
-    /// for a lock while it holds another: an earlier request for both would wait for the one it holds,
-    /// and it would wait behind that request, for good.
+    /// Reads the world again under `locks`, which leave out `input`: a read can take longer than a
+    /// batch of `input` lasts, so `input` is asked for last, and only `run` holds it. The inner `Ok`
+    /// means nothing changed since `seen`, the live target is the one shown, and every lock it needs
+    /// is held; if one was taken back meanwhile or is missing from the grant, all of them are given
+    /// back and asked for again at once, and the world read again. The inner `Err` says what changed,
+    /// with the locks given back. `input` is the one lock a step waits for while it holds others:
+    /// any other could wait on a step that is waiting behind it for the lock it holds, for good.
     fn recheck(
         &self,
         run: &TaskRun,
@@ -415,9 +436,21 @@ impl Executor<'_> {
             }
             // A take-back in the same scheduler call as a grant reaches the worker before it and is
             // dropped there, so the grant itself is checked too.
+            let slow = without_input(&again.locks);
             let taken = self.taken_back()?;
-            if !taken && again.locks.iter().all(|l| locks.holds(l)) {
-                return Ok(Ok((locks, again)));
+            if !taken && slow.iter().all(|l| locks.holds(l)) {
+                if slow.len() == again.locks.len() {
+                    return Ok(Ok((locks, again)));
+                }
+                self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
+                    task: run.id,
+                    locks: vec![Lock::Input],
+                }));
+                locks = self.wait_granted()?;
+                let taken = self.taken_back()?;
+                if !taken && again.locks.iter().all(|l| locks.holds(l)) {
+                    return Ok(Ok((locks, again)));
+                }
             }
             self.send(TaskEvent::Sched(SchedCmd::Release {
                 task: run.id,
@@ -425,7 +458,7 @@ impl Executor<'_> {
             }));
             self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
                 task: run.id,
-                locks: seen.precheck.locks.clone(),
+                locks: without_input(&seen.precheck.locks),
             }));
             locks = self.wait_granted()?;
         }
@@ -463,7 +496,12 @@ impl Executor<'_> {
             && hash(&t.account).as_ref() == Some(account_hash)
     }
 
-    fn ctx<'b>(&'b self, run: &TaskRun, locks: &'b HeldLocks, deadline: Instant) -> Ctx<'b> {
+    pub(super) fn ctx<'b>(
+        &'b self,
+        run: &TaskRun,
+        locks: &'b HeldLocks,
+        deadline: Instant,
+    ) -> Ctx<'b> {
         Ctx {
             task: run.id,
             platform: self.platform,
@@ -475,37 +513,44 @@ impl Executor<'_> {
             bench: false,
             profile: run.profile.clone(),
             target: run.target,
+            turns: None,
         }
     }
 
     /// A channel gone means the coordinator went first; there is nobody left to tell.
-    fn send(&self, e: TaskEvent) {
+    pub(super) fn send(&self, e: TaskEvent) {
         let _ = self.to_coord.send(e);
     }
 
     /// A second answer to a card, or a take-back of the grant before this one, counts for nothing.
     fn wait_granted(&self) -> Result<HeldLocks, Stop> {
-        loop {
+        let start = Instant::now();
+        let got = loop {
             match self.from_coord.recv() {
-                Ok(WorkerCmd::Granted { locks, .. }) => return Ok(locks),
+                Ok(WorkerCmd::Granted { locks, .. }) => break Ok(locks),
                 Ok(WorkerCmd::Card { .. }) | Ok(WorkerCmd::Revoked(_)) => {}
-                Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
+                Ok(WorkerCmd::Cancel) | Err(_) => break Err(Stop::Quiet),
             }
-        }
+        };
+        self.waited.set(self.waited.get() + start.elapsed());
+        got
     }
 
     /// Only an answer to the card as shown now counts: one given before it changed must not confirm
     /// what the user has not seen.
     fn wait_card(&self, now_shown: Instant) -> Result<CardAnswer, Stop> {
-        loop {
+        let start = Instant::now();
+        let got = loop {
             match self.from_coord.recv() {
-                Ok(WorkerCmd::Card { shown, answer }) if shown == now_shown => return Ok(answer),
+                Ok(WorkerCmd::Card { shown, answer }) if shown == now_shown => break Ok(answer),
                 Ok(WorkerCmd::Card { .. })
                 | Ok(WorkerCmd::Granted { .. })
                 | Ok(WorkerCmd::Revoked(_)) => {}
-                Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
+                Ok(WorkerCmd::Cancel) | Err(_) => break Err(Stop::Quiet),
             }
-        }
+        };
+        self.waited.set(self.waited.get() + start.elapsed());
+        got
     }
 
     /// What re-verify compares: what `check` read live, else the paths and sizes, else everything
@@ -539,6 +584,65 @@ impl Executor<'_> {
                 compose_empty: true,
             },
             None => Fingerprint::None,
+        }
+    }
+}
+
+/// The locks a re-read may hold.
+fn without_input(locks: &[Lock]) -> Vec<Lock> {
+    locks
+        .iter()
+        .filter(|l| **l != Lock::Input)
+        .cloned()
+        .collect()
+}
+
+/// `input` during `run`, through the scheduler like every other lock.
+struct Turns<'e, 'x> {
+    exec: &'e Executor<'x>,
+    task: TaskId,
+    /// The window that must be in front while `input` is used, if the step needs one.
+    target: Option<WindowId>,
+    needs: Vec<Lock>,
+    held: Cell<bool>,
+    cancel: CancelToken,
+}
+
+impl InputTurns for Turns<'_, '_> {
+    fn give_back(&self) {
+        if self.held.replace(false) {
+            self.exec.send(TaskEvent::Sched(SchedCmd::Release {
+                task: self.task,
+                locks: vec![Lock::Input],
+            }));
+        }
+    }
+
+    fn ensure(&self) -> Result<(), PlatformError> {
+        let stopped = |_| PlatformError::Cancelled;
+        if self.cancel.is_cancelled() {
+            return Err(PlatformError::Cancelled);
+        }
+        if self.exec.taken_back().map_err(stopped)? {
+            self.held.set(false);
+        }
+        while !self.held.get() {
+            // The scheduler adds only what is missing: `input` alone unless a stop or a park took
+            // the rest too, in which case nothing is held and all of it comes back at once.
+            self.exec.send(TaskEvent::Sched(SchedCmd::NeedLocks {
+                task: self.task,
+                locks: self.needs.clone(),
+            }));
+            let locks = self.exec.wait_granted().map_err(stopped)?;
+            let taken = self.exec.taken_back().map_err(stopped)?;
+            self.held
+                .set(!taken && self.needs.iter().all(|l| locks.holds(l)));
+        }
+        match self.target {
+            Some(w) if self.exec.platform.windows.foreground() != Some(w) => {
+                Err(PlatformError::Denied)
+            }
+            _ => Ok(()),
         }
     }
 }

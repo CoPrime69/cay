@@ -59,3 +59,22 @@ When unsure, pick the higher class.
   should emit for it, or `none: <why>` when no single plan carries it. `cargo test -p cay-core --test grammar`
   fails for an example without exactly one row, and checks that each line parses to the skill and passes the
   generated grammar (docs/architecture.md, "Route lines").
+
+## App notes
+
+`skills/app_notes.txt` holds optional facts about an app's screen, as data: `title_contains`, and any of
+`channel` (the name on the card), `send_key` (`enter` or `ctrl_enter`) and `entry` (`type` or `paste`). Cay works
+an app with no note. A window's title picks the note, so its page can pick one too: add no field that could change
+who a send goes to or what the card asks for. Unknown fields are errors.
+
+## A send's live reading
+
+A skill declared `external_send` must report `Precheck::target` as `Fingerprint::Chat`, read live from the screen or
+the page: the sha256 of the recipient and of the account (a blank account is allowed where the app shows none),
+and whether the compose box is empty. The executor compares it again after "send it", under the locks, and names
+the change if it moved. A declared send with no chat is refused, and the conformance test
+`a_declared_send_reports_a_live_chat` in `crates/cay-core/src/screen/tests.rs` holds `screen.send` to this. A skill
+that drives real input takes `Ctx::turns`: `ensure` before every press, `give_back` before any read or wait.
+
+`screen.send`'s manifest sits beside its code in `crates/cay-core/src/screen/`, not in `skills/`: everything in `skills/`
+is routed, and joining it needs training templates and a new data lock, which come with the router path.
