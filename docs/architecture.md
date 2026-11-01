@@ -185,8 +185,9 @@ code maps like the code), the rest are `Os(code)`.
   of its own to see a release. Windows fires the timer only on its system timer tick, so a poll
   can come a few ms early or most of a tick late: on the baseline laptop the first poll came
   2.7 to 43 ms after a press over 200 presses, and over 25 synthetic 200 ms holds `Up` arrived
-  0.1 to 13.8 ms after the release. The window procedure is `DefWindowProcW`; the loop handles hotkey, timer and
-  request messages itself before dispatch, so no Cay code runs as a window callback.
+  0.1 to 13.8 ms after the release. The window procedure is `DefWindowProcW`; the loop handles
+  hotkey, timer and request messages itself before dispatch, so no Cay code runs as a window
+  callback.
   `unregister` returns once the chord is freed, after the `Up` of a chord that was down, and no
   event follows; dropping `WinHotkeys` frees every chord, ends the loop and joins the thread.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created

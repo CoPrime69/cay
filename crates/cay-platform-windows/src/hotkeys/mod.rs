@@ -391,9 +391,12 @@ mod tests {
         })
     }
 
-    /// Whether a poll tick reached this thread's `window` within a few timer ticks.
+    /// Whether a poll tick reached this thread's `window` within about 50 ms. Windows marks the
+    /// tick on its own timer, so load on this thread cannot hold it back: a 10 ms timer fires
+    /// within 10 ms plus one system timer tick (at most 15.6 ms), and a sleep that runs long only
+    /// gives it more time. A period of 50 ms or more fails the check unless the sleep runs long.
     fn ticked(window: HWND) -> bool {
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(50));
         let mut msg = MSG::default();
         // SAFETY: `msg` is a valid out-pointer; the window belongs to this thread.
         unsafe { PeekMessageW(&mut msg, window, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 }
