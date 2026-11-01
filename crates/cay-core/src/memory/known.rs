@@ -491,10 +491,10 @@ impl Memory {
         sealer.delete_lookup_key()?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
-            "DELETE FROM memory_audit; DELETE FROM outcome_notes; DELETE FROM memories;
-             DELETE FROM agenda_deps; DELETE FROM agenda; DELETE FROM goal_steps; DELETE FROM goals;
-             DELETE FROM grants; DELETE FROM aliases; DELETE FROM entities;
-             DELETE FROM facts; DELETE FROM places; DELETE FROM triggers;
+            "DELETE FROM agenda_deps; DELETE FROM goal_steps; DELETE FROM memories;
+             DELETE FROM outcome_notes; DELETE FROM agenda; DELETE FROM grants;
+             DELETE FROM memory_audit; DELETE FROM entities; DELETE FROM goals;
+             DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
              DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;
              DELETE FROM tasks;",
         )?;

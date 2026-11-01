@@ -265,3 +265,15 @@ fn forgetting_empties_the_personal_tables_too() {
         assert_eq!(n, 0, "{table}");
     }
 }
+
+#[test]
+fn a_key_that_no_longer_opens_beside_an_empty_store_is_replaced() {
+    let f = Fixture::new();
+    drop(f.open(1).unwrap());
+    f.secrets.inner.state().store.insert(
+        DATA_KEY_NAME.to_string(),
+        cay_platform::Secret(b"not wrapped".to_vec()),
+    );
+    let u = f.open(2).unwrap();
+    assert!(u.sealer.is_unlocked() && u.started_fresh.is_none());
+}

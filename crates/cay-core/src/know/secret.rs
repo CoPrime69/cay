@@ -99,7 +99,7 @@ fn passes_luhn(digits: &[u32]) -> bool {
             (false, _) => d,
         })
         .sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 #[cfg(test)]

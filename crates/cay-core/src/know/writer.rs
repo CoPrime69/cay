@@ -251,8 +251,7 @@ impl Writer<'_> {
         conn: &Connection,
         c: &Candidate,
         meta: &Meta,
-        text: &str,
-        value: Option<&StoredValue>,
+        (text, value): (&str, Option<&StoredValue>),
         status: MemStatus,
         supersedes: Option<i64>,
     ) -> Result<Uid, KnowError> {
@@ -355,8 +354,7 @@ impl Writer<'_> {
             conn,
             c,
             meta,
-            text,
-            value,
+            (text, value),
             MemStatus::Active,
             old.first().map(|e| e.id),
         )
@@ -1038,8 +1036,7 @@ impl MemoryWriter for Writer<'_> {
                 &tx,
                 &c,
                 &meta,
-                &text,
-                value.as_ref(),
+                (&text, value.as_ref()),
                 MemStatus::Pending,
                 None,
             )?;
@@ -1064,8 +1061,7 @@ impl MemoryWriter for Writer<'_> {
             &tx,
             &c,
             &meta,
-            &text,
-            value.as_ref(),
+            (&text, value.as_ref()),
             MemStatus::Active,
             None,
         )?;
@@ -1076,7 +1072,8 @@ impl MemoryWriter for Writer<'_> {
     fn confirm(&mut self, m: Uid) -> Result<(), KnowError> {
         self.check_unlocked()?;
         let conn = &self.mem.conn;
-        let row: Option<(i64, Option<i64>, Vec<u8>, String, bool)> = conn
+        type Row = (i64, Option<i64>, Vec<u8>, String, bool);
+        let row: Option<Row> = conn
             .query_row(
                 "SELECT id, subject_id, meta_enc, source, tainted FROM memories
                  WHERE uid = ?1 AND status = 'pending'",

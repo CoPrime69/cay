@@ -1190,6 +1190,7 @@ fn routing_stays_under_ten_milliseconds_at_fifty_skills_and_five_hundred_aliases
         .flat_map(|d| std::fs::read_dir(d).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter(|p| p.file_name().is_some_and(|n| n != "predicates.toml"))
         .map(|p| {
             let id = p.file_stem().unwrap().to_string_lossy().into_owned();
             (id, std::fs::read_to_string(&p).unwrap())
