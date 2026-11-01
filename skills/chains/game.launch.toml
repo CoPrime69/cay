@@ -5,7 +5,7 @@ id       = "game.launch"
 short    = "g"
 summary  = "Launch a Steam game on the right account, optionally with Wi-Fi off while it runs"
 examples = ["launch 007 on not the work account and turn wifi off", "007 chalao work wale account pe nahi, aur wifi band karo"]
-patterns = ["launch {game}", "{game} chalao"]
+patterns = []
 route    = "composite"
 languages = ["en", "hi-Latn"]
 

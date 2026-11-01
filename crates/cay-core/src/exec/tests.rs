@@ -213,6 +213,34 @@ fn an_unexpanded_composite_never_runs() {
     assert!(matches!(g, Gate::HandBack(_)), "{g:?}");
 }
 
+#[test]
+fn a_chains_fixed_value_steers_a_step_but_never_names_a_recipient() {
+    let t = transcript("x y");
+    let fixed = || text("dev", cay_skill_api::args::ArgProvenance::Manifest);
+    let plan_of = |skill, a| plan(PlanSource::L0, &t, vec![line(skill, a)]);
+
+    let steer = plan_of(
+        "git.switch",
+        args(vec![("dir", said(&t, 1, 1)), ("branch", fixed())]),
+    );
+    let step = StepPlan::new(m("git.switch"), steer.lines[0].args.clone(), None, false);
+    let g = gate(
+        &prov(&steer),
+        &step,
+        &plain_preview(C::Destructive),
+        Instant::now(),
+    );
+    assert!(matches!(g, Gate::Card(_)), "{g:?}");
+
+    let send = plan_of(
+        "whatsapp.send",
+        args(vec![("chat", fixed()), ("text", said(&t, 2, 2))]),
+    );
+    let step = StepPlan::new(m("whatsapp.send"), send.lines[0].args.clone(), None, false);
+    let g = gate(&prov(&send), &step, &send_preview("y"), Instant::now());
+    assert!(matches!(g, Gate::Refuse(_)), "{g:?}");
+}
+
 // The class comes from the manifest; nothing lowers it.
 
 const ALL: [C; 7] = [

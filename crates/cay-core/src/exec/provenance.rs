@@ -137,7 +137,10 @@ fn content_ok(s: &StepContext, arg: &Arg, class: ActionClass) -> bool {
         ArgProvenance::Transcript(_) | ArgProvenance::Alias(_) | ArgProvenance::Memory { .. } => {
             s.prov.user_gave(arg) && (shown || class != ActionClass::ExternalSend)
         }
-        ArgProvenance::Page | ArgProvenance::Ref { .. } | ArgProvenance::AppList { .. } => shown,
+        ArgProvenance::Page
+        | ArgProvenance::Ref { .. }
+        | ArgProvenance::AppList { .. }
+        | ArgProvenance::Manifest => shown,
         ArgProvenance::Trigger(_) => false,
     }
 }
