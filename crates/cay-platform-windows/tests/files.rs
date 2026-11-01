@@ -14,15 +14,13 @@ use std::{env, process, ptr, thread};
 
 use cay_platform::{Files, PlatformError, RecycleReceipt};
 use cay_platform_windows::files::WinFiles;
-use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, IShellItem, IShellItem2,
-    KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+    BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SIGDN_FILESYSPATH,
 };
-use windows_core::{GUID, Interface};
 use windows_sys::Win32::Storage::FileSystem::{GetLongPathNameW, GetShortPathNameW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
@@ -115,18 +113,10 @@ fn short(path: &Path) -> PathBuf {
     path_form(path, false)
 }
 
-/// Whether the Recycle Bin holds an item deleted from `path`, read through the shell
-/// independently of `WinFiles`.
+/// Whether the Recycle Bin lists an item deleted from `path`, read through the shell
+/// independently of `WinFiles`. Each listed entry is matched by the `$I` record beside its `$R`
+/// file: its shown name drops the extension when Explorer hides extensions, Windows' default.
 fn in_bin(path: &Path) -> bool {
-    const DISPLACED: GUID = GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);
-    const FROM: PROPERTYKEY = PROPERTYKEY {
-        fmtid: DISPLACED,
-        pid: 2,
-    };
-    const NAME: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
-        pid: 10,
-    };
     let want = path.to_string_lossy().to_lowercase();
     thread::spawn(move || {
         // SAFETY: a new thread, uninitialised below after every COM object is released.
@@ -134,14 +124,16 @@ fn in_bin(path: &Path) -> bool {
             .ok()
             .unwrap();
         let found = (|| {
-            let read = |item: &IShellItem2, key: &PROPERTYKEY| {
+            let recorded_by = |item: &IShellItem| {
                 // SAFETY: the item is alive; the string is freed after copying.
-                let p = unsafe { item.GetString(key) }.ok()?;
-                // SAFETY: GetString returned a NUL-terminated string from the task allocator.
-                let s = unsafe { p.to_string() }.ok();
+                let p = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
+                // SAFETY: GetDisplayName returned a NUL-terminated string from the task allocator.
+                let file = unsafe { p.to_string() }.ok();
                 // SAFETY: as above; not used after this.
                 unsafe { CoTaskMemFree(Some(p.0 as _)) };
-                s
+                let file = PathBuf::from(file?);
+                let id = file.file_name()?.to_str()?.strip_prefix("$R")?.to_owned();
+                recorded(&fs::read(file.with_file_name(format!("$I{id}"))).ok()?)
             };
             // SAFETY: COM is initialised on this thread.
             let bin: IShellItem =
@@ -157,12 +149,7 @@ fn in_bin(path: &Path) -> bool {
                 let Some(item) = one[0].take() else {
                     return false;
                 };
-                let item: IShellItem2 = item.cast().unwrap();
-                let (Some(from), Some(name)) = (read(&item, &FROM), read(&item, &NAME)) else {
-                    continue;
-                };
-                let from = from.strip_prefix(r"\\?\").unwrap_or(&from).to_owned();
-                if Path::new(&from).join(name).to_string_lossy().to_lowercase() == want {
+                if recorded_by(&item).as_deref() == Some(want.as_str()) {
                     return true;
                 }
             }
@@ -177,7 +164,7 @@ fn in_bin(path: &Path) -> bool {
 
 /// How many `$I` records in the readable Recycle Bin folders of `path`'s volume give `path` as
 /// their origin. The shell does not list a record whose `$R` file is gone, so this reads the
-/// records themselves (version 2: the path's length at byte 24, the path from byte 28).
+/// records themselves.
 fn records(path: &Path) -> usize {
     let want = path.to_string_lossy().to_lowercase();
     let root = path.ancestors().last().unwrap().join("$Recycle.Bin");
@@ -186,22 +173,26 @@ fn records(path: &Path) -> usize {
         for f in fs::read_dir(user.path()).into_iter().flatten().flatten() {
             let named = f.file_name().to_string_lossy().starts_with("$I");
             let Ok(b) = fs::read(f.path()) else { continue };
-            if !named || b.len() < 28 {
-                continue;
-            }
-            let units: Vec<u16> = b[28..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_le_bytes(c))
-                .take_while(|&u| u != 0)
-                .collect();
-            if String::from_utf16_lossy(&units).to_lowercase() == want {
+            if named && recorded(&b).as_deref() == Some(want.as_str()) {
                 n += 1;
             }
         }
     }
     n
+}
+
+/// The original path a `$I` record keeps, lower case (version 2: the path's length at byte 24,
+/// the path from byte 28).
+fn recorded(b: &[u8]) -> Option<String> {
+    let units: Vec<u16> = b
+        .get(28..)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .take_while(|&u| u != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units).to_lowercase())
 }
 
 /// Makes `path` a sparse file of `len` bytes, so it takes no disk space.
