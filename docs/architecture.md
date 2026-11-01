@@ -578,8 +578,14 @@ oversized or cut-off frame is an error, never a panic or a short message.
   are not kept.
 - **Admission** (`cay-core::ext::admit`). `cay.exe` drops a connection whose client image is not
   under its install folder, or is unreadable, before reading from it; then one whose first frame is
-  not a valid `hello` of protocol version 1 for a Chrome profile that exists. The handshake's
-  version rule and replies, sessions and requests come with the rest of `ext`.
+  not a valid `hello` of protocol version 1 for a Chrome profile that exists.
+- **Sessions** (`cay-core::ext::ExtSessions`). One per profile, each with a reader thread parked on
+  the pipe, so an idle bridge costs no wakeups; a task's worker blocks on its own request with a
+  deadline. The wire format, version rule, error codes and retry rule are docs/protocol.md.
+- **Extension** (`extension/`). An MV3 worker holds the port and a content script injected on demand reads and
+  acts on any page, with nothing keyed to a site: what it reads is data, and its worker builds every frame
+  itself. Skills: `web.open`, `page.read` and `click` (`cay-skills::web`). A DOM click holds the `Tab` lock and no
+  real input, so no skill here needs `Window` or `Input`.
 
 ## 9. Model server client
 

@@ -158,6 +158,85 @@ pub struct Element {
     pub id: ElemId,
     pub role: String,
     pub name: String,
+    pub state: Option<ElemState>,
+    pub hint: Option<ElemHint>,
+}
+
+/// An element's state, as the list shows it in brackets.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ElemState {
+    On,
+    Off,
+    Disabled,
+    Expanded,
+    Selected,
+}
+
+/// What an element does, as the list shows it after `@`. An element has at most one: the one that
+/// matters most for safety.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ElemHint {
+    Focused,
+    /// A form's default button.
+    Submit,
+    /// An editor where Enter would send.
+    Compose,
+    /// A search box, where Enter navigates.
+    Search,
+    Pay,
+    /// A password, one-time-code or payment field: never read, never typed into.
+    Password,
+}
+
+/// A list's cost in model tokens, estimated from its bytes: three to a token (est.).
+pub fn estimate_tokens(s: &str) -> u32 {
+    u32::try_from(s.len().div_ceil(3)).unwrap_or(u32::MAX)
+}
+
+impl ElementList {
+    /// The one format a model sees: `<id> <role> "<name>" [<state>] [@<hint>]`, one line each. Names
+    /// are written by the page, so they lose the symbols a route line or this format gives meaning
+    /// to, and a password hint always hides the name.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for e in &self.elems {
+            out.push(e.id.0.symbol());
+            out.push(' ');
+            out.push_str(&e.role);
+            out.push_str(" \"");
+            if e.hint == Some(ElemHint::Password) {
+                out.push_str("<redacted>");
+            } else {
+                out.extend(e.name.chars().map(|c| match c {
+                    '|' | '>' | '$' | '"' => ' ',
+                    c if c.is_control() => ' ',
+                    c => c,
+                }));
+            }
+            out.push('"');
+            if let Some(s) = e.state {
+                out.push_str(match s {
+                    ElemState::On => " [on]",
+                    ElemState::Off => " [off]",
+                    ElemState::Disabled => " [disabled]",
+                    ElemState::Expanded => " [expanded]",
+                    ElemState::Selected => " [selected]",
+                });
+            }
+            if let Some(h) = e.hint {
+                out.push_str(match h {
+                    ElemHint::Focused => " @focused",
+                    ElemHint::Submit => " @submit",
+                    ElemHint::Compose => " @compose",
+                    ElemHint::Search => " @search",
+                    ElemHint::Pay => " @pay",
+                    ElemHint::Password => " @password",
+                });
+            }
+            out.push('\n');
+        }
+        out
+    }
 }
 
 impl fmt::Debug for Element {
@@ -252,6 +331,10 @@ pub enum ExtError {
     VersionMismatch {
         min_ext: String,
     },
+    /// This Cay is older than the extension supports.
+    AppTooOld {
+        min_app: String,
+    },
 }
 
 /// The extension's error codes.
@@ -268,6 +351,12 @@ pub enum ExtErrorCode {
     AdapterFailed,
     TooLarge,
     CayDown,
+    /// The extension will not do this: a submit, a pay click, an address it never opens.
+    Refused,
+    /// Another action on this tab has not finished. Nothing was sent.
+    TabBusy,
+    /// A reply that does not have the shape its request promises.
+    Malformed,
 }
 
 /// The result of `check`.
@@ -616,6 +705,8 @@ mod tests {
                         id: elem,
                         role: "button".into(),
                         name: m(),
+                        state: None,
+                        hint: None,
                     }],
                 }
             ),
@@ -650,6 +741,33 @@ mod tests {
             format!("{:?}", UndoRecord::Topology(vec![7; 4])),
             "Topology(..)"
         );
+    }
+
+    #[test]
+    fn render_writes_the_list_format_and_treats_names_as_data() {
+        let elem = |c, name: &str, state, hint| Element {
+            id: ElemId(ShortId::parse(c).unwrap()),
+            role: "button".into(),
+            name: name.into(),
+            state,
+            hint,
+        };
+        let list = ElementList {
+            version: ListVersion(1),
+            url: String::new(),
+            elems: vec![
+                elem('a', "Send", None, Some(ElemHint::Submit)),
+                elem('b', "Dark", Some(ElemState::On), None),
+                elem('c', "x|y>$z\"\nw", None, None),
+                elem('d', "the secret", None, Some(ElemHint::Password)),
+            ],
+        };
+        assert_eq!(
+            list.render(),
+            "a button \"Send\" @submit\nb button \"Dark\" [on]\nc button \"x y  z  w\"\nd button \"<redacted>\" @password\n"
+        );
+        assert_eq!(estimate_tokens("abcd"), 2);
+        assert_eq!(estimate_tokens(""), 0);
     }
 
     #[test]

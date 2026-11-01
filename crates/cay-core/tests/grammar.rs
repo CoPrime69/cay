@@ -86,6 +86,8 @@ fn list(ids: &str) -> ElementList {
                 id: ElemId(ShortId::parse(c).expect("an id symbol")),
                 role: "button".into(),
                 name: format!("item {c}"),
+                state: None,
+                hint: None,
             })
             .collect(),
     }
@@ -808,6 +810,8 @@ fn an_id_outside_the_alphabet_is_left_out() {
         id: ElemId(ShortId(200)),
         role: "button".into(),
         name: String::new(),
+        state: None,
+        hint: None,
     });
     let req = request(&t, Some(&l), Mode::Click);
     assert!(build(set, &req).contains("elem ::= [a]"));

@@ -98,6 +98,8 @@ fn list(n: usize) -> ElementList {
                 id: ElemId(ShortId::parse(char::from(b)).unwrap()),
                 role: "button".into(),
                 name: format!("item {}", char::from(b)),
+                state: None,
+                hint: None,
             })
             .collect(),
     }

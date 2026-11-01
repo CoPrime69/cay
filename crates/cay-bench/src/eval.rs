@@ -163,6 +163,8 @@ fn element_list(row: &Row) -> Result<Option<ElementList>, String> {
                 id: ElemId(id),
                 role: e.role.clone(),
                 name: e.name.clone(),
+                state: None,
+                hint: None,
             })
         })
         .collect::<Result<_, String>>()?;

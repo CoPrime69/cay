@@ -1,12 +1,21 @@
 //! `cay.exe`'s side of the bridge pipe: who may talk on it. A connection is admitted only from a
-//! binary in Cay's install folder, and only with a valid `hello` for a Chrome profile that exists
-//! (docs/architecture.md, "Bridge"). Nothing here can run a skill.
+//! binary in Cay's install folder, and only with a valid `hello` for a Chrome profile that exists;
+//! then one session per profile carries requests to the extension (docs/architecture.md, "Bridge";
+//! docs/protocol.md). Nothing here can run a skill.
 
 use std::fmt;
 use std::path::Path;
 
 use cay_platform::{Conn, FrameError, Ipc, in_folder, read_frame};
 use serde::Deserialize;
+
+mod profiles;
+mod session;
+#[cfg(test)]
+mod session_tests;
+
+pub use profiles::ProfileMap;
+pub use session::{ExtClient, ExtEvent, ExtSessions, Versions};
 
 /// The wire protocol version this build speaks.
 pub const PROTOCOL: u32 = 1;
@@ -71,15 +80,21 @@ pub fn admit(
     let frame = read_frame(&mut conn.reader)
         .map_err(Refused::Frame)?
         .ok_or(Refused::Closed)?;
-    let envelope: Envelope = serde_json::from_slice(&frame).map_err(|_| Refused::NotHello)?;
+    let hello = parse_hello(&frame, profile_exists)?;
+    Ok((conn, hello))
+}
+
+/// One frame as a hello for a profile that exists.
+fn parse_hello(frame: &[u8], profile_exists: impl Fn(&str) -> bool) -> Result<Hello, Refused> {
+    let envelope: Envelope = serde_json::from_slice(frame).map_err(|_| Refused::NotHello)?;
     if envelope.v != PROTOCOL || envelope.t != "hello" {
         return Err(Refused::NotHello);
     }
-    let hello: Hello = serde_json::from_slice(&frame).map_err(|_| Refused::NotHello)?;
+    let hello: Hello = serde_json::from_slice(frame).map_err(|_| Refused::NotHello)?;
     if !profile_exists(&hello.profile) {
         return Err(Refused::UnknownProfile);
     }
-    Ok((conn, hello))
+    Ok(hello)
 }
 
 #[cfg(test)]
