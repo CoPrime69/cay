@@ -214,15 +214,39 @@ impl Memory {
         let n = self
             .conn
             .execute("DELETE FROM facts WHERE key = ?1", params![key])?;
+        self.drop_old_pages();
         Ok(n > 0)
     }
 
-    /// Deletes an alias; whether it was there.
+    /// Deletes an alias and its id from the action history, since a later alias can get the same
+    /// id; whether it was there.
     pub fn alias_delete(&self, id: AliasId) -> Result<bool, DbError> {
-        let n = self
-            .conn
-            .execute("DELETE FROM aliases WHERE id = ?1", [id.0])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute("DELETE FROM aliases WHERE id = ?1", [id.0])?;
+        tx.execute(
+            "UPDATE episodes
+             SET alias_ids = (SELECT json_group_array(value) FROM json_each(alias_ids) WHERE value != ?1)
+             WHERE EXISTS (SELECT 1 FROM json_each(alias_ids) WHERE value = ?1)",
+            [id.0],
+        )?;
+        tx.commit()?;
+        self.drop_old_pages();
         Ok(n > 0)
+    }
+
+    /// After a committed delete: moves the log into the file and truncates it. When a reader holds
+    /// the log this waits and gives up; the delete stands, and a later checkpoint finishes the job.
+    fn drop_old_pages(&self) {
+        let _ = self.truncate_log();
+    }
+
+    /// Checkpoints and truncates the write-ahead log; whether it finished. A reader holding the log
+    /// is not an SQLite error: the row says so. In memory it reports that there is no log.
+    fn truncate_log(&self) -> Result<bool, DbError> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(busy == 0)
     }
 
     /// Counts one use of an alias at `now`; whether it was there.
@@ -250,21 +274,25 @@ impl Memory {
         Ok(rows)
     }
 
-    /// "Forget everything": empties facts, aliases, places, triggers, episodes and the latency and
-    /// undo logs, then vacuums and truncates the write-ahead log so no old page stays in either file.
-    /// The schema version, update state, saved tasks and state history stay.
+    /// "Forget everything": empties facts, aliases, places, triggers, episodes, saved tasks and the
+    /// latency and undo logs, then vacuums and truncates the write-ahead log so no old page stays in
+    /// either file. The schema version, update state and state history stay; none holds user text.
+    /// An error may come after the rows went, so the caller must not claim it worked and may call
+    /// again: [`DbError::LogInUse`] means old pages remain until a reader ends.
     pub fn forget_everything(&self) -> Result<(), DbError> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
             "DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
-             DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;",
+             DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;
+             DELETE FROM tasks;",
         )?;
         tx.commit()?;
         self.conn.execute_batch("VACUUM")?;
-        // One result row; in memory it reports that there is no log.
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
+        if self.truncate_log()? {
+            Ok(())
+        } else {
+            Err(DbError::LogInUse)
+        }
     }
 }
 
@@ -526,6 +554,60 @@ mod tests {
         }
     }
 
+    fn holds_the_value(path: &std::path::Path) -> bool {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        bytes.windows(OPAQUE.len()).any(|w| w == OPAQUE)
+    }
+
+    #[test]
+    fn a_reader_holding_the_log_makes_forgetting_fail_and_a_retry_finishes_it() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        let (mem, _) = Memory::open(&path).unwrap();
+        fact(&mem, "k", FactSource::Asked);
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM facts;")
+            .unwrap();
+        fact(&mem, "k2", FactSource::Asked);
+        assert!(mem.forget_everything().is_err());
+        reader.execute_batch("COMMIT").unwrap();
+        mem.forget_everything().unwrap();
+        assert_eq!(count(&mem, "facts"), 0);
+        assert!(!holds_the_value(&path));
+        assert!(!holds_the_value(&dir.path().join("cay.db-wal")));
+    }
+
+    #[test]
+    fn deleting_one_row_leaves_its_value_in_neither_file() {
+        let dir = TestDir::new();
+        let path = dir.path().join("cay.db");
+        let (mem, _) = Memory::open(&path).unwrap();
+        fact(&mem, "k", FactSource::Asked);
+        alias(&mem, 1, "folder", false);
+        assert!(mem.fact_delete(&Label::new("k")).unwrap());
+        assert!(mem.alias_delete(AliasId(1)).unwrap());
+        assert!(!holds_the_value(&path));
+        assert!(!holds_the_value(&dir.path().join("cay.db-wal")));
+    }
+
+    #[test]
+    fn a_deleted_aliases_id_leaves_the_history_so_a_reused_id_names_nobody_old() {
+        let mem = Memory::open_in_memory().unwrap();
+        alias(&mem, 7, "folder", false);
+        mem.conn
+            .execute_batch(
+                "INSERT INTO episodes VALUES (1, 1, 's', '[3,7,9]', 'done', 1, 1, 1, 0, 0);
+                 INSERT INTO episodes VALUES (2, 2, 's', '[3]', 'done', 1, 1, 1, 0, 0);",
+            )
+            .unwrap();
+        assert!(mem.alias_delete(AliasId(7)).unwrap());
+        alias(&mem, 7, "folder", false);
+        let rows = mem.episodes_recent(2).unwrap();
+        assert_eq!(rows[0].1.alias_ids, [AliasId(3)]);
+        assert_eq!(rows[1].1.alias_ids, [AliasId(3), AliasId(9)]);
+    }
+
     #[test]
     fn forgetting_empties_the_tables_and_both_files_and_keeps_the_rest() {
         let dir = TestDir::new();
@@ -539,6 +621,8 @@ mod tests {
                  INSERT INTO places VALUES ('a', x'00', x'00', x'00', 1);
                  INSERT INTO triggers VALUES (1, 'k', x'00', x'00', 0, 1, 1);
                  INSERT INTO undo_log VALUES (1, 1, 's', x'00', 1, 2, 0);
+                 INSERT INTO tasks VALUES (1, 'held', x'00', 0, x'00', '[]', 1, 1);
+                 INSERT INTO state_history (ts, from_state, to_state, reason) VALUES (1, 'a', 'b', 'c');
                  INSERT INTO episodes VALUES (1, 1, 's', '[]', 'done', 1, 1, 1, 0, 0);
                  INSERT INTO latency_log (ts, path, state, tier, backend, input, ms_to_action)
                      VALUES (1, 'p', 's', 't', 'b', 'typed', 1);",
@@ -553,10 +637,12 @@ mod tests {
             "undo_log",
             "episodes",
             "latency_log",
+            "tasks",
         ] {
             assert_eq!(count(&mem, table), 0, "{table}");
         }
         assert_eq!(count(&mem, "update_state"), 1);
+        assert_eq!(count(&mem, "state_history"), 1);
         let version: u32 = mem
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))

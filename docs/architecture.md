@@ -164,11 +164,17 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   and undo then last until exit. A corrupt file is an error, not a fallback.
 - **What Cay knows.** `Memory::known` lists the plain columns of every `facts`, `aliases`, `places`
   and `triggers` row, for the panel of that name. `fact_delete`, `alias_delete` and `alias_touch`
-  (a use, for the counts alias snapping orders by) work on those columns.
-  `forget_everything` empties those tables, `episodes` and the latency and undo logs, vacuums, and
-  truncates the write-ahead log; update state, the schema version, saved tasks and the state history
-  stay. `LearnMode::learning` is the learning rule: what the user set is saved, and the setting
-  (learn, ask first, off) decides the rest.
+  (a use, for the counts alias snapping orders by) work on those columns. Both open paths set
+  `secure_delete`, and a delete is followed by a write-ahead log truncate. `alias_delete` also takes
+  the id out of `episodes`, because SQLite can give a later alias the same id.
+  `forget_everything` empties those tables, `episodes`, saved tasks (they hold the user's plans and
+  cards) and the latency and undo logs, vacuums, and truncates the write-ahead log; update state, the
+  schema version and the state history stay, and hold no user text. It fails with
+  `DbError::LogInUse` while another connection holds the log, and may be called again. When envelope
+  encryption is wired it deletes both key credentials first (ADR-0025), and the action log joins it
+  when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
+  set is saved, and the setting (learn, ask first, off) decides the rest; `places` are written in
+  every mode.
 - **Sealed values are refused for now.** A fact's value and an alias's spoken form and target belong
   in `_enc` columns, and nothing writes one until envelope encryption is wired (ADR-0025). Until
   then `fact_set` and `alias_learn` fail with `DbError::NeedsSealing` and write nothing, so the
@@ -383,8 +389,10 @@ code maps like the code), the rest are `Os(code)`.
   fails with `restore`'s error for it rather than the first failure. The failure is a
   `RecycleError`, whose `left_in_bin` is a receipt of every item not put back, so the caller can
   name them and `restore` them later; it is empty when every path is where it was. It lists what
-  was not put back, so an item the user has since removed from the Bin is listed too. The receipt keeps each path
-  in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
+  was not put back, so an item the user has since removed from the Bin is listed too. The shell's
+  undelete can report success and move nothing (its original folder cannot be made), so `restore`
+  counts an item only once its path exists, and otherwise fails with `Os(ERROR_CANCELLED)`. The
+  receipt keeps each path in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
   exists), because the Bin's records keep that form and `restore` matches on it: a GitHub
   runner's `%TEMP%` is a short path. On the baseline laptop a stop while the shell was still scanning a
   3,000-file folder returned in 16 to 160 ms, and a stop between items of a 200-file batch in 35

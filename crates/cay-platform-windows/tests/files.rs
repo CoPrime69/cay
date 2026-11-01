@@ -279,6 +279,24 @@ fn refuses_items_over_the_quota_and_deletes_nothing() {
 }
 
 #[test]
+fn a_restore_the_shell_silently_refuses_fails_and_a_retry_works() {
+    let mut s = Scratch::new("silent");
+    let sub = s.dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let f = sub.join("a.txt");
+    fs::write(&f, "a").unwrap();
+    let r = s.recycle(std::slice::from_ref(&f), &mut never()).unwrap();
+    // A file where the original folder was: the verb reports success and moves nothing.
+    fs::remove_dir(&sub).unwrap();
+    fs::write(&sub, "in the way").unwrap();
+    assert!(WinFiles.restore(&r).is_err());
+    assert!(in_bin(&f));
+    fs::remove_file(&sub).unwrap();
+    s.restore(&r).unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "a");
+}
+
+#[test]
 fn a_path_in_the_recycle_bin_is_refused_before_the_shell() {
     // A delete from the Bin is permanent. The path does not exist, so even a regression that let
     // it through would reach no file.

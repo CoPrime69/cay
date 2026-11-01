@@ -21,6 +21,9 @@ use rusqlite::{Connection, ErrorCode};
 /// How long the writer waits for another connection's lock; at open, the wait before falling back.
 const LOCK_WAIT: Duration = Duration::from_millis(100);
 
+/// A deleted row's bytes are overwritten rather than left in free space (ADR-0025).
+const SECURE_DELETE: &str = "PRAGMA secure_delete = ON";
+
 /// The writer connection to the store. One per process, owned by the coordinator thread.
 pub struct Memory {
     conn: Connection,
@@ -59,6 +62,9 @@ pub enum DbError {
     /// An action-history row named a skill by something that is not a skill id. Nothing was
     /// written.
     BadSkillId,
+    /// Another connection is reading the write-ahead log, so deleted pages could not be dropped
+    /// from it. The rows are gone; try again once that reader ends.
+    LogInUse,
 }
 
 impl fmt::Display for DbError {
@@ -71,6 +77,7 @@ impl fmt::Display for DbError {
             DbError::Sqlite(e) => write!(f, "database error: {e}"),
             DbError::NeedsSealing => f.write_str("encryption of this value is not wired yet"),
             DbError::BadSkillId => f.write_str("not a skill id"),
+            DbError::LogInUse => f.write_str("a reader is holding the write-ahead log"),
         }
     }
 }
@@ -78,7 +85,10 @@ impl fmt::Display for DbError {
 impl std::error::Error for DbError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            DbError::NewerSchema { .. } | DbError::NeedsSealing | DbError::BadSkillId => None,
+            DbError::NewerSchema { .. }
+            | DbError::NeedsSealing
+            | DbError::BadSkillId
+            | DbError::LogInUse => None,
             DbError::Sqlite(e) => Some(e),
         }
     }
@@ -109,6 +119,7 @@ impl Memory {
     /// A store that lives only as long as this value, with the full schema.
     pub fn open_in_memory() -> Result<Self, DbError> {
         let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch(SECURE_DELETE)?;
         migrate::migrate(&mut conn)?;
         Ok(Memory { conn })
     }
@@ -117,6 +128,7 @@ impl Memory {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(LOCK_WAIT)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SECURE_DELETE)?;
         // Migrate first, so a file this build refuses is not switched to WAL.
         migrate::migrate(&mut conn)?;
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
@@ -217,6 +229,19 @@ mod tests {
         assert_eq!(opened, Opened::File);
         assert_eq!(names(&mem.conn, "table"), TABLES);
         assert_eq!(names(&mem.conn, "index"), INDEXES);
+    }
+
+    #[test]
+    fn both_open_paths_turn_secure_delete_on() {
+        let dir = TestDir::new();
+        let (file, _) = Memory::open(&dir.path().join("cay.db")).unwrap();
+        for mem in [file, Memory::open_in_memory().unwrap()] {
+            let on: i64 = mem
+                .conn
+                .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(on, 1);
+        }
     }
 
     #[test]

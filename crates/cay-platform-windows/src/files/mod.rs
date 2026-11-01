@@ -44,8 +44,8 @@ const POLL: Duration = Duration::from_millis(10);
 ///   leaves every path where it was, and so does an end without a stop before every item reached
 ///   the Bin. When an item cannot be put back it stays in the Bin and the call fails with
 ///   `restore`'s error for it (`NotFound`, `Os(ERROR_ALREADY_EXISTS)`, ...) instead of the first
-///   failure, and `left_in_bin` lists every item not put back. Each receipt path is the long form, every 8.3 short name expanded, since the Bin
-///   records that form; each receipt time is when the shell started moving the item.
+///   failure, and `left_in_bin` lists every item not put back. Each receipt path is the long form,
+///   every 8.3 short name expanded, since the Bin records that form; each receipt time is when the shell started moving the item.
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
 ///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)) whose `$I` record
 ///   gives the item's whole original path, since a shown name may hide its extension;
@@ -53,7 +53,8 @@ const POLL: Duration = Duration::from_millis(10);
 ///   one's "undelete" verb and removes the `$I` record the verb leaves behind. It restores nothing
 ///   and is `NotFound` when an item is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when
 ///   something now occupies an original path: the verb would otherwise open a "Replace or Skip"
-///   dialog even with UI turned off.
+///   dialog even with UI turned off. An item the verb reports as restored but leaves in the Bin
+///   ends the call with `Os(ERROR_CANCELLED)`.
 /// - `bin_quota` is the volume's Recycle Bin size (`MaxCapacity` under the user's per-volume
 ///   `BitBucket` key, capped by the `RecycleBinSize` policy's percentage of the volume), 0 when
 ///   the volume (`NukeOnDelete`) or the `NoRecycleFiles` policy deletes outright, and `NotFound`
