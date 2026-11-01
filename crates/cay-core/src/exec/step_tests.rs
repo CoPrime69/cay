@@ -1142,7 +1142,9 @@ fn zip_plan() -> Plan {
     plan(PlanSource::L0, &t, vec![status, chain])
 }
 
-fn zip_skills(log: &Arc<Mutex<Vec<String>>>) -> (Vec<Arc<dyn Skill>>, Arc<Mutex<Vec<String>>>) {
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn zip_skills(log: &Log) -> (Vec<Arc<dyn Skill>>, Log) {
     let read = plain_preview(C::Navigate);
     let recycle = step_fake("fs.recycle", log, plain_preview(C::Destructive), None);
     let seen = recycle.ran_with.clone();
