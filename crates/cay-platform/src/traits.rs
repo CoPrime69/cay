@@ -246,8 +246,8 @@ pub trait Crash: Send + Sync {
     /// `dump_dir`, which keeps the newest `keep` (at least 1), and `history`'s output beside it.
     /// When `RelaunchPolicy::Guarded` keeps Cay down after repeated crashes, the crash leaves an
     /// empty `LOOP` file in `dump_dir` for the next start to report and remove. `Ok` means
-    /// everything is in place; on an error nothing is installed. A second call is `Busy`, even
-    /// after a failed one.
+    /// everything is in place; on an error nothing is installed. A `keep` of 0 is refused and
+    /// changes nothing; after any other call, whether it succeeded or failed, the next is `Busy`.
     fn install(
         &self,
         dump_dir: &Path,
