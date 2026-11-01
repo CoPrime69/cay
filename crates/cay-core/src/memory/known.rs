@@ -1,18 +1,21 @@
 //! What Cay knows: facts and aliases, their learning rule, and the view "What Cay knows" reads.
 //!
-//! A fact's value and an alias's spoken form and target live in `_enc` columns, and no `_enc` column
-//! is written until the store's encryption is wired (docs/adr/0025-envelope-encryption.md). So the
-//! calls that would write one refuse with [`DbError::NeedsSealing`] and write nothing, and the view
-//! holds every row's plain columns and no value. Plain columns can be read, counted and deleted now.
+//! A fact's value and an alias's spoken form and target are sealed
+//! (docs/adr/0025-envelope-encryption.md). The view holds every row's plain columns and no value;
+//! [`Memory::fact_value`] and [`Memory::alias_value`] open one when the panel asks for it.
 
-use rusqlite::params;
+use std::fmt;
+
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use cay_skill_api::ids::AliasId;
 
 use super::latency::label;
-use super::{DbError, Label, Memory};
-use crate::router::alias::AliasUsage;
+use super::seal::wipe_string;
+use super::{Column, DbError, Label, Memory, Reading, RowKey, Sealer, Table};
+use crate::router::alias::{Alias, AliasUsage};
+use crate::router::normalise::{Lexicon, normalise};
 
 /// The user's learning setting. Cay learns by default, so a new install is [`LearnMode::Learn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,22 +133,214 @@ pub struct Known {
     pub triggers: Vec<KnownTrigger>,
 }
 
+/// An alias to learn.
+#[derive(Clone, Copy)]
+pub struct NewAlias<'a> {
+    pub kind: &'a Label,
+    pub spoken: &'a str,
+    pub target: &'a str,
+    /// "Not this one".
+    pub negative: bool,
+}
+
+impl fmt::Debug for NewAlias<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewAlias")
+            .field("kind", self.kind)
+            .field("negative", &self.negative)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The lookup hash of a name, over the same normal form the snapper matches.
+fn spoken_hash(sealer: &Sealer, lexicon: &Lexicon, spoken: &str) -> Result<[u8; 32], DbError> {
+    let norm = normalise(spoken, lexicon).join(" ");
+    if norm.is_empty() {
+        return Err(DbError::EmptyName);
+    }
+    let hash = sealer.lookup_hash(&norm);
+    wipe_string(norm);
+    hash
+}
+
+fn write_alias_values(
+    tx: &Transaction<'_>,
+    sealer: &Sealer,
+    id: i64,
+    spoken: &str,
+    target: &str,
+) -> Result<(), DbError> {
+    let key = RowKey::Rowid(id);
+    tx.execute(
+        "UPDATE aliases SET spoken_enc = ?2, target_enc = ?3 WHERE id = ?1",
+        params![
+            id,
+            sealer.seal(Table::Aliases, Column::Spoken, key, spoken.as_bytes())?,
+            sealer.seal(Table::Aliases, Column::Target, key, target.as_bytes())?,
+        ],
+    )?;
+    Ok(())
+}
+
 impl Memory {
-    /// Sets or edits a fact. Refuses, writing nothing: the value needs `facts.value_enc`.
-    pub fn fact_set(&self, _key: &Label, _value: &str, _source: FactSource) -> Result<(), DbError> {
-        Err(DbError::NeedsSealing)
+    /// Sets or edits a fact. `now` is Unix milliseconds.
+    pub fn fact_set(
+        &self,
+        sealer: &Sealer,
+        key: &Label,
+        value: &str,
+        source: FactSource,
+        now: i64,
+    ) -> Result<(), DbError> {
+        let row = RowKey::Key(key.as_str());
+        let sealed = sealer.seal(Table::Facts, Column::Value, row, value.as_bytes())?;
+        self.conn.execute(
+            "INSERT INTO facts (key, value_enc, source, created, updated)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (key) DO UPDATE
+             SET value_enc = excluded.value_enc, source = excluded.source, updated = excluded.updated",
+            params![key, sealed, source, now],
+        )?;
+        Ok(())
     }
 
-    /// Learns or edits an alias. Refuses, writing nothing: the spoken form and target need
-    /// `aliases.spoken_enc`, its lookup hash and `aliases.target_enc`.
+    /// A fact's value, for the panel; `None` when there is no such fact.
+    pub fn fact_value(&self, sealer: &Sealer, key: &Label) -> Result<Option<Reading>, DbError> {
+        let sealed: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT value_enc FROM facts WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let row = RowKey::Key(key.as_str());
+        Ok(sealed.map(|b| sealer.read(Table::Facts, Column::Value, row, &b)))
+    }
+
+    /// Learns an alias. The same name and target again counts one use, or, if only its sign changed
+    /// ("not this one"), flips it. Another target under the same name is a new row.
     pub fn alias_learn(
         &self,
-        _kind: &Label,
-        _spoken: &str,
-        _target: &str,
-        _negative: bool,
+        sealer: &Sealer,
+        lexicon: &Lexicon,
+        alias: &NewAlias<'_>,
+        now: i64,
     ) -> Result<AliasId, DbError> {
-        Err(DbError::NeedsSealing)
+        let hash = spoken_hash(sealer, lexicon, alias.spoken)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let same: Vec<(i64, Vec<u8>)> = tx
+            .prepare(
+                "SELECT id, target_enc FROM aliases WHERE kind = ?1 AND spoken_norm_hash = ?2",
+            )?
+            .query_map(params![alias.kind, hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, sealed) in same {
+            let target = sealer.open(Table::Aliases, Column::Target, RowKey::Rowid(id), &sealed);
+            if target.is_some_and(|mut t| {
+                let same = t == alias.target.as_bytes();
+                cay_platform::wipe(&mut t);
+                same
+            }) {
+                tx.execute(
+                    "UPDATE aliases SET uses = uses + ?2, last_used = ?3, negative = ?4 WHERE id = ?1",
+                    params![id, i64::from(!alias.negative), now, alias.negative],
+                )?;
+                tx.commit()?;
+                return Ok(AliasId(id));
+            }
+        }
+        // A row's id exists only after the insert, and its values are bound to that id.
+        tx.execute(
+            "INSERT INTO aliases (kind, spoken_enc, spoken_norm_hash, target_enc, negative, uses,
+                                  last_used, created)
+             VALUES (?1, x'', ?2, x'', ?3, ?4, ?5, ?5)",
+            params![
+                alias.kind,
+                hash,
+                alias.negative,
+                i64::from(!alias.negative),
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        write_alias_values(&tx, sealer, id, alias.spoken, alias.target)?;
+        tx.commit()?;
+        Ok(AliasId(id))
+    }
+
+    /// Edits an alias's spoken form and target; whether it was there.
+    pub fn alias_edit(
+        &self,
+        sealer: &Sealer,
+        lexicon: &Lexicon,
+        id: AliasId,
+        spoken: &str,
+        target: &str,
+    ) -> Result<bool, DbError> {
+        let hash = spoken_hash(sealer, lexicon, spoken)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "UPDATE aliases SET spoken_norm_hash = ?2 WHERE id = ?1",
+            params![id.0, hash],
+        )?;
+        if n > 0 {
+            write_alias_values(&tx, sealer, id.0, spoken, target)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// An alias's spoken form and target, for the panel; `None` when there is no such alias.
+    pub fn alias_value(
+        &self,
+        sealer: &Sealer,
+        id: AliasId,
+    ) -> Result<Option<(Reading, Reading)>, DbError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT spoken_enc, target_enc FROM aliases WHERE id = ?1",
+                [id.0],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        let key = RowKey::Rowid(id.0);
+        Ok(row.map(|(spoken, target)| {
+            (
+                sealer.read(Table::Aliases, Column::Spoken, key, &spoken),
+                sealer.read(Table::Aliases, Column::Target, key, &target),
+            )
+        }))
+    }
+
+    /// Every alias opened, for L0 and the snapper. A row that will not open is left out and counted
+    /// by the sealer. An alias shows as it is said.
+    pub fn alias_table(&self, sealer: &Sealer) -> Result<Vec<Alias>, DbError> {
+        if !sealer.is_unlocked() {
+            return Err(DbError::Locked);
+        }
+        let rows: Vec<(i64, String, Vec<u8>, bool)> = self
+            .conn
+            .prepare("SELECT id, kind, spoken_enc, negative FROM aliases ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, kind, sealed, negative) in rows {
+            let key = RowKey::Rowid(id);
+            if let Reading::Value(spoken) =
+                sealer.read(Table::Aliases, Column::Spoken, key, &sealed)
+            {
+                out.push(Alias {
+                    id: AliasId(id),
+                    kind,
+                    spoken: spoken.to_string(),
+                    display: spoken.to_string(),
+                    negative,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Every row "What Cay knows" lists: facts by key, aliases and triggers by id, places by app.
@@ -274,19 +469,38 @@ impl Memory {
         Ok(rows)
     }
 
-    /// "Forget everything": empties facts, aliases, places, triggers, episodes, saved tasks and the
-    /// latency and undo logs, then vacuums and truncates the write-ahead log so no old page stays in
-    /// either file. The schema version, update state and state history stay; none holds user text.
-    /// An error may come after the rows went, so the caller must not claim it worked and may call
-    /// again: [`DbError::LogInUse`] means old pages remain until a reader ends.
-    pub fn forget_everything(&self) -> Result<(), DbError> {
+    /// "Forget everything": deletes both keys first, so a crash at any later point leaves nothing
+    /// readable in the file, its log or its free pages, then empties every table that holds what
+    /// the user said or did, makes new keys, vacuums and truncates the write-ahead log. The schema
+    /// version, update state and state history stay; none holds user text. A mark written first
+    /// lets [`Memory::open_sealed`] finish a forget that a crash cut short.
+    ///
+    /// An error may come after the keys or rows went, so the caller must not claim it worked and
+    /// may call again: [`DbError::LogInUse`] means old pages remain until a reader ends.
+    pub fn forget_everything(&self, sealer: &mut Sealer) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO update_state (k, v) VALUES (?1, '1')",
+            [FORGETTING],
+        )?;
+        if let Err(e) = sealer.delete_data_key() {
+            // Nothing is gone yet, and the user was told it failed: do not finish it at next start.
+            self.conn
+                .execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
+            return Err(e);
+        }
+        sealer.delete_lookup_key()?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
-            "DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
+            "DELETE FROM memory_audit; DELETE FROM outcome_notes; DELETE FROM memories;
+             DELETE FROM agenda_deps; DELETE FROM agenda; DELETE FROM goal_steps; DELETE FROM goals;
+             DELETE FROM grants; DELETE FROM aliases; DELETE FROM entities;
+             DELETE FROM facts; DELETE FROM places; DELETE FROM triggers;
              DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;
              DELETE FROM tasks;",
         )?;
+        tx.execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
         tx.commit()?;
+        sealer.create_missing_keys()?;
         self.conn.execute_batch("VACUUM")?;
         if self.truncate_log()? {
             Ok(())
@@ -294,14 +508,34 @@ impl Memory {
             Err(DbError::LogInUse)
         }
     }
+
+    /// Whether a forget began and its rows are still here.
+    pub(super) fn forget_interrupted(&self) -> Result<bool, DbError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM update_state WHERE k = ?1",
+            [FORGETTING],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
 }
 
+/// The `update_state` row that marks a forget in progress.
+const FORGETTING: &str = "forgetting";
+
 #[cfg(test)]
-pub(super) mod fixtures {
+pub(crate) mod fixtures {
     use super::*;
 
-    /// Bytes standing in for a sealed value, which no shipped code can write yet.
+    /// Bytes standing in for a sealed value, for tests of the plain columns.
     pub const OPAQUE: &[u8] = b"OPAQUE-SEALED-BLOB";
+
+    /// Unlocked over keys of its own.
+    pub fn sealer() -> Sealer {
+        Sealer::session_only(std::sync::Arc::new(
+            cay_platform::fakes::FakeCrypto::default(),
+        ))
+    }
 
     pub fn fact(mem: &Memory, key: &str, source: FactSource) {
         mem.conn
@@ -331,7 +565,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::fixtures::{OPAQUE, alias, fact};
+    use super::fixtures::{OPAQUE, alias, fact, sealer};
     use super::*;
     use crate::memory::test_dir::TestDir;
 
@@ -362,34 +596,250 @@ mod tests {
         }
     }
 
+    const K: Label = Label::new("default_project_dir");
+    const FOLDER: &Label = &Label::new("folder");
+
+    fn text(r: Option<Reading>) -> String {
+        match r {
+            Some(Reading::Value(p)) => p.to_string(),
+            other => panic!("no value: {other:?}"),
+        }
+    }
+
+    fn folder<'a>(spoken: &'a str, target: &'a str, negative: bool) -> NewAlias<'a> {
+        NewAlias {
+            kind: FOLDER,
+            spoken,
+            target,
+            negative,
+        }
+    }
+
     proptest! {
         #[test]
-        fn a_value_that_needs_sealing_is_refused_and_written_nowhere(
-            value in "\\PC{0,40}",
-            negative in any::<bool>(),
-        ) {
+        fn a_fact_reads_back_what_was_set_and_is_not_stored_plain(value in "[a-z]{6,40}") {
             let mem = Memory::open_in_memory().unwrap();
-            let key = Label::new("default_project_dir");
-            let e = mem.fact_set(&key, &value, FactSource::Asked).unwrap_err();
-            prop_assert!(matches!(e, DbError::NeedsSealing));
-            let e = mem
-                .alias_learn(&Label::new("folder"), &value, &value, negative)
-                .unwrap_err();
-            prop_assert!(matches!(e, DbError::NeedsSealing));
-            prop_assert_eq!(count(&mem, "facts"), 0);
-            prop_assert_eq!(count(&mem, "aliases"), 0);
+            let s = sealer();
+            mem.fact_set(&s, &K, &value, FactSource::Asked, 1).unwrap();
+            prop_assert_eq!(text(mem.fact_value(&s, &K).unwrap()), value.clone());
+            let stored: Vec<u8> = mem.conn.query_row("SELECT value_enc FROM facts", [], |r| r.get(0)).unwrap();
+            prop_assert!(!stored.windows(value.len()).any(|w| w == value.as_bytes()));
+        }
+
+        #[test]
+        fn an_alias_reads_back_after_learning(spoken in "[a-z]{3,12}", target in "\\PC{1,30}") {
+            let mem = Memory::open_in_memory().unwrap();
+            let s = sealer();
+            let id = mem.alias_learn(&s, &Lexicon::default(), &folder(&spoken, &target, false), 1).unwrap();
+            let (a, b) = mem.alias_value(&s, id).unwrap().unwrap();
+            prop_assert_eq!(text(Some(a)), spoken);
+            prop_assert_eq!(text(Some(b)), target);
         }
     }
 
     #[test]
-    fn the_refusal_carries_no_value() {
+    fn editing_a_fact_keeps_created_and_moves_updated() {
         let mem = Memory::open_in_memory().unwrap();
-        let e = mem
-            .fact_set(&Label::new("k"), "Mom's number", FactSource::Asked)
-            .unwrap_err();
-        let shown = format!("{e} {e:?}");
-        assert!(!shown.contains("Mom"), "{shown}");
-        assert!(shown.contains("not wired"), "{shown}");
+        let s = sealer();
+        mem.fact_set(&s, &K, "a", FactSource::Learned, 1).unwrap();
+        mem.fact_set(&s, &K, "b", FactSource::Asked, 2).unwrap();
+        assert_eq!(text(mem.fact_value(&s, &K).unwrap()), "b");
+        let known = mem.known().unwrap();
+        assert_eq!((known.facts[0].created, known.facts[0].updated), (1, 2));
+        assert_eq!(known.facts[0].source, FactSource::Asked);
+        assert!(mem.fact_value(&s, &Label::new("nope")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_sealed_value_moved_to_another_row_is_unreadable() {
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let other = Label::new("other");
+        mem.fact_set(&s, &K, "a", FactSource::Asked, 1).unwrap();
+        mem.fact_set(&s, &other, "b", FactSource::Asked, 1).unwrap();
+        mem.conn
+            .execute_batch(
+                "UPDATE facts SET value_enc =
+                   (SELECT value_enc FROM facts WHERE key = 'default_project_dir')
+                 WHERE key = 'other'",
+            )
+            .unwrap();
+        assert!(matches!(
+            mem.fact_value(&s, &other).unwrap(),
+            Some(Reading::Unreadable)
+        ));
+        let lex = Lexicon::default();
+        let a = mem
+            .alias_learn(&s, &lex, &folder("aaa", "x", false), 1)
+            .unwrap();
+        let b = mem
+            .alias_learn(&s, &lex, &folder("bbb", "y", false), 1)
+            .unwrap();
+        mem.conn
+            .execute(
+                "UPDATE aliases SET target_enc = (SELECT target_enc FROM aliases WHERE id = ?1)
+                 WHERE id = ?2",
+                [a.0, b.0],
+            )
+            .unwrap();
+        let (_, target) = mem.alias_value(&s, b).unwrap().unwrap();
+        assert!(matches!(target, Reading::Unreadable));
+    }
+
+    #[test]
+    fn a_locked_sealer_writes_nothing() {
+        let mem = Memory::open_in_memory().unwrap();
+        let s = Sealer::new(
+            std::sync::Arc::new(cay_platform::fakes::FakeCrypto::default()),
+            std::sync::Arc::new(cay_platform::fakes::FakeSecrets::default()),
+        );
+        assert!(matches!(
+            mem.fact_set(&s, &K, "v", FactSource::Asked, 1),
+            Err(DbError::Locked)
+        ));
+        let lex = Lexicon::default();
+        assert!(matches!(
+            mem.alias_learn(&s, &lex, &folder("aa", "b", false), 1),
+            Err(DbError::Locked)
+        ));
+        assert!(matches!(mem.alias_table(&s), Err(DbError::Locked)));
+        assert_eq!(count(&mem, "facts"), 0);
+        assert_eq!(count(&mem, "aliases"), 0);
+    }
+
+    #[test]
+    fn the_hash_finds_the_same_name_in_any_spelling_and_counts_a_use() {
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let lex = Lexicon::parse("bhaai\tbhai\n").unwrap();
+        let a = mem
+            .alias_learn(&s, &lex, &folder("Rahul Bhai", "t1", false), 5)
+            .unwrap();
+        let b = mem
+            .alias_learn(&s, &lex, &folder("rahul, bhaai", "t1", false), 9)
+            .unwrap();
+        assert_eq!(a, b);
+        let known = mem.known().unwrap();
+        assert_eq!(
+            (known.aliases[0].uses, known.aliases[0].last_used),
+            (2, Some(9))
+        );
+        let c = mem
+            .alias_learn(&s, &lex, &folder("Rahul Bhai", "t2", false), 9)
+            .unwrap();
+        assert_ne!(a, c);
+        let hashes: i64 = mem
+            .conn
+            .query_row(
+                "SELECT count(DISTINCT spoken_norm_hash) FROM aliases",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hashes, 1);
+    }
+
+    #[test]
+    fn not_this_one_flips_the_row_and_the_snapper_stops_offering_it() {
+        use crate::router::alias::{Aliases, Snap};
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let lex = Lexicon::default();
+        let a = mem
+            .alias_learn(&s, &lex, &folder("Mom", "t1", false), 1)
+            .unwrap();
+        let table = Aliases::from_store(&mem, &s, &lex).unwrap();
+        assert!(matches!(table.snap(&["mom"], "folder"), Snap::One(id, _) if id == a));
+        let b = mem
+            .alias_learn(&s, &lex, &folder("Mom", "t1", true), 2)
+            .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(mem.known().unwrap().aliases[0].uses, 1);
+        let table = Aliases::from_store(&mem, &s, &lex).unwrap();
+        assert_eq!(table.snap(&["mom"], "folder"), Snap::None);
+    }
+
+    #[test]
+    fn the_snapper_fills_with_use_counts_and_skips_an_unreadable_row() {
+        use crate::router::alias::{Aliases, Snap};
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let lex = Lexicon::default();
+        let one = mem
+            .alias_learn(&s, &lex, &folder("Rahul Sharma", "t1", false), 1)
+            .unwrap();
+        let two = mem
+            .alias_learn(&s, &lex, &folder("Rahul Verma", "t2", false), 1)
+            .unwrap();
+        mem.alias_touch(two, 9).unwrap();
+        let table = Aliases::from_store(&mem, &s, &lex).unwrap();
+        let Snap::Several(guesses) = table.snap(&["rahul"], "folder") else {
+            panic!("a near-tie stays a question");
+        };
+        assert_eq!(guesses[0].0, two);
+        mem.conn
+            .execute(
+                "UPDATE aliases SET spoken_enc = x'00' WHERE id = ?1",
+                [two.0],
+            )
+            .unwrap();
+        let table = Aliases::from_store(&mem, &s, &lex).unwrap();
+        assert!(matches!(table.snap(&["rahul"], "folder"), Snap::One(id, _) if id == one));
+        assert_eq!(s.unreadable(), 1);
+    }
+
+    #[test]
+    fn zeroing_the_snapper_empties_it() {
+        use crate::router::alias::{Aliases, Snap};
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let lex = Lexicon::default();
+        mem.alias_learn(&s, &lex, &folder("Mom", "t", false), 1)
+            .unwrap();
+        let mut table = Aliases::from_store(&mem, &s, &lex).unwrap();
+        table.zero();
+        assert_eq!(table.snap(&["mom"], "folder"), Snap::None);
+    }
+
+    #[test]
+    fn editing_an_alias_moves_its_hash_and_values() {
+        let mem = Memory::open_in_memory().unwrap();
+        let s = sealer();
+        let lex = Lexicon::default();
+        let a = mem
+            .alias_learn(&s, &lex, &folder("old", "t1", false), 1)
+            .unwrap();
+        assert!(mem.alias_edit(&s, &lex, a, "new", "t2").unwrap());
+        let (spoken, target) = mem.alias_value(&s, a).unwrap().unwrap();
+        assert_eq!(text(Some(spoken)), "new");
+        assert_eq!(text(Some(target)), "t2");
+        let again = mem
+            .alias_learn(&s, &lex, &folder("new", "t2", false), 2)
+            .unwrap();
+        assert_eq!(a, again);
+        assert!(!mem.alias_edit(&s, &lex, AliasId(99), "x", "y").unwrap());
+    }
+
+    #[test]
+    fn a_name_with_no_words_is_refused() {
+        let mem = Memory::open_in_memory().unwrap();
+        let e = mem.alias_learn(
+            &sealer(),
+            &Lexicon::default(),
+            &folder("!!!", "t", false),
+            1,
+        );
+        assert!(matches!(e, Err(DbError::EmptyName)));
+        assert_eq!(count(&mem, "aliases"), 0);
+    }
+
+    #[test]
+    fn debug_of_what_is_learned_shows_no_value() {
+        let shown = format!("{:?}", folder("Mom", "chat-77", false));
+        assert!(
+            !shown.contains("Mom") && !shown.contains("chat-77"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -570,9 +1020,9 @@ mod tests {
             .execute_batch("BEGIN; SELECT count(*) FROM facts;")
             .unwrap();
         fact(&mem, "k2", FactSource::Asked);
-        assert!(mem.forget_everything().is_err());
+        assert!(mem.forget_everything(&mut sealer()).is_err());
         reader.execute_batch("COMMIT").unwrap();
-        mem.forget_everything().unwrap();
+        mem.forget_everything(&mut sealer()).unwrap();
         assert_eq!(count(&mem, "facts"), 0);
         assert!(!holds_the_value(&path));
         assert!(!holds_the_value(&dir.path().join("cay.db-wal")));
@@ -642,7 +1092,7 @@ mod tests {
                      VALUES (1, 'p', 's', 't', 'b', 'typed', 1);",
             )
             .unwrap();
-        mem.forget_everything().unwrap();
+        mem.forget_everything(&mut sealer()).unwrap();
         for table in [
             "facts",
             "aliases",

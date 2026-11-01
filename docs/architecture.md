@@ -31,7 +31,7 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`),
-`cay-skill-api` and `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
+`cay-skill-api`, `cay-platform` and, on Windows, `cay-platform-windows` for the real seal; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
 depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
 sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
 the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
@@ -153,8 +153,8 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
   `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
-  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. A column ending in `_enc` is a BLOB for
-  values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; the backend exists, no column is written through it yet); every other column holds ids,
+  `memory_audit` and `aliases.entity_id`. A column ending in `_enc` is a BLOB for
+  values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; `memory::seal`); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
   Times are Unix milliseconds.
@@ -175,18 +175,31 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   (a use, for the counts alias snapping orders by) work on those columns. Both open paths set
   `secure_delete`, and a delete is followed by a write-ahead log truncate. `alias_delete` also takes
   the id out of `episodes`, because SQLite can give a later alias the same id.
-  `forget_everything` empties those tables, `episodes`, saved tasks (they hold the user's plans and
-  cards) and the latency and undo logs, vacuums, and truncates the write-ahead log; update state, the
-  schema version and the state history stay, and hold no user text. It fails with
-  `DbError::LogInUse` while another connection holds the log, and may be called again. When envelope
-  encryption is wired it deletes both key credentials first (ADR-0025), and the action log joins it
-  when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
+  `forget_everything` writes a mark, deletes both key credentials, then empties those tables, the
+  personal tables, `episodes`, saved tasks (they hold the user's plans and cards) and the latency and
+  undo logs, makes new keys, vacuums, and truncates the write-ahead log; update state, the schema
+  version and the state history stay, and hold no user text. A crash after the mark leaves nothing
+  readable, and `open_sealed` finishes the job. If the first delete fails nothing changes. It fails with
+  `DbError::LogInUse` while another connection holds the log, and may be called again. The action log
+  joins it when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
   set is saved, and the setting (learn, ask first, off) decides the rest; `places` are written in
   every mode.
-- **Sealed values are refused for now.** A fact's value and an alias's spoken form and target belong
-  in `_enc` columns, and nothing writes one until envelope encryption is wired (ADR-0025). Until
-  then `fact_set` and `alias_learn` fail with `DbError::NeedsSealing` and write nothing, so the
-  store holds no facts or aliases, and `known` shows no values and L0 gets no aliases from it.
+- **Sealing.** `memory::seal::Sealer` holds the data key and the lookup key, each 32 random bytes,
+  wrapped for the user and kept as the credentials `Cay/data_key` and `Cay/lookup_key`, never in
+  `cay.db`. A value's associated data is table, column and row (uid, `rowid` or fact key), so a blob
+  moved elsewhere does not open; a row keyed by `rowid` is inserted empty and sealed in the same
+  transaction. `Sealer::open` counts what does not open, and the panel shows it as unreadable.
+  Lookup hashes are HMAC-SHA256 under the lookup key, built on `Crypto::sha256`, over the normalised
+  name. `lock` overwrites the keys for Dormant; `with_one_use_key` unwraps them for one use there.
+- **Opening with keys.** `Memory::open_sealed` makes the keys on first start. A key that is gone or
+  no longer opens for this user, beside sealed rows, renames the file and its log to
+  `cay.db.nokey-<ms>`, starts a new store and new keys, and returns where it went so the island says
+  `MEMORY_KEY_MISSING` once. A credential store error stops the open and moves nothing. A store in
+  memory writes no credential: with no keys it seals under a session key.
+- **Values in the panel.** `fact_set`, `fact_value`, `alias_learn`, `alias_edit` and `alias_value` seal
+  and open. `Aliases::from_store` fills the snapper from `alias_table` and the use counts;
+  `Aliases::zero` overwrites it for Dormant. Learning the same name and target counts a use; a
+  "not this one" flips that row.
 - **Action history.** `episodes` keeps one row per finished task: the skill id, alias ids, a fixed
   outcome name, counts and timings, so no field can hold what the user said. A skill id that is not
   dotted identifiers is refused. `episodes_prune` keeps the newest 500 rows of the last 30 days. The

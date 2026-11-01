@@ -5,17 +5,22 @@ mod episodes;
 mod known;
 mod latency;
 mod migrate;
+pub mod seal;
 
 pub use episodes::EpisodeRow;
 pub use known::{
     FactSource, Known, KnownAlias, KnownFact, KnownPlace, KnownTrigger, LearnMode, Learning,
+    NewAlias,
 };
 pub use latency::{InputMode, Label, LatencyRow, PathStats, percentile};
+pub use seal::{Column, Plain, Reading, RowKey, Sealer, Table};
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use cay_platform::{Crypto, PlatformError, Secrets};
 use rusqlite::{Connection, ErrorCode};
 
 /// How long the writer waits for another connection's lock; at open, the wait before falling back.
@@ -23,7 +28,7 @@ const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 /// The writer connection to the store. One per process, owned by the coordinator thread.
 pub struct Memory {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// Where the store ended up after [`Memory::open`].
@@ -53,9 +58,14 @@ pub enum DbError {
         supported: u32,
     },
     Sqlite(rusqlite::Error),
-    /// The value belongs in an encrypted column, and the store's encryption is not wired yet.
-    /// Nothing was written.
-    NeedsSealing,
+    /// No key is held (Dormant): take the one-use key path. Nothing was written.
+    Locked,
+    /// A key is gone from the credential store or no longer opens for this user.
+    KeyMissing,
+    /// The credential store or the OS's encryption failed; the keys may be fine.
+    Keys(PlatformError),
+    /// A name with no words in it cannot be looked up. Nothing was written.
+    EmptyName,
     /// An action-history row named a skill by something that is not a skill id. Nothing was
     /// written.
     BadSkillId,
@@ -72,7 +82,10 @@ impl fmt::Display for DbError {
                 "the database was written by a newer Cay (schema {found}; this build reads up to {supported})"
             ),
             DbError::Sqlite(e) => write!(f, "database error: {e}"),
-            DbError::NeedsSealing => f.write_str("encryption of this value is not wired yet"),
+            DbError::Locked => f.write_str("the store's keys are not held"),
+            DbError::KeyMissing => f.write_str("a key of the store is missing"),
+            DbError::Keys(e) => write!(f, "key or encryption error: {e:?}"),
+            DbError::EmptyName => f.write_str("the name has no words"),
             DbError::BadSkillId => f.write_str("not a skill id"),
             DbError::LogInUse => f.write_str("a reader is holding the write-ahead log"),
         }
@@ -83,7 +96,10 @@ impl std::error::Error for DbError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             DbError::NewerSchema { .. }
-            | DbError::NeedsSealing
+            | DbError::Locked
+            | DbError::KeyMissing
+            | DbError::Keys(_)
+            | DbError::EmptyName
             | DbError::BadSkillId
             | DbError::LogInUse => None,
             DbError::Sqlite(e) => Some(e),
@@ -131,6 +147,131 @@ impl Memory {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         Ok(Memory { conn })
     }
+}
+
+/// What the user sees once, after a store whose key is gone was set aside.
+pub const MEMORY_KEY_MISSING: &str = "I couldn't unlock my memory, so I've started a new one. The old file is kept in the data folder.";
+
+/// Tables with `_enc` columns: a row in any of them needs the keys.
+const SEALED_TABLES: &[&str] = &[
+    "facts",
+    "aliases",
+    "places",
+    "undo_log",
+    "tasks",
+    "triggers",
+    "entities",
+    "memories",
+    "outcome_notes",
+    "goals",
+    "goal_steps",
+    "agenda",
+    "grants",
+];
+
+/// The store and its keys, ready for use.
+#[derive(Debug)]
+pub struct Unlocked {
+    pub mem: Memory,
+    pub sealer: Sealer,
+    pub opened: Opened,
+    /// Where the old file went when its key was gone: show [`MEMORY_KEY_MISSING`], once.
+    pub started_fresh: Option<PathBuf>,
+}
+
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Memory(..)")
+    }
+}
+
+impl Memory {
+    /// Opens the store and its keys, making the keys on first start. `now` is Unix milliseconds. A
+    /// key that is gone while sealed rows exist sets the file aside as `<name>.nokey-<now>` and
+    /// starts a new store. A forget that a crash interrupted is finished here. A store in memory
+    /// never writes a credential: with no keys it uses a session key, so the file it could not
+    /// open is not orphaned by new ones.
+    pub fn open_sealed(
+        path: &Path,
+        crypto: Arc<dyn Crypto>,
+        secrets: Arc<dyn Secrets>,
+        now: i64,
+    ) -> Result<Unlocked, DbError> {
+        let (mem, opened) = Self::open(path)?;
+        let mut sealer = Sealer::new(crypto.clone(), secrets);
+        let done = |mem, sealer, opened, started_fresh| {
+            Ok(Unlocked {
+                mem,
+                sealer,
+                opened,
+                started_fresh,
+            })
+        };
+        if opened != Opened::File {
+            return match sealer.unlock() {
+                Ok(()) => done(mem, sealer, opened, None),
+                Err(DbError::KeyMissing) => done(mem, Sealer::session_only(crypto), opened, None),
+                Err(e) => Err(e),
+            };
+        }
+        if mem.forget_interrupted()? {
+            mem.forget_everything(&mut sealer)?;
+            return done(mem, sealer, opened, None);
+        }
+        match sealer.unlock() {
+            Err(DbError::KeyMissing) => {}
+            Ok(()) => return done(mem, sealer, opened, None),
+            Err(e) => return Err(e),
+        }
+        if !mem.has_sealed_rows()? {
+            sealer.create_missing_keys()?;
+            return done(mem, sealer, opened, None);
+        }
+        // Closing checkpoints the log, so normally the one file moves.
+        drop(mem);
+        let Ok(moved) = set_aside(path, now) else {
+            let why = Opened::InMemory(Fallback::Unwritable);
+            let sealer = Sealer::session_only(crypto);
+            return done(Self::open_in_memory()?, sealer, why, None);
+        };
+        let (mem, opened) = Self::open(path)?;
+        sealer.delete_data_key()?;
+        sealer.delete_lookup_key()?;
+        sealer.create_missing_keys()?;
+        done(mem, sealer, opened, Some(moved))
+    }
+
+    fn has_sealed_rows(&self) -> Result<bool, DbError> {
+        for table in SEALED_TABLES {
+            let any: bool = self.conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM {table})"),
+                [],
+                |r| r.get(0),
+            )?;
+            if any {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Renames the file and any log beside it, which must never meet a new file of the old name.
+fn set_aside(path: &Path, now: i64) -> std::io::Result<PathBuf> {
+    let with = |base: &Path, suffix: &str| {
+        let mut name = base.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let moved = with(path, &format!(".nokey-{now}"));
+    std::fs::rename(path, &moved)?;
+    for side in ["-wal", "-shm"] {
+        let old = with(path, side);
+        if old.exists() {
+            std::fs::rename(old, with(&moved, side))?;
+        }
+    }
+    Ok(moved)
 }
 
 /// Set before migrating: inside a transaction `foreign_keys` is a no-op. Both last only as long as
@@ -829,3 +970,6 @@ mod tests {
         assert!(mem.conn.execute(grant, []).is_err());
     }
 }
+
+#[cfg(test)]
+mod sealed_open_tests;

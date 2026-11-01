@@ -9,4 +9,5 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Memory is sealed under keys kept outside the database; forgetting deletes the keys first, and a lost key starts a new memory and keeps the old file.
 - Repository scaffold: workspace, crate skeletons, contributor files.
