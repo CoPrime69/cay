@@ -636,7 +636,10 @@ bar in a release build and 100 ms in the debug build CI runs).
   two skills. A slot that holds "and", "aur", "then" or "phir" may be holding a second command, and
   a name that matched no alias may be at most three words; either way the pattern does not fit.
   A slot starts and ends where a word as said does, so "mom,hi" is never shared between a chat and
-  a message. Element, duration, output and flag arguments are the model's.
+  a message. An int is read as the grammar reads it: digits with no leading zero, within the
+  manifest's bounds or the grammar's defaults. Element, duration, output and flag arguments are
+  the model's, and so is the draft suffix: an L0 plan never drafts, so the words in a `text`
+  slot are the message.
 - **Value words.** An enum slot takes one of its argument's values, or a word that names one:
   "chalu" and "band" for `on` and `off`, "mirror", "laptop only" and "second screen" for the display
   modes, each only where the argument lists that value. They live in the router, not the lexicon:

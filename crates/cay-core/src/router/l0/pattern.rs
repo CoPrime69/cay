@@ -9,6 +9,7 @@ use cay_skill_api::manifest::{ArgKind, ArgName, Manifest};
 use cay_skill_api::text::Transcript;
 
 use super::Token;
+use crate::grammar::{int_bounds, natural};
 use crate::router::alias::{Aliases, MAX_NAME_CHARS, Snap};
 use crate::router::normalise::{Lexicon, normalise};
 
@@ -207,12 +208,15 @@ impl Pattern {
                         .find(|v| v.to_lowercase() == named)
                         .and_then(|v| Arg::new(ArgValue::Enum(v.clone()), heard))
                 }
+                // The number the grammar would admit: digits with no leading zero, within the
+                // manifest's bounds or the grammar's defaults, so both routers read the same ints.
                 ArgKind::Int => match words.as_slice() {
-                    [w] => w
-                        .parse::<i64>()
-                        .ok()
-                        .filter(|n| spec.min.is_none_or(|m| *n >= m))
-                        .filter(|n| spec.max.is_none_or(|m| *n <= m))
+                    [w] => natural(w)
+                        .and_then(|n| i64::try_from(n).ok())
+                        .filter(|n| {
+                            let (lo, hi) = int_bounds(spec.min, spec.max);
+                            (lo..=hi).contains(n)
+                        })
                         .and_then(|n| Arg::new(ArgValue::Int(n), heard)),
                     _ => None,
                 },

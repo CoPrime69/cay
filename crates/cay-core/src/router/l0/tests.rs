@@ -727,6 +727,7 @@ fn a_value_that_does_not_fit_its_kind_is_a_miss() {
     for text in [
         "set volume to loud",
         "set volume to 101",
+        "set volume to 007", // the grammar's int has no leading zero
         "volume 30 40",
         "turn wifi sideways",
     ] {
