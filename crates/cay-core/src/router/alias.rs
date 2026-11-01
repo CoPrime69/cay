@@ -48,6 +48,14 @@ impl fmt::Debug for Alias {
     }
 }
 
+/// How often and how recently an alias was used; the store keeps these in plain columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AliasUsage {
+    pub id: AliasId,
+    pub uses: u32,
+    pub last_used: Option<i64>,
+}
+
 /// The alias tables with each spoken form normalised and folded once. Rebuild it when an alias or the
 /// lexicon changes.
 pub struct Aliases {
@@ -61,6 +69,9 @@ struct Row {
     /// Its words, folded for matching, and the folded words joined by spaces.
     folded: Vec<Vec<char>>,
     whole: Vec<char>,
+    /// Orders close candidates; never decides between them.
+    uses: u32,
+    last_used: Option<i64>,
 }
 
 impl fmt::Debug for Aliases {
@@ -105,10 +116,22 @@ impl Aliases {
                     folded,
                     norm: words.join(" "),
                     alias,
+                    uses: 0,
+                    last_used: None,
                 }
             })
             .collect();
         Aliases { rows }
+    }
+
+    /// Sets the use counts that order close candidates. An alias not listed keeps its counts.
+    pub fn set_usage(&mut self, usage: &[AliasUsage]) {
+        for u in usage {
+            if let Some(row) = self.rows.iter_mut().find(|r| r.alias.id == u.id) {
+                row.uses = u.uses;
+                row.last_used = u.last_used;
+            }
+        }
     }
 
     pub fn empty() -> Aliases {
@@ -135,36 +158,36 @@ impl Aliases {
             .rows
             .iter()
             .filter(|r| r.alias.kind == kind && !r.alias.negative && !r.norm.is_empty());
-        let exact: Vec<&Alias> = cands
-            .clone()
-            .filter(|r| r.norm == needle)
-            .map(|r| &r.alias)
-            .collect();
-        let mut ranked: Vec<(&Alias, f32)> = match exact.as_slice() {
-            [a] => return Snap::One(a.id, a.display.clone()),
+        let exact: Vec<&Row> = cands.clone().filter(|r| r.norm == needle).collect();
+        let mut ranked: Vec<(&Row, f32)> = match exact.as_slice() {
+            [r] => return Snap::One(r.alias.id, r.alias.display.clone()),
             [] if chars < MIN_FUZZY_CHARS => return Snap::None,
             [] => {
                 let folded: Vec<Vec<char>> = words.iter().map(|w| fold(w)).collect();
                 let name = folded.join(&' ');
                 cands
-                    .map(|r| (&r.alias, score(&name, folded.len(), r)))
+                    .map(|r| (r, score(&name, folded.len(), r)))
                     .filter(|&(_, s)| s >= SNAP_MIN)
                     .collect()
             }
-            several => several.iter().map(|&a| (a, 1.0)).collect(),
+            several => several.iter().map(|&r| (r, 1.0)).collect(),
         };
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then(b.0.uses.cmp(&a.0.uses))
+                .then(b.0.last_used.cmp(&a.0.last_used))
+        });
         match ranked.as_slice() {
             [] => Snap::None,
-            [(a, _)] => Snap::One(a.id, a.display.clone()),
-            [(a, top), (_, next), ..] if top - next >= SNAP_BAND => {
-                Snap::One(a.id, a.display.clone())
+            [(r, _)] => Snap::One(r.alias.id, r.alias.display.clone()),
+            [(r, top), (_, next), ..] if top - next >= SNAP_BAND => {
+                Snap::One(r.alias.id, r.alias.display.clone())
             }
             _ => Snap::Several(
                 ranked
                     .iter()
                     .take(MAX_GUESSES)
-                    .map(|(a, _)| (a.id, a.display.clone()))
+                    .map(|(r, _)| (r.alias.id, r.alias.display.clone()))
                     .collect(),
             ),
         }
@@ -413,6 +436,61 @@ mod tests {
         assert_eq!(snap(&t, "mom"), Snap::None);
         assert_eq!(Aliases::empty().snap(&["mom"], "whatsapp_chat"), Snap::None);
         assert_eq!(Aliases::empty().snap(&[], "whatsapp_chat"), Snap::None);
+    }
+
+    /// The ids of the guesses for "rahul" among equally close names.
+    fn guesses(t: &Aliases) -> Vec<i64> {
+        match snap(t, "rahul") {
+            Snap::Several(c) => c.iter().map(|(id, _)| id.0).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn usage(id: i64, uses: u32, last_used: Option<i64>) -> AliasUsage {
+        AliasUsage {
+            id: AliasId(id),
+            uses,
+            last_used,
+        }
+    }
+
+    const CLOSE: &[(i64, &str)] = &[
+        (1, "Rahul Sharma"),
+        (2, "Rahul Verma"),
+        (3, "Rahul Gupta"),
+        (4, "Rahul Singh"),
+    ];
+
+    #[test]
+    fn use_counts_order_the_guesses_but_a_near_tie_stays_a_question() {
+        let mut t = table(CLOSE);
+        assert_eq!(guesses(&t), [1, 2, 3]);
+        t.set_usage(&[usage(4, 9, None), usage(2, 3, None)]);
+        // The most used come first, and the guess list keeps them when it cuts to three.
+        assert_eq!(guesses(&t), [4, 2, 1]);
+    }
+
+    #[test]
+    fn equal_use_counts_fall_to_the_most_recent() {
+        let mut t = table(CLOSE);
+        t.set_usage(&[
+            usage(1, 2, Some(10)),
+            usage(3, 2, Some(30)),
+            usage(4, 2, None),
+        ]);
+        assert_eq!(guesses(&t), [3, 1, 4]);
+    }
+
+    proptest::proptest! {
+        /// However often an alias was used, close names are still asked about, never picked: a
+        /// recipient is never chosen by habit.
+        #[test]
+        fn usage_never_turns_a_question_into_a_pick(uses in proptest::collection::vec(0u32..1000, 4)) {
+            let mut t = table(CLOSE);
+            let u: Vec<_> = uses.iter().zip(1i64..).map(|(&n, id)| usage(id, n, Some(id))).collect();
+            t.set_usage(&u);
+            proptest::prop_assert_eq!(guesses(&t).len(), 3);
+        }
     }
 
     #[test]

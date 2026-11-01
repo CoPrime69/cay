@@ -162,6 +162,21 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   folder cannot be created or written, `Memory::open` returns an in-memory store with the full
   schema and says which (`Opened::InMemory(Fallback::Locked)` or `Fallback::Unwritable`); memory
   and undo then last until exit. A corrupt file is an error, not a fallback.
+- **What Cay knows.** `Memory::known` lists the plain columns of every `facts`, `aliases`, `places`
+  and `triggers` row, for the panel of that name. `fact_delete`, `alias_delete` and `alias_touch`
+  (a use, for the counts alias snapping orders by) work on those columns.
+  `forget_everything` empties those tables, `episodes` and the latency and undo logs, vacuums, and
+  truncates the write-ahead log; update state, the schema version, saved tasks and the state history
+  stay. `LearnMode::learning` is the learning rule: what the user set is saved, and the setting
+  (learn, ask first, off) decides the rest.
+- **Sealed values are refused for now.** A fact's value and an alias's spoken form and target belong
+  in `_enc` columns, and nothing writes one until envelope encryption is wired (ADR-0025). Until
+  then `fact_set` and `alias_learn` fail with `DbError::NeedsSealing` and write nothing, so the
+  store holds no facts or aliases, and `known` shows no values and L0 gets no aliases from it.
+- **Action history.** `episodes` keeps one row per finished task: the skill id, alias ids, a fixed
+  outcome name, counts and timings, so no field can hold what the user said. A skill id that is not
+  dotted identifiers is refused. `episodes_prune` keeps the newest 500 rows of the last 30 days. The
+  per-step action log is a separate rotating file and is not built yet.
 - **Latency log.** One `latency_log` row per command: the block times (speech, rules, routing,
   dispatch), time to action, the path, state, tier, backend and input mode, and whether the turn
   was held, aborted or served by a speculative route. `LatencyRow` has no field that can hold
@@ -724,9 +739,10 @@ bar in a release build and 100 ms in the debug build CI runs).
   "Mannan" and "Manan" alike), and a name that matches only some of an alias's words ("Rahul"
   against "Rahul Bhai") scores less than a whole match. One alias above the threshold and clear of
   the next is the snap; two close ones are `Several`, which L0 turns into a miss, never a pick. The
-  thresholds are estimates until the dev split calibrates them. Ties are not broken by use counts
-  yet: alias rows carry none until the memory aliases table supplies them, so a near-tie is
-  `Several`.
+  thresholds are estimates until the dev split calibrates them. `Aliases::set_usage` takes the
+  counts `Memory::alias_usage` reads; they order close candidates, by uses and then by last use,
+  which decides who stays when the guesses are cut to three. A near-tie stays `Several` however
+  often one alias was used, so habit never picks a recipient.
 - **Why not `frizbee`.** It is a local-alignment scorer built for filtering long lists as you type:
   it ignores alias text the name does not cover, so a misheard "Rahool" scores alike against
   "Rahul" and "Rahul Sharma", and its raw score has to be scaled by the name's score against itself.

@@ -1,9 +1,15 @@
 //! Cay's local store: one SQLite file holding memory, the undo log, the task queue and the
 //! latency and state logs (docs/architecture.md, "Storage").
 
+mod episodes;
+mod known;
 mod latency;
 mod migrate;
 
+pub use episodes::EpisodeRow;
+pub use known::{
+    FactSource, Known, KnownAlias, KnownFact, KnownPlace, KnownTrigger, LearnMode, Learning,
+};
 pub use latency::{InputMode, Label, LatencyRow, PathStats, percentile};
 
 use std::fmt;
@@ -47,6 +53,12 @@ pub enum DbError {
         supported: u32,
     },
     Sqlite(rusqlite::Error),
+    /// The value belongs in an encrypted column, and the store's encryption is not wired yet.
+    /// Nothing was written.
+    NeedsSealing,
+    /// An action-history row named a skill by something that is not a skill id. Nothing was
+    /// written.
+    BadSkillId,
 }
 
 impl fmt::Display for DbError {
@@ -57,6 +69,8 @@ impl fmt::Display for DbError {
                 "the database was written by a newer Cay (schema {found}; this build reads up to {supported})"
             ),
             DbError::Sqlite(e) => write!(f, "database error: {e}"),
+            DbError::NeedsSealing => f.write_str("encryption of this value is not wired yet"),
+            DbError::BadSkillId => f.write_str("not a skill id"),
         }
     }
 }
@@ -64,7 +78,7 @@ impl fmt::Display for DbError {
 impl std::error::Error for DbError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            DbError::NewerSchema { .. } => None,
+            DbError::NewerSchema { .. } | DbError::NeedsSealing | DbError::BadSkillId => None,
             DbError::Sqlite(e) => Some(e),
         }
     }

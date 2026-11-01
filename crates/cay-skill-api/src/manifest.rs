@@ -414,6 +414,13 @@ pub enum ManifestError {
     ForegroundMissing { id: String, skill: String },
 }
 
+impl SkillId {
+    /// Dot-separated parts of a-z, 0-9 and `_`, each starting with a letter.
+    pub fn is_well_formed(&self) -> bool {
+        self.0.split('.').all(is_ident)
+    }
+}
+
 impl Manifest {
     pub fn is_composite(&self) -> bool {
         self.route == Route::Composite
@@ -427,7 +434,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), ManifestError> {
         use ManifestError as E;
         let id = || self.id.0.to_string();
-        if !self.id.0.split('.').all(is_ident) {
+        if !self.id.is_well_formed() {
             return Err(E::BadId(id()));
         }
         if ShortId::parse(self.short).is_none() {
