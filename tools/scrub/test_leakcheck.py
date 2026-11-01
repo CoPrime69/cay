@@ -143,16 +143,34 @@ class ActiveContentTest(unittest.TestCase):
                 self.assertEqual(kinds(page), [])
 
     def test_a_tag_in_any_style_whatever_the_parser_thinks_encloses_it(self):
-        # After a stray </math> or </svg> the browser is still inside svg or math, and it ends a style at
-        # </style x>, which Python's parser does not; character references are read as inside svg.
+        # After a stray </math> or </svg> the browser is still inside svg or math; character references are read
+        # as inside svg.
         for page in ["<svg></math><style><IMG src=x onerror=alert(1)></style></svg>",
                      "<math></svg><style><script>alert(2)</script></style></math>",
-                     "<style>.a{}</style x><img src=x onerror=alert(3)><style>.c{}</style>",
+                     "<style>.a{}</stylex><img src=x onerror=alert(3)></style>",
                      "<svg></math><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>"]:
             with self.subTest(page=page):
                 self.assertEqual(kinds(page), ["active"])
         self.assertEqual(kinds('<svg></math><style>[data-u="asha&#64;mailbox.acme"]{}</style></svg>'), ["email"])
         self.assertEqual(kinds("<style>@media (400px <= width<600px){.a::after{content:'<'}}</style>"), [])
+
+    def test_a_style_ends_where_the_browser_ends_it(self):
+        # On every Python, whichever way its html.parser reads these end tags.
+        for end in ["</style x>", "</style/>", "</style\n>", "</STYLE\tx='>'>", '</style x=">">']:
+            with self.subTest(end=end):
+                page = f"<style>.a{{}}{end}<img src=x onerror=alert(1)><style>.c{{}}</style>"
+                self.assertEqual(kinds(page), ["active", "active"])  # the src and the handler
+                self.assertEqual(kinds(f"<style>.a{{}}{end}.b{{}}</style>"), [])  # text, as in the browser
+                self.assertEqual(kinds(f"<style>.a{{}}{end}<p>asha@mailbox.acme</p>"), ["email"])
+
+    def test_what_the_end_tag_of_a_style_holds_is_checked(self):
+        self.assertEqual(kinds("<style>.a{}</style x=asha@mailbox.acme><p>t</p>"), ["email"])
+        self.assertEqual(kinds("<style>.a{}</style/asha@mailbox.acme"), ["email"])
+        self.assertEqual(kinds("<style>.a{}</STYLE x=asha@mailbox.acme><p>t</p>"), ["email"])
+        self.assertEqual(kinds("<style>.a{}</style x='-->asha@mailbox.acme>'><p>t</p>"), ["email"])
+        self.assertEqual(kinds("<style>.a{}</style x=Prakash>", "prakash"), ["deny"])
+        leaks = find_leaks("<style>.a{}</style\nx=asha@mailbox.acme>\n<p>asha2@mailbox.acme</p>", [])
+        self.assertEqual([(leak.line, leak.where) for leak in leaks], [(2, "processing instruction"), (3, "text")])
 
     def test_css_escapes_are_decoded_before_anything_is_matched(self):
         for page in [r"<style>.a{background:\75 rl(https:\2f\2f cdn.acme/a.png)}</style>",

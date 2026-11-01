@@ -16,10 +16,11 @@ Findings, one per line on stderr as `<line>:<col> <where>: <kind>`:
 - active: a script, frame, object, embed, link or base element, an `on*` handler, a `javascript:` URL, a
   resource (`src`, `srcset`, CSS `url()` or `@import`) that is not a `data:` URI, or a `//` host in CSS
   (`image-set()`, or a `url()` written with escapes), or a `<` that opens a tag in a `<style>` (the browser
-  reads tags in a `<style>` inside `<svg>` or `<math>`, and ends a `<style>` at `</style x>`).
+  reads tags in a `<style>` inside `<svg>` or `<math>`).
 CSS, in a `<style>` or a `style` attribute, is checked with its escapes decoded (`\\75 rl(` is `url(`), and a
 `<style/>` opens a style up to `</style>`, as it does in the browser outside svg and math; a style still open
-at the end of the page is read to the end.
+at the end of the page is read to the end. A style ends at `</style x>` and `</style/>` as in the browser, and
+what such an end tag holds is checked.
 Exit code 1 when anything is found.
 """
 
@@ -44,11 +45,14 @@ GEOMETRY_ATTRS = frozenset({
     "d", "points", "viewbox", "transform", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
     "width", "height", "stroke-width", "stroke-dasharray", "offset", "opacity", "fill-opacity",
 })
-# Where the browser would open a tag: in a <style> inside svg or math, or after a </style x> the parser misses.
+# Where the browser would open a tag: in a <style> inside svg or math.
 TAG_OPEN = re.compile(r"<(?=[a-z/!?])", re.IGNORECASE)
 ACTIVE_TAGS = frozenset({"script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "base"})
 CSS_RESOURCE = re.compile(r"@import|url\(\s*[\"']?(?!data:)|//", re.IGNORECASE)
 CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f])|\r\n|[\r\n\f])")
+# An end tag of a style that holds more than its name; a > in a quoted attribute value does not end it.
+STYLE_END = re.compile(
+    r"""</style(?=[\t\n\r\f /])((?:=[\t\n\r\f ]*"[^"]*"|=[\t\n\r\f ]*'[^']*'|[^>])*+)(?:>|\Z)""", re.IGNORECASE)
 
 
 def css_unescape(css):
@@ -99,7 +103,23 @@ def synthetic_phone(number):
     return "".join(str(unicodedata.digit(c)) for c in number if c.isdigit()).startswith("000")
 
 
-class _Fields(HTMLParser):
+class PageParser(HTMLParser):
+    """HTMLParser that reads where a style ends as the browser does, on every Python. html.parser does so only with
+    its 2025 security fixes, which reach some builds of a Python version and not others; without them it reads
+    `</style x>` as CSS and drops a style still open at the end of the page."""
+
+    def feed(self, data):
+        # What the end tag holds becomes a processing instruction, which scrub drops and the leak check reads: unlike
+        # a comment it cannot end a comment around it, and with no > in it, it ends in one place on every Python.
+        super().feed(STYLE_END.sub(lambda m: f"</style><?{m[1].replace('>', ' ')}>", data))
+
+    def close(self):
+        super().close()
+        if self.rawdata:
+            self.handle_data(self.rawdata)
+
+
+class _Fields(PageParser):
     """Every string of a page with its position: text, attribute values, names, comments, declarations."""
 
     def __init__(self):
@@ -107,11 +127,6 @@ class _Fields(HTMLParser):
         self.fields = []  # (line, col, where, value, numbers_are_layout)
         self.active = []
         self._css = False
-
-    def close(self):
-        super().close()
-        if self.rawdata:  # a style still open at the end of the page, which the parser drops and the browser reads
-            self.handle_data(self.rawdata)
 
     def _field(self, where, value, layout=False):
         line, col = self.getpos()

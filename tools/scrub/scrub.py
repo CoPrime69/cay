@@ -31,11 +31,11 @@ import html
 import re
 import sys
 import unicodedata
-from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from leakcheck import CSS_RESOURCE, EMAIL, GEOMETRY_ATTRS, PHONE, TAG_OPEN, URL, css_unescape, find_leaks, load_deny
+from leakcheck import (CSS_RESOURCE, EMAIL, GEOMETRY_ATTRS, PHONE, TAG_OPEN, URL, PageParser, css_unescape, find_leaks,
+                       load_deny)
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DENY = HERE.parents[1] / "fixtures-private" / "deny.txt"
@@ -305,7 +305,7 @@ def _copies(chars, forbidden):
     return any(low[i:i + 4] in forbidden and any(r for _, r in chars[i:i + 4]) for i in range(len(chars) - 3))
 
 
-class _Collector(HTMLParser):
+class _Collector(PageParser):
     def __init__(self, keep):
         super().__init__(convert_charrefs=True)
         self.keep, self.names = keep, _Names()
@@ -482,7 +482,7 @@ class _Collector(HTMLParser):
             return
         if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
             css, pieces, pos = neutralise_css(_markup_text(data) if self.foreign else data), [], 0
-            css = CSS_TAG_OPEN.sub(_no_tag_open, css)  # no tag opens where the parser misplaces svg or a </style x>
+            css = CSS_TAG_OPEN.sub(_no_tag_open, css)  # no tag opens where the parser misplaces svg
             for selector in CSS_SELECTOR.finditer(css):
                 self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))
                 pieces += [css[pos:selector.start()], *self._ids(selector.group(), names=False)]

@@ -6,7 +6,11 @@ snapshot never enters the repository: `tools/scrub` turns it into a synthetic fi
 selectors match on and replaces everything personal.
 
 `tools/scrub` is Python 3.12 with the standard library only (`html.parser`), like `tools/ci`: nothing new to
-install, and the extension's own toolchain does not exist yet.
+install, and the extension's own toolchain does not exist yet. `html.parser` changed in 2025, also inside 3.12
+on builds that took the security fixes (Ubuntu's 3.12.3 has them, python.org's 3.12.10 does not). Its reading of
+where a style ends is settled in the tools, so that gives one result on either; CI runs on the newer one. Its other
+changes (`</ style>` is an end tag only to the older parser; `<title>` and `<textarea>` hold no tags only for the
+newer) can change the output, not its safety, since all but CSS is written back escaped.
 
 ## Where files live
 
@@ -59,7 +63,9 @@ What happens to the page:
 | Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed; CSS escapes are decoded first when they hide one of these or an id (`\75 rl(`, `https:\2f\2f`, `#\31 23e4567-...`), and kept otherwise, since selectors such as `.md\:flex` need them |
 | Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
 | A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged, and CSS wrapped in `<![CDATA[ ... ]]>` is unwrapped with its character references left as written, as the browser reads it |
-| A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</style x>` the parser does not end the style at) | in a CSS string the escape `\3c `, elsewhere followed by a space (`400px< width`), so no tag opens wherever the browser places the style and the CSS still applies; `<` in a media range (`width < 600px`) is kept, and the `<!--` old pages wrap their CSS in becomes a space |
+| A `<style>` end tag holding more than its name (`</style x>`, `</style/>`) | written `</style>`, and the style ends there as it does in the browser; what follows is markup and text like any other |
+| A `<style>` still open at the end of the page | its CSS is kept, as the browser reads it |
+| A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</stylex>`) | in a CSS string the escape `\3c `, elsewhere followed by a space (`400px< width`), so no tag opens wherever the browser places the style and the CSS still applies; `<` in a media range (`width < 600px`) is kept, and the `<!--` old pages wrap their CSS in becomes a space |
 | `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
 
 Stand-ins keep the shape of what they replace: the same length, letter case and position of digits, and
@@ -83,8 +89,11 @@ tag in a `<style>`; it reads every `<style>` with character references decoded, 
 `<svg>` or `<math>`, since a stray `</math>` can keep the browser there, and all CSS with its escapes decoded.
 It reads a `<style/>` as opening a style up to `</style>` (or the end of the page), as the browser does
 outside `<svg>` and `<math>`, so a page with one fails when markup or a resource follows it; inside `<svg>`,
-where `<style/>` is empty, write `<style></style>` in the snapshot instead. Re-check a fixture
-on its own with:
+where `<style/>` is empty, write `<style></style>` in the snapshot instead. It ends a style at `</style x>`
+as the browser does and checks what that end tag holds; the junk in other end tags (`</p x>`) is not read. On a
+page that did not come from `scrub`, `html.parser` can hide a tag the browser reads: the newer parser takes
+`<svg><title><img onerror=...>` as text, and the older one misses a tag after `--!>`. Scrub's output holds neither.
+Re-check a fixture on its own with:
 
 ```
 python tools/scrub/leakcheck.py evals/pages/<site>/<state>.html --deny fixtures-private/deny.txt
@@ -126,5 +135,5 @@ python -m unittest discover -s tools/scrub -p "test_*.py"
 
 The tests use small synthetic pages written in the test files: structure kept, text replaced, determinism,
 consistent names, Devanagari, names and phone numbers inside ids, classes and `data-*`, words kept for
-inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML, after a stray end tag, or after `</style x>`), resources and ids hidden by CSS escapes, CSS in an SVG `<![CDATA[`, the leak check's findings, and a property test over 300 random pages that no 4-character
+inline CSS, ids in CSS selectors and attribute names, `url(#id)` references, removal of active content (also markup in a `<style>` inside SVG or MathML or after a stray end tag), where a `<style>` ends on any Python, resources and ids hidden by CSS escapes, CSS in an SVG `<![CDATA[`, the leak check's findings, and a property test over 300 random pages that no 4-character
 substring of a personal token survives.
