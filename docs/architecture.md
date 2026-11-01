@@ -151,8 +151,10 @@ SQLite bundled and no full-text index. `cay-core::memory` owns the file; `Memory
 writer connection, held by the coordinator thread, in WAL mode with `synchronous=NORMAL`.
 
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
-  `latency_log`, `state_history` and `update_state`. A column ending in `_enc` is a BLOB for
-  encrypted data (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025, not wired yet); every other column holds ids,
+  `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
+  `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
+  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. A column ending in `_enc` is a BLOB for
+  values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; the backend exists, no column is written through it yet); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
   Times are Unix milliseconds.
@@ -160,6 +162,10 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   have run. `Memory::open` runs the missing ones and sets the version in one write transaction, so
   a failure leaves the file as it was. A shipped migration is never edited; a schema change is a
   new entry. A file from a newer build is refused and left untouched.
+- **Connection rules.** Both open paths set `foreign_keys` and `secure_delete` on before migrating. The
+  personal tables' rows carry a 16-byte UUIDv7 `uid`, and deletes are hard. There is no cascade from
+  `entities`, so an entity with memories cannot be deleted raw: code deletes the memories first. Aliases and
+  agenda items only lose the link; a goal's steps go with it.
 - **Fallback.** When the file is locked by another connection (after a short wait) or it or its
   folder cannot be created or written, `Memory::open` returns an in-memory store with the full
   schema and says which (`Opened::InMemory(Fallback::Locked)` or `Fallback::Unwritable`); memory
@@ -280,7 +286,12 @@ code maps like the code), the rest are `Os(code)`.
   bytes and P-256 checks are CNG, through its built-in algorithm handles. `verify_p256` takes a raw
   `r || s` signature and an uncompressed SEC1 key over the message's SHA-256: a wrong or malformed
   signature is `false`, a malformed key or any other status an error, and only `STATUS_SUCCESS` passes. `random` panics if the system
-  RNG fails, because the trait has no error and unfilled bytes must never become a key. Secrets are
+  RNG fails, because the trait has no error and unfilled bytes must never become a key. `seal` and `open` are
+  AES-256-GCM through CNG, as `version (1) | nonce (12) | ciphertext | tag (16)` with a random nonce per value and
+  caller-given associated data. `open` is `Denied` with no plaintext for anything tampered, truncated, of another
+  version, or under another key or associated data, and wipes its buffer on failure; the expanded key sits in a key
+  object Cay owns and wipes. `DataKey` (`cay-platform`) is boxed, unprintable, wiped on drop, and leaves the process
+  only through `wrap`, which is DPAPI; `wipe` in it is the one `unsafe` in `cay-platform`. `uuid_v7` is RFC 9562. Secrets are
   generic credentials of the current user, persisted on this PC only, at most 2560 bytes.
 - **Children** (`process`, `WinProcesses::launch`). A child is bound by default: it is created
   suspended, assigned to a new job of its own with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
@@ -647,7 +658,7 @@ the offload line, spill detection and game detection are not here: they arrive a
   router and Srota on the GPU) when the free budget holds both with the margin, else tier 2 (the
   small router and Srota on the GPU), else CPU mode (the small router on the CPU). A usable GPU is
   a discrete adapter whose budget holds tier 2 with the margin; without one, CPU mode always runs.
-  The VRAM figures, the margin and the cap live in `ModelCfg::default()`. While the models are up
+  The VRAM figures, the margin and the caps live in `ModelCfg::default()`. While the models are up
   the tier only steps down, one tier at a time, on a failed load, a partial offload, a spill or
   the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
   tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
@@ -660,7 +671,9 @@ the offload line, spill detection and game detection are not here: they arrive a
   dedicated and shared GPU memory over `cay.exe` and its children, all from `Processes::memory`
   ("Windows backend", Memory, says why the GPU figures are subtracted and when they read 0). A
   process that is gone counts 0; one whose memory cannot be read for another reason counts as
-  over the cap, so an unknown figure never passes. Over the cap the machine takes one step and
+  over the cap, so an unknown figure never passes, whatever the cap. The cap is a value per state
+  (`RamCaps`), 2 GB in every state for now (ADR-0024): Warming and Trim share Active's, since they hold
+  its children. Over the cap the machine takes one step and
   checks again until the sum fits: one tier down; in CPU mode, Srota gives way to Moonshine;
   below that every child is unloaded. A vision task gives the router back and the game-mode pair
   unloads. The island says "memory limit: slower mode".

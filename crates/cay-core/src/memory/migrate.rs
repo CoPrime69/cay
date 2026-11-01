@@ -5,8 +5,8 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-/// Columns ending in `_enc` hold encrypted blobs; every other column holds ids, counts, times,
-/// hashes or fixed names, never text the user said, typed or read. Times are Unix milliseconds.
+/// Columns ending in `_enc` hold sealed blobs; every other column holds ids, uids, counts, times,
+/// flags, hashes or fixed names, never text the user said, typed or read. Times are Unix milliseconds.
 pub(crate) const MIGRATIONS: &[&str] = &[
     // 1: the tables.
     "
@@ -44,6 +44,96 @@ CREATE INDEX episodes_started ON episodes (started);
 CREATE INDEX latency_path_ts ON latency_log (path, ts);
 CREATE INDEX undo_expires ON undo_log (expires) WHERE done = 0;
 CREATE INDEX triggers_armed ON triggers (armed) WHERE armed = 1;
+",
+    // 3: personal memory, goals, agenda and grants (ADR-0021, ADR-0022, ADR-0023, ADR-0025).
+    "
+CREATE TABLE entities (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  kind TEXT NOT NULL,                  -- person | project | org | trip | other
+  name_enc BLOB NOT NULL, name_hash BLOB NOT NULL,      -- HMAC under lookup_key, like aliases.spoken_norm_hash
+  attrs_enc BLOB,                      -- small JSON: a project's folder and repo, a trip's dates
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, last_used INTEGER);
+CREATE INDEX entities_lookup ON entities (name_hash);
+
+ALTER TABLE aliases ADD COLUMN entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL;
+
+CREATE TABLE memories (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  subject_id INTEGER REFERENCES entities(id),          -- NULL = about the user; deleted with its entity in code
+  meta_enc BLOB NOT NULL,              -- {kind, domain, predicate, cardinality, sensitivity, valid_from, valid_to}
+  text_enc BLOB NOT NULL,              -- the statement, at most 200 chars
+  value_enc BLOB,                      -- the typed value when the predicate has one
+  source TEXT NOT NULL,                -- told | confirmed | learned | imported
+  tainted INTEGER NOT NULL DEFAULT 0,  -- 1 = proposed by a model call that had read untrusted content
+  origin_goal INTEGER REFERENCES goals(id) ON DELETE SET NULL, origin_step INTEGER,
+  status TEXT NOT NULL,                -- active | pending | superseded | retracted
+  supersedes INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+  pinned INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, last_used INTEGER,
+  created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX memories_subject ON memories (subject_id, status);
+
+CREATE TABLE outcome_notes (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  episode_id INTEGER REFERENCES episodes(id) ON DELETE SET NULL,
+  goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+  text_enc BLOB NOT NULL,              -- at most 280 chars, from a template over verified, pattern-checked fields
+  tainted INTEGER NOT NULL DEFAULT 0,  -- 1 = a field came from a page or an email: shown, never put into a prompt
+  entity_ids TEXT NOT NULL,            -- JSON array of entity ids, never text
+  created INTEGER NOT NULL, expires INTEGER, pinned INTEGER NOT NULL DEFAULT 0);
+
+CREATE TABLE goals (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  title_enc BLOB NOT NULL,
+  state TEXT NOT NULL,                 -- a fixed name from the goal state machine
+  plan_enc BLOB NOT NULL,              -- the template id and slots, or the free plan; and the success criteria
+  plan_version INTEGER NOT NULL,       -- +1 on every re-plan
+  tainted INTEGER NOT NULL DEFAULT 0,  -- the planner's context has held untrusted content
+  entity_ids TEXT NOT NULL, replans INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, last_active INTEGER NOT NULL);
+CREATE TABLE goal_steps (
+  goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL,                  -- never reused in a goal: a re-plan numbers its steps after the last done step
+  plan_version INTEGER NOT NULL,       -- the plan version that wrote this step
+  kind TEXT NOT NULL,                  -- ask | read | decide | prepare | confirm | act | handoff | schedule | remember | wait
+  state TEXT NOT NULL,                 -- pending | running | done | failed | skipped | uncertain
+  task_id INTEGER,                     -- the scheduler task that ran it
+  side_effect TEXT,                    -- from the manifest, never from the planner
+  result_enc BLOB,                     -- typed result fields with their provenance; a confirm step's choice
+  started INTEGER, finished INTEGER,
+  PRIMARY KEY (goal_id, n));
+
+CREATE TABLE agenda (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  meta_enc BLOB NOT NULL,              -- {kind, due_local, remind_local, tz, recur}: wall times with a time-zone id; recur is an RRULE subset
+  title_enc BLOB NOT NULL, notes_enc BLOB,
+  tainted INTEGER NOT NULL DEFAULT 0,  -- 1 = a field came from a page or an email
+  entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL,
+  goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,                -- open | snoozed | done | dropped
+  source TEXT NOT NULL,                -- told | confirmed | goal
+  trigger_id INTEGER REFERENCES triggers(id) ON DELETE SET NULL,   -- the one armed reminder
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, done_at INTEGER);
+CREATE INDEX agenda_status ON agenda (status);
+CREATE TABLE agenda_deps (
+  item INTEGER NOT NULL REFERENCES agenda(id) ON DELETE CASCADE,
+  needs INTEGER NOT NULL REFERENCES agenda(id) ON DELETE CASCADE,
+  PRIMARY KEY (item, needs));
+
+CREATE TABLE grants (
+  id INTEGER PRIMARY KEY, uid BLOB NOT NULL UNIQUE,
+  scope_hash BLOB NOT NULL,            -- HMAC under lookup_key of source:<id>, site:<origin> or folder:<path>
+  scope_enc BLOB NOT NULL,             -- the same scope, for the permissions page
+  mode TEXT NOT NULL,                  -- read | prepare | execute (execute only for local, undoable skills)
+  context TEXT NOT NULL,               -- foreground | goal | background
+  expires INTEGER, created INTEGER NOT NULL);
+CREATE UNIQUE INDEX grants_key ON grants (scope_hash, mode, context);
+
+CREATE TABLE memory_audit (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL,
+  tbl TEXT NOT NULL, row_uid BLOB NOT NULL,              -- every audited table has a uid
+  op TEXT NOT NULL,                    -- create | update | supersede | confirm | retract | delete | grant | revoke
+  source TEXT NOT NULL,                -- you | cay | import
+  goal INTEGER);                       -- no content, ever; uses are counted in memories.uses, not audited
 ",
 ];
 
