@@ -508,6 +508,13 @@ pub enum RelaunchPolicy {
     Never,
 }
 
+/// Writes the state history's last rows beside a crash dump. It runs at most once, inside the
+/// crashing process, on the crash path's own thread after the dump is written and the relaunch
+/// helper started. The crashed thread is stopped meanwhile, so it must not wait on anything that
+/// thread may hold; the process ends after a bound whether or not it returns. The backend writes
+/// what it is given as is, so keeping user text out of it is the caller's job.
+pub type CrashHistory = Box<dyn FnOnce(&mut dyn Write) -> std::io::Result<()> + Send>;
+
 /// A change to the user's session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionEvent {
