@@ -79,6 +79,9 @@ CSS_IMPORT = re.compile(r"@import[^;]*;?", re.IGNORECASE)
 CSS_STRING = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'"
 CSS_COMMENT = re.compile(rf"({CSS_STRING})|/\*.*?(?:\*/|$)", re.DOTALL)  # a string is matched to keep it whole
 CSS_SELECTOR = re.compile(r"[^{}]*(?=\{)")  # selectors and at-rule preludes
+# A < that could open a tag: in a string it becomes the escape \3c, elsewhere it gets a space after it, which keeps
+# a range like `400px<width` valid; the <!-- old pages wrap their CSS in becomes a space, which CSS skips like it.
+CSS_TAG_OPEN = re.compile(rf"({CSS_STRING})|<!--|{TAG_OPEN.pattern}", re.IGNORECASE)
 LOCAL_REF = re.compile(r"(\s*url\(\s*([\"']?)#)([^\"'()\s]+)(\2\s*\)\s*)", re.IGNORECASE)
 CSS_HOST = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//[^\s\"'()]*", re.IGNORECASE)  # image-set(), escaped url()
 TEXT_IDS = re.compile(f"(?P<url>{URL.pattern})|(?P<email>{EMAIL.pattern})|(?P<phone>{PHONE.pattern})", re.IGNORECASE)
@@ -106,6 +109,12 @@ def load_keep(text):
 def neutralise_css(css):
     css = CSS_COMMENT.sub(lambda m: m.group(1) or "", css)
     return CSS_HOST.sub("", CSS_URL.sub("none", CSS_IMPORT.sub("", css)))
+
+
+def _no_tag_open(match):
+    if match.group(1):
+        return TAG_OPEN.sub(r"\\3c ", match.group(1))
+    return " " if match.group() == "<!--" else "< "
 
 
 def _is_word(c):
@@ -454,7 +463,7 @@ class _Collector(HTMLParser):
             return
         if self.css:  # selectors get the stand-ins of the ids, emails and phone numbers they select
             css, pieces, pos = neutralise_css(html.unescape(data) if self.foreign else data), [], 0
-            css = TAG_OPEN.sub(r"\\3c ", css)  # no tag opens where the parser misplaces svg or a </style x>
+            css = CSS_TAG_OPEN.sub(_no_tag_open, css)  # no tag opens where the parser misplaces svg or a </style x>
             for selector in CSS_SELECTOR.finditer(css):
                 self.styled.update(w.casefold() for w in _runs(selector.group()) if _is_word(w[0]))
                 pieces += [css[pos:selector.start()], *self._ids(selector.group(), names=False)]

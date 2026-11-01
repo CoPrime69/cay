@@ -59,7 +59,7 @@ What happens to the page:
 | Images and CSS | `src` becomes a 1x1 inline GIF; `srcset` is dropped; CSS `url()` becomes `none`; `@import`, CSS comments and any `//host` left in CSS (`image-set()`) are removed |
 | Scripts, `noscript`, frames, objects, embeds, `link`, `base`, `on*` handlers, comments, form actions | removed |
 | A `<style>` inside `<svg>` or `<math>` | read and escaped like text (`>` becomes `&gt;`), since there the browser reads tags and character references in it; the CSS is unchanged |
-| A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</style x>` the parser does not end the style at) | the CSS escape `\3c `, so no tag opens wherever the browser places the style; `<` in a media range (`width < 600px`) is kept |
+| A `<` before a letter, `/`, `!` or `?` in any `<style>` (`content:'<b>'`, a `</style x>` the parser does not end the style at) | in a CSS string the escape `\3c `, elsewhere followed by a space (`400px< width`), so no tag opens wherever the browser places the style and the CSS still applies; `<` in a media range (`width < 600px`) is kept, and the `<!--` old pages wrap their CSS in becomes a space |
 | `meta` | only the charset (rewritten to UTF-8) and the viewport are kept |
 
 Stand-ins keep the shape of what they replace: the same length, letter case and position of digits, and

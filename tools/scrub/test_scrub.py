@@ -200,10 +200,22 @@ class RemovalTest(unittest.TestCase):
                 self.assertNotIn("<script", out)
                 self.assertEqual(find_leaks(out, []), [])
         page = "<style>.a::after{content:'<b>'}</style x>@media (width < 600px){.a>.b{}}</style>"
-        self.assertEqual(scrub(page), page.replace("<b>", "\\3c b>").replace("</style x>", "\\3c /style x>"))
+        self.assertEqual(scrub(page), page.replace("<b>", "\\3c b>").replace("</style x>", "< /style x>"))
         # Character references there are left for the leak check, which reads them as inside svg and fails.
         out = scrub("<svg></math><style>.a{background:u&#114;l(&#104;ttps:&#47;&#47;cdn.acme/a.png)}</style></svg>")
         self.assertEqual([leak.kind for leak in find_leaks(out, [])], ["active"])
+        for page in ["<svg></math><style><!<img src=x onerror=alert(4)><?x><<!--img src=x onerror=alert(5)></style>",
+                     "<style>.a{}</style/><img src=x onerror=alert(6)></style>"]:
+            with self.subTest(page=page):
+                out = scrub(page)
+                self.assertNotRegex(out.partition("<style>")[2].rpartition("</style>")[0], r"<[a-zA-Z/!?]")
+                self.assertEqual(find_leaks(out, []), [])
+
+    def test_a_media_range_and_a_legacy_comment_in_a_style_still_apply(self):
+        # Outside a CSS string the < gets a space after it, which keeps a range like `400px<width` valid, and
+        # the <!-- that old pages wrap their CSS in becomes a space, which the CSS parser skips like <!--.
+        page = "<style><!--\n@media (400px<width) and (width<calc(900px)){.a{}}\n--></style>"
+        self.assertEqual(scrub(page), "<style> \n@media (400px< width) and (width< calc(900px)){.a{}}\n--></style>")
 
     def test_nested_dropped_elements_are_dropped_whole(self):
         out = scrub("<noscript><noscript>a</noscript>Kavo</noscript><p>Send</p>", KEEP)
