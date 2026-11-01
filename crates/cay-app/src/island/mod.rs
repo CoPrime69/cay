@@ -1,0 +1,943 @@
+//! The island's state machine: what it shows, which input counts and when focus moves. Pure and
+//! clock-injected, so every rule here runs without a window. It owns no OS object; `ui` carries out
+//! its effects (docs/architecture.md, "Island").
+
+mod field;
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use cay_core::exec::gate::ARM_DELAY;
+use cay_platform::{
+    Anchor, CardView, Control, ControlId, Icon, IslandInput, Key, Scene, StepState, StepView, View,
+};
+use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
+use cay_skill_api::ids::{CardId, TaskId};
+use cay_skill_api::skill::PreviewLine;
+
+use self::field::TextField;
+use crate::strings::{self, s};
+
+/// Done hides after this with no pointer over it.
+pub const DONE_HIDE: Duration = Duration::from_secs(3);
+/// Error hides after this with no pointer over it.
+pub const ERROR_HIDE: Duration = Duration::from_secs(8);
+/// Undo stays available for this long.
+pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
+
+/// The tray menu's item ids; the first is also a left click on the icon.
+pub const TRAY_OPEN: u32 = 1;
+pub const TRAY_QUIT: u32 = 2;
+
+const CONTROL_SEND: ControlId = ControlId(1);
+const CONTROL_STOP: ControlId = ControlId(2);
+const CONTROL_UNDO: ControlId = ControlId(3);
+/// A card's controls: its index times this, plus the offset below.
+const CARD_CONTROLS: u32 = 16;
+const CARD_BASE: u32 = 16;
+const OFFSET_PRIMARY: u32 = 0;
+const OFFSET_CANCEL: u32 = 1;
+const OFFSET_OPTIONS: u32 = 2;
+
+/// What the coordinator tells the island.
+#[derive(Debug)]
+pub enum UiEvent {
+    /// Where the island opens next; what shows stays on its monitor.
+    Anchor(Anchor),
+    Listening {
+        session: bool,
+    },
+    /// The capture ended with nothing to route.
+    ListeningEnded,
+    OpenTextBox,
+    /// A tap while a card shows: give it focus.
+    FocusIsland,
+    Thinking {
+        transcript: String,
+    },
+    /// Show this card, or show it again if its id is already shown, armed anew.
+    Card(Box<Card>),
+    CardGone(CardId),
+    /// A line under the cards.
+    Note(String),
+    Progress {
+        task: TaskId,
+        title: String,
+        steps: Vec<String>,
+    },
+    StepDone {
+        task: TaskId,
+        line: usize,
+    },
+    Done {
+        task: TaskId,
+        line: String,
+        undo: bool,
+    },
+    Error {
+        line: String,
+    },
+    /// The emergency stop fired.
+    Stopped,
+    Hide,
+}
+
+/// What the island tells the coordinator. Each answer carries the time of the input that caused it,
+/// so time spent in the channel never counts toward an arm delay.
+#[derive(Debug, PartialEq)]
+pub enum UiCommand {
+    /// Enter on a typed line. `started`: its first key. `to_cards`: typed on a focused card, so it
+    /// may be a reply; a line from the text box never is, since no card shows beside it.
+    Line {
+        text: String,
+        started: Instant,
+        at: Instant,
+        to_cards: bool,
+    },
+    /// The card's button, Enter or its number.
+    Press {
+        card: CardId,
+        at: Instant,
+        held_when_shown: bool,
+        full_text_shown: bool,
+    },
+    /// A question's option by number.
+    Pick {
+        n: u8,
+        at: Instant,
+    },
+    /// Esc or the card's Cancel.
+    Dismiss {
+        card: CardId,
+        at: Instant,
+    },
+    /// The text box closed with nothing routed.
+    TextBoxClosed {
+        esc: bool,
+    },
+    /// A click turned the listening island into the text box, so the capture stops.
+    ListeningToTyping,
+    /// Esc on a focused Thinking island.
+    CancelThinking,
+    Undo(TaskId),
+    /// The stop button.
+    Stop,
+    /// The island no longer needs focus: put it back where it was.
+    ReleaseFocus,
+    Quit,
+}
+
+/// What the UI thread must do, in order.
+#[derive(Debug)]
+pub enum Effect {
+    Show(Anchor, Scene),
+    Hide,
+    TakeFocus,
+    Send(UiCommand),
+}
+
+/// What the user drives directly; it stays on top of everything else.
+enum Open {
+    None,
+    Listening { session: bool },
+    Typing(TextField),
+}
+
+/// What shows when nothing is open and no card waits.
+enum Base {
+    Hidden,
+    Thinking {
+        transcript: String,
+    },
+    Progress {
+        task: TaskId,
+        title: String,
+        steps: Vec<(String, bool)>,
+    },
+    Done {
+        task: TaskId,
+        line: String,
+        undo_until: Option<Instant>,
+        since: Instant,
+    },
+    Error {
+        line: String,
+        since: Instant,
+    },
+}
+
+/// A card and when the user could first see it.
+struct Shown {
+    card: Box<Card>,
+    /// `None` while it waits behind the text box or the listening island.
+    shown_at: Option<Instant>,
+    /// Keys down when it appeared; they count for nothing until they come up.
+    held: HashSet<Key>,
+    full_seen: bool,
+}
+
+pub struct Island {
+    open: Open,
+    base: Base,
+    cards: Vec<Shown>,
+    note: Option<String>,
+    /// A reply being typed on a focused card, and its first key's time.
+    reply: Option<(TextField, Instant)>,
+    focused: bool,
+    /// Focus was asked for by a click on the Thinking island.
+    click_focus: bool,
+    release_sent: bool,
+    pointer: bool,
+    /// Keys seen going down and not yet up.
+    down: HashSet<Key>,
+    /// The last line sent, for ↑.
+    last_line: Option<String>,
+    anchor: Anchor,
+    /// Where the next opening goes.
+    next_anchor: Anchor,
+    version: u64,
+    /// What is on screen; `None` while hidden.
+    on_screen: Option<View>,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Island {
+    pub fn new() -> Island {
+        Island {
+            open: Open::None,
+            base: Base::Hidden,
+            cards: Vec::new(),
+            note: None,
+            reply: None,
+            focused: false,
+            click_focus: false,
+            release_sent: false,
+            pointer: false,
+            down: HashSet::new(),
+            last_line: None,
+            anchor: Anchor::Primary,
+            next_anchor: Anchor::Primary,
+            version: 0,
+            on_screen: None,
+        }
+    }
+
+    /// What shows now, drawn or not.
+    pub fn scene(&self) -> Scene {
+        Scene {
+            version: self.version,
+            view: self.view(),
+        }
+    }
+
+    /// When `on_wake` must next run; `None` means nothing is timed.
+    pub fn next_wake(&self) -> Option<Instant> {
+        if !matches!(self.open, Open::None) || !self.cards.is_empty() {
+            return None;
+        }
+        match &self.base {
+            Base::Done {
+                undo_until, since, ..
+            } => {
+                let hide = (!self.pointer).then_some(*since + DONE_HIDE);
+                match (hide, undo_until) {
+                    (Some(h), Some(u)) => Some(h.min(*u)),
+                    (h, u) => h.or(*u),
+                }
+            }
+            Base::Error { since, .. } => (!self.pointer).then_some(*since + ERROR_HIDE),
+            _ => None,
+        }
+    }
+
+    /// The time from `next_wake` came, or something else woke the UI thread.
+    pub fn on_wake(&mut self, now: Instant) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if matches!(self.open, Open::None) && self.cards.is_empty() && !self.pointer {
+            match &self.base {
+                Base::Done { since, .. } if now >= *since + DONE_HIDE => self.base = Base::Hidden,
+                Base::Error { since, .. } if now >= *since + ERROR_HIDE => {
+                    self.base = Base::Hidden;
+                }
+                _ => {}
+            }
+        }
+        if let Base::Done { undo_until, .. } = &mut self.base
+            && undo_until.is_some_and(|u| now >= u)
+        {
+            *undo_until = None;
+        }
+        self.settle(now, &mut out);
+        out
+    }
+
+    pub fn on_event(&mut self, e: UiEvent, now: Instant) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match e {
+            UiEvent::Anchor(a) => self.next_anchor = a,
+            UiEvent::Listening { session } => {
+                self.clear_finished();
+                self.open = Open::Listening { session };
+            }
+            UiEvent::ListeningEnded => {
+                if matches!(self.open, Open::Listening { .. }) {
+                    self.open = Open::None;
+                }
+            }
+            UiEvent::OpenTextBox => self.open_text_box(&mut out),
+            UiEvent::FocusIsland => {
+                if !self.cards.is_empty() {
+                    out.push(Effect::TakeFocus);
+                }
+            }
+            UiEvent::Thinking { transcript } => self.base = Base::Thinking { transcript },
+            UiEvent::Card(card) => {
+                let id = card.id;
+                self.note = None;
+                let shown = Shown {
+                    card,
+                    shown_at: None,
+                    held: HashSet::new(),
+                    full_seen: false,
+                };
+                match self.cards.iter_mut().find(|c| c.card.id == id) {
+                    Some(c) => *c = shown,
+                    None => self.cards.push(shown),
+                }
+            }
+            UiEvent::CardGone(id) => {
+                self.note = None;
+                self.cards.retain(|c| c.card.id != id);
+                if self.cards.is_empty() {
+                    self.reply = None;
+                }
+            }
+            UiEvent::Note(line) => self.note = Some(line),
+            UiEvent::Progress { task, title, steps } => {
+                self.base = Base::Progress {
+                    task,
+                    title,
+                    steps: steps.into_iter().map(|l| (l, false)).collect(),
+                };
+            }
+            UiEvent::StepDone { task, line } => {
+                if let Base::Progress { task: t, steps, .. } = &mut self.base
+                    && *t == task
+                    && let Some(step) = steps.get_mut(line)
+                {
+                    step.1 = true;
+                }
+            }
+            UiEvent::Done { task, line, undo } => {
+                let other = matches!(&self.base, Base::Progress { task: t, .. } if *t != task);
+                if !other {
+                    self.base = Base::Done {
+                        task,
+                        line,
+                        undo_until: undo.then_some(now + UNDO_WINDOW),
+                        since: now,
+                    };
+                }
+            }
+            UiEvent::Error { line } => self.base = Base::Error { line, since: now },
+            UiEvent::Stopped => {
+                let showing = !self.cards.is_empty() || matches!(self.base, Base::Progress { .. });
+                self.open = Open::None;
+                self.cards.clear();
+                self.reply = None;
+                self.base = if showing {
+                    Base::Done {
+                        task: TaskId(0),
+                        line: s(strings::STOPPED, &[]),
+                        undo_until: None,
+                        since: now,
+                    }
+                } else {
+                    Base::Hidden
+                };
+            }
+            UiEvent::Hide => {
+                self.open = Open::None;
+                self.base = Base::Hidden;
+            }
+        }
+        self.settle(now, &mut out);
+        out
+    }
+
+    pub fn on_input(&mut self, input: IslandInput, now: Instant) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match input {
+            IslandInput::Key { key, mods, repeat } => {
+                if self.focused {
+                    let first = self.down.insert(key);
+                    self.on_key(key, mods.ctrl, mods.alt, repeat || !first, now, &mut out);
+                }
+            }
+            IslandInput::KeyUp(key) => {
+                self.down.remove(&key);
+                for c in &mut self.cards {
+                    c.held.remove(&key);
+                }
+            }
+            IslandInput::Char { c, repeat } => {
+                if self.focused {
+                    self.on_char(c, repeat, now, &mut out);
+                }
+            }
+            IslandInput::Control(id) => self.on_control(id, now, &mut out),
+            IslandInput::ClickBody => self.on_click_body(&mut out),
+            IslandInput::SetText(text) => {
+                if let Open::Typing(field) = &mut self.open {
+                    field.set(&text, now);
+                }
+            }
+            IslandInput::Pointer(on) => {
+                self.pointer = on;
+                // A pointer that leaves gives the card its time again.
+                if !on {
+                    match &mut self.base {
+                        Base::Done { since, .. } | Base::Error { since, .. } => *since = now,
+                        _ => {}
+                    }
+                }
+            }
+            IslandInput::Focus { focused, held } => {
+                self.focused = focused;
+                if focused {
+                    self.release_sent = false;
+                    self.down.extend(held.iter().copied());
+                    for c in &mut self.cards {
+                        c.held.extend(held.iter().copied());
+                    }
+                } else {
+                    self.down.clear();
+                    self.click_focus = false;
+                    if matches!(self.open, Open::Typing(_)) {
+                        self.open = Open::None;
+                        out.push(Effect::Send(UiCommand::TextBoxClosed { esc: false }));
+                    }
+                }
+            }
+            IslandInput::Viewed { version, at_end } => {
+                if at_end && version == self.version {
+                    for c in &mut self.cards {
+                        if c.shown_at.is_some() {
+                            c.full_seen = true;
+                        }
+                    }
+                }
+            }
+            IslandInput::Tray(TRAY_OPEN) => {
+                if self.cards.is_empty() {
+                    self.open_text_box(&mut out);
+                } else {
+                    out.push(Effect::TakeFocus);
+                }
+            }
+            IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
+            IslandInput::Tray(_) => {}
+        }
+        self.settle(now, &mut out);
+        out
+    }
+
+    #[cfg(test)]
+    fn shown_cards(&self) -> Vec<CardId> {
+        self.cards
+            .iter()
+            .filter(|c| c.shown_at.is_some())
+            .map(|c| c.card.id)
+            .collect()
+    }
+
+    fn open_text_box(&mut self, out: &mut Vec<Effect>) {
+        self.clear_finished();
+        if !matches!(self.open, Open::Typing(_)) {
+            self.open = Open::Typing(TextField::default());
+        }
+        out.push(Effect::TakeFocus);
+    }
+
+    /// A new command hides what the last one finished with.
+    fn clear_finished(&mut self) {
+        if matches!(self.base, Base::Done { .. } | Base::Error { .. }) {
+            self.base = Base::Hidden;
+        }
+    }
+
+    fn on_key(
+        &mut self,
+        key: Key,
+        ctrl: bool,
+        alt: bool,
+        repeat: bool,
+        now: Instant,
+        out: &mut Vec<Effect>,
+    ) {
+        if let Open::Typing(field) = &mut self.open {
+            match key {
+                Key::Enter if !ctrl && !alt && !repeat => self.send_line(now, out),
+                Key::Escape => {
+                    self.open = Open::None;
+                    out.push(Effect::Send(UiCommand::TextBoxClosed { esc: true }));
+                }
+                Key::Up => {
+                    if let Some(last) = &self.last_line {
+                        field.set(last, now);
+                    }
+                }
+                Key::Char('z') if ctrl => field.undo(),
+                other => field.key(other),
+            }
+            return;
+        }
+        if self.on_top_cards() {
+            self.on_card_key(key, ctrl || alt, repeat, now, out);
+            return;
+        }
+        if key == Key::Escape && self.focused {
+            match self.base {
+                Base::Thinking { .. } => {
+                    out.push(Effect::Send(UiCommand::CancelThinking));
+                    self.base = Base::Hidden;
+                }
+                Base::Done { .. } | Base::Error { .. } => self.base = Base::Hidden,
+                _ => {}
+            }
+        }
+    }
+
+    fn on_card_key(
+        &mut self,
+        key: Key,
+        modified: bool,
+        repeat: bool,
+        now: Instant,
+        out: &mut Vec<Effect>,
+    ) {
+        if let Some((field, _)) = &mut self.reply {
+            match key {
+                Key::Enter if !repeat && !modified => self.send_reply(now, out),
+                Key::Escape => self.reply = None,
+                other => field.key(other),
+            }
+            return;
+        }
+        // Enter and Esc answer one card only: with several, say the number.
+        let [only] = self.cards.as_slice() else {
+            return;
+        };
+        let id = only.card.id;
+        match key {
+            Key::Enter if !modified => self.press(id, repeat, now, out),
+            Key::Escape if self.armed(only, now) => {
+                out.push(Effect::Send(UiCommand::Dismiss { card: id, at: now }));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_char(&mut self, c: char, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+        if let Open::Typing(field) = &mut self.open {
+            field.insert(c, now);
+            return;
+        }
+        if !self.on_top_cards() {
+            return;
+        }
+        if let Some((field, _)) = &mut self.reply {
+            field.insert(c, now);
+            return;
+        }
+        if let Some(n) = c.to_digit(10).filter(|n| (1..=9).contains(n)) {
+            self.number(n as u8, repeat, now, out);
+        } else if !c.is_whitespace() {
+            let mut field = TextField::default();
+            field.insert(c, now);
+            self.reply = Some((field, now));
+        }
+    }
+
+    /// A number answers the card with that number, or a question's option.
+    fn number(&mut self, n: u8, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+        if let Some(id) = self
+            .cards
+            .iter()
+            .find(|c| c.card.number == Some(n))
+            .map(|c| c.card.id)
+        {
+            self.press(id, repeat, now, out);
+            return;
+        }
+        let open = self.cards.iter().find(|c| match &c.card.accepts {
+            Reply::Number(r) => r.contains(&n),
+            _ => false,
+        });
+        if let Some(c) = open
+            && self.armed(c, now)
+            && !repeat
+        {
+            out.push(Effect::Send(UiCommand::Pick { n, at: now }));
+        }
+    }
+
+    fn on_control(&mut self, id: ControlId, now: Instant, out: &mut Vec<Effect>) {
+        match id {
+            CONTROL_SEND => {
+                if matches!(self.open, Open::Typing(_)) {
+                    self.send_line(now, out);
+                }
+            }
+            CONTROL_STOP => {
+                if matches!(self.base, Base::Progress { .. }) {
+                    out.push(Effect::Send(UiCommand::Stop));
+                }
+            }
+            CONTROL_UNDO => {
+                if let Base::Done {
+                    task,
+                    undo_until: Some(_),
+                    ..
+                } = self.base
+                {
+                    out.push(Effect::Send(UiCommand::Undo(task)));
+                    self.base = Base::Hidden;
+                }
+            }
+            ControlId(n) if n >= CARD_BASE && self.on_top_cards() => {
+                let (index, offset) = (
+                    (n - CARD_BASE) / CARD_CONTROLS,
+                    (n - CARD_BASE) % CARD_CONTROLS,
+                );
+                let Some(c) = self.cards.get(index as usize) else {
+                    return;
+                };
+                if !self.armed(c, now) {
+                    return;
+                }
+                let card = c.card.id;
+                match offset {
+                    OFFSET_PRIMARY => out.push(Effect::Send(UiCommand::Press {
+                        card,
+                        at: now,
+                        held_when_shown: false,
+                        full_text_shown: c.full_seen,
+                    })),
+                    OFFSET_CANCEL => out.push(Effect::Send(UiCommand::Dismiss { card, at: now })),
+                    option => out.push(Effect::Send(UiCommand::Pick {
+                        n: (option - OFFSET_OPTIONS + 1) as u8,
+                        at: now,
+                    })),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Only a click into a card, the listening island or the Thinking island moves focus.
+    fn on_click_body(&mut self, out: &mut Vec<Effect>) {
+        if matches!(self.open, Open::Listening { .. }) {
+            self.open = Open::Typing(TextField::default());
+            out.push(Effect::TakeFocus);
+            out.push(Effect::Send(UiCommand::ListeningToTyping));
+        } else if self.on_top_cards() || matches!(self.open, Open::Typing(_)) {
+            out.push(Effect::TakeFocus);
+        } else if matches!(self.base, Base::Thinking { .. }) {
+            self.click_focus = true;
+            out.push(Effect::TakeFocus);
+        }
+    }
+
+    fn press(&mut self, id: CardId, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+        let Some(c) = self.cards.iter().find(|c| c.card.id == id) else {
+            return;
+        };
+        if !self.armed(c, now) {
+            return;
+        }
+        let key_held = repeat || c.held.contains(&Key::Enter);
+        if key_held {
+            return;
+        }
+        out.push(Effect::Send(UiCommand::Press {
+            card: id,
+            at: now,
+            held_when_shown: false,
+            full_text_shown: c.full_seen,
+        }));
+    }
+
+    /// Armed from the later of when the card was built and when the user could first see it.
+    fn armed(&self, c: &Shown, now: Instant) -> bool {
+        c.shown_at
+            .is_some_and(|at| now >= at.max(c.card.armed_at) + ARM_DELAY)
+    }
+
+    fn send_line(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        let Open::Typing(field) = &self.open else {
+            return;
+        };
+        if field.text().trim().is_empty() {
+            return;
+        }
+        let text = field.text().to_string();
+        let started = field.started().unwrap_or(now);
+        self.open = Open::None;
+        self.last_line = Some(text.clone());
+        self.base = Base::Thinking {
+            transcript: text.clone(),
+        };
+        out.push(Effect::Send(UiCommand::Line {
+            text,
+            started,
+            at: now,
+            to_cards: false,
+        }));
+    }
+
+    fn send_reply(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        let Some((field, started)) = self.reply.take() else {
+            return;
+        };
+        if field.text().trim().is_empty() {
+            return;
+        }
+        out.push(Effect::Send(UiCommand::Line {
+            text: field.text().to_string(),
+            started,
+            at: now,
+            to_cards: true,
+        }));
+    }
+
+    fn on_top_cards(&self) -> bool {
+        matches!(self.open, Open::None) && !self.cards.is_empty()
+    }
+
+    /// Brings the screen and focus into line with the state. While the island has focus and a key is
+    /// down, nothing moves: a key that repeats after focus left would land in the other app.
+    fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if self.on_top_cards() {
+            for c in &mut self.cards {
+                if c.shown_at.is_none() {
+                    c.shown_at = Some(now);
+                    c.held = self.down.clone();
+                }
+            }
+        }
+        let view = self.view();
+        let visible = view != View::Empty;
+        let wants_focus = matches!(self.open, Open::Typing(_))
+            || self.on_top_cards()
+            || (self.click_focus && matches!(self.base, Base::Thinking { .. }));
+        let key_down = self.focused && !self.down.is_empty();
+        if self.focused && !wants_focus && !key_down && !self.release_sent {
+            self.release_sent = true;
+            self.click_focus = false;
+            out.push(Effect::Send(UiCommand::ReleaseFocus));
+        }
+        if visible {
+            if self.on_screen.is_none() {
+                self.anchor = self.next_anchor;
+            }
+            if self.on_screen.as_ref() != Some(&view) {
+                self.version += 1;
+                self.on_screen = Some(view.clone());
+                out.insert(
+                    0,
+                    Effect::Show(
+                        self.anchor,
+                        Scene {
+                            version: self.version,
+                            view,
+                        },
+                    ),
+                );
+            }
+        } else if self.on_screen.is_some() && !key_down {
+            self.on_screen = None;
+            out.push(Effect::Hide);
+        }
+    }
+
+    fn view(&self) -> View {
+        match &self.open {
+            Open::Listening { session } => {
+                return View::Listening {
+                    session: *session,
+                    transcript: String::new(),
+                };
+            }
+            Open::Typing(field) => {
+                return View::Typing {
+                    text: field.text().to_string(),
+                    caret: field.caret(),
+                    placeholder: s(strings::TYPE_PLACEHOLDER, &[]),
+                    send: Control {
+                        id: CONTROL_SEND,
+                        label: s(strings::SEND_GLYPH, &[]),
+                        primary: true,
+                    },
+                };
+            }
+            Open::None => {}
+        }
+        if !self.cards.is_empty() {
+            return View::Cards {
+                header: (self.cards.len() >= 2).then(|| {
+                    s(
+                        strings::CARD_NUMBERED_HEADER,
+                        &[("n", &self.cards.len().to_string())],
+                    )
+                }),
+                cards: self
+                    .cards
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| card_view(i, &c.card))
+                    .collect(),
+                note: self.note.clone(),
+                reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
+            };
+        }
+        match &self.base {
+            Base::Hidden => View::Empty,
+            Base::Thinking { transcript } => View::Thinking {
+                transcript: transcript.clone(),
+            },
+            Base::Progress { title, steps, .. } => {
+                let running = steps.iter().position(|(_, done)| !done);
+                View::Progress {
+                    title: title.clone(),
+                    steps: steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (line, done))| StepView {
+                            line: line.clone(),
+                            state: if *done {
+                                StepState::Done
+                            } else if Some(i) == running {
+                                StepState::Running
+                            } else {
+                                StepState::Todo
+                            },
+                        })
+                        .collect(),
+                    stop: Control {
+                        id: CONTROL_STOP,
+                        label: s(strings::STOP_BUTTON, &[]),
+                        primary: false,
+                    },
+                }
+            }
+            Base::Done {
+                line, undo_until, ..
+            } => View::Done {
+                line: line.clone(),
+                receipt: None,
+                undo: undo_until.map(|_| Control {
+                    id: CONTROL_UNDO,
+                    label: s(strings::UNDO_BUTTON, &[]),
+                    primary: true,
+                }),
+            },
+            Base::Error { line, .. } => View::Error { line: line.clone() },
+        }
+    }
+}
+
+fn control(index: usize, offset: u32, label: String, primary: bool) -> Control {
+    Control {
+        id: ControlId(CARD_BASE + index as u32 * CARD_CONTROLS + offset),
+        label,
+        primary,
+    }
+}
+
+fn reply_label(card: &Card) -> Option<String> {
+    match &card.accepts {
+        Reply::SendIt => Some(s(strings::CARD_SEND_BUTTON, &[])),
+        Reply::Yes { verb, .. } => Some(match card.kind {
+            CardKind::Delete => s(strings::CARD_DELETE_BUTTON, &[]),
+            _ if verb.is_empty() => s(strings::CARD_YES_BUTTON, &[]),
+            _ => capitalised(verb),
+        }),
+        Reply::Number(_) | Reply::Any => None,
+    }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn card_view(index: usize, card: &Card) -> CardView {
+    let body = match &card.body {
+        CardBody::FullText(text) => text.0.clone(),
+        CardBody::Preview(lines) => lines
+            .iter()
+            .map(preview_line)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        CardBody::Options(_) | CardBody::Guesses(_) => String::new(),
+    };
+    let mut options: Vec<String> = match &card.body {
+        CardBody::Options(list) => list.iter().map(|o| o.0.clone()).collect(),
+        CardBody::Guesses(list) => list.iter().map(|g| g.rendered.0.clone()).collect(),
+        _ => Vec::new(),
+    };
+    if !options.is_empty() {
+        options.push(s(strings::QUESTION_CHAT, &[]));
+    }
+    let mut buttons = vec![control(
+        index,
+        OFFSET_CANCEL,
+        s(strings::CARD_CANCEL, &[]),
+        false,
+    )];
+    if let Some(label) = reply_label(card) {
+        buttons.push(control(index, OFFSET_PRIMARY, label, true));
+    }
+    CardView {
+        number: card.number,
+        icon: Icon::Letter(card.title.0.chars().next().unwrap_or('?')),
+        title: card.title.0.clone(),
+        body,
+        options: options
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| control(index, OFFSET_OPTIONS + i as u32, label, false))
+            .collect(),
+        buttons,
+    }
+}
+
+fn preview_line(line: &PreviewLine) -> String {
+    match line {
+        PreviewLine::Kv(k, v) => format!("{k}: {v}"),
+        PreviewLine::Path(path, size) => format!("{} ({})", path.display(), human_size(*size)),
+        PreviewLine::Warning(w) => w.clone(),
+        PreviewLine::Diff { before, after } => format!("{before} → {after}"),
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    if bytes >= MB {
+        format!("{} MB", bytes / MB)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+#[cfg(test)]
+mod tests;

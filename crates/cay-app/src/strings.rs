@@ -1,0 +1,79 @@
+//! The island's fixed strings, from `strings.toml`. Tests and the bench match on keys, not text.
+
+use std::sync::OnceLock;
+
+use toml::Table;
+
+macro_rules! keys {
+    ($($name:ident = $key:literal),* $(,)?) => {
+        $(pub const $name: &str = $key;)*
+        #[cfg(test)]
+        const ALL: &[&str] = &[$($key),*];
+    };
+}
+
+keys! {
+    TYPE_PLACEHOLDER = "type_placeholder",
+    CARD_SEND_BUTTON = "card_send_button",
+    CARD_DELETE_BUTTON = "card_delete_button",
+    CARD_YES_BUTTON = "card_yes_button",
+    CARD_CANCEL = "card_cancel",
+    CARD_NUMBERED_HEADER = "card_numbered_header",
+    QUESTION_CHAT = "question_chat",
+    DONE_GENERIC = "done_generic",
+    UNDO_BUTTON = "undo_button",
+    UNDO_RECEIPT_RECYCLE = "undo_receipt_recycle",
+    NOT_SENT = "not_sent",
+    ERROR_TIMEOUT = "error_timeout",
+    ERROR_MODELS_UNAVAILABLE = "error_models_unavailable",
+    STOPPED = "stopped",
+    NOT_DONE = "not_done",
+    STOP_BUTTON = "stop_button",
+    SEND_GLYPH = "send_glyph",
+    CARD_NEEDS = "card_needs",
+    NO_CARD = "no_card",
+    HOTKEY_BUSY = "hotkey_busy",
+}
+
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        include_str!("../strings.toml")
+            .parse()
+            .expect("strings.toml parses; a test loads it")
+    })
+}
+
+/// The string for `key` with each `{name}` filled in. A key missing from the file gives the key,
+/// which a test rules out for every key above.
+pub fn s(key: &str, args: &[(&str, &str)]) -> String {
+    let mut text = table()
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or(key)
+        .to_string();
+    for (name, value) in args {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_has_a_string_and_every_string_a_key() {
+        for key in ALL {
+            assert!(table().contains_key(*key), "{key}");
+        }
+        for key in table().keys() {
+            assert!(ALL.contains(&key.as_str()), "{key}");
+        }
+    }
+
+    #[test]
+    fn slots_are_filled() {
+        assert_eq!(s(NO_CARD, &[("n", "2")]), "no card 2");
+    }
+}

@@ -10,3 +10,4 @@ release may change behaviour when its entry says so.
 ### Added
 
 - Repository scaffold: workspace, crate skeletons, contributor files.
+- The island: a plain window at the top of the screen with a tray icon, text input and question, confirm, progress, done and error views.

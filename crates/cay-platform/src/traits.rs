@@ -9,6 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 
 use crate::error::Result;
+use crate::island::Scene;
 use crate::lock::HeldLocks;
 use crate::types::*;
 
@@ -86,6 +87,10 @@ pub trait Overlay: Send + Sync {
     fn show(&self, anchor: Anchor, scene: Scene) -> Result<()>;
     /// Hides the island.
     fn hide(&self);
+    /// Asks for keyboard focus, which only a hotkey tap, a click or a tray action may cause. The
+    /// answer comes back as [`IslandInput::Focus`](crate::IslandInput::Focus), or not at all if the
+    /// OS refuses.
+    fn take_focus(&self);
     /// Draws badges over elements; an empty slice clears them.
     fn badges(&self, items: &[Badge]) -> Result<()>;
 }

@@ -324,6 +324,10 @@ impl Overlay for FakeOverlay {
         self.state().shown = None;
     }
 
+    fn take_focus(&self) {
+        self.log.record("take_focus", String::new());
+    }
+
     fn badges(&self, items: &[Badge]) -> Result<()> {
         self.log.act("badges", format!("{items:?}"))?;
         self.state().badges = items.to_vec();

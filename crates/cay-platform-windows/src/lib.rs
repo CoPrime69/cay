@@ -26,6 +26,8 @@ mod input;
 #[cfg(all(windows, feature = "ipc"))]
 mod ipc;
 #[cfg(all(windows, feature = "full"))]
+pub mod island;
+#[cfg(all(windows, feature = "full"))]
 mod pdh;
 #[cfg(all(windows, feature = "full"))]
 mod process;
