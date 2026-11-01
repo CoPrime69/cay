@@ -375,7 +375,7 @@ fn a_stray_final_transcript_is_ignored() {
 }
 
 #[test]
-fn a_final_routes_the_utterance_it_names() {
+fn an_early_final_waits_and_finals_route_in_press_order() {
     let mut r = Rig::new();
     r.at(0, Input::HotkeyDown);
     r.at(600, Input::HotkeyUp);
@@ -386,15 +386,12 @@ fn a_final_routes_the_utterance_it_names() {
         clarification: true,
         ..ptt(2)
     };
-    // The second final comes first: it routes the second utterance, not the oldest.
-    assert_eq!(
-        r.at(1_300, Input::FinalTranscript(2)),
-        vec![Output::Route(clar)]
-    );
+    // The second final comes first: it waits until the first utterance's final arrives.
+    assert_eq!(r.at(1_300, Input::FinalTranscript(2)), vec![]);
     assert_eq!(r.phase(), Phase::Finalising);
     assert_eq!(
         r.at(1_400, Input::FinalTranscript(1)),
-        vec![Output::Route(PTT)]
+        vec![Output::Route(PTT), Output::Route(clar)]
     );
     assert_eq!(r.phase(), Phase::Idle);
 }
@@ -793,7 +790,8 @@ struct Ledger {
     session: bool,
     /// The utterance of the latest capture.
     utt: u64,
-    finalised: VecDeque<Utterance>,
+    /// Finalised utterances not yet routed, oldest first, each with whether its final came.
+    finalised: VecDeque<(Utterance, bool)>,
 }
 
 impl Ledger {
@@ -827,12 +825,14 @@ impl Ledger {
                 assert_eq!(u.utt, self.utt, "finalised another capture: {ctx}");
                 self.capturing = false;
                 self.session = false;
-                self.finalised.push_back(u);
+                self.finalised.push_back((u, false));
             }
             Output::Route(u) => {
-                let i = self.finalised.iter().position(|f| *f == u);
-                let i = i.unwrap_or_else(|| panic!("routed an utterance not awaited: {ctx}"));
-                self.finalised.remove(i);
+                assert_eq!(
+                    self.finalised.pop_front(),
+                    Some((u, true)),
+                    "route out of press order or before its final: {ctx}"
+                );
             }
             Output::OpenTextBox | Output::FocusIsland => {
                 assert!(
@@ -868,26 +868,46 @@ fn run(seed: u64, len: usize) -> (Rig, Instant, Ledger) {
         }
         let ctx = format!("seed {seed} step {i} {input:?}");
         let out = r.m.step(now, input);
-        assert!(out.len() <= 2, "too many outputs: {ctx} {out:?}");
-        if let Input::FinalTranscript(utt) = input {
-            // A final routes exactly the utterance it names, and only while it is awaited
-            // (a timer that ran out first may have just finalised it).
-            let mut awaited = ledger.finalised.clone();
-            let mut routes = Vec::new();
-            for o in &out {
-                match *o {
-                    Output::Finalise(u) => awaited.push_back(u),
-                    Output::Route(_) => routes.push(*o),
-                    _ => {}
-                }
+        let routes: Vec<Output> = out
+            .iter()
+            .filter(|o| matches!(o, Output::Route(_)))
+            .copied()
+            .collect();
+        assert!(
+            out.len() - routes.len() <= 2,
+            "too many outputs: {ctx} {out:?}"
+        );
+        // A final marks the utterance it names, while it is awaited (a timer that ran out
+        // first may have just finalised it); every utterance whose final came, and whose
+        // elders' finals all came, routes, oldest first.
+        let mut awaited = ledger.finalised.clone();
+        for o in &out {
+            if let Output::Finalise(u) = *o {
+                awaited.push_back((u, false));
             }
-            let named = awaited
-                .iter()
-                .find(|u| u.utt == utt)
-                .map(|u| Output::Route(*u));
-            assert_eq!(routes, Vec::from_iter(named), "{ctx}");
         }
-        for o in out {
+        let came = |d: &mut VecDeque<(Utterance, bool)>| {
+            if let Input::FinalTranscript(utt) = input
+                && let Some(a) = d.iter_mut().find(|(u, _)| u.utt == utt)
+            {
+                a.1 = true;
+            }
+        };
+        came(&mut awaited);
+        let ready: Vec<Output> = awaited
+            .iter()
+            .take_while(|(_, came)| *came)
+            .map(|(u, _)| Output::Route(*u))
+            .collect();
+        assert_eq!(routes, ready, "{ctx}");
+        // The machine finalises (a timer) before it takes the final, then routes.
+        for o in &out {
+            if !matches!(o, Output::Route(_)) {
+                ledger.check(*o, &ctx);
+            }
+        }
+        came(&mut ledger.finalised);
+        for o in routes {
             ledger.check(o, &ctx);
         }
         let phase = r.phase();
@@ -960,14 +980,20 @@ fn any_sequence_settles_once_the_key_is_released_and_finals_arrive() {
         for mut input in settle {
             now += ms(30_000);
             if let Input::FinalTranscript(_) = input {
-                input = Input::FinalTranscript(ledger.finalised.front().map_or(0, |u| u.utt));
+                input = Input::FinalTranscript(ledger.finalised.front().map_or(0, |(u, _)| u.utt));
+                if let Some(f) = ledger.finalised.front_mut() {
+                    f.1 = true;
+                }
             }
             for o in r.m.step(now, input) {
                 ledger.check(o, &format!("settle seed {seed}"));
             }
         }
         for _ in 0..10 {
-            let oldest = ledger.finalised.front().map_or(0, |u| u.utt);
+            let oldest = ledger.finalised.front().map_or(0, |(u, _)| u.utt);
+            if let Some(f) = ledger.finalised.front_mut() {
+                f.1 = true;
+            }
             for o in r.m.step(now, Input::FinalTranscript(oldest)) {
                 ledger.check(o, &format!("drain seed {seed}"));
             }

@@ -29,10 +29,11 @@ pub enum Input {
     Speech,
     /// "done", "bas" or "that's all" ended a session.
     SessionDone,
-    /// The final transcript of the utterance with this id is ready. Send one for every
-    /// [`Output::Finalise`], even when nothing was said or the decode failed, or the machine
-    /// keeps waiting for it; one for an utterance it no longer awaits, such as one finalised
-    /// before an [`Output::StopAll`], is ignored.
+    /// The final transcript of the utterance with this id is ready. Utterances are routed in
+    /// press order, so one whose final comes early waits for the earlier finals. Send one for
+    /// every [`Output::Finalise`], even when nothing was said or the decode failed, or the
+    /// machine keeps waiting for it; one for an utterance it no longer awaits, such as one
+    /// finalised before an [`Output::StopAll`], is ignored.
     FinalTranscript(u64),
     /// Enter in the text box.
     Enter,
@@ -133,8 +134,8 @@ enum State {
 #[derive(Debug)]
 pub struct HotkeyMachine {
     state: State,
-    /// Finalised utterances awaiting their final transcript, oldest first.
-    decoding: VecDeque<Utterance>,
+    /// Finalised utterances not yet routed, oldest first, each with whether its final came.
+    decoding: VecDeque<(Utterance, bool)>,
     /// The id of the latest press's utterance.
     utt: u64,
     card: bool,
@@ -253,12 +254,15 @@ impl HotkeyMachine {
             }
             (State::Typing, Input::Esc | Input::FocusLost) => self.state = self.rest(),
             (_, Input::FinalTranscript(utt)) => {
-                let i = self.decoding.iter().position(|u| u.utt == utt);
-                if let Some(u) = i.and_then(|i| self.decoding.remove(i)) {
+                if let Some(d) = self.decoding.iter_mut().find(|(u, _)| u.utt == utt) {
+                    d.1 = true;
+                }
+                while let Some(&(u, true)) = self.decoding.front() {
+                    self.decoding.pop_front();
                     out.push(Output::Route(u));
-                    if self.state == State::Finalising {
-                        self.state = self.rest();
-                    }
+                }
+                if self.state == State::Finalising {
+                    self.state = self.rest();
                 }
             }
             (_, Input::CardPending(on)) => self.card = on,
@@ -301,7 +305,7 @@ impl HotkeyMachine {
             mode,
             clarification,
         };
-        self.decoding.push_back(u);
+        self.decoding.push_back((u, false));
         self.state = State::Finalising;
         out.push(Output::Finalise(u));
     }

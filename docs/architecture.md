@@ -303,10 +303,11 @@ the default of the session's silence setting). The release arrives as an input, 
 States: Idle, Pressed, Holding, Tapped, Session, Typing and Finalising. Capture starts on every
 key-down. Pressed becomes Holding at `HOLD_THRESHOLD` while still down, or Tapped on an earlier
 release. Holding's release, and a session's end, finalise the utterance and enter Finalising. Each
-press gets the next utterance id, which is the speech worker's `utt`, and a final transcript
-routes the utterance it names, so a key pressed again while a final is still decoding starts a new
-utterance and each final routes its own. The caller sends one final for every finalised
-utterance, even an empty or failed one; a final for an utterance the machine no longer awaits,
+press gets the next utterance id, which is the speech worker's `utt`, and a final transcript is
+paired with the utterance it names. Utterances are routed in press order: one whose final comes
+early waits for the earlier finals, so a key pressed again while a final is still decoding starts
+a new utterance and both are routed in press order. The caller sends one final for every
+finalised utterance, even an empty or failed one, since later utterances wait for it; a final for an utterance the machine no longer awaits,
 such as one finalised before an emergency stop or a cancelled capture, routes nothing. In Typing,
 Enter routes the typed text and Esc or a focus loss closes the box. A key-down from Idle, Typing
 or Finalising starts a new press.
