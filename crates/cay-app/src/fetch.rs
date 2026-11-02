@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn only_https_to_a_named_host_may_start_a_download() {
         assert!(started("https://github.com/ggml-org/llama.cpp/x.zip"));
-        assert!(started("https://huggingface.co/cay-ai/models/x"));
+        assert!(started("https://huggingface.co/cay-ai/cay/x"));
         for bad in [
             "http://github.com/x",
             "https://github.com:8443/x",

@@ -81,7 +81,7 @@ pub struct Manifest {
     pub vulkan: Vec<Pinned>,
 }
 
-const MODELS: &str = "https://huggingface.co/cay-ai/models/resolve/main";
+const MODELS: &str = "https://huggingface.co/cay-ai/cay/resolve/main";
 const LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11714";
 
 fn pinned(base: &str, file: &str, sha256: &str, size: u64) -> Pinned {
