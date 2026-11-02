@@ -25,9 +25,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A change that only touches website/ skips the app jobs below. They report as skipped, not missing,
+  # so a ruleset that requires them still passes. If the range can't be worked out, everything runs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          app=true
+          base=
+          head=
+          if [ "$EVENT" = pull_request ]; then
+            base=$PR_BASE head=$PR_HEAD
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            base=$BEFORE head=$GITHUB_SHA
+          fi
+          if [ -n "$base" ] && files=$(git diff --name-only "$base...$head") && [ -n "$files" ] && ! grep -qv '^website/' <<< "$files"; then
+            app=false
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "app jobs needed: $app"
+
   # rustfmt for the whole workspace, clippy for the platform-free crates on the Linux target.
   # --all-features everywhere: the fakes feature gates tests (required-features) that are otherwise skipped.
   lint-linux:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -42,6 +77,8 @@ jobs:
   # Proves the OS-free crates build and pass their tests without Windows (not Linux support);
   # lint-linux lints the same crates except cay-skills, which clippy-windows lints.
   test-portable:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -53,6 +90,8 @@ jobs:
       - run: cargo test --locked -p cay-core -p cay-skill-api -p cay-platform -p cay-bench -p cay-skills --all-features
 
   clippy-windows:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -64,6 +103,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test-windows:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -79,6 +120,7 @@ jobs:
       - run: cargo test --locked --workspace --all-features --doc # nextest does not run doctests
 
   gates:
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -135,12 +177,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 tools/ci/signed_commits.py "$BASE_SHA" "$HEAD_SHA"
       - run: rustup toolchain install --no-self-update
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
       - name: depcheck (windows-rs only in cay-platform-windows)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
         run: python3 tools/ci/depcheck.py
       - name: one version of the windows crate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
         run: |
           dups=$(cargo tree --locked -d --depth 0 --target all --prefix none)
           if grep -E '^windows v' <<< "$dups"; then
@@ -148,8 +190,8 @@ jobs:
             exit 1
           fi
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
         with:
           tool: cargo-deny@0.20.2
       - run: cargo deny --locked check
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
