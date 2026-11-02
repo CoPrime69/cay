@@ -55,7 +55,8 @@ held_out_share = 0.2
 
 [train]
 seed = 20261102
-epochs = 2
+# One epoch fits one Kaggle session at the measured 0.4-1.8 s a step, so the learning rate decays fully.
+epochs = 1
 lr = 0.0001
 warmup_updates = 100
 clip = 1.0
