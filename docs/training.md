@@ -313,3 +313,7 @@ as open in `scores.json`: synthetic commands, Svarah, name recall, and the final
 
 Weights that descend from OpenSLR-104 or Srota are published under CC BY-SA 4.0 and credit Qwen3-ASR, Srota and every
 dataset above (ADR-0014).
+
+### Exporting IndicXlit
+
+`training/indicxlit_export.py` writes `encoder.onnx`, `decoder.onnx` (int8) and `vocab.json` for `cay-stt`'s romanising step, then checks them against the PyTorch port. On 2,000 words from the fine-tune's table: 98.6% the same, 11.4 MB, 21 ms a word at p50 and 38 ms at p95 on one CPU thread on a busy laptop. The port's greedy output is poor on short words, so the runtime should use `training/romanise_overrides.tsv` first. It needs `onnx` and `onnxruntime`, in the training environment only.
