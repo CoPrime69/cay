@@ -52,12 +52,13 @@
     {
       name: 'Send a message',
       steps: [
-        { cap: 'Hold the hotkey and say it.', ms: 3000, mode: 'listen', heard: 'Text Mom that I’m running about 20 minutes late, don’t wait for dinner' },
-        { cap: 'Cay works out who and what.', ms: 1500, mode: 'line', mood: 'think', line: 'Text Mom: running 20 min late', tail: 'finding Mom…' },
-        { cap: 'It does the steps in your own apps.', ms: 1500, mode: 'line', mood: 'work', line: 'Opening WhatsApp', tail: 'step 2 of 4' },
-        { cap: 'Anything that sends waits for your yes.', ms: 3000, mode: 'card', mood: 'need', line: 'Check this before I send it', color: AMB,
+        { cap: 'Hold the hotkey and say it.', ms: 3000, mode: 'listen', scene: 'none', heard: 'Text Mom that I’m running about 20 minutes late, don’t wait for dinner' },
+        { cap: 'Cay works out who and what.', ms: 1500, mode: 'line', mood: 'think', scene: 'none', line: 'Text Mom: running 20 min late', tail: 'finding Mom…' },
+        { cap: 'It opens the app on your PC.', ms: 1600, mode: 'line', mood: 'work', scene: 'app', line: 'Opening WhatsApp', tail: 'step 1 of 3' },
+        { cap: 'It finds the right chat.', ms: 1600, mode: 'line', mood: 'work', scene: 'chat', line: 'Opening chat with Mom', tail: 'step 2 of 3' },
+        { cap: 'It types it, then waits for your yes.', ms: 3200, mode: 'card', mood: 'need', scene: 'type', line: 'Check this before I send it', color: AMB,
           card: card('WhatsApp → Mom ❤', '(Personal)', msg('I’m running 20 minutes late, don’t wait for dinner.'), [['Cancel'], ['Send it', 1]]) },
-        { cap: 'Then it tells you it’s done.', ms: 2000, mode: 'line', mood: 'done', line: 'Sent to Mom ❤', color: GRN }
+        { cap: 'Then it tells you it’s done.', ms: 2200, mode: 'line', mood: 'done', scene: 'sent', line: 'Sent to Mom ❤', color: GRN }
       ]
     }
   ];
@@ -77,17 +78,25 @@
   var SENT_TEXT = 'I’m running 20 minutes late, don’t wait for dinner.';
   var composeTimer = null;
 
+  // What the desktop behind the island shows at each step:
+  // none = empty desktop, app = WhatsApp opens, chat = Mom's chat opens,
+  // type = Cay types the message, sent = the message lands in the chat.
+  function scene(name, instant) {
+    var order = ['none', 'app', 'chat', 'type', 'sent'];
+    var k = order.indexOf(name);
+    canvas.classList.toggle('app-open', k >= 1);
+    canvas.classList.toggle('chat-open', k >= 2);
+    canvas.classList.toggle('sent', k >= 4);
+    if (k === 3) compose('type', instant);
+    else compose('clear');
+  }
+
   // The chat window behind the island: Cay types the message into the box,
   // waits for "Send it", then the message lands in the thread.
   function compose(mode, instant) {
     clearInterval(composeTimer);
     canvas.classList.remove('press');
     if (mode === 'clear') {
-      canvas.classList.remove('typing', 'ready');
-      composeBox.innerHTML = '<span class="ph">Type a message</span>';
-      return;
-    }
-    if (mode === 'sent') {
       canvas.classList.remove('typing', 'ready');
       composeBox.innerHTML = '<span class="ph">Type a message</span>';
       return;
@@ -215,17 +224,13 @@
       });
       place(Math.min(360, wide), H.t, 'right', 1, 'card');
     }
-    canvas.classList.toggle('sent', s.mood === 'done');
-    if (s.mode === 'card') compose('type', instant);
-    else if (s.mood === 'done') compose('sent');
-    else compose('clear');
+    scene(s.scene, instant);
     live.textContent = s.cap;
   }
 
   function rest() {
     clearInterval(typeTimer);
     clearInterval(composeTimer);
-    setTimeout(function () { canvas.classList.remove('sent'); }, 2400);
     isl.classList.remove('big');
     setMood('idle');
     place(168, 44, 'center', 1, 'collapse');
@@ -307,6 +312,7 @@
   function startRun() {
     clearTimeout(timer);
     step = -1; markList();
+    scene('none');
     zoom(true);
     timer = setTimeout(function () { if (playing) go(0); }, reduce ? 0 : 1200);
   }
