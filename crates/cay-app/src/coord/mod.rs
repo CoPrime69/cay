@@ -69,6 +69,8 @@ pub struct Wiring {
     pub own_window: Option<WindowId>,
     pub hotkey: Chord,
     pub stop: Chord,
+    /// Part of the name of the microphone to use.
+    pub mic: Option<String>,
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
 }
@@ -112,6 +114,7 @@ pub struct Coord {
     sched_wake: Option<Instant>,
     main_id: Option<HotkeyId>,
     stop_id: Option<HotkeyId>,
+    mic: Option<String>,
     esc_id: Option<HotkeyId>,
     /// Register failed for this capture, so it is not tried again until the next one.
     esc_refused: bool,
@@ -197,6 +200,7 @@ impl Coord {
             sched_wake: None,
             main_id: None,
             stop_id: None,
+            mic: w.mic.clone(),
             esc_id: None,
             esc_refused: false,
             hotkeys,
@@ -666,8 +670,13 @@ impl Coord {
             at: now,
             target: self.target,
         };
-        self.capture = capture::start(self.platform.clone(), utt, self.captured_tx.clone())
-            .map(|capture| (press, capture));
+        self.capture = capture::start(
+            self.platform.clone(),
+            self.mic.clone(),
+            utt,
+            self.captured_tx.clone(),
+        )
+        .map(|capture| (press, capture));
     }
 
     /// The utterance is over. Returns whether a final will follow on its own; otherwise whatever there is

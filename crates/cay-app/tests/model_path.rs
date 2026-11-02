@@ -251,6 +251,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        mic: None,
         models: Some(ModelSetup {
             layout,
             manifest,

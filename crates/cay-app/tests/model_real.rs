@@ -101,6 +101,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        mic: None,
         models: Some(ModelSetup {
             layout: layout(),
             manifest: Manifest::shipped(),

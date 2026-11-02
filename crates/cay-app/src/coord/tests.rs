@@ -282,6 +282,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
         own_window: Some(WindowId(99)),
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let reg = f.hotkeys.state().registered.clone();
@@ -477,6 +478,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let ev: Vec<UiEvent> = ui.try_iter().collect();
@@ -1450,6 +1452,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let t = std::thread::spawn(move || c.run());

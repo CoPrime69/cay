@@ -145,6 +145,7 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        mic: None,
         models: Some(ModelSetup {
             layout,
             manifest,

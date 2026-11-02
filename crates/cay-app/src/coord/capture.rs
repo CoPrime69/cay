@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use cay_core::speech::SAMPLE_RATE;
-use cay_platform::{MicSource, MicStream, Platform};
+use cay_platform::{AudioDevice, MicSource, MicStream, Platform};
 use crossbeam_channel::{Receiver, Sender, bounded, select};
 
 /// The most audio one press keeps. Past this the capture ends and what came is decoded.
@@ -19,7 +19,7 @@ const NOISE_FRAMES: usize = 12;
 /// Speech is this many times the room's noise...
 const OVER_NOISE: f64 = 3.0;
 /// ...and never under this, the level `is_silent` calls sound.
-const MIN_SPEECH_RMS: f64 = 330.0;
+const MIN_SPEECH_RMS: f64 = 150.0;
 /// This many loud frames in a row are speech, about 100 ms, so the click of the hotkey is not.
 const SPEECH_FRAMES: usize = 5;
 /// This long quiet after speech, 1 s, ends the capture.
@@ -46,15 +46,42 @@ impl Capture {
     }
 }
 
+/// The microphone to open: one whose name holds `wanted` if any does; otherwise the default, unless
+/// the default records what the PC plays (such as Stereo Mix), which would never hear the user.
+pub fn pick_mic(devices: &[AudioDevice], wanted: Option<&str>) -> MicSource {
+    let mut mics = devices.iter().filter(|d| !d.output && !d.loopback);
+    if let Some(wanted) = wanted.map(str::to_lowercase)
+        && let Some(d) = mics
+            .clone()
+            .find(|d| d.name.to_lowercase().contains(&wanted))
+    {
+        return MicSource::Device(d.id.clone());
+    }
+    let default_is_loopback = devices
+        .iter()
+        .any(|d| !d.output && d.loopback && (d.default_for.console || d.default_for.multimedia));
+    match mics.next() {
+        Some(d) if default_is_loopback => MicSource::Device(d.id.clone()),
+        _ => MicSource::Default,
+    }
+}
+
 /// `None` only if the OS refuses a thread. What was heard arrives on `done`, once, when the capture
 /// ends by itself or by [`Capture::finish`]; a capture dropped first sends nothing.
-pub fn start(platform: Arc<Platform>, utt: u64, done: Sender<Captured>) -> Option<Capture> {
+pub fn start(
+    platform: Arc<Platform>,
+    mic: Option<String>,
+    utt: u64,
+    done: Sender<Captured>,
+) -> Option<Capture> {
     let (stop, stopped) = bounded(1);
     thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
             // Echo cancellation stays off: on Windows it can turn other apps' sound down.
-            let mic = platform.audio.open_mic(false, MicSource::Default).ok();
+            let devices = platform.audio.devices().unwrap_or_default();
+            let source = pick_mic(&devices, mic.as_deref());
+            let mic = platform.audio.open_mic(false, source).ok();
             let opened = mic.is_some();
             let mut samples = Vec::new();
             let wanted = mic.is_none_or(|(mic, _)| gather(mic, &stopped, &mut samples));
@@ -254,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_threshold_adapts_to_a_noisy_room() {
-        // Over the 330 gate all along: a fan is not speech, and counts as quiet once speech has ended.
+        // Over the gate all along: a fan is not speech, and counts as quiet once speech has ended.
         let (how, _) = listen(&[(900.0, 10.0)]).unwrap();
         assert_eq!(how, Heard::Nothing);
         let (how, at) = listen(&[(900.0, 0.5), (6000.0, 2.0), (900.0, 3.0)]).unwrap();
@@ -264,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_gate_is_the_least_speech_can_be() {
-        let (how, _) = listen(&[(5.0, 0.5), (200.0, 2.0), (5.0, 6.0)]).unwrap();
+        let (how, _) = listen(&[(5.0, 0.5), (100.0, 2.0), (5.0, 6.0)]).unwrap();
         assert_eq!(how, Heard::Nothing);
     }
 
@@ -300,5 +327,45 @@ mod tests {
             .chain(silent.chunks(160))
             .find_map(|f| ear.hear(f));
         assert_eq!(ended, Some(Heard::Finished));
+    }
+
+    fn device(name: &str, loopback: bool, default: bool) -> cay_platform::AudioDevice {
+        cay_platform::AudioDevice {
+            id: cay_platform::DeviceId(name.into()),
+            name: name.into(),
+            output: false,
+            default_for: cay_platform::Roles {
+                console: default,
+                multimedia: default,
+                communications: false,
+            },
+            loopback,
+        }
+    }
+
+    #[test]
+    fn a_default_that_records_the_pc_is_passed_over_for_a_real_microphone() {
+        let d = [
+            device("Microphone", false, false),
+            device("Stereo Mix", true, true),
+        ];
+        assert_eq!(
+            pick_mic(&d, None),
+            MicSource::Device(cay_platform::DeviceId("Microphone".into()))
+        );
+    }
+
+    #[test]
+    fn a_named_microphone_wins_and_an_ordinary_default_stays_the_default() {
+        let d = [
+            device("Mic A", false, true),
+            device("USB Mic B", false, false),
+        ];
+        assert_eq!(pick_mic(&d, None), MicSource::Default);
+        assert_eq!(
+            pick_mic(&d, Some("usb")),
+            MicSource::Device(cay_platform::DeviceId("USB Mic B".into()))
+        );
+        assert_eq!(pick_mic(&d, Some("nothing")), MicSource::Default);
     }
 }
