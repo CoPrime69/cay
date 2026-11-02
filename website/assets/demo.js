@@ -143,7 +143,7 @@
       swap('<div class="d-voice"><small>Listening</small><span class="heard"></span></div>', function () {
         var el = content.querySelector('.heard'); var words = s.heard.split(' '); var i = 0;
         var per = Math.max(90, (s.ms * 0.8) / words.length);
-        if (instant || reduce) { el.textContent = s.heard; return; }
+        if (instant || reduce) { el.innerHTML = '<span>' + esc(s.heard) + '</span>'; return; }
         typeTimer = setInterval(function () {
           if (!playing) return;
           i++; el.innerHTML = '<span>' + esc(words.slice(0, i).join(' ')) + (i < words.length ? '<i> …</i>' : '') + '</span>';
@@ -311,7 +311,7 @@
         visible = true;
         if (!userPaused) setPlaying(!document.hidden);
       }
-    }, { threshold: 1 }).observe(base);
+    }, { threshold: 0.9 }).observe(base);
     new IntersectionObserver(function (es) {
       if (!es[0].isIntersecting && visible) {
         visible = false;
