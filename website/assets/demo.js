@@ -146,7 +146,7 @@
         if (instant || reduce) { el.textContent = s.heard; return; }
         typeTimer = setInterval(function () {
           if (!playing) return;
-          i++; el.innerHTML = esc(words.slice(0, i).join(' ')) + (i < words.length ? '<i> …</i>' : '');
+          i++; el.innerHTML = '<span>' + esc(words.slice(0, i).join(' ')) + (i < words.length ? '<i> …</i>' : '') + '</span>';
           if (i >= words.length) clearInterval(typeTimer);
         }, per);
       });
