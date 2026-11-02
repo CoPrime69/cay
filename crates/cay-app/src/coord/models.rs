@@ -582,7 +582,7 @@ impl Host<'_> {
         }
         // The small router has no fine-tune yet, and a file on disk may be newer than the running child,
         // so what counts is the file it started on.
-        let trained = child == Child::Router && self.router_merged.get();
+        let trained = child == Child::SmallRouter || self.router_merged.get();
         let prefix = if trained {
             self.trained_prefix.clone()
         } else {

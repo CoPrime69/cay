@@ -89,6 +89,9 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+EXTRA_TEMPLATES = Path(__file__).with_name("templates_extra.toml")
+
+
 def generate_train(out_dir, lock_path=COMMANDS_LOCK):
     """Regenerates the splits, stops if they are not what the lock records, and keeps only train.jsonl.
 
@@ -101,6 +104,16 @@ def generate_train(out_dir, lock_path=COMMANDS_LOCK):
         raise LoraError("the generator failed")
     if json.loads(fresh_lock.read_text(encoding="utf-8")) != json.loads(Path(lock_path).read_text(encoding="utf-8")):
         raise LoraError("the generated data differs from the committed lock")
+    inputs = gen_commands.load_inputs()
+    extra = tomllib.loads(EXTRA_TEMPLATES.read_text(encoding="utf-8"))
+    for name in ("templates_extra2.toml", "templates_extra3.toml"):
+        more = tomllib.loads(EXTRA_TEMPLATES.with_name(name).read_text(encoding="utf-8"))
+        extra.setdefault("pools", {}).update(more.get("pools", {}))
+        for skill, by_lang in more["templates"].items():
+            for lang, entries in by_lang.items():
+                extra["templates"].setdefault(skill, {}).setdefault(lang, []).extend(entries)
+    rows = gen_commands.generate_extra(inputs, 2 * inputs.settings.rows["train"], extra)
+    (out_dir / "extra.jsonl").write_bytes(gen_commands.serialise(rows))
     for split in ("dev", "test"):
         (out_dir / f"{split}.jsonl").unlink()
     return out_dir / "train.jsonl"
@@ -114,6 +127,9 @@ def load_train(path, lock_path=COMMANDS_LOCK):
     if actual != expected:
         raise LoraError(f"{path} is not the locked train split: {actual} against {expected}")
     rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    extra = Path(path).with_name("extra.jsonl")
+    if extra.is_file():
+        rows += [json.loads(line) for line in extra.read_text(encoding="utf-8").splitlines()]
     refuse_other_splits(rows)
     return rows
 
@@ -161,6 +177,19 @@ def fingerprint(settings, train_sha, prefix_sha, revision):
     """What a checkpoint must match to be resumed. Another data set or setting is another run."""
     text = json.dumps([settings, train_sha, prefix_sha, revision], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def update_shape(profile_cfg):
+    """What a profile changes about the training itself. Batch alone is the machine's, so a checkpoint can move between
+    machines as long as each update still sees as many rows."""
+    return {"rows_per_update": profile_cfg["batch"] * profile_cfg["accumulate"], "rows": profile_cfg.get("rows", 0)}
+
+
+def step_here(state, batch, accumulate):
+    """The step to carry on from. From a machine with another batch size: the same rows seen, back to a whole update."""
+    if state.get("batch", batch) == batch:
+        return state["step"]
+    return state["step"] * state["batch"] // (batch * accumulate) * accumulate
 
 
 def latest_checkpoint(run_dir):
@@ -379,9 +408,8 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
     if profile_cfg.get("rows"):
         rows = rows[: profile_cfg["rows"]]
     prefix = PREFIX.read_text(encoding="utf-8")
-    finger = fingerprint(
-        settings_of(config, profile), sha256_file(train_jsonl), sha256_file(PREFIX), config["base"]["revision"]
-    )
+    shape = {"lora": config["lora"], "train": config["train"], **update_shape(profile_cfg)}
+    finger = fingerprint(shape, sha256_file(train_jsonl), sha256_file(PREFIX), config["base"]["revision"])
     set_seed(config["train"]["seed"])
 
     checkpoint = latest_checkpoint(run_dir)
@@ -416,7 +444,7 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
     log = (run_dir / "metrics.jsonl").open("a", encoding="utf-8")
     started = time.monotonic()
-    step = state["step"]
+    state["step"] = step = step_here(state, batch, accumulate)
     losses = []
     try:
         while step < steps and not should_stop(run_dir, started, max_minutes, interrupted):
@@ -447,13 +475,13 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
                 write_metrics(torch, log, step, steps, losses, started, state["step"], gap)
                 losses = []
             if step % profile_cfg["checkpoint_every"] == 0:
-                save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+                save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
         if losses:
             write_metrics(torch, log, step, steps, losses, started, state["step"], gap)
     finally:
         signal.signal(signal.SIGINT, previous)
         log.close()
-    save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+    save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
     model.save_pretrained(run_dir / "adapter")
     return step >= steps
 
@@ -473,7 +501,7 @@ def write_metrics(torch, log, step, steps, losses, started, first_step, gap):
     print(json.dumps(row), flush=True)
 
 
-def save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler):
+def save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler):
     final = Path(run_dir) / f"checkpoint-{step}"
     if final.exists():
         return
@@ -482,7 +510,7 @@ def save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler):
     model.save_pretrained(temporary / "adapter")
     torch.save(optimizer.state_dict(), temporary / "optimizer.pt")
     torch.save(scaler.state_dict(), temporary / "scaler.pt")
-    (temporary / "state.json").write_text(json.dumps({"step": step, "fingerprint": finger}), encoding="utf-8")
+    (temporary / "state.json").write_text(json.dumps({"step": step, "batch": batch, "fingerprint": finger}), encoding="utf-8")
     temporary.rename(final)
     prune_checkpoints(run_dir)
 
@@ -637,6 +665,7 @@ def main(argv=None):
         parser.error(f"no profile {args.profile}")
     if args.run is None:
         parser.error("--run is needed")
+    config["base"] = config[config["profile"][args.profile].get("base", "base")]
     data_dir = args.run / "data"
     train_jsonl = data_dir / "train.jsonl"
     finished = True
@@ -657,7 +686,8 @@ def main(argv=None):
     if args.step in ("gguf", "all"):
         src, binary = args.llama_src, args.llama_bin
         if src is None or binary is None:
-            src, binary = fetch_llama(config, args.run / "llama")
+            fetched = fetch_llama(config, args.run / "llama")
+            src, binary = src or fetched[0], binary or fetched[1]
         print(f"gguf: {to_gguf(args.run, src, binary)}", flush=True)
         shutil.rmtree(args.run / "merged")
     if args.step in ("record", "all"):

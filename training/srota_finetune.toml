@@ -1,0 +1,119 @@
+# Settings for training/srota_finetune.py (docs/training.md). A change under [lora], [mix], [train] or a profile makes a
+# checkpoint from before unresumable.
+
+[base]
+repo = "moorlee/qwen3-asr-0.6b-hinglish"
+revision = "188ae2b61f932feb998e3b3c7a868e927a467031"
+small_files = ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer_config.json", "vocab.json",
+               "merges.txt", "added_tokens.json", "special_tokens_map.json", "chat_template.json"]
+
+# The Hub's own SHA-256 of each large file.
+[base.files]
+"model.safetensors" = "87dfcb5780623483746dddf5121ec0f324e7bf40b1938628b0102d868eb330a0"
+"tokenizer.json" = "bd2a97b55c8f7f9c328c73ee9b9178771037e9f566dfca8e238a063d41cbac92"
+
+# CC BY 4.0. Zenodo publishes the md5.
+[sources.hiacc]
+url = "https://zenodo.org/api/records/15551669/files/Corpus.zip/content"
+size = 531628684
+md5 = "dd6cc9354e1dee5e2f25bc5243df88ac"
+
+# CC BY-SA 4.0. OpenSLR publishes no hash, so the size is checked.
+[sources.openslr]
+mirrors = ["https://www.openslr.org/resources/104", "https://us.openslr.org/resources/104",
+           "https://openslr.elda.org/resources/104"]
+train_size = 7332628101
+test_size = 443929204
+
+# CC BY 4.0, from AI4Bharat's own links in the IndicSUPERB repository.
+[sources.kathbath]
+transcripts_url = "https://objectstore.e2enetworks.net/indic-superb/kathbath/clean/transcripts_n2w.tar"
+transcripts_member = "/hindi/train/transcription_n2w.txt"
+audio_url = "https://objectstore.e2enetworks.net/indic-superb/kathbath/clean/train_audio.tar"
+audio_folder = "/hindi/train/audio/"
+
+# MIT. The romaniser of the targets.
+[sources.indicxlit]
+url = "https://github.com/AI4Bharat/IndicXlit/releases/download/v1.0/indicxlit-indic-en-v1.0.zip"
+sha256 = "420d23a13cfa953edfb47644bc805de06e97134f25e6d182303a29f55b5a3322"
+
+# Only the decoder's attention gets an adapter. The audio encoder stays frozen and has no adapter.
+[lora]
+r = 16
+alpha = 32
+dropout = 0.05
+targets = "model\\.layers\\.\\d+\\.self_attn\\.(q|k|v|o)_proj"
+
+[mix]
+hiacc_repeat = 3
+short_seconds = 4.0
+short_repeat = 2
+prompted_share = 0.25
+min_seconds = 0.3
+max_seconds = 25.0
+held_out_share = 0.2
+
+[train]
+seed = 20261102
+# One epoch fits one Kaggle session at the measured 0.4-1.8 s a step, so the learning rate decays fully.
+epochs = 1
+lr = 0.0001
+warmup_updates = 100
+clip = 1.0
+max_new_tokens = 256
+
+[profile.kaggle]
+device = "cuda"
+batch = 4
+accumulate = 4
+score_batch = 8
+log_every = 100
+checkpoint_every = 1500
+dev_every = 3000
+dev_rows = 400
+kathbath_clips = 6000
+kathbath_minutes = 40
+
+# Carries on from a Kaggle checkpoint on a 6 GB card. Same rows per update and same clips as [profile.kaggle].
+[profile.laptop]
+device = "cuda"
+batch = 1
+accumulate = 16
+score_batch = 1
+log_every = 400
+checkpoint_every = 6000
+dev_every = 12000
+dev_rows = 400
+kathbath_clips = 6000
+kathbath_minutes = 40
+
+# The training and scoring on a few rows on the GPU, to prove them and read the step rate. Skips the large sources.
+[profile.smoke]
+device = "cuda"
+batch = 4
+accumulate = 2
+score_batch = 8
+rows = 160
+max_steps = 40
+log_every = 4
+checkpoint_every = 10
+dev_every = 20
+openslr_train = false
+dev_rows = 16
+score_rows = 32
+kathbath_clips = 0
+kathbath_minutes = 0
+
+# A few steps on the CPU with clips already in place.
+[profile.local]
+device = "cpu"
+batch = 2
+accumulate = 2
+score_batch = 2
+rows = 6
+max_steps = 4
+log_every = 1
+checkpoint_every = 2
+dev_every = 2
+dev_rows = 2
+score_rows = 2

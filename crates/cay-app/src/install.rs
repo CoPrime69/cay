@@ -71,6 +71,7 @@ impl Build {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub router: Pinned,
+    /// Qwen3-0.6B with the fine-tune merged in, so it reads the trained prefix.
     pub small_router: Pinned,
     /// The router with the fine-tune merged in. `None` until it is built and published; while it is
     /// `None` the unmodified router is fetched and used.
@@ -104,11 +105,16 @@ impl Manifest {
             ),
             small_router: pinned(
                 MODELS,
-                "Qwen3-0.6B-Q4_K_M-from-Q8_0.gguf",
-                "15e434d8ddf0af38fe3f7003af6ce6eac4edada6df34324aa45979f9cc79f02e",
-                396_704_416,
+                "cay-router-0.6b-Q4_K_M.gguf",
+                "231f172a3cb845d08d8fe67306845b288b7bed14137066af9a17c2b6eaa94061",
+                396_704_576,
             ),
-            merged_router: None,
+            merged_router: Some(pinned(
+                MODELS,
+                "cay-router-1.7b-Q4_K_M.gguf",
+                "79af934e4286fdaf2c78f0c72730512edab20cec4845373882a02a1fbd3f98db",
+                1_107_408_704,
+            )),
             cpu: vec![pinned(
                 LLAMA,
                 "llama-b11714-bin-win-cpu-x64.zip",
