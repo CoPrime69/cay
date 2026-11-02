@@ -515,10 +515,12 @@ def describe_voice(lang, split, rng):
     return f"{name}'s voice is {tone} and {pace}, {room}."
 
 
-def pick_commands(rows, count, hindi_share, max_words, seed):
-    """Short commands with no digits, whose spoken form the TTS can't be trusted with, in both languages."""
+def pick_commands(rows, count, hindi_share, max_words, seed, lexicon=None):
+    """Short commands with no digits, whose spoken form the TTS can't be trusted with, in both languages. Two spellings
+    of one command count once."""
     usable = [r for r in rows if len(r["words"]) <= max_words and not any(c.isdigit() for c in r["utterance"])]
     random.Random(seed).shuffle(usable)
+    usable = list({" ".join(canonical_words(r["words"], lexicon or {})).lower(): r for r in usable}.values())
     hindi = [r for r in usable if r["lang"] != "en"]
     english = [r for r in usable if r["lang"] == "en"]
     wanted = round(count * hindi_share)
@@ -578,9 +580,9 @@ def make_requests(config, profile, run_dir, work, device, lexicon_path, override
         train_rows = router_lora.load_train(router_lora.generate_train(folder))
     splits = gen_commands.generate(gen_commands.load_inputs())
     chosen = {
-        "test": pick_commands(splits["test"], cfg["commands_test"], 0.5, settings["max_words"], f"{seed}/test"),
-        "dev": pick_commands(splits["dev"], cfg["commands_dev"], 0.5, settings["max_words"], f"{seed}/dev"),
-        "train": pick_commands(train_rows, cfg["commands_train"], settings["hindi_share"], settings["max_words"], f"{seed}/train"),
+        "test": pick_commands(splits["test"], cfg["commands_test"], 0.5, settings["max_words"], f"{seed}/test", lexicon),
+        "dev": pick_commands(splits["dev"], cfg["commands_dev"], 0.5, settings["max_words"], f"{seed}/dev", lexicon),
+        "train": pick_commands(train_rows, cfg["commands_train"], settings["hindi_share"], settings["max_words"], f"{seed}/train", lexicon),
     }
     english = {word.lower() for row in train_rows if row["lang"] == "en" for word in row["words"]} - HOMOGRAPHS
     forms = cfg.get("commands_forms", [settings["form"]])
@@ -705,6 +707,8 @@ def prepare(config, profile, run_dir, work, device, lexicon_path, overrides_path
     openslr_speakers = {clip["speaker"] for clip in openslr_test}
     for clip in openslr_test:
         clip["held_out"] = True
+    # A few more are asked for than are scored, as the TTS may reject one.
+    spoken["test"] = spoken["test"][: cfg.get("commands_test_scored", len(spoken["test"]))]
     for clip in spoken["test"]:
         clip["held_out"] = True
     tests = hiacc["test"] + openslr_test + svarah + spoken["test"]

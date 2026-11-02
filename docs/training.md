@@ -286,6 +286,10 @@ The 200 test commands come from the test split, half in each language, with Parl
 uses (`VOICES` in `srota_data.py`). 100 dev commands from the dev split lead the dev list, so that the best adapter is
 also good at them. parler-tts pins an older transformers, so it runs in its own environment.
 
+A Hinglish command is read in `mixed` form: its Hindi words in Devanagari, from IndicXlit's Latin-to-Devanagari model, and
+its English words and names in Latin. On the same 20 commands in the smoke run, published Srota's WER was 25% on that, 27%
+with every word in Devanagari, and 42% with every word in Latin. The speech rate is about 2.3 clips a second at batch 16.
+
 Targets are the transcripts with their Devanagari spans romanised. `training/romanise_overrides.tsv` sets the spelling
 of common short words, because IndicXlit's greedy output for them is often an English look-alike (`key` for के, `caro` for
 करो). The table applies to targets, references and hypotheses alike.
@@ -312,14 +316,14 @@ kaggle kernels push -p kernel-run          # only after the smoke kernel has pas
 kaggle kernels output <kaggle user>/cay-srota-finetune-run -p <run folder>
 ```
 
-The run uses batch 4 with 4 accumulated steps, and it first takes one step on the longest clips, so a run that cannot fit
+The run uses batch 4 with 4 accumulated steps, for 28,000 steps at most, and it first takes one step on the longest clips, so a run that cannot fit
 stops at once. A batch that runs out of memory later is skipped and counted. Training stops itself with its checkpoints in
 the output 90 minutes before the session's 6 hours, and scoring leaves its last sets out if it runs over. To go on, write the package again with `--resume`, which attaches the kernel's own last
 output, and push `kernel-run`.
 
 ### Scoring
 
-`score` decodes HiACC's test clips, the 200 test commands, Svarah and 2,000 of OpenSLR-104's test clips, in that order, with
+`score` decodes HiACC's test clips, the 200 test commands, Svarah and 1,000 of OpenSLR-104's test clips, in that order, with
 Srota as published and with the adapter that had the best dev loss, then writes `scores.json` and the hypotheses. WER and CER are `crates/cay-bench`'s definitions with both sides
 romanised; the Latin share is read from what the model wrote, before any romanising. The kernel judges WER at most 14% on HiACC's held-out speakers, at least 98% of words in Latin script on HiACC and on the
 test commands, WER at most 10% on the test commands, and Svarah WER no more than 0.5 points over Srota as published. The

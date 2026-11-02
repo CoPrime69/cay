@@ -86,7 +86,7 @@ share_ceiling = 0.3
 
 [train]
 seed = 20261102
-# One epoch fits one Kaggle session at the measured 0.4-1.8 s a step, so the learning rate decays fully.
+# [profile.kaggle] caps the steps, so the learning rate decays fully inside one session at about 0.32 s a step.
 epochs = 1
 lr = 0.0001
 warmup_updates = 100
@@ -97,6 +97,7 @@ max_new_tokens = 256
 device = "cuda"
 batch = 4
 accumulate = 4
+max_steps = 28000
 score_batch = 8
 log_every = 100
 checkpoint_every = 1500
@@ -106,8 +107,9 @@ kathbath_clips = 6000
 kathbath_minutes = 40
 mann_ki_baat_clips = 6000
 svarah_rows = 100000
-openslr_score_rows = 2000
-commands_test = 200
+openslr_score_rows = 1000
+commands_test = 212
+commands_test_scored = 200
 commands_dev = 100
 commands_train = 14000
 tts_minutes = 65

@@ -247,6 +247,11 @@ class Commands(unittest.TestCase):
         rows = [row("volume 15", "en"), row("a b c d", "en"), row("x y", "hi-Latn"), row("p q r", "hi-Latn")]
         self.assertEqual(sorted(r["utterance"] for r in sd.pick_commands(rows, 4, 0.5, 3, "s")), ["p q r", "x y"])
 
+    def test_two_spellings_of_one_command_count_once(self):
+        row = lambda text: {"utterance": text, "words": text.split(), "lang": "hi-Latn"}
+        picked = sd.pick_commands([row("kholo kro"), row("kholo karo")], 2, 1.0, 5, "s", {"kro": "karo"})
+        self.assertEqual(len(picked), 1)
+
     def test_a_row_with_its_own_repeat_keeps_it(self):
         mix = {"short_seconds": 4, "short_repeat": 2, "hiacc_repeat": 1}
         self.assertEqual(sd.repeats_of({"repeat": 3, "source": "tts", "seconds": 1.0}, mix), 3)
