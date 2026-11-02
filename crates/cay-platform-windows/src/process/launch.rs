@@ -51,6 +51,7 @@ pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
     // The job exists before the child, so no failure below leaves a child outside it.
     let job = (!spec.unbound).then(kill_on_close_job).transpose()?;
     let stdin = spec.stdin.map(inheritable_copy).transpose()?;
+    let stdout = spec.stdout.map(inheritable_copy).transpose()?;
 
     let mut flags = CREATE_UNICODE_ENVIRONMENT
         | priority_class(spec.priority)
@@ -65,24 +66,24 @@ pub(super) fn launch(spec: &LaunchSpec) -> Result<ChildHandle> {
     // SAFETY: all zeros is a valid STARTUPINFOEXW: null pointers and handles, zero sizes.
     let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
     si.StartupInfo.cb = size_of::<STARTUPINFOW>() as u32;
-    // Inheriting is all or nothing unless a handle list names what passes. With no stdin nothing
-    // is inherited; with one, the list names only it, so no other inheritable handle Cay holds
-    // reaches the child. The child's stdout and stderr are then null handles.
-    let handles: [HANDLE; 1];
+    // Inheriting is all or nothing unless a handle list names what passes. With no pipe nothing is
+    // inherited; with one, the list names only the pipes, so no other inheritable handle Cay holds
+    // reaches the child. Any of its standard handles not given is then a null handle.
+    let raw = |h: &Option<OwnedHandle>| h.as_ref().map(|h| h.as_raw_handle());
+    let handles: Vec<HANDLE> = [raw(&stdin), raw(&stdout)].into_iter().flatten().collect();
     let _list;
-    let inherit = match &stdin {
-        Some(h) => {
-            handles = [h.as_raw_handle()];
-            let list = HandleList::new(&handles)?;
-            si.lpAttributeList = list.ptr;
-            _list = list;
-            si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            si.StartupInfo.hStdInput = handles[0];
-            flags |= EXTENDED_STARTUPINFO_PRESENT;
-            1
-        }
-        None => 0,
+    let inherit = if handles.is_empty() {
+        0
+    } else {
+        let list = HandleList::new(&handles)?;
+        si.lpAttributeList = list.ptr;
+        _list = list;
+        si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = raw(&stdin).unwrap_or(ptr::null_mut());
+        si.StartupInfo.hStdOutput = raw(&stdout).unwrap_or(ptr::null_mut());
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+        1
     };
 
     // SAFETY: `pi` is plain data, so all zeros is valid.
@@ -184,7 +185,7 @@ fn kill_on_close_job() -> Result<OwnedHandle> {
     Ok(job)
 }
 
-/// An inheritable copy of the caller's stdin handle, closed after the launch; the original keeps
+/// An inheritable copy of a pipe end the caller gave, closed after the launch; the original keeps
 /// whatever inheritance it had. Another launch never picks the copy up (it inherits only its own
 /// list), but a `std::process::Command` spawned elsewhere in Cay at that moment would, since it
 /// inherits every inheritable handle; Cay starts children only through `launch`.

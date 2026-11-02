@@ -92,16 +92,20 @@ Checked on decode and on encode, so neither side can send a frame the other refu
 
 ## What the worker does today
 
-The worker speaks the protocol but loads no speech engine yet. It answers `hello` with
-`ready: false` and its private commit in `rss_kb`, sends heartbeats (with `load` 0, which is not
-measured yet), accepts `audio` frames and drops them unread, and answers `utt_start` and
-`raw_text` with an `error` of code `engine_load` naming the utterance, and `xlit` with an `error`
-of code `xlit` naming the request's `id`.
+The worker loads no speech engine yet. It answers `hello` with its private commit in `rss_kb` and
+`ready` true when it holds the IndicXlit model, which it loads from the folder `--xlit` names; it
+sends heartbeats (with `load` 0, which is not measured yet), accepts `audio` frames and drops them
+unread, and answers `utt_start` and `raw_text` with an `error` of code `engine_load` naming the
+utterance. It answers `xlit` with an `xlit_result` holding the text with each Devanagari span in
+Latin letters, the hand-set table first and then the model's greedy loop, Devanagari digits as
+digits, a danda as a full stop and everything else unchanged. With no model, or when the model
+fails, `xlit` gets an `error` of code `xlit` naming the request's `id`.
 
 ## Privacy
 
 - The worker never opens a network connection and never writes audio or text to disk; its
-  source names no networking or file-writing API, which a test checks.
+  source names no networking or file-writing API, and reads only its three hashed model files,
+  which a test checks.
 - Text a user said or a model wrote (`hotwords`, `raw_text`, `xlit`, `window.forced_prefix`,
   `partial`, `final`, `xlit_result`) is held in a type whose `Debug` output is only its length,
   and audio's `Debug` shows no samples. Decode errors carry the frame name, an error category and

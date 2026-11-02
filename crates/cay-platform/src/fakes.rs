@@ -578,6 +578,9 @@ impl Gpu for FakeGpu {
     }
 }
 
+/// What a test does at each launch.
+pub type LaunchHook = Box<dyn Fn(&LaunchSpec) + Send>;
+
 /// Scripted state of [`FakeProcesses`].
 #[derive(Default)]
 pub struct ProcessesState {
@@ -585,6 +588,8 @@ pub struct ProcessesState {
     pub memory: HashMap<u32, MemInfo>,
     /// Every launch line, secrets included, for tests that must check them.
     pub launched: Vec<LaunchSpec>,
+    /// Called during each launch, while the pipes its line names are still open.
+    pub on_launch: Option<LaunchHook>,
     /// Pids of launched children whose `ChildHandle` was dropped while they ran, in order.
     pub killed: Vec<u32>,
     next_pid: u32,
@@ -639,6 +644,9 @@ impl Processes for FakeProcesses {
     fn launch(&self, spec: &LaunchSpec) -> Result<ChildHandle> {
         self.log.act("launch", format!("{spec:?}"))?;
         let mut s = self.state();
+        if let Some(hook) = &s.on_launch {
+            hook(spec);
+        }
         s.launched.push(spec.clone());
         s.next_pid += 1;
         let pid = s.next_pid;

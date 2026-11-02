@@ -21,6 +21,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 # float_roundtrip: floats parse back exactly, which the canonical-form check needs.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 thiserror = "2.0.21"
+# Pure Rust, so the worker ships no ONNX Runtime. Exact pin: a new release can change what it runs.
+tract-onnx = { version = "=0.23.9", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

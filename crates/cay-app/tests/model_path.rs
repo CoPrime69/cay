@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
-use cay_app::install::{Build, Layout, Manifest, Pinned, mark_build};
+use cay_app::install::{Build, Layout, Manifest, Pinned, SpeechPins, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
 use cay_app::strings::{self, s};
@@ -194,6 +194,7 @@ fn manifest() -> Manifest {
         router: p("router.gguf", 3),
         small_router: p("small.gguf", 2),
         merged_router: None,
+        speech: None,
         cpu: vec![p("cpu.zip", 1)],
         cuda: vec![p("cuda.zip", 1)],
         vulkan: vec![],
@@ -255,6 +256,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
             manifest,
             cfg,
             own_pid: 1,
+            stt_exe: "cay-stt.exe".into(),
         }),
     });
     App {
@@ -773,4 +775,240 @@ fn quitting_ends_the_children() {
     a.cmd.send(UiCommand::Quit).unwrap();
     a.thread.take().unwrap().join().unwrap();
     assert_eq!(a.f.processes.state().killed.len(), 1);
+}
+
+fn pin(file: &str, bytes: &[u8]) -> Pinned {
+    Pinned {
+        file: file.into(),
+        url: String::new(),
+        sha256: hash_of(bytes),
+        size: bytes.len() as u64,
+    }
+}
+
+const XLIT_FILES: [&str; 3] = [
+    "indicxlit-encoder.onnx",
+    "indicxlit-decoder.onnx",
+    "indicxlit-vocab.json",
+];
+
+fn speech_manifest() -> Manifest {
+    Manifest {
+        speech: Some(SpeechPins {
+            srota: pin("srota.gguf", &[0; 4]),
+            mmproj: pin("mmproj.gguf", &[0; 5]),
+            xlit: XLIT_FILES.map(|f| pin(f, &[0])),
+        }),
+        ..manifest()
+    }
+}
+
+/// A data folder with the routers, Srota and IndicXlit.
+fn speech_app(name: &str, prepare: impl FnOnce(&Fakes)) -> App {
+    let layout = installed(name);
+    fs::write(layout.model("srota.gguf"), [0u8; 4]).unwrap();
+    fs::write(layout.model("mmproj.gguf"), [0u8; 5]).unwrap();
+    for f in XLIT_FILES {
+        fs::write(layout.model(f), [0u8]).unwrap();
+    }
+    app_on(layout, speech_manifest(), ModelCfg::default(), prepare)
+}
+
+/// The mic hears this level for half a second, while the hotkey is held past the hold threshold.
+impl App {
+    fn hold_and_say(&self, level: i16) {
+        let reg = self.f.hotkeys.state().registered.clone();
+        let main = reg.iter().find(|(_, c)| *c == DEFAULT_HOTKEY).unwrap().0;
+        self.f.hotkeys.state().events.send(HotkeyEvent::Down(main));
+        for _ in 0..25 {
+            self.f.audio.state().mic.send([level; 320]);
+        }
+        thread::sleep(cay_core::input::HOLD_THRESHOLD + Duration::from_millis(50));
+        self.f.hotkeys.state().events.send(HotkeyEvent::Up(main));
+    }
+
+    /// Every transcript the island shows, on the way to the line the command ends with.
+    fn shown_and_result(&self) -> (Vec<String>, Result<String, String>) {
+        let mut shown = Vec::new();
+        loop {
+            match self.ui.recv_timeout(WAIT).unwrap() {
+                UiEvent::Thinking { transcript } => shown.push(transcript),
+                UiEvent::Done { line, .. } => return (shown, Ok(line)),
+                UiEvent::Error { line } => return (shown, Err(line)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Brings up the router and Srota, which starts after it.
+    fn serve_router_and_srota(&self, router: &Llama, srota: &Llama) {
+        self.serve(0, router);
+        let line = self.serve(1, srota);
+        assert!(line.args.iter().any(|a| a == "--mmproj"), "{line:?}");
+    }
+}
+
+#[test]
+fn a_hold_is_decoded_and_its_words_run_like_a_typed_command() {
+    let a = speech_app("said", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("open notepad")]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    let (shown, result) = a.shown_and_result();
+    assert_eq!(shown, ["", "open notepad"]);
+    assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert!(router.requests().is_empty(), "the rules took it");
+    let reqs = srota.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].contains("\"input_audio\""), "{}", reqs[0]);
+    assert!(reqs[0].contains("language None<asr_text>"), "{}", reqs[0]);
+    assert!(reqs[0].contains("\"temperature\":0"), "{}", reqs[0]);
+}
+
+#[test]
+fn words_the_rules_miss_go_to_the_router() {
+    let a = speech_app("said-miss", |_| {});
+    let router = Llama::new(&[Answer::Line("o|4")]);
+    let srota = Llama::new(&[Answer::Line(" could you get notepad going ")]);
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    let reqs = router.requests();
+    assert!(reqs[0].contains("transcript: 1:could 2:you 3:get 4:notepad 5:going"));
+}
+
+#[test]
+fn silence_says_so_and_never_reaches_srota() {
+    let a = speech_app("silent", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[]));
+    a.hold_and_say(0);
+    a.serve_router_and_srota(&router, &srota);
+    assert_eq!(a.result(), Err(s(strings::HEARD_NOTHING, &[])));
+    assert!(srota.requests().is_empty());
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn a_decode_with_no_words_says_so_and_runs_nothing() {
+    let a = speech_app("no-words", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line(" ")]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    assert_eq!(a.result(), Err(s(strings::HEARD_NOTHING, &[])));
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn with_no_srota_a_hold_says_so_and_typing_keeps_working() {
+    let a = app("no-srota");
+    a.hold_and_say(3000);
+    assert_eq!(a.result(), Err(s(strings::SPEECH_NOT_INSTALLED, &[])));
+    a.typed("open notepad");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+fn a_microphone_that_will_not_open_says_so() {
+    let a = speech_app("no-mic", |f| {
+        f.audio
+            .log
+            .fail_next("open_mic", cay_platform::PlatformError::NotFound);
+    });
+    a.hold_and_say(3000);
+    assert_eq!(a.result(), Err(s(strings::MIC_UNAVAILABLE, &[])));
+}
+
+#[test]
+fn the_emergency_stop_ends_a_decode_and_a_late_transcript_runs_nothing() {
+    let a = speech_app("stop-said", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Hang]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the request", || !srota.requests().is_empty());
+    a.cmd.send(UiCommand::Stop).unwrap();
+    wait_until("the hang-up", || srota.hung_up.load(Ordering::SeqCst) == 1);
+    thread::sleep(Duration::from_millis(100));
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn esc_on_the_thinking_island_takes_a_decode_back() {
+    let a = speech_app("esc-said", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Hang]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the request", || !srota.requests().is_empty());
+    a.cmd.send(UiCommand::CancelThinking).unwrap();
+    wait_until("the hang-up", || srota.hung_up.load(Ordering::SeqCst) == 1);
+    a.typed("open notepad");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+fn devanagari_with_no_worker_runs_nothing() {
+    let a = speech_app("no-worker", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("नोटपैड खोलो")]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    assert!(a.result().is_err());
+    assert!(a.apps_opened().is_empty());
+}
+
+/// Speaks the worker's side of the pipes in a launch line, as `cay-stt` does.
+#[cfg(windows)]
+fn stand_in_worker(line: &LaunchSpec, latin: &'static str) {
+    use std::os::windows::io::{BorrowedHandle, RawHandle};
+
+    use cay_core::speech::proto::{self, Frame, HelloReply, Text, Xlit};
+
+    let copy = |h: cay_platform::PipeHandle| {
+        // SAFETY: the handle is open for the length of this call: the launch line's pipes outlive it.
+        let handle = unsafe { BorrowedHandle::borrow_raw(h.0 as usize as RawHandle) };
+        fs::File::from(handle.try_clone_to_owned().unwrap())
+    };
+    let (Some(input), Some(output)) = (line.stdin, line.stdout) else {
+        return;
+    };
+    let (mut input, mut output) = (copy(input), copy(output));
+    thread::spawn(move || {
+        while let Ok(Some(raw)) = proto::read_raw(&mut input) {
+            let reply = match Frame::decode(&raw).unwrap() {
+                Frame::Hello(h) => Frame::HelloReply(HelloReply {
+                    v: h.v,
+                    engine: h.engine,
+                    ready: true,
+                    rss_kb: 0,
+                }),
+                Frame::Xlit(x) => {
+                    assert_eq!(x.text.as_str(), "नोटपैड खोलो");
+                    Frame::XlitResult(Xlit {
+                        id: x.id,
+                        text: Text::new(latin),
+                    })
+                }
+                other => panic!("unexpected {}", other.name()),
+            };
+            proto::write_frame(&mut output, &reply).unwrap();
+        }
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn devanagari_comes_back_from_the_worker_in_latin_and_runs() {
+    let a = speech_app("romanised", |f| {
+        f.processes.state().on_launch =
+            Some(Box::new(|line| stand_in_worker(line, "open notepad")));
+    });
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("नोटपैड खोलो")]));
+    a.hold_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    let (shown, result) = a.shown_and_result();
+    assert_eq!(shown, ["", "open notepad"]);
+    assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
 }

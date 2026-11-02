@@ -591,7 +591,7 @@ fn a_press_with_a_card_showing_registers_no_esc_and_a_tap_focuses_it() {
 }
 
 #[test]
-fn a_hold_with_no_speech_engine_says_models_are_unavailable() {
+fn a_hold_with_no_model_path_says_speech_is_not_installed() {
     let mut h = start(vec![]);
     h.down(h.main);
     h.tick(Duration::from_millis(300));
@@ -606,7 +606,7 @@ fn a_hold_with_no_speech_engine_says_models_are_unavailable() {
     assert!(
         h.events
             .iter()
-            .any(|e| is_error(e, "Models aren't available"))
+            .any(|e| is_error(e, "Speech isn't installed"))
     );
 }
 

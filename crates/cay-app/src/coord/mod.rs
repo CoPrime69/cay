@@ -3,6 +3,7 @@
 //! talks to everything else through channels, and it waits only in `select!`, so with nothing to do
 //! it never wakes.
 
+mod capture;
 pub mod models;
 mod worker;
 
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::gate::{ARM_DELAY, Answer, Press, ReplyEffect, on_reply};
 use cay_core::exec::step::{CardAnswer, TaskEvent, WorkerCmd};
-use cay_core::input::{HotkeyMachine, Input, Output, Phase, SESSION_SILENCE_DEFAULT};
+use cay_core::input::{HotkeyMachine, Input, Output, Phase, SESSION_SILENCE_DEFAULT, Utterance};
+use cay_core::memory::InputMode;
 use cay_core::model::Line as ModelLine;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::reply::Reply as Heard;
@@ -22,6 +24,7 @@ use cay_core::sched::{
     FailWhy, Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec, TaskState,
 };
 use cay_core::skills::SkillRegistry;
+use cay_core::speech::is_silent;
 use cay_platform::{
     Anchor, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId,
 };
@@ -33,7 +36,8 @@ use cay_skill_api::skill::{CancelToken, MemoryView, PreviewLine, UndoRecord, Ver
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
-use self::models::{FromModels, Link, ModelSetup, RouteAsk, Routed, ToModels};
+use self::capture::{Capture, Captured};
+use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
 use crate::island::{UiCommand, UiEvent};
 use crate::strings::{self, s};
@@ -68,6 +72,15 @@ pub struct Wiring {
     pub stop: Chord,
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
+}
+
+/// When and over which window a press began. A reply begun before a card armed never counts, and the
+/// command means that window, wherever focus has gone since.
+#[derive(Clone, Copy)]
+struct Held {
+    utt: u64,
+    at: Instant,
+    target: Option<WindowId>,
 }
 
 /// A task the scheduler knows about, with what its worker told us.
@@ -126,6 +139,16 @@ pub struct Coord {
     /// other was taken back.
     routing: HashMap<u64, Option<WindowId>>,
     next_route: u64,
+    /// The press the microphone is open for.
+    capture: Option<(Held, Capture)>,
+    captured_tx: Sender<Captured>,
+    captured: Receiver<Captured>,
+    /// Presses released, whose audio is on its way here.
+    awaiting_audio: HashMap<u64, Held>,
+    /// Presses whose audio the model thread is decoding, by its request id.
+    hearing: HashMap<u64, Held>,
+    /// Final transcripts waiting for their turn: utterances route in press order.
+    finals: HashMap<u64, (String, Held)>,
 }
 
 impl Coord {
@@ -152,6 +175,7 @@ impl Coord {
             .foreground()
             .filter(|f| Some(*f) != w.own_window);
         let sched = Scheduler::new();
+        let (captured_tx, captured) = unbounded();
         let models = w.models.and_then(|m| {
             models::start(
                 m,
@@ -193,6 +217,12 @@ impl Coord {
             models,
             routing: HashMap::new(),
             next_route: 1,
+            capture: None,
+            captured_tx,
+            captured,
+            awaiting_audio: HashMap::new(),
+            hearing: HashMap::new(),
+            finals: HashMap::new(),
         };
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
@@ -218,6 +248,7 @@ impl Coord {
         let mut windows = self.windows.clone();
         let commands = self.commands.clone();
         let tasks = self.task_events.clone();
+        let captured = self.captured.clone();
         let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
             let timer = match self.next_wake() {
@@ -249,6 +280,11 @@ impl Coord {
                 recv(from_models) -> m => match m {
                     Ok(m) => self.on_models(m, Instant::now()),
                     Err(_) => from_models = never(),
+                },
+                recv(captured) -> c => {
+                    if let Ok(c) = c {
+                        self.on_captured(c, Instant::now());
+                    }
                 },
                 recv(timer) -> _ => self.on_timer(Instant::now()),
             }
@@ -380,6 +416,12 @@ impl Coord {
                         let _ = link.tx.send(ToModels::Cancel(id));
                     }
                 }
+                // Each answers with `Decoded::Cancelled`, which the hotkey machine is waiting for.
+                for id in self.hearing.keys() {
+                    if let Some(link) = &self.models {
+                        let _ = link.tx.send(ToModels::Cancel(*id));
+                    }
+                }
             }
             UiCommand::Undo(task) => self.start_undo(task, now),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
@@ -420,6 +462,26 @@ impl Coord {
                 };
                 self.say(s(line, &[]));
             }
+            FromModels::Heard { id, result } => {
+                let Some(press) = self.hearing.remove(&id) else {
+                    return;
+                };
+                let line = match result {
+                    Decoded::Text(text) if !text.0.trim().is_empty() => {
+                        self.finals.insert(press.utt, (text.0, press));
+                        None
+                    }
+                    Decoded::Text(_) => Some(strings::HEARD_NOTHING),
+                    Decoded::NotInstalled => Some(strings::SPEECH_NOT_INSTALLED),
+                    Decoded::TooSlow => Some(strings::ERROR_TIMEOUT),
+                    Decoded::Unavailable => Some(strings::ERROR_MODELS_UNAVAILABLE),
+                    Decoded::Cancelled => None,
+                };
+                if let Some(line) = line {
+                    self.say(s(line, &[]));
+                }
+                self.machine_step(Input::FinalTranscript(press.utt), now);
+            }
             FromModels::Show(line) => {
                 let key = match line {
                     ModelLine::GpuBusy => strings::STATUS_GPU_TIER2,
@@ -431,6 +493,44 @@ impl Coord {
             }
             FromModels::State(_) => {}
         }
+    }
+
+    /// A released press's audio has arrived. Only sound worth decoding goes on to the model thread; each
+    /// other way out tells the hotkey machine, which waits for a final from every release.
+    fn on_captured(&mut self, c: Captured, now: Instant) {
+        let Some(press) = self.awaiting_audio.remove(&c.utt) else {
+            return;
+        };
+        let line = match c.audio {
+            None => Some(strings::MIC_UNAVAILABLE),
+            Some(samples) if is_silent(&samples) => Some(strings::HEARD_NOTHING),
+            Some(samples) => self.hear(samples, press),
+        };
+        if let Some(line) = line {
+            self.say(s(line, &[]));
+            self.machine_step(Input::FinalTranscript(press.utt), now);
+        }
+    }
+
+    /// Passes audio on and shows the island thinking, as Enter does for a typed line. Returns the line to
+    /// say instead when the model thread is gone.
+    fn hear(&mut self, samples: Vec<i16>, press: Held) -> Option<&'static str> {
+        let id = self.next_route;
+        let Some(link) = &self.models else {
+            return Some(strings::ERROR_MODELS_UNAVAILABLE);
+        };
+        let ask = ToModels::Hear(SpeechAsk { id, samples });
+        if link.tx.send(ask).is_err() {
+            return Some(strings::ERROR_MODELS_UNAVAILABLE);
+        }
+        self.next_route += 1;
+        self.hearing.insert(id, press);
+        if self.cards.is_empty() {
+            self.tell(UiEvent::Thinking {
+                transcript: String::new(),
+            });
+        }
+        None
     }
 
     pub fn on_task(&mut self, e: TaskEvent, now: Instant) {
@@ -517,29 +617,35 @@ impl Coord {
         while let Some(input) = queue.pop_front() {
             for out in self.machine.step(now, input) {
                 match out {
-                    Output::StartCapture { .. } => {
-                        // The microphone opens with the speech path. Over a card no listening island
-                        // shows: the card stays, and a tap gives it focus.
+                    Output::StartCapture { utt, .. } => {
+                        // Over a card no listening island shows: the card stays, and a tap gives it focus.
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
                         if self.cards.is_empty() {
                             self.tell(UiEvent::Listening { session: false });
                         }
+                        self.start_capture(utt, now);
                     }
-                    Output::StopCapture => self.tell(UiEvent::ListeningEnded),
+                    Output::StopCapture => {
+                        self.capture = None;
+                        self.tell(UiEvent::ListeningEnded);
+                    }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
                     Output::StartSession => {
+                        // No session reads the microphone yet.
+                        self.capture = None;
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
                         self.tell(UiEvent::Listening { session: true });
                     }
                     Output::Finalise(u) => {
                         self.tell(UiEvent::ListeningEnded);
-                        // No speech engine yet: every utterance's final is an empty one, now.
-                        queue.push_back(Input::FinalTranscript(u.utt));
+                        if !self.finish_capture(u) {
+                            queue.push_back(Input::FinalTranscript(u.utt));
+                        }
                     }
-                    Output::Route(_) => self.say_models_unavailable(),
+                    Output::Route(u) => self.route_utterance(u, now),
                     // The island sends the text with its Enter.
                     Output::RouteTyped => {}
                     Output::StopAll => self.stop_all(now),
@@ -547,6 +653,65 @@ impl Coord {
             }
             self.sync_esc();
         }
+    }
+
+    /// Opens the microphone for a press. Without a model path nothing could read it.
+    fn start_capture(&mut self, utt: u64, now: Instant) {
+        if self.models.is_none() {
+            return;
+        }
+        let press = Held {
+            utt,
+            at: now,
+            target: self.target,
+        };
+        self.capture = capture::start(self.platform.clone(), utt, self.captured_tx.clone())
+            .map(|capture| (press, capture));
+    }
+
+    /// The hotkey came up. Returns whether a final will follow on its own; otherwise whatever there is to
+    /// say about it has been said and its final is an empty one, now.
+    fn finish_capture(&mut self, u: Utterance) -> bool {
+        let open = self.capture.take().filter(|(p, _)| p.utt == u.utt);
+        if u.mode != InputMode::Ptt {
+            return false;
+        }
+        match open {
+            Some((press, capture)) => {
+                self.awaiting_audio.insert(u.utt, press);
+                capture.finish();
+                true
+            }
+            None if self.models.is_none() => {
+                self.say(s(strings::SPEECH_NOT_INSTALLED, &[]));
+                false
+            }
+            None => {
+                self.say(s(strings::MIC_UNAVAILABLE, &[]));
+                false
+            }
+        }
+    }
+
+    /// An utterance's turn: its words enter the same way a typed line does. One with no words has said
+    /// why already, but for a session, which has no speech path yet.
+    fn route_utterance(&mut self, u: Utterance, now: Instant) {
+        let Some((text, press)) = self.finals.remove(&u.utt) else {
+            if u.mode != InputMode::Ptt {
+                self.say_models_unavailable();
+            }
+            return;
+        };
+        let to_cards = !self.cards.is_empty();
+        if !to_cards {
+            self.tell(UiEvent::Thinking {
+                transcript: text.clone(),
+            });
+        }
+        // Nothing else runs on this thread until the line is in, so no focus event is lost.
+        let focus = std::mem::replace(&mut self.target, press.target);
+        self.route_line(&text, press.at, to_cards, now);
+        self.target = focus;
     }
 
     /// Esc is a hotkey only while the listening island shows, and is freed the moment it closes.
@@ -576,6 +741,10 @@ impl Coord {
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
         self.routing.clear();
+        self.capture = None;
+        self.awaiting_audio.clear();
+        self.hearing.clear();
+        self.finals.clear();
         self.to_models(ToModels::StopAll);
         self.stopping = true;
         self.sched_do(SchedCmd::StopAll, now);
@@ -640,6 +809,11 @@ impl Coord {
             // and the line is routed all the same.
             self.machine_step(Input::Enter, now);
         }
+        self.route_line(text, started, to_cards, now);
+    }
+
+    /// One command's words, typed or said: the rules, then the model router.
+    fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
         let transcript = transcript(text);
         let ctx = Context {
             list_pending: self

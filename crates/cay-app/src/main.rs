@@ -81,6 +81,10 @@ fn main() -> std::process::ExitCode {
             manifest: Manifest::shipped(),
             cfg: Default::default(),
             own_pid: std::process::id(),
+            stt_exe: std::env::current_exe()
+                .ok()
+                .and_then(|me| Some(me.parent()?.join("cay-stt.exe")))
+                .unwrap_or_default(),
         }),
     });
     let Ok(thread) = std::thread::Builder::new()

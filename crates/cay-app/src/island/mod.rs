@@ -52,6 +52,7 @@ pub enum UiEvent {
     OpenTextBox,
     /// A tap while a card shows: give it focus.
     FocusIsland,
+    /// Words on their way to a skill; empty while speech is still being decoded.
     Thinking {
         transcript: String,
     },

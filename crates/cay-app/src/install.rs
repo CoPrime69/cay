@@ -76,13 +76,34 @@ pub struct Manifest {
     /// The router with the fine-tune merged in. `None` until it is built and published; while it is
     /// `None` the unmodified router is fetched and used.
     pub merged_router: Option<Pinned>,
+    /// Srota and IndicXlit, which only work together.
+    pub speech: Option<SpeechPins>,
     pub cpu: Vec<Pinned>,
     pub cuda: Vec<Pinned>,
     pub vulkan: Vec<Pinned>,
 }
 
+/// What push-to-talk needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechPins {
+    pub srota: Pinned,
+    /// Srota's audio encoder.
+    pub mmproj: Pinned,
+    pub xlit: [Pinned; 3],
+}
+
 const MODELS: &str = "https://huggingface.co/cay-ai/cay/resolve/main";
 const LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11714";
+
+/// An IndicXlit file: in its own folder in the repo, under one flat name in the models folder.
+fn xlit_pin(name: &str, sha256: &str, size: u64) -> Pinned {
+    Pinned {
+        file: format!("indicxlit-{name}"),
+        url: format!("{MODELS}/indicxlit/{name}"),
+        sha256: sha256.into(),
+        size,
+    }
+}
 
 fn pinned(base: &str, file: &str, sha256: &str, size: u64) -> Pinned {
     Pinned {
@@ -115,6 +136,37 @@ impl Manifest {
                 "79af934e4286fdaf2c78f0c72730512edab20cec4845373882a02a1fbd3f98db",
                 1_107_408_704,
             )),
+            speech: Some(SpeechPins {
+                srota: pinned(
+                    MODELS,
+                    "srota-0.6b-hinglish-188ae2b6-Q8_0.gguf",
+                    "ca18ec8f0dd9583307da3ac06170fa67e222778b7525ebacdb27f5180f07843f",
+                    639_444_000,
+                ),
+                mmproj: pinned(
+                    MODELS,
+                    "mmproj-srota-0.6b-hinglish-188ae2b6-Q8_0.gguf",
+                    "ba1c70e3a96620e834d18618c8adc78486439f304a14ebad40ab5b0a53f281a2",
+                    214_393_536,
+                ),
+                xlit: [
+                    xlit_pin(
+                        "encoder.onnx",
+                        "33253fbdf96d7b48427a58fcbce87f6d729f95b155019b3189d31cd80decc002",
+                        5_185_884,
+                    ),
+                    xlit_pin(
+                        "decoder.onnx",
+                        "b9dd0c2e03c7ea5d148171560980dc16c219f5d4cccab1a5d7ae2023bca699e9",
+                        6_769_324,
+                    ),
+                    xlit_pin(
+                        "vocab.json",
+                        "660e59922425047f6fe4e7f68b546fd8e8fa45a7fc56ee24a767ab4a66fcae04",
+                        10_065,
+                    ),
+                ],
+            }),
             cpu: vec![pinned(
                 LLAMA,
                 "llama-b11714-bin-win-cpu-x64.zip",
@@ -352,6 +404,8 @@ pub struct Installed {
     /// The router in use has the fine-tune merged in.
     pub merged: bool,
     pub small_router: Option<PathBuf>,
+    /// Srota's model and audio encoder, when IndicXlit is there too.
+    pub srota: Option<(PathBuf, PathBuf)>,
     pub cpu_exe: Option<PathBuf>,
     pub gpu_exe: Option<(Build, PathBuf)>,
     pub slots: PathBuf,
@@ -369,6 +423,11 @@ impl Installed {
             whole(&at, p.size).then_some(at)
         };
         let merged = manifest.merged_router.as_ref().and_then(file);
+        let srota = manifest
+            .speech
+            .as_ref()
+            .filter(|s| s.xlit.iter().all(|p| file(p).is_some()))
+            .and_then(|s| Some((file(&s.srota)?, file(&s.mmproj)?)));
         let gpu_exe = [Build::Cuda, Build::Vulkan]
             .into_iter()
             .find_map(|b| exe(b).map(|e| (b, e)));
@@ -376,6 +435,7 @@ impl Installed {
             merged: merged.is_some(),
             router: merged.or_else(|| file(&manifest.router)),
             small_router: file(&manifest.small_router),
+            srota,
             cpu_exe: exe(Build::Cpu),
             gpu_exe,
             slots: layout.slots(),
@@ -393,12 +453,16 @@ impl Installed {
         if self.small_router.is_some() && (self.cpu_exe.is_some() || self.gpu_exe.is_some()) {
             out.insert(Component::SmallRouter);
         }
+        if self.srota.is_some() && (self.cpu_exe.is_some() || self.gpu_exe.is_some()) {
+            out.insert(Component::Srota);
+        }
         out
     }
 
     /// Whether any router can run; without one only rule commands work.
     pub fn can_route(&self) -> bool {
-        !self.components().is_empty()
+        let c = self.components();
+        c.contains(&Component::Router) || c.contains(&Component::SmallRouter)
     }
 
     /// The backend a child runs on, for the plan's source.
@@ -419,29 +483,57 @@ impl Installed {
         crypto: &dyn Crypto,
         seen: &mut Verified,
     ) -> Option<LaunchSpec> {
-        let pin = match spec.kind {
-            Child::Router if self.merged => manifest.merged_router.as_ref()?,
-            Child::Router => &manifest.router,
-            Child::SmallRouter => &manifest.small_router,
-            Child::Srota | Child::Vision | Child::Stt => return None,
+        let pins = match spec.kind {
+            Child::Router if self.merged => vec![manifest.merged_router.as_ref()?],
+            Child::Router => vec![&manifest.router],
+            Child::SmallRouter => vec![&manifest.small_router],
+            Child::Srota => {
+                let s = manifest.speech.as_ref()?;
+                vec![&s.srota, &s.mmproj]
+            }
+            Child::Vision | Child::Stt => return None,
         };
         let build = match spec.on {
             Placement::Gpu => self.gpu_exe.as_ref()?.0,
             Placement::Cpu => Build::Cpu,
         };
-        let intact = seen.file(crypto, &layout.model(&pin.file), &pin.sha256)
+        let intact = pins
+            .iter()
+            .all(|p| seen.file(crypto, &layout.model(&p.file), &p.sha256))
             && build_intact(layout, manifest, build, crypto, seen);
         if intact { self.line(spec) } else { None }
+    }
+
+    /// The speech worker's launch line once IndicXlit passes its hashes. `None`, a failed load, otherwise.
+    pub fn stt_line(
+        layout: &Layout,
+        manifest: &Manifest,
+        crypto: &dyn Crypto,
+        seen: &mut Verified,
+        exe: &Path,
+    ) -> Option<LaunchSpec> {
+        let pins = &manifest.speech.as_ref()?.xlit;
+        pins.iter()
+            .all(|p| seen.file(crypto, &layout.model(&p.file), &p.sha256))
+            .then(|| LaunchSpec {
+                exe: exe.to_path_buf(),
+                args: vec!["--xlit".into(), layout.root.join("models").into_os_string()],
+                ..LaunchSpec::default()
+            })
     }
 
     /// The launch line of a child, or `None` when this PC cannot start it. It reads no file: Cay starts
     /// a child through [`Self::verified_line`].
     pub fn line(&self, spec: &ChildSpec) -> Option<LaunchSpec> {
-        let model = match spec.kind {
-            Child::Router => self.router.clone()?,
-            Child::SmallRouter => self.small_router.clone()?,
-            // The speech worker and the other models arrive with their own paths.
-            Child::Srota | Child::Vision | Child::Stt => return None,
+        let (model, mmproj) = match spec.kind {
+            Child::Router => (self.router.clone()?, None),
+            Child::SmallRouter => (self.small_router.clone()?, None),
+            Child::Srota => {
+                let (model, mmproj) = self.srota.clone()?;
+                (model, Some(mmproj))
+            }
+            // Vision arrives with its own path; the speech worker is no `llama-server`.
+            Child::Vision | Child::Stt => return None,
         };
         let (exe, device) = match spec.on {
             Placement::Gpu => {
@@ -457,7 +549,7 @@ impl Installed {
             &ServerFiles {
                 exe,
                 model,
-                mmproj: None,
+                mmproj,
                 slot_dir: Some(self.slots.clone()),
                 device,
                 cores: self.cores,
@@ -490,6 +582,11 @@ mod tests {
             router: p("router.gguf", 3),
             small_router: p("small.gguf", 2),
             merged_router: None,
+            speech: Some(SpeechPins {
+                srota: p("srota.gguf", 4),
+                mmproj: p("mmproj.gguf", 5),
+                xlit: [p("x1", 1), p("x2", 1), p("x3", 1)],
+            }),
             cpu: vec![p("cpu.zip", 1)],
             cuda: vec![p("cuda.zip", 1), p("rt.zip", 1)],
             vulkan: vec![p("vk.zip", 1)],
@@ -613,6 +710,71 @@ mod tests {
         assert!(seen.file(&c, &path, &hash), "the first answer stands");
         fs::write(&path, [0u8, 0, 0]).unwrap();
         assert!(!seen.file(&c, &path, &hash), "a changed file is read again");
+    }
+
+    /// A data folder with Srota, IndicXlit and a CPU build, whose hashes pass.
+    fn with_speech(name: &str) -> (Layout, Manifest) {
+        let l = Layout { root: temp(name) };
+        let mut m = manifest();
+        put_build(&l, &m, Build::Cpu);
+        let s = m.speech.as_mut().unwrap();
+        s.srota.sha256 = hash_of(&[0; 4]);
+        s.mmproj.sha256 = hash_of(&[0; 5]);
+        put_model(&l, "srota.gguf", 4);
+        put_model(&l, "mmproj.gguf", 5);
+        for x in ["x1", "x2", "x3"] {
+            put_model(&l, x, 1);
+        }
+        (l, m)
+    }
+
+    #[test]
+    fn srota_starts_with_its_audio_encoder_once_both_pass_their_hashes() {
+        let (l, m) = with_speech("srota-ok");
+        let i = Installed::scan(&l, &m);
+        assert_eq!(i.components(), [Component::Srota].into());
+        assert!(!i.can_route(), "speech alone routes nothing");
+        let want = spec(Child::Srota, Placement::Cpu);
+        let mut seen = Verified::default();
+        let line = i
+            .verified_line(&want, &l, &m, &crypto(), &mut seen)
+            .unwrap();
+        let at = line.args.iter().position(|a| a == "--mmproj").unwrap();
+        assert_eq!(line.args[at + 1], l.model("mmproj.gguf").into_os_string());
+
+        fs::write(l.model("mmproj.gguf"), [9u8; 5]).unwrap();
+        let mut seen = Verified::default();
+        assert_eq!(i.verified_line(&want, &l, &m, &crypto(), &mut seen), None);
+    }
+
+    #[test]
+    fn the_worker_starts_only_when_indicxlit_passes_its_hashes() {
+        let (l, mut m) = with_speech("stt-hash");
+        let exe = Path::new("cay-stt.exe");
+        let line =
+            |m: &Manifest| Installed::stt_line(&l, m, &crypto(), &mut Verified::default(), exe);
+        assert_eq!(line(&m), None);
+        for (pin, name) in m
+            .speech
+            .as_mut()
+            .unwrap()
+            .xlit
+            .iter_mut()
+            .zip(["x1", "x2", "x3"])
+        {
+            pin.sha256 = hash_of(&[0]);
+            assert_eq!(pin.file, name);
+        }
+        let got = line(&m).unwrap();
+        assert_eq!(got.exe, exe);
+        assert_eq!(got.args[1], l.root.join("models").into_os_string());
+    }
+
+    #[test]
+    fn srota_does_not_count_without_romanising() {
+        let (l, m) = with_speech("srota-noxlit");
+        fs::remove_file(l.model("x2")).unwrap();
+        assert!(Installed::scan(&l, &m).components().is_empty());
     }
 
     #[test]

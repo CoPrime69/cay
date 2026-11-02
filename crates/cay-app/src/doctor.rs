@@ -80,6 +80,12 @@ fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter]) -> Vec<Item<'m>> {
     items.push(Item::Model(&manifest.small_router));
     if builds.len() > 1 {
         items.push(Item::Model(manifest.best_router()));
+        // Speech asks for a usable GPU for now; typing and the rules never need it.
+        if let Some(s) = &manifest.speech {
+            items.push(Item::Model(&s.srota));
+            items.push(Item::Model(&s.mmproj));
+            items.extend(s.xlit.iter().map(Item::Model));
+        }
     }
     items
 }
@@ -357,7 +363,7 @@ mod tests {
         assert!(text.contains("llama.cpp build (cpu)"), "{text}");
         assert!(text.contains("from huggingface.co"), "{text}");
         assert!(text.contains("from github.com"), "{text}");
-        assert!(text.contains("To fetch: 2.18 GB"), "{text}");
+        assert!(text.contains("To fetch: 3.05 GB"), "{text}");
         assert!(text.contains("NVIDIA's CUDA EULA"), "{text}");
     }
 
@@ -369,6 +375,29 @@ mod tests {
         assert!(!text.contains("cuda"), "{text}");
         assert!(!text.contains("EULA"), "{text}");
         assert!(text.contains("0.6b"), "{text}");
+    }
+
+    #[test]
+    fn a_usable_gpu_also_gets_speech_and_a_pc_without_one_does_not() {
+        let m = Manifest::shipped();
+        let text = listed(
+            &Layout {
+                root: temp("speech"),
+            },
+            &m,
+            &nvidia(),
+        );
+        assert!(text.contains("srota-0.6b-hinglish"), "{text}");
+        assert!(text.contains("mmproj-srota"), "{text}");
+        assert!(text.contains("indicxlit-encoder.onnx"), "{text}");
+        let text = listed(
+            &Layout {
+                root: temp("no-speech"),
+            },
+            &m,
+            &[],
+        );
+        assert!(!text.contains("srota"), "{text}");
     }
 
     #[test]
@@ -405,6 +434,7 @@ mod tests {
             router: pin(1, "router.gguf", b"unused"),
             small_router: pin(small_s.port, "small.gguf", &small),
             merged_router: None,
+            speech: None,
             cpu: vec![pin(zip_s.port, "cpu.zip", &zip)],
             cuda: vec![],
             vulkan: vec![],
@@ -446,6 +476,7 @@ mod tests {
             router: pin(1, "router.gguf", b"unused"),
             small_router: pin(s.port, "small.gguf", &small),
             merged_router: None,
+            speech: None,
             cpu: vec![],
             vulkan: vec![],
             cuda: vec![],
@@ -491,6 +522,7 @@ mod tests {
             router: pin(1, "router.gguf", b"unused"),
             small_router: pin(small_s.port, "small.gguf", &small),
             merged_router: None,
+            speech: None,
             cpu: vec![pin(zip_s.port, "cpu.zip", &bytes)],
             cuda: vec![],
             vulkan: vec![],
@@ -517,6 +549,7 @@ mod tests {
             router: pin(1, "router.gguf", b"unused"),
             small_router: pin(good.port, "small.gguf", &small),
             merged_router: None,
+            speech: None,
             cpu: vec![pin(gone.port, "cpu.zip", b"x")],
             cuda: vec![],
             vulkan: vec![],
