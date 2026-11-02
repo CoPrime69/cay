@@ -52,13 +52,14 @@
     {
       name: 'Send a message',
       steps: [
-        { cap: 'Hold the hotkey and say it.', ms: 3000, mode: 'listen', scene: 'none', heard: 'Text Mom that I’m running about 20 minutes late, don’t wait for dinner' },
-        { cap: 'Cay works out who and what.', ms: 1500, mode: 'line', mood: 'think', scene: 'none', line: 'Text Mom: running 20 min late', tail: 'finding Mom…' },
-        { cap: 'It opens the app on your PC.', ms: 1600, mode: 'line', mood: 'work', scene: 'app', line: 'Opening WhatsApp', tail: 'step 1 of 3' },
-        { cap: 'It finds the right chat.', ms: 1600, mode: 'line', mood: 'work', scene: 'chat', line: 'Opening chat with Mom', tail: 'step 2 of 3' },
-        { cap: 'It types it, then waits for your yes.', ms: 3200, mode: 'card', mood: 'need', scene: 'type', line: 'Check this before I send it', color: AMB,
+        { cap: 'Hold the hotkey and say it.', ms: 3000, mode: 'listen', scene: 'none', cam: 'full', heard: 'Text Mom that I’m running about 20 minutes late, don’t wait for dinner' },
+        { cap: 'Cay works out who and what.', ms: 1500, mode: 'line', mood: 'think', scene: 'none', cam: 'full', line: 'Text Mom: running 20 min late', tail: 'finding Mom…' },
+        { cap: 'It opens the app on your PC.', ms: 1800, mode: 'line', mood: 'work', scene: 'app', cam: 'full', line: 'Opening WhatsApp', tail: 'step 1 of 3' },
+        { cap: 'It finds the right chat.', ms: 1800, mode: 'line', mood: 'work', scene: 'chat', cam: 'full', line: 'Opening chat with Mom', tail: 'step 2 of 3' },
+        { cap: 'It types your message.', ms: 2800, mode: 'line', mood: 'work', scene: 'type', cam: 'chat', line: 'Typing your message', tail: 'step 3 of 3' },
+        { cap: 'Anything that sends waits for your yes.', ms: 3000, mode: 'card', mood: 'need', scene: 'confirm', cam: 'card', line: 'Check this before I send it', color: AMB,
           card: card('WhatsApp → Mom ❤', '(Personal)', msg('I’m running 20 minutes late, don’t wait for dinner.'), [['Cancel'], ['Send it', 1]]) },
-        { cap: 'Then it tells you it’s done.', ms: 2200, mode: 'line', mood: 'done', scene: 'sent', line: 'Sent to Mom ❤', color: GRN }
+        { cap: 'Then it sends, and Cay tells you.', ms: 2200, mode: 'line', mood: 'done', scene: 'sent', cam: 'chat', line: 'Sent to Mom ❤', color: GRN }
       ]
     }
   ];
@@ -79,43 +80,46 @@
   var composeTimer = null;
 
   // What the desktop behind the island shows at each step:
-  // none = empty desktop, app = WhatsApp opens, chat = Mom's chat opens,
-  // type = Cay types the message, sent = the message lands in the chat.
+  // none = empty desktop, app = WhatsApp opens full screen, chat = Mom's chat opens,
+  // type = Cay types the message, confirm = it waits for "Send it", sent = it lands.
+  var ORDER = ['none', 'app', 'chat', 'type', 'confirm', 'sent'];
   function scene(name, instant) {
-    var order = ['none', 'app', 'chat', 'type', 'sent'];
-    var k = order.indexOf(name);
+    var k = ORDER.indexOf(name);
     canvas.classList.toggle('app-open', k >= 1);
     canvas.classList.toggle('chat-open', k >= 2);
-    canvas.classList.toggle('sent', k >= 4);
-    if (k === 3) compose('type', instant);
-    else compose('clear');
+    canvas.classList.toggle('sent', k >= 5);
+    compose(k === 3 ? 'type' : k === 4 ? 'confirm' : 'clear', instant);
   }
 
-  // The chat window behind the island: Cay types the message into the box,
-  // waits for "Send it", then the message lands in the thread.
+  // The message box in Mom's chat: Cay types into it, waits for "Send it", then it clears.
   function compose(mode, instant) {
     clearInterval(composeTimer);
     canvas.classList.remove('press');
+    var n = SENT_TEXT.length;
+    // Keep the end of the text in view once it is longer than the box.
+    function draw(i) { composeBox.innerHTML = '<span>' + esc(SENT_TEXT.slice(0, i)) + '</span>'; composeBox.scrollLeft = composeBox.scrollWidth; }
     if (mode === 'clear') {
       canvas.classList.remove('typing', 'ready');
       composeBox.innerHTML = '<span class="ph">Type a message</span>';
       return;
     }
-    // mode === 'type'
     canvas.classList.add('typing');
-    var i = 0, tick = 0, n = SENT_TEXT.length;
-    function draw() { composeBox.innerHTML = '<span>' + esc(SENT_TEXT.slice(0, i)) + '</span>'; }
-    if (instant || reduce) { i = n; draw(); canvas.classList.add('ready'); return; }
-    composeBox.innerHTML = '<span></span>';
+    var i = 0, tick = 0;
+    if (mode === 'confirm' || instant || reduce) { i = n; draw(i); canvas.classList.add('ready'); }
+    else draw(0);
+    if (instant || reduce) return;
     composeTimer = setInterval(function () {
       if (!playing) return;
       tick++;
-      if (i < n) { i = Math.min(n, i + 2); draw(); if (i >= n) canvas.classList.add('ready'); }
-      // About half a second before the step ends, "Send it" gets pressed.
-      if (tick === 40) {
+      if (mode === 'type') {
+        // Start once the view has settled on the chat.
+        if (tick > 12 && i < n) { i = Math.min(n, i + 2); draw(i); if (i >= n) { canvas.classList.add('ready'); clearInterval(composeTimer); } }
+      } else if (tick === 40) {
+        // Just before the step ends, "Send it" gets pressed.
         var go = isl.querySelector('.acts .go');
         if (go) go.classList.add('press');
         canvas.classList.add('press');
+        clearInterval(composeTimer);
       }
     }, 60);
   }
@@ -278,23 +282,31 @@
     }
   }
 
-  // ---------- Zoom: the laptop shows whole, then the screen zooms to the island ----------
-  var zoomed = false;
+  // ---------- Camera: frames a part of the 1000 x 625 desktop ----------
+  // full = the whole screen with the taskbar, chat = Mom's chat and the message box,
+  // card = the island's check card with the chat below it.
+  var CAM = { full: [0, 0, 1000, 625], chat: [280, 175, 720, 450], card: [140, 0, 720, 450] };
+  var cam = 'full';
   function fit() {
-    var w = stage.clientWidth;
-    var out = w / 1000;
-    // Zoom part of the way: the island gets readable, but the desktop and its window stay in view.
-    var inn = w / (w < 500 ? 540 : 700);
-    stage.style.setProperty('--z', (zoomed ? Math.max(inn, out) : out).toFixed(4));
+    var sw = stage.clientWidth, sh = stage.clientHeight, r = CAM[cam];
+    var z = Math.min(sw / r[2], sh / r[3]);
+    var tx = sw / 2 - (r[0] + r[2] / 2) * z, ty = sh / 2 - (r[1] + r[3] / 2) * z;
+    tx = Math.min(0, Math.max(sw - 1000 * z, tx));
+    ty = Math.min(0, Math.max(sh - 625 * z, ty));
+    stage.style.setProperty('--z', z.toFixed(4));
+    stage.style.setProperty('--tx', tx.toFixed(1) + 'px');
+    stage.style.setProperty('--ty', ty.toFixed(1) + 'px');
+    // On small screens the island grows a little so its words stay readable.
+    stage.style.setProperty('--is', Math.max(1, Math.min(2, 0.62 / z)).toFixed(3));
   }
-  function zoom(z) { zoomed = z; fit(); }
+  function camera(c) { if (CAM[c] && c !== cam) { cam = c; fit(); } }
   window.addEventListener('resize', fit);
 
   // step === -1 means "between runs": zoomed out, nothing highlighted.
   function go(i) {
     clearTimeout(timer);
-    if (!zoomed) zoom(true);
     step = i; elapsed = 0;
+    camera(FLOWS[flow].steps[i].cam);
     markList();
     show(FLOWS[flow].steps[step], !playing);
     schedule();
@@ -313,21 +325,22 @@
     clearTimeout(timer);
     step = -1; markList();
     scene('none');
-    zoom(true);
-    timer = setTimeout(function () { if (playing) go(0); }, reduce ? 0 : 1200);
+    camera('full');
+    timer = setTimeout(function () { if (playing) go(0); }, reduce ? 0 : 700);
   }
 
   function next() {
     elapsed = 0;
     if (step < FLOWS[flow].steps.length - 1) { go(step + 1); return; }
-    // End of the run: the island rests, the view zooms back out, then it plays again.
+    // End of the run: the view zooms back out with "Sent" still showing,
+    // then the island rests, and the demo plays again.
+    camera('full');
     timer = setTimeout(function () {
       rest();
       step = -1;
       list.querySelectorAll('.d-step').forEach(function (b) { b.classList.add('done'); b.classList.remove('now'); b.querySelector('.fg').style.strokeDashoffset = '0'; });
-      setTimeout(function () { zoom(false); }, 500);
-      timer = setTimeout(function () { if (playing) startRun(); }, 3600);
-    }, 400);
+      timer = setTimeout(function () { if (playing) startRun(); }, 2600);
+    }, 1800);
   }
 
   function setPlaying(p) {
