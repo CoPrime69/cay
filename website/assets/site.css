@@ -518,7 +518,21 @@ h1, h2, h3 { text-wrap: balance; }
 .d-taskbar .tb-start { width: 26px; height: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .d-taskbar .tb-start i { background: #4A5470; border-radius: 1.5px; }
 .d-taskbar .tb-app { width: 30px; height: 30px; border-radius: 8px; background: #DADEE7; }
-.d-taskbar .tb-app.on { background: #C6CCDA; box-shadow: inset 0 -3px 0 #4A5470; }
+.d-taskbar .tb-app.on, .d-taskbar .tb-wa { background: #C6CCDA; box-shadow: inset 0 -3px 0 #4A5470; }
+.d-taskbar .tb-wa { background: #BFE8D2; transition: background 300ms, box-shadow 300ms; }
+/* With the script running, the desktop starts empty and each step shows up in turn. */
+.d-pick { display: none; }
+.demo.ready .d-taskbar .tb-wa { box-shadow: none; }
+.demo.ready .d-canvas.app-open .tb-wa { box-shadow: inset 0 -3px 0 #2BA39A; }
+.demo.ready .d-win { opacity: 0; transform: translateY(24px) scale(0.96); transform-origin: 50% 100%; transition: opacity 280ms ease-out, transform 520ms var(--ease); }
+.demo.ready .d-canvas.app-open .d-win { opacity: 1; transform: none; }
+.demo.ready .d-thread { position: relative; }
+.demo.ready .d-th, .demo.ready .d-thread .m.in, .demo.ready .d-compose { opacity: 0; transition: opacity 260ms ease-out; }
+.demo.ready .d-canvas.chat-open .d-th, .demo.ready .d-canvas.chat-open .d-thread .m.in, .demo.ready .d-canvas.chat-open .d-compose { opacity: 1; }
+.demo.ready .d-pick { display: flex; position: absolute; inset: 0; align-items: center; justify-content: center; font-size: 14px; color: #9AA1B2; transition: opacity 200ms; }
+.demo.ready .d-canvas.chat-open .d-pick { opacity: 0; }
+.demo.ready .d-list .c { transition: background 250ms, color 250ms; }
+.demo.ready .d-canvas:not(.chat-open) .d-list .c.on { background: transparent; color: #4A5470; font-weight: 400; }
 .d-taskbar .tb-clock { position: absolute; right: 18px; font-size: 13px; color: #4A5470; font-weight: 600; }
 .d-base { position: relative; height: clamp(10px, 1.8vw, 16px); margin: 0 -6%; background: linear-gradient(180deg, #DCDFE6 0%, #B4B9C5 100%); border-radius: 2px 2px 14px 14px / 2px 2px 100% 100%; }
 .d-base span { position: absolute; top: 0; left: 50%; width: 16%; height: 40%; margin-left: -8%; border-radius: 0 0 8px 8px; background: #A7ADBA; }
