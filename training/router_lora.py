@@ -664,6 +664,7 @@ def main(argv=None):
         parser.error(f"no profile {args.profile}")
     if args.run is None:
         parser.error("--run is needed")
+    config["base"] = config[config["profile"][args.profile].get("base", "base")]
     data_dir = args.run / "data"
     train_jsonl = data_dir / "train.jsonl"
     finished = True
