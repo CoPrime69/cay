@@ -106,11 +106,12 @@ def generate_train(out_dir, lock_path=COMMANDS_LOCK):
         raise LoraError("the generated data differs from the committed lock")
     inputs = gen_commands.load_inputs()
     extra = tomllib.loads(EXTRA_TEMPLATES.read_text(encoding="utf-8"))
-    more = tomllib.loads(EXTRA_TEMPLATES.with_name("templates_extra2.toml").read_text(encoding="utf-8"))
-    extra["pools"] = more["pools"]
-    for skill, by_lang in more["templates"].items():
-        for lang, entries in by_lang.items():
-            extra["templates"].setdefault(skill, {}).setdefault(lang, []).extend(entries)
+    for name in ("templates_extra2.toml", "templates_extra3.toml"):
+        more = tomllib.loads(EXTRA_TEMPLATES.with_name(name).read_text(encoding="utf-8"))
+        extra.setdefault("pools", {}).update(more.get("pools", {}))
+        for skill, by_lang in more["templates"].items():
+            for lang, entries in by_lang.items():
+                extra["templates"].setdefault(skill, {}).setdefault(lang, []).extend(entries)
     rows = gen_commands.generate_extra(inputs, 2 * inputs.settings.rows["train"], extra)
     (out_dir / "extra.jsonl").write_bytes(gen_commands.serialise(rows))
     for split in ("dev", "test"):
