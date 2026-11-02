@@ -240,3 +240,66 @@ back (with a small parser of the format above, written for the tests) to the tem
 with each span on the entity's words, that templates, entities and utterances are disjoint across splits for a
 range of seeds, that every split has each form (with `>` or without) of each skill, that a fixed seed gives
 identical bytes, and that the committed lock file matches the inputs. CI runs them in the `gates` job.
+
+## The Srota fine-tune
+
+`training/srota_finetune.py` teaches Srota to write romanised Hinglish itself, so the runtime romanising step has
+nothing left to do: a LoRA on the decoder's attention, with the audio encoder frozen. It runs on a free Kaggle T4
+(`training/srota_kaggle_kernel.py`), and all data is downloaded inside the kernel. If no checkpoint passes its bars,
+Srota ships as published with the runtime step.
+
+### Data
+
+| Source | Licence | Used |
+| --- | --- | --- |
+| [HiACC](https://zenodo.org/records/15551669) | CC BY 4.0 | `train_split` in training, `val_split` as dev, `test_split` for scoring only |
+| [OpenSLR-104](https://openslr.org/104/) Hindi-English | CC BY-SA 4.0 | the train archive in training, the test archive for scoring only |
+| [Kathbath](https://github.com/AI4Bharat/IndicSUPERB) | CC BY 4.0 | the first Hindi clips of the clean train archive, read as a stream |
+| [IndicXlit](https://github.com/AI4Bharat/IndicXlit) | MIT | the romaniser of the targets and of both sides when scoring |
+
+Left out, with the reason in [ADR-0014](adr/0014-licences.md) where it is a licence: `agarwalayushi/hinglish` and its
+sources without a licence. Mann Ki Baat and Indic Parler-TTS are cleared, but their only source asks for a Hugging Face
+sign-in that the kernel does not have, so this pipeline has no synthetic commands yet. Copies of these sets uploaded to
+Kaggle by other people are not used: where their files came from cannot be checked.
+
+Targets are the transcripts with their Devanagari spans romanised. `training/romanise_overrides.tsv` sets the spelling
+of common short words, because IndicXlit's greedy output for them is often an English look-alike (`key` for के, `caro` for
+करो). The table applies to targets, references and hypotheses alike.
+
+A train clip is dropped if its audio hash or normalised transcript matches a clip in HiACC's test or validation split or
+OpenSLR-104's test archive. HiACC's own split shares every speaker between train and test, so 20% of its speakers (the
+same ones in every run, chosen by hash) leave training, and the bar reads the test clips of those speakers. OpenSLR-104
+speakers who are also in its test archive leave training too. `data_report.json` in the run folder counts all of this.
+Srota itself was trained on HiACC's train split, so for a model that descends from it those speakers are new only in
+this fine-tune; Svarah is the set with speakers neither has seen.
+
+About a quarter of the clips carry a prompt with an entity list, rare words of their own text among rare words of other
+clips, so that name biasing keeps working. HiACC comes three times per epoch and clips up to 4 s twice.
+
+### Running it
+
+```
+python training/srota_finetune.py package --out <folder> --owner <kaggle user>
+cd <folder>
+kaggle datasets create -p dataset          # later runs: kaggle datasets version -p dataset -m "<what changed>"
+kaggle kernels push -p kernel-smoke        # every source, 12 steps with a stop and a resume, scoring on a few clips
+kaggle kernels status <kaggle user>/cay-srota-finetune-smoke
+kaggle kernels push -p kernel-run          # only after the smoke kernel has passed
+kaggle kernels output <kaggle user>/cay-srota-finetune-run -p <run folder>
+```
+
+The run uses batch 4 with 4 accumulated steps, and it first takes one step on the longest clips, so a run that cannot fit
+stops at once. A batch that runs out of memory later is skipped and counted. A session stops itself after 8.5 hours with
+its checkpoints in the output. To go on, write the package again with `--resume`, which attaches the kernel's own last
+output, and push `kernel-run`.
+
+### Scoring
+
+`score` decodes HiACC's and OpenSLR-104's test clips with Srota as published and with the adapter that had the best dev
+loss, then writes `scores.json` and the hypotheses. WER and CER are `crates/cay-bench`'s definitions with both sides
+romanised; the Latin share is read from what the model wrote, before any romanising. The kernel judges two bars: WER at
+most 14% on HiACC's held-out speakers, and at least 98% of words in Latin script. The bars it cannot measure are listed
+as open in `scores.json`: synthetic commands, Svarah, name recall, and the final-transcript time on the target machine.
+
+Weights that descend from OpenSLR-104 or Srota are published under CC BY-SA 4.0 and credit Qwen3-ASR, Srota and every
+dataset above (ADR-0014).
