@@ -73,6 +73,10 @@ fn helper() {
         Some("handle") => use_handle(),
         Some("handle_count") => count_handles(),
         Some("console") => console_processes(),
+        Some("stdout") => {
+            print!("x");
+            0
+        }
         _ => 99,
     };
     std::process::exit(code);
@@ -483,6 +487,20 @@ fn only_the_stdin_pipe_is_inherited() {
         .expect("helper did not exit");
     assert_eq!(exit_code(child.pid), 0, "5: stdin did not arrive");
     assert!(!signaled(&event), "an unrelated inheritable handle leaked");
+}
+
+#[test]
+fn a_child_writes_to_the_stdout_it_was_given() {
+    let (mut from_child, child_out) = std::io::pipe().unwrap();
+    let mut spec = helper_spec("stdout");
+    spec.stdout = Some(PipeHandle(child_out.as_raw_handle() as u64));
+    let child = WinProcesses.launch(&spec).unwrap();
+    drop(child_out);
+    let mut got = String::new();
+    std::io::Read::read_to_string(&mut from_child, &mut got).unwrap();
+    // The helper is a test binary, whose harness prints too.
+    assert!(got.contains('x'), "{got}");
+    drop(child);
 }
 
 #[test]
