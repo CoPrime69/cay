@@ -1,0 +1,1451 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use cay_core::router::alias::Aliases;
+use cay_core::router::l0::Rules;
+use cay_core::router::normalise::Lexicon;
+use cay_core::sched::TYPING_QUIET;
+use cay_core::skills::SkillRegistry;
+use cay_platform::fakes::{self, Fakes};
+use cay_platform::{Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId};
+use cay_skill_api::args::Args;
+use cay_skill_api::card::{CardKind, Fingerprint, Reply};
+use cay_skill_api::class::ActionClass;
+use cay_skill_api::ids::{AliasId, CardId, TaskId};
+use cay_skill_api::lock::Lock;
+use cay_skill_api::manifest::{Manifest, ManifestSet};
+use cay_skill_api::skill::{
+    Ctx, MemoryView, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError, TargetDesc,
+    UndoRecord, Verified,
+};
+use cay_skill_api::text::UserText;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+
+use super::*;
+use crate::island::{UiCommand, UiEvent};
+
+const ARM: Duration = cay_core::exec::gate::ARM_DELAY;
+const WAIT: Duration = Duration::from_secs(10);
+
+const HOTKEY: Chord = Chord {
+    mods: Mods {
+        ctrl: true,
+        alt: true,
+        shift: false,
+        win: false,
+    },
+    key: Key::Space,
+};
+const STOP: Chord = Chord {
+    mods: Mods {
+        ctrl: true,
+        alt: true,
+        shift: true,
+        win: false,
+    },
+    key: Key::Backspace,
+};
+const ESC: Chord = Chord {
+    mods: Mods {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        win: false,
+    },
+    key: Key::Escape,
+};
+
+struct NoMemory;
+
+impl MemoryView for NoMemory {
+    fn fact(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn aliases(&self, _: &str) -> Vec<(AliasId, String, String, bool)> {
+        Vec::new()
+    }
+    fn place(&self, _: &str, _: Option<&str>) -> Option<String> {
+        None
+    }
+}
+
+/// A skill the tests script: what it says it would do, and a count of how often it acts.
+struct Probe {
+    toml: String,
+    manifest: Manifest,
+    class: ActionClass,
+    locks: Vec<Lock>,
+    verified: Verified,
+    fail: Option<&'static str>,
+    undo: Option<UndoRecord>,
+    runs: Arc<AtomicUsize>,
+    undone: Arc<AtomicUsize>,
+    /// While this is locked, `run` waits; it stops early if cancelled.
+    gate: Option<Arc<Mutex<()>>>,
+}
+
+impl Probe {
+    fn new(toml: &str, class: ActionClass) -> Probe {
+        Probe {
+            toml: toml.to_string(),
+            manifest: Manifest::from_toml(toml).unwrap(),
+            class,
+            locks: Vec::new(),
+            verified: Verified::Yes,
+            fail: None,
+            undo: None,
+            runs: Arc::default(),
+            undone: Arc::default(),
+            gate: None,
+        }
+    }
+}
+
+fn hash(ctx: &Ctx, s: &str) -> [u8; 32] {
+    ctx.platform.crypto.sha256(&mut s.as_bytes()).unwrap()
+}
+
+impl Skill for Probe {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    fn check(&self, _: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
+        let target = (self.class == ActionClass::ExternalSend).then(|| Fingerprint::Chat {
+            channel: "WhatsApp".into(),
+            recipient_hash: hash(ctx, "Mom"),
+            account_hash: hash(ctx, "college"),
+            compose_empty: true,
+        });
+        Ok(Precheck {
+            looked_at: None,
+            ok: true,
+            warnings: Vec::new(),
+            locks: self.locks.clone(),
+            sizes: None,
+            needs_foreground: false,
+            target,
+        })
+    }
+    fn preview(&self, _: &Args, _: &Ctx) -> Result<Preview, SkillError> {
+        let send = self.class == ActionClass::ExternalSend;
+        Ok(Preview {
+            title: UserText("Probe".into()),
+            lines: vec![PreviewLine::Kv("Thing".into(), "x".into())],
+            full_text: send.then(|| UserText("on my way".into())),
+            target: send.then(|| TargetDesc {
+                channel: "WhatsApp".into(),
+                recipient: "Mom".into(),
+                account: "college".into(),
+            }),
+            class: self.class,
+        })
+    }
+    fn run(&self, _: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
+        if let Some(gate) = &self.gate {
+            while gate.try_lock().is_err() {
+                if ctx.cancel.is_cancelled() {
+                    return Err(SkillError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        if let Some(why) = self.fail {
+            return Err(SkillError::Precondition(UserText(why.into())));
+        }
+        Ok(Outcome {
+            summary: UserText("did it".into()),
+            output: None,
+            undo: self.undo.clone(),
+            verify_hint: None,
+        })
+    }
+    fn verify(&self, _: &Outcome, _: &Ctx) -> Result<Verified, SkillError> {
+        Ok(self.verified.clone())
+    }
+    fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
+        self.undone.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+const READ: &str = r#"
+id = "t.read"
+short = "r"
+summary = "Read it"
+examples = ["read now"]
+phrases = ["read now"]
+route = "skill"
+side_effect = "read"
+[verify]
+kind = "custom"
+"#;
+
+const FOREGROUND: &str = r#"
+id = "t.front"
+short = "f"
+summary = "Bring it"
+examples = ["front now"]
+phrases = ["front now"]
+route = "skill"
+side_effect = "read"
+locks = ["input"]
+needs_foreground = true
+[verify]
+kind = "custom"
+"#;
+
+const WRITE: &str = r#"
+id = "t.write"
+short = "w"
+summary = "Write it"
+examples = ["write now"]
+phrases = ["write now"]
+route = "skill"
+side_effect = "local_write"
+undo = "custom"
+[verify]
+kind = "custom"
+"#;
+
+const DELETE: &str = r#"
+id = "t.delete"
+short = "d"
+summary = "Delete it"
+examples = ["delete now"]
+phrases = ["delete now"]
+route = "skill"
+side_effect = "destructive"
+[verify]
+kind = "custom"
+"#;
+
+const SEND: &str = r#"
+id = "t.send"
+short = "s"
+summary = "Send it"
+examples = ["message Mom"]
+patterns = ["message {to}"]
+route = "skill"
+side_effect = "external_send"
+drafts = false
+[args]
+to = { kind = "span", description = "who" }
+[verify]
+kind = "custom"
+"#;
+
+struct H {
+    c: Coord,
+    f: Fakes,
+    ui: Receiver<UiEvent>,
+    _cmd: Sender<UiCommand>,
+    events: Vec<UiEvent>,
+    now: Instant,
+    main: HotkeyId,
+    stop: HotkeyId,
+}
+
+fn start(skills: Vec<Probe>) -> H {
+    start_with(skills, |_| {})
+}
+
+fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
+    let (mut platform, f) = fakes::platform();
+    prepare(&mut platform);
+    let manifests = skills
+        .iter()
+        .map(|p| Manifest::from_toml(&p.toml).unwrap())
+        .collect();
+    let set = ManifestSet::new(manifests).unwrap();
+    let objects = skills
+        .into_iter()
+        .map(|p| Arc::new(p) as Arc<dyn Skill>)
+        .collect();
+    let rules = Rules::new(&set, Lexicon::default());
+    let reg = SkillRegistry::new(objects, set).ok().unwrap();
+    let aliases = Aliases::new(Vec::new(), rules.lexicon());
+    let (ui_tx, ui) = unbounded();
+    let (_cmd, cmd_rx) = unbounded();
+    let c = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(reg),
+        rules,
+        aliases,
+        memory: Arc::new(NoMemory),
+        ui: UiLink {
+            events: ui_tx,
+            wake: Box::new(|| {}),
+        },
+        commands: cmd_rx,
+        own_window: Some(WindowId(99)),
+        hotkey: HOTKEY,
+        stop: STOP,
+    });
+    let reg = f.hotkeys.state().registered.clone();
+    let id = |ch: Chord| reg.iter().find(|(_, c)| *c == ch).map(|(i, _)| *i);
+    let (main, stop) = (id(HOTKEY).expect("hotkey"), id(STOP).expect("stop"));
+    H {
+        c,
+        f,
+        ui,
+        _cmd,
+        events: Vec::new(),
+        now: Instant::now(),
+        main,
+        stop,
+    }
+}
+
+impl H {
+    fn tick(&mut self, d: Duration) {
+        self.now += d;
+    }
+
+    fn collect(&mut self) {
+        self.events.extend(self.ui.try_iter());
+    }
+
+    fn line(&mut self, text: &str) {
+        let (now, cmd) = (
+            self.now,
+            UiCommand::Line {
+                text: text.into(),
+                started: self.now,
+                at: self.now,
+                to_cards: false,
+            },
+        );
+        self.c.on_ui(cmd, now);
+        self.collect();
+    }
+
+    fn reply(&mut self, text: &str, started: Instant) {
+        let now = self.now;
+        self.c.on_ui(
+            UiCommand::Line {
+                text: text.into(),
+                started,
+                at: now,
+                to_cards: true,
+            },
+            now,
+        );
+        self.collect();
+    }
+
+    fn press(&mut self, card: CardId, full: bool) {
+        let now = self.now;
+        self.c.on_ui(
+            UiCommand::Press {
+                card,
+                at: now,
+                held_when_shown: false,
+                full_text_shown: full,
+            },
+            now,
+        );
+        self.collect();
+    }
+
+    /// Handles what the workers send until `done` holds.
+    fn until(&mut self, what: &str, done: impl Fn(&[UiEvent]) -> bool) {
+        let limit = Instant::now() + WAIT;
+        while !done(&self.events) {
+            assert!(Instant::now() < limit, "no {what}: {:?}", self.events);
+            if let Ok(e) = self.c.task_events().recv_timeout(Duration::from_millis(20)) {
+                self.now = self.now.max(Instant::now());
+                let now = self.now;
+                self.c.on_task(e, now);
+            }
+            self.collect();
+        }
+    }
+
+    fn card(&mut self) -> Card {
+        self.until("card", |ev| {
+            ev.iter().any(|e| matches!(e, UiEvent::Card(_)))
+        });
+        let i = self
+            .events
+            .iter()
+            .rposition(|e| matches!(e, UiEvent::Card(_)))
+            .unwrap();
+        let UiEvent::Card(c) = self.events.remove(i) else {
+            unreachable!()
+        };
+        *c
+    }
+
+    fn down(&mut self, id: HotkeyId) {
+        let now = self.now;
+        self.c.on_hotkey(HotkeyEvent::Down(id), now);
+        self.collect();
+    }
+
+    fn up(&mut self, id: HotkeyId) {
+        let now = self.now;
+        self.c.on_hotkey(HotkeyEvent::Up(id), now);
+        self.collect();
+    }
+
+    fn timer(&mut self) {
+        let now = self.now;
+        self.c.on_timer(now);
+        self.collect();
+    }
+
+    fn esc_id(&self) -> Option<HotkeyId> {
+        let reg = self.f.hotkeys.state().registered.clone();
+        reg.iter().find(|(_, c)| *c == ESC).map(|(i, _)| *i)
+    }
+}
+
+fn is_error(e: &UiEvent, text: &str) -> bool {
+    matches!(e, UiEvent::Error { line } if line.contains(text))
+}
+
+fn done_line(ev: &[UiEvent]) -> Option<&str> {
+    ev.iter().rev().find_map(|e| match e {
+        UiEvent::Done { line, .. } => Some(line.as_str()),
+        _ => None,
+    })
+}
+
+fn send_probe() -> Probe {
+    Probe::new(SEND, ActionClass::ExternalSend)
+}
+
+fn delete_probe() -> Probe {
+    Probe::new(DELETE, ActionClass::Destructive)
+}
+
+// Hotkeys.
+
+#[test]
+fn both_hotkeys_are_registered_at_start_and_esc_is_not() {
+    let h = start(vec![]);
+    assert_eq!(h.esc_id(), None);
+    assert_eq!(h.f.hotkeys.state().registered.len(), 2);
+}
+
+#[test]
+fn a_taken_hotkey_is_said_and_cay_still_starts() {
+    let (platform, f) = fakes::platform();
+    f.hotkeys
+        .log
+        .fail_next("register", cay_platform::PlatformError::Busy);
+    let set = ManifestSet::new(vec![]).unwrap();
+    let rules = Rules::new(&set, Lexicon::default());
+    let aliases = Aliases::new(Vec::new(), rules.lexicon());
+    let (ui_tx, ui) = unbounded();
+    let (_cmd, cmd_rx) = unbounded();
+    let _c = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
+        rules,
+        aliases,
+        memory: Arc::new(NoMemory),
+        ui: UiLink {
+            events: ui_tx,
+            wake: Box::new(|| {}),
+        },
+        commands: cmd_rx,
+        own_window: None,
+        hotkey: HOTKEY,
+        stop: STOP,
+    });
+    let ev: Vec<UiEvent> = ui.try_iter().collect();
+    assert!(ev.iter().any(|e| is_error(e, "taken")), "{ev:?}");
+}
+
+#[test]
+fn events_for_unregistered_ids_are_dropped() {
+    let mut h = start(vec![]);
+    h.down(HotkeyId(12345));
+    h.up(HotkeyId(12345));
+    assert!(h.events.is_empty(), "{:?}", h.events);
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+}
+
+#[test]
+fn an_unregistered_id_does_not_cancel_a_capture() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.down(HotkeyId(12345));
+    assert_eq!(h.c.machine_phase(), Phase::Pressed);
+}
+
+#[test]
+fn an_up_queued_after_esc_was_freed_does_nothing() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    let esc = h.esc_id().unwrap();
+    h.tick(Duration::from_millis(10));
+    h.down(esc);
+    assert_eq!(h.esc_id(), None);
+    h.events.clear();
+    h.up(esc);
+    assert!(h.events.is_empty());
+}
+
+#[test]
+fn a_disconnected_hotkey_channel_counts_as_every_key_released() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(300));
+    h.timer();
+    assert_eq!(h.c.machine_phase(), Phase::Holding);
+    let now = h.now;
+    h.c.on_hotkeys_gone(now);
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+    assert_eq!(h.esc_id(), None);
+    assert!(
+        h.f.input
+            .log
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("release_all"))
+    );
+}
+
+// Esc is registered only while the listening island shows.
+
+#[test]
+fn esc_is_registered_on_key_down_and_freed_when_the_tap_opens_the_text_box() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    assert!(h.esc_id().is_some());
+    h.tick(Duration::from_millis(50));
+    h.up(h.main);
+    assert_eq!(h.esc_id(), None);
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::OpenTextBox)));
+}
+
+#[test]
+fn esc_is_held_through_push_to_talk_and_freed_at_the_release() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(300));
+    h.timer();
+    assert!(h.esc_id().is_some());
+    h.up(h.main);
+    assert_eq!(h.esc_id(), None);
+}
+
+#[test]
+fn esc_comes_back_for_a_session_and_cancels_it() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(50));
+    h.up(h.main);
+    h.tick(Duration::from_millis(50));
+    h.down(h.main);
+    assert_eq!(h.c.machine_phase(), Phase::Session);
+    let esc = h.esc_id().expect("registered in a session");
+    h.down(esc);
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+    assert_eq!(h.esc_id(), None);
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::ListeningEnded))
+    );
+}
+
+#[test]
+fn esc_taken_by_another_app_leaves_the_capture_working() {
+    let mut h = start(vec![]);
+    h.f.hotkeys
+        .log
+        .fail_next("register", cay_platform::PlatformError::Busy);
+    h.down(h.main);
+    assert_eq!(h.esc_id(), None);
+    assert_eq!(h.c.machine_phase(), Phase::Pressed);
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Listening { .. }))
+    );
+}
+
+#[test]
+fn a_press_with_a_card_showing_registers_no_esc_and_a_tap_focuses_it() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    h.card();
+    h.events.clear();
+    h.down(h.main);
+    assert_eq!(h.esc_id(), None, "no listening island over a card");
+    assert!(
+        !h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Listening { .. }))
+    );
+    h.tick(Duration::from_millis(50));
+    h.up(h.main);
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::FocusIsland)));
+}
+
+#[test]
+fn a_hold_with_no_speech_engine_says_models_are_unavailable() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(300));
+    h.timer();
+    h.up(h.main);
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::ListeningEnded))
+    );
+    assert!(
+        h.events
+            .iter()
+            .any(|e| is_error(e, "Models aren't available"))
+    );
+}
+
+// The typed path.
+
+#[test]
+fn a_typed_miss_says_so() {
+    let mut h = start(vec![]);
+    h.line("make me a sandwich");
+    assert!(
+        h.events
+            .iter()
+            .any(|e| is_error(e, "Models aren't available")),
+        "{:?}",
+        h.events
+    );
+}
+
+#[test]
+fn a_typed_rule_runs_through_scheduler_and_executor_to_done() {
+    let p = Probe::new(READ, ActionClass::Navigate);
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("read now");
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Progress { title, .. } if title == "Read it"))
+    );
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(done_line(&h.events), Some("Done"));
+}
+
+#[test]
+fn a_failed_step_shows_its_sentence() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.fail = Some("That can't be done.");
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.until("error", |ev| {
+        ev.iter().any(|e| is_error(e, "That can't be done."))
+    });
+}
+
+#[test]
+fn a_verify_it_cannot_confirm_is_the_done_line() {
+    let mut p = Probe::new(READ, ActionClass::Navigate);
+    p.verified = Verified::Unknown(UserText("I can't confirm it.".into()));
+    let mut h = start(vec![p]);
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(done_line(&h.events), Some("I can't confirm it."));
+}
+
+#[test]
+fn undo_runs_the_skills_undo_as_a_task_and_says_done() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.undo = Some(UndoRecord::CreatedPath("C:/x".into()));
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.until("done", |e| {
+        e.iter()
+            .any(|x| matches!(x, UiEvent::Done { undo: true, .. }))
+    });
+    let task = h.events.iter().find_map(|e| match e {
+        UiEvent::Done { task, .. } => Some(*task),
+        _ => None,
+    });
+    h.events.clear();
+    let now = h.now;
+    h.c.on_ui(UiCommand::Undo(task.unwrap()), now);
+    h.until("undone", |e| done_line(e).is_some());
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn enter_on_the_text_box_keeps_the_machine_in_step() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(50));
+    h.up(h.main);
+    h.tick(Duration::from_millis(400));
+    h.timer();
+    assert_eq!(h.c.machine_phase(), Phase::Typing);
+    h.line("nothing here");
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+}
+
+#[test]
+fn closing_the_text_box_ends_typing_in_the_machine() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    h.tick(Duration::from_millis(50));
+    h.up(h.main);
+    h.tick(Duration::from_millis(400));
+    h.timer();
+    let now = h.now;
+    h.c.on_ui(UiCommand::TextBoxClosed { esc: true }, now);
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+}
+
+// Cards: the send gate and the arm delay.
+
+#[test]
+fn a_gated_step_shows_its_card_and_does_nothing_until_answered() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    assert_eq!(card.kind, CardKind::Delete);
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pressing_before_the_arm_delay_does_nothing() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    h.now = card.armed_at + ARM - Duration::from_millis(1);
+    h.press(card.id, false);
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pressing_after_the_arm_delay_runs_the_step_once() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::CardGone(id) if *id == card.id))
+    );
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_press_is_judged_at_the_time_of_the_key_not_when_it_arrives() {
+    let p = delete_probe();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    let early = card.armed_at + ARM / 2;
+    h.now = card.armed_at + ARM * 3;
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Press {
+            card: card.id,
+            at: early,
+            held_when_shown: false,
+            full_text_shown: false,
+        },
+        now,
+    );
+    assert!(h.c.has_card(card.id));
+}
+
+#[test]
+fn a_key_held_when_the_card_showed_does_not_press() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    let card = h.card();
+    h.now = card.armed_at + ARM * 2;
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Press {
+            card: card.id,
+            at: now,
+            held_when_shown: true,
+            full_text_shown: false,
+        },
+        now,
+    );
+    assert!(h.c.has_card(card.id));
+}
+
+#[test]
+fn a_typed_reply_counts_only_if_it_started_after_the_arm_delay() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    // Finished long after the card armed, but begun before it: not meant for this card.
+    h.now = card.armed_at + ARM * 10;
+    h.reply("yes", card.armed_at + ARM / 2);
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    // Begun after it armed.
+    h.reply("yes", card.armed_at + ARM);
+    assert!(!h.c.has_card(card.id));
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_expired_card_cannot_be_confirmed_by_a_reply_started_before_it_expired() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    let expires = card.expires.unwrap();
+    h.now = expires + Duration::from_secs(1);
+    h.reply("yes", expires - Duration::from_secs(1));
+    // Not answered: only its timer ends it, as not done.
+    assert!(h.c.has_card(card.id));
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_card_expires_as_not_done_on_its_timer() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    let expires = card.expires.unwrap();
+    assert!(h.c.next_wake().is_some_and(|w| w <= expires));
+    h.now = expires;
+    h.timer();
+    assert!(!h.c.has_card(card.id));
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(done_line(&h.events), Some("not done"));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn yes_never_confirms_a_send_and_says_which_reply_it_needs() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    assert_eq!(card.accepts, Reply::SendIt);
+    h.now = card.armed_at + ARM;
+    h.reply("yes", h.now);
+    assert!(h.c.has_card(card.id));
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Note(n) if n.contains("send it")))
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_send_button_counts_only_once_the_full_text_has_shown() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    assert!(h.c.has_card(card.id));
+    h.press(card.id, true);
+    assert!(!h.c.has_card(card.id));
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn send_it_typed_on_the_card_sends_once() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    h.reply("send it", h.now);
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cancelling_a_send_says_not_sent() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Dismiss {
+            card: card.id,
+            at: now,
+        },
+        now,
+    );
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(done_line(&h.events), Some("Not sent. The draft is kept."));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_line_from_the_text_box_is_never_a_reply() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    h.now = card.armed_at + ARM * 2;
+    h.line("yes");
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_second_card_numbers_both_and_a_bare_yes_asks_which() {
+    let a = delete_probe();
+    let mut b = Probe::new(
+        &DELETE
+            .replace("t.delete", "t.other")
+            .replace("\"d\"", "\"o\"")
+            .replace("delete now", "drop now"),
+        ActionClass::Destructive,
+    );
+    let (ra, rb) = (a.runs.clone(), b.runs.clone());
+    b.class = ActionClass::Destructive;
+    let mut h = start(vec![a, b]);
+    h.line("delete now");
+    let first = h.card();
+    h.events.clear();
+    h.line("drop now");
+    h.until("two numbered", |ev| {
+        ev.iter()
+            .filter(|e| matches!(e, UiEvent::Card(c) if c.number.is_some()))
+            .count()
+            >= 2
+    });
+    h.now = first.armed_at.max(Instant::now()) + ARM;
+    let later = h.now;
+    h.reply("yes", later);
+    assert_eq!(ra.load(Ordering::SeqCst) + rb.load(Ordering::SeqCst), 0);
+    h.reply("yes 2", later);
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(rb.load(Ordering::SeqCst), 1);
+    assert_eq!(ra.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_new_card_tells_the_machine_so_a_tap_focuses_it() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Dismiss {
+            card: card.id,
+            at: now,
+        },
+        now,
+    );
+    h.until("done", |e| done_line(e).is_some());
+    h.events.clear();
+    h.down(h.main);
+    assert!(h.esc_id().is_some(), "no card left");
+}
+
+// The stop.
+
+#[test]
+fn the_stop_hotkey_ends_a_running_task_within_the_deadline() {
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.gate = Some(gate.clone());
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    // Let the worker reach `run`.
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_millis(100) {
+        if let Ok(e) = h.c.task_events().recv_timeout(Duration::from_millis(5)) {
+            let now = Instant::now();
+            h.c.on_task(e, now);
+        }
+    }
+    h.collect();
+    h.events.clear();
+    let pressed = Instant::now();
+    h.down(h.stop);
+    assert!(pressed.elapsed() < cay_core::sched::STOP_DEADLINE);
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Stopped)));
+    assert!(
+        h.f.input
+            .log
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("release_all"))
+    );
+    assert!(
+        h.f.audio
+            .log
+            .calls()
+            .iter()
+            .any(|c| c == &format!("play_cue({:?})", Cue::Stop))
+    );
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+    std::thread::sleep(Duration::from_millis(50));
+    drop(held);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the worker saw the cancel");
+}
+
+#[test]
+fn the_stop_clears_cards_and_nothing_runs_after() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("delete now");
+    let card = h.card();
+    h.down(h.stop);
+    assert!(!h.c.has_card(card.id));
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_stop_button_works_like_the_hotkey() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_ui(UiCommand::Stop, now);
+    h.collect();
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Stopped)));
+}
+
+/// What `release_all` saw of a task's cancel token. A real `release_all` waits behind a worker's
+/// `SendInput`, so the workers must already have been told by then.
+struct ReleaseSpy {
+    token: Arc<Mutex<Option<CancelToken>>>,
+    cancelled_at_release: Arc<Mutex<Option<bool>>>,
+}
+
+impl cay_platform::Input for ReleaseSpy {
+    fn type_text(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: &str,
+        _: &mut dyn FnMut() -> cay_platform::Result<()>,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn key(&self, _: &cay_skill_api::lock::HeldLocks, _: Key, _: Mods) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn click(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: cay_platform::Point,
+        _: cay_platform::Button,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn release_all(&self) {
+        let cancelled = self
+            .token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(CancelToken::is_cancelled);
+        *self.cancelled_at_release.lock().unwrap() = cancelled;
+    }
+    fn last_input_age(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+#[test]
+fn the_stop_tells_every_worker_before_it_touches_the_input_backend() {
+    let token = Arc::new(Mutex::new(None));
+    let cancelled = Arc::new(Mutex::new(None));
+    let spy = ReleaseSpy {
+        token: token.clone(),
+        cancelled_at_release: cancelled.clone(),
+    };
+    let mut h = start_with(vec![delete_probe()], |p| p.input = Box::new(spy));
+    h.line("delete now");
+    h.card();
+    *token.lock().unwrap() = Some(h.c.tasks.values().next().unwrap().cancel.clone());
+    h.down(h.stop);
+    assert_eq!(*cancelled.lock().unwrap(), Some(true));
+}
+
+/// A second skill to delete with, under its own id, letter and phrase.
+fn another_delete(id: &str, short: &str, phrase: &str) -> Probe {
+    let toml = DELETE
+        .replace("t.delete", id)
+        .replace("short = \"d\"", &format!("short = \"{short}\""))
+        .replace("delete now", phrase);
+    Probe::new(&toml, ActionClass::Destructive)
+}
+
+#[test]
+fn a_reply_started_before_the_numbers_changed_counts_for_nothing() {
+    let a = delete_probe();
+    let b = another_delete("t.other", "o", "drop now");
+    let c = another_delete("t.third", "t", "toss now");
+    let runs = [a.runs.clone(), b.runs.clone(), c.runs.clone()];
+    let mut h = start(vec![a, b, c]);
+    h.line("delete now");
+    let first = h.card();
+    h.events.clear();
+    h.line("drop now");
+    let numbered = |ev: &[UiEvent]| {
+        ev.iter()
+            .filter(|e| matches!(e, UiEvent::Card(c) if c.number.is_some()))
+            .count()
+            >= 2
+    };
+    h.until("two numbered", numbered);
+    h.events.clear();
+    // The user starts typing "yes 1", for the first card.
+    h.now = h.now.max(Instant::now()) + ARM * 2;
+    let started = h.now;
+    h.tick(Duration::from_millis(10));
+    // That card goes and a third arrives, which makes the second card number 1.
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Dismiss {
+            card: first.id,
+            at: now,
+        },
+        now,
+    );
+    h.line("toss now");
+    h.until("renumbered", numbered);
+    assert!(h.c.cards.iter().any(|c| c.number == Some(1)));
+    // Every card's own arm delay is long over, so only the renumbering can hold the reply.
+    for c in &mut h.c.cards {
+        c.armed_at = started - ARM;
+    }
+    h.reply("yes 1", started);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        runs.iter().map(|r| r.load(Ordering::SeqCst)).sum::<usize>(),
+        0
+    );
+    assert_eq!(h.c.cards.len(), 2, "no card was answered");
+}
+
+#[test]
+fn a_task_keeps_the_window_of_its_command() {
+    let mut h = start(vec![delete_probe()]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.line("delete now");
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(6)), now);
+    assert_eq!(h.c.tasks.values().next().unwrap().target, Some(WindowId(5)));
+}
+
+#[test]
+fn a_miss_behind_a_card_leaves_nothing_thinking() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    h.card();
+    h.events.clear();
+    h.line("what is this");
+    assert!(
+        h.events.iter().any(|e| matches!(e, UiEvent::Hide)),
+        "the text box left the island thinking: {:?}",
+        h.events
+    );
+}
+
+// Keeping a display change.
+
+fn display_probe() -> Probe {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.undo = Some(UndoRecord::Topology(vec![1, 2, 3]));
+    p
+}
+
+#[test]
+fn a_display_change_nobody_keeps_goes_back_by_itself() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let card = h.card();
+    assert!(card.expires.is_some());
+    assert_eq!(undone.load(Ordering::SeqCst), 0);
+    h.now = card.expires.unwrap();
+    h.timer();
+    h.until("the change undone", |ev| {
+        ev.iter()
+            .filter(|e| matches!(e, UiEvent::Done { .. }))
+            .count()
+            >= 2
+    });
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn keeping_a_display_change_leaves_it() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    assert!(!h.c.has_card(card.id));
+    h.now = card.expires.unwrap() + ARM;
+    h.timer();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(undone.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_stop_during_the_keep_prompt_changes_the_display_back() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.card();
+    h.events.clear();
+    h.down(h.stop);
+    h.until("the change undone", |ev| {
+        ev.iter().any(|e| matches!(e, UiEvent::Done { .. }))
+    });
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn another_task_finishing_does_not_lose_the_way_back() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p, Probe::new(READ, ActionClass::Navigate)]);
+    h.line("write now");
+    let card = h.card();
+    h.events.clear();
+    h.line("read now");
+    h.until("the other task", |e| done_line(e).is_some());
+    h.events.clear();
+    h.now = h.now.max(card.expires.unwrap());
+    h.timer();
+    h.until("the change undone", |e| done_line(e).is_some());
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_second_change_keeps_the_first_way_back() {
+    let p = display_probe();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let first = h.card();
+    h.events.clear();
+    h.line("write now");
+    let second = h.card();
+    assert_eq!(h.c.cards.len(), 1, "one prompt, for the latest change");
+    assert_ne!(first.id, second.id);
+    let (_, _, record) = h.c.keep.as_ref().unwrap();
+    assert!(matches!(record, UndoRecord::Topology(_)));
+}
+
+#[test]
+fn another_undo_asks_nothing() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.undo = Some(UndoRecord::CreatedPath("C:/x".into()));
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(h.c.cards.is_empty());
+}
+
+// Foreground steps and the typing rule.
+
+#[test]
+fn a_foreground_step_waits_while_the_user_types_elsewhere() {
+    let mut p = Probe::new(FOREGROUND, ActionClass::Navigate);
+    p.locks = vec![Lock::Input];
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.f.input.state().last_input_age = Duration::ZERO;
+    // The line's own Enter was well before this input.
+    let earlier = Instant::now();
+    let now = earlier;
+    h.c.on_ui(
+        UiCommand::Line {
+            text: "front now".into(),
+            started: earlier - Duration::from_secs(5),
+            at: earlier - Duration::from_secs(5),
+            to_cards: false,
+        },
+        now,
+    );
+    let until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < until {
+        if let Ok(e) = h.c.task_events().recv_timeout(Duration::from_millis(5)) {
+            let n = Instant::now();
+            h.c.on_task(e, n);
+        }
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "still waiting");
+    // Quiet now: the next wake lets it go.
+    h.f.input.state().last_input_age = TYPING_QUIET * 2;
+    std::thread::sleep(TYPING_QUIET);
+    let n = Instant::now();
+    h.c.on_timer(n);
+    h.collect();
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_enter_that_sent_the_line_does_not_count_as_the_user_typing() {
+    let mut p = Probe::new(FOREGROUND, ActionClass::Navigate);
+    p.locks = vec![Lock::Input];
+    let mut h = start(vec![p]);
+    h.f.input.state().last_input_age = Duration::ZERO;
+    let begin = Instant::now();
+    h.now = begin;
+    h.line("front now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(begin.elapsed() < TYPING_QUIET, "{:?}", begin.elapsed());
+}
+
+// Focus goes back to the window the user was in.
+
+#[test]
+fn focus_returns_to_the_last_foreign_window() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(99)), now);
+    h.c.on_ui(UiCommand::ReleaseFocus, now);
+    assert!(
+        h.f.windows
+            .log
+            .calls()
+            .iter()
+            .any(|c| c.contains("bring_forward(WindowId(5))"))
+    );
+}
+
+#[test]
+fn the_island_opens_on_the_monitor_of_the_last_foreign_window() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.collect();
+    assert!(h.events.iter().any(|e| matches!(
+        e,
+        UiEvent::Anchor(cay_platform::Anchor::MonitorOf(WindowId(5)))
+    )));
+}
+
+// Idle.
+
+#[test]
+fn idle_has_nothing_to_wake_for() {
+    let h = start(vec![]);
+    assert_eq!(h.c.next_wake(), None);
+}
+
+#[test]
+fn after_a_finished_command_there_is_nothing_to_wake_for() {
+    let mut h = start(vec![Probe::new(READ, ActionClass::Navigate)]);
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    h.timer();
+    assert_eq!(h.c.next_wake(), None);
+}
+
+#[test]
+fn quit_stops_every_task_and_frees_the_hotkeys() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_ui(UiCommand::Quit, now);
+    assert!(h.c.quitting());
+    assert!(h.f.hotkeys.state().registered.is_empty());
+}
+
+// The running loop.
+
+#[test]
+fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
+    static WOKEN: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let woken = WOKEN.get_or_init(Arc::default).clone();
+    let (platform, _f) = fakes::platform();
+    let set = ManifestSet::new(vec![]).unwrap();
+    let rules = Rules::new(&set, Lexicon::default());
+    let aliases = Aliases::new(Vec::new(), rules.lexicon());
+    let (ui_tx, ui) = unbounded();
+    let (cmd, cmd_rx) = unbounded();
+    let count = woken.clone();
+    let c = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
+        rules,
+        aliases,
+        memory: Arc::new(NoMemory),
+        ui: UiLink {
+            events: ui_tx,
+            wake: Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        },
+        commands: cmd_rx,
+        own_window: None,
+        hotkey: HOTKEY,
+        stop: STOP,
+    });
+    let t = std::thread::spawn(move || c.run());
+    let now = Instant::now();
+    cmd.send(UiCommand::Line {
+        text: "nothing".into(),
+        started: now,
+        at: now,
+        to_cards: false,
+    })
+    .unwrap();
+    assert!(matches!(
+        ui.recv_timeout(WAIT).unwrap(),
+        UiEvent::Error { .. }
+    ));
+    // The wake follows the event.
+    let limit = Instant::now() + WAIT;
+    while woken.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+    cmd.send(UiCommand::Quit).unwrap();
+    t.join().unwrap();
+    let _ = TaskId(0);
+}

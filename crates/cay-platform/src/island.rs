@@ -1,0 +1,216 @@
+//! What the island draws and what its window reports (docs/architecture.md, "Island"). Behaviour
+//! decides these values; a backend only draws them, so a new look never touches behaviour.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::types::{Key, Mods};
+
+/// One frame's content. `version` comes back in [`IslandInput::Viewed`], so a report about an older
+/// frame never counts for a newer one.
+#[derive(Clone, Default, PartialEq)]
+pub struct Scene {
+    pub version: u64,
+    pub view: View,
+}
+
+/// What the island shows.
+#[derive(Clone, Default, PartialEq)]
+pub enum View {
+    #[default]
+    Empty,
+    Listening {
+        session: bool,
+        transcript: String,
+    },
+    Typing {
+        text: String,
+        /// Byte offset of the caret in `text`.
+        caret: usize,
+        placeholder: String,
+        send: Control,
+    },
+    Thinking {
+        transcript: String,
+    },
+    /// A question or one or more cards waiting for an answer.
+    Cards {
+        header: Option<String>,
+        cards: Vec<CardView>,
+        /// A line under the cards, such as which reply a card needs.
+        note: Option<String>,
+        /// What the user has typed as a reply so far.
+        reply_line: Option<String>,
+    },
+    Progress {
+        title: String,
+        steps: Vec<StepView>,
+        stop: Control,
+    },
+    Done {
+        line: String,
+        receipt: Option<String>,
+        undo: Option<Control>,
+    },
+    Error {
+        line: String,
+    },
+}
+
+/// One card of a [`View::Cards`].
+#[derive(Clone, Default, PartialEq)]
+pub struct CardView {
+    /// Its number when two or more wait.
+    pub number: Option<u8>,
+    pub icon: Icon,
+    pub title: String,
+    /// The full text or the preview lines.
+    pub body: String,
+    /// A question's numbered options.
+    pub options: Vec<Control>,
+    pub buttons: Vec<Control>,
+}
+
+/// A card's app icon.
+#[derive(Clone, PartialEq)]
+pub enum Icon {
+    /// The app has no icon on this PC: a tile with its first letter.
+    Letter(char),
+    /// `size` by `size` pixels, BGRA with premultiplied alpha, read from the app at run time.
+    Pixels { size: u32, bgra: Arc<[u8]> },
+}
+
+impl fmt::Debug for Icon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Icon")
+    }
+}
+
+impl Default for Icon {
+    fn default() -> Self {
+        Icon::Letter(' ')
+    }
+}
+
+/// Something the user can press. The backend draws it and reports its id; it never knows what the
+/// control does.
+#[derive(Clone, Default, PartialEq)]
+pub struct Control {
+    pub id: ControlId,
+    pub label: String,
+    pub primary: bool,
+}
+
+/// A control within one scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ControlId(pub u32);
+
+/// One line of a [`View::Progress`].
+#[derive(Clone, PartialEq)]
+pub struct StepView {
+    pub line: String,
+    pub state: StepState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Todo,
+    Running,
+    Done,
+}
+
+// The island's text can quote the command, a recipient or a draft, so `Debug` shows only the view's
+// kind and the frame's version.
+impl fmt::Debug for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            View::Empty => "Empty",
+            View::Listening { .. } => "Listening",
+            View::Typing { .. } => "Typing",
+            View::Thinking { .. } => "Thinking",
+            View::Cards { .. } => "Cards",
+            View::Progress { .. } => "Progress",
+            View::Done { .. } => "Done",
+            View::Error { .. } => "Error",
+        })
+    }
+}
+
+impl fmt::Debug for Scene {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scene")
+            .field("version", &self.version)
+            .field("view", &self.view)
+            .finish()
+    }
+}
+
+/// What the island's window reports to the UI thread's handler.
+#[derive(Clone, PartialEq)]
+pub enum IslandInput {
+    /// A key went down while the island has focus. `repeat`: it was already down.
+    Key { key: Key, mods: Mods, repeat: bool },
+    /// A key came up while the island has focus.
+    KeyUp(Key),
+    /// A character was typed while the island has focus.
+    Char { c: char, repeat: bool },
+    /// A control was pressed by a click or through accessibility.
+    Control(ControlId),
+    /// A click on the island outside any control.
+    ClickBody,
+    /// An accessibility client set the text field.
+    SetText(String),
+    /// Whether the pointer is over the island.
+    Pointer(bool),
+    /// The island gained or lost keyboard focus. `held`: the keys already down when it gained it.
+    Focus { focused: bool, held: Vec<Key> },
+    /// Frame `version` has been drawn; `at_end`: all of its scrolling body has been in view.
+    Viewed { version: u64, at_end: bool },
+    /// A tray menu item, by its id. A left click on the icon is the first item.
+    Tray(u32),
+}
+
+// `Char`, a character key and `SetText` hold what the user typed.
+impl fmt::Debug for IslandInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key { mods, repeat, .. } => f
+                .debug_struct("Key")
+                .field("mods", mods)
+                .field("repeat", repeat)
+                .finish(),
+            Self::KeyUp(_) => f.write_str("KeyUp"),
+            Self::Char { repeat, .. } => f.debug_struct("Char").field("repeat", repeat).finish(),
+            Self::Control(id) => f.debug_tuple("Control").field(id).finish(),
+            Self::ClickBody => f.write_str("ClickBody"),
+            Self::SetText(_) => f.write_str("SetText"),
+            Self::Pointer(on) => f.debug_tuple("Pointer").field(on).finish(),
+            Self::Focus { focused, held } => f
+                .debug_struct("Focus")
+                .field("focused", focused)
+                .field("held", &held.len())
+                .finish(),
+            Self::Viewed { version, at_end } => f
+                .debug_struct("Viewed")
+                .field("version", version)
+                .field("at_end", at_end)
+                .finish(),
+            Self::Tray(id) => f.debug_tuple("Tray").field(id).finish(),
+        }
+    }
+}
+
+/// The app's side of the UI thread's message loop. Every call is on the UI thread and must return
+/// without waiting on any other thread.
+pub trait IslandHandler {
+    /// The window reported something.
+    fn on_input(&mut self, input: IslandInput, now: Instant);
+    /// Another thread woke the loop, or the time from [`IslandHandler::next_wake`] came.
+    fn on_wake(&mut self, now: Instant);
+    /// When to call [`IslandHandler::on_wake`] with nothing else to do; `None` means never, so an
+    /// idle island causes no wakeups.
+    fn next_wake(&self) -> Option<Instant>;
+    /// Whether the loop should end.
+    fn done(&self) -> bool;
+}

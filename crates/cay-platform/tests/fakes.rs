@@ -311,8 +311,10 @@ fn windows_emit_injected_events() {
 fn overlay_captures_the_shown_scene_until_hidden() {
     let (p, f) = setup();
     let scene = Scene {
-        pill: Some("Listening".into()),
-        ..Scene::default()
+        version: 1,
+        view: View::Thinking {
+            transcript: "mirror".into(),
+        },
     };
     p.overlay.show(Anchor::Primary, scene.clone()).unwrap();
     assert_eq!(f.overlay.state().shown, Some((Anchor::Primary, scene)));

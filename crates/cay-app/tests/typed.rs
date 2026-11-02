@@ -1,0 +1,163 @@
+//! Typed commands from the text box to the skills' real code, against the platform fakes.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
+use cay_app::coord::{Coord, UiLink, Wiring};
+use cay_app::island::{UiCommand, UiEvent};
+use cay_app::skills::{Places, builtin};
+use cay_platform::fakes::{self, Fakes};
+use cay_platform::{
+    AudioDevice, DeviceId, DisplayMode, InstalledApp, KnownFolder, ProcInfo, Roles,
+};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+
+struct App {
+    f: Fakes,
+    ui: Receiver<UiEvent>,
+    cmd: Sender<UiCommand>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+fn app(prepare: impl FnOnce(&Fakes)) -> App {
+    let (platform, f) = fakes::platform();
+    prepare(&f);
+    let (registry, rules, aliases) = builtin();
+    let (ui_tx, ui) = unbounded();
+    let (cmd, commands) = unbounded();
+    let c = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(registry),
+        rules,
+        aliases,
+        memory: Arc::new(Places { projects: None }),
+        ui: UiLink {
+            events: ui_tx,
+            wake: Box::new(|| {}),
+        },
+        commands,
+        own_window: None,
+        hotkey: DEFAULT_HOTKEY,
+        stop: DEFAULT_STOP,
+    });
+    App {
+        f,
+        ui,
+        cmd,
+        thread: Some(thread::spawn(move || c.run())),
+    }
+}
+
+impl App {
+    fn typed(&self, text: &str) {
+        let now = Instant::now();
+        self.cmd
+            .send(UiCommand::Line {
+                text: text.into(),
+                started: now,
+                at: now,
+                to_cards: false,
+            })
+            .unwrap();
+    }
+
+    /// The line the command ended with.
+    fn result(&self) -> Result<String, String> {
+        loop {
+            match self.ui.recv_timeout(Duration::from_secs(20)).unwrap() {
+                UiEvent::Done { line, .. } => return Ok(line),
+                UiEvent::Error { line } => return Err(line),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.cmd.send(UiCommand::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn open_notepad_starts_it_and_sees_it_running() {
+    let a = app(|f| {
+        f.shell.state().apps = vec![InstalledApp {
+            name: "Notepad".into(),
+            id: "notepad-id".into(),
+            exe: None,
+        }];
+        f.processes.state().procs.push(ProcInfo {
+            pid: 9,
+            exe: "C:/x/Notepad.exe".into(),
+        });
+    });
+    a.typed("open notepad");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert_eq!(a.f.shell.log.calls(), ["launch_app(\"notepad-id\")"]);
+}
+
+#[test]
+fn an_app_that_is_not_installed_says_so_and_opens_nothing() {
+    let a = app(|_| {});
+    a.typed("open nothing here");
+    assert!(a.result().unwrap_err().contains("can't find"));
+    assert!(a.f.shell.log.calls().is_empty());
+}
+
+#[test]
+fn make_a_folder_creates_it_where_projects_go() {
+    let root = if cfg!(windows) { "C:/D" } else { "/D" };
+    let a = app(|f| {
+        f.files.state().dirs.insert(root.into());
+        f.shell
+            .state()
+            .folders
+            .insert(KnownFolder::Desktop, root.into());
+    });
+    a.typed("make a folder called weather bot");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert!(
+        a.f.files
+            .state()
+            .dirs
+            .contains(&Path::new(root).join("weather bot"))
+    );
+}
+
+#[test]
+fn switching_the_display_runs_the_real_skill_on_the_fake_display() {
+    let a = app(|f| f.display.state().mode = DisplayMode::Internal);
+    a.typed("extend my display");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert_eq!(a.f.display.state().mode, DisplayMode::Extend);
+}
+
+#[test]
+fn switching_audio_runs_the_real_skill_on_the_fake_devices() {
+    let a = app(|f| {
+        f.audio.state().devices = vec![AudioDevice {
+            id: DeviceId("h".into()),
+            name: "Headphones".into(),
+            output: true,
+            default_for: Roles::default(),
+            loopback: false,
+        }];
+    });
+    a.typed("switch audio to headphones");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert!(a.f.audio.state().devices[0].default_for.console);
+}
+
+#[test]
+fn anything_else_says_models_are_unavailable() {
+    let a = app(|_| {});
+    a.typed("git status");
+    assert!(a.result().unwrap_err().contains("Models aren't available"));
+}

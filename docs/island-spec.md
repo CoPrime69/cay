@@ -255,8 +255,8 @@ returns it on close.
 
 ### First frame
 
-Within `first_frame` of key-down. The Direct2D device stays alive on AC (on the integrated GPU on a
-hybrid laptop, so the discrete GPU never wakes for it) and is released after `device_release` on
+Within `first_frame` of key-down. The Direct2D device stays alive on AC (on Windows' software
+rasterizer, so the discrete GPU of a hybrid laptop never wakes for it) and is released after `device_release` on
 battery; re-creating it takes `device_recreate`. While Dormant the device is released and the first
 frame may take up to `first_frame_dormant`.
 
@@ -670,14 +670,23 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `reminders_while_away` | {n} reminders while you were away |
 | `daily_brief` | Today: {items} items, {goals} goal waiting. |
 | `chip_pending` | {n} waiting on you |
+| `stopped` | Stopped |
+| `not_done` | not done |
+| `stop_button` | Stop |
+| `send_glyph` | Send |
+| `card_needs` | This card needs "{reply}". |
+| `no_card` | no card {n} |
+| `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
+| `keep_display_title` | Keep this display? |
+| `keep_display_body` | It goes back by itself in {seconds} seconds. |
 
 ### Strings still to be given a key
 
 This document uses these strings, which have no key in the table above yet. Each needs one before the
 island's copy is checked.
 
-- Island: "Stopped"; "finishing the current file"; "not done"; "I'll leave this one with you"; "undoing";
-  "session"; "Show details"; "Cancel all"; "This card needs ..." (the reply a card needs); "no card {n}".
+- Island: "finishing the current file"; "I'll leave this one with you"; "undoing"; "session"; "Show details";
+  "Cancel all".
 - Cards: "Make it shorter"; "More formal"; the verb buttons other than Delete, Yes and Click ("Like it",
   "Post it", "Make it public"); "goes to the Recycle Bin; Undo for {`undo_window`}"; To; Subject; the total's label.
 - Chips: "needs you"; "failed"; "1 message waiting"; "waiting: game"; "waiting for {what}"; "pace: visible";

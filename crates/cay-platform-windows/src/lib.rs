@@ -26,6 +26,8 @@ mod input;
 #[cfg(all(windows, feature = "ipc"))]
 mod ipc;
 #[cfg(all(windows, feature = "full"))]
+pub mod island;
+#[cfg(all(windows, feature = "full"))]
 mod pdh;
 #[cfg(all(windows, feature = "full"))]
 mod process;
@@ -35,6 +37,10 @@ pub mod process_info;
 mod radios;
 #[cfg(all(windows, feature = "full"))]
 mod secrets;
+#[cfg(all(windows, feature = "full"))]
+mod shell;
+#[cfg(all(windows, feature = "full"))]
+mod unbuilt;
 #[cfg(all(windows, feature = "full"))]
 mod windows;
 
@@ -56,5 +62,9 @@ pub use process::{WinMemory, WinProcesses};
 pub use radios::WinRadios;
 #[cfg(all(windows, feature = "full"))]
 pub use secrets::WinSecrets;
+#[cfg(all(windows, feature = "full"))]
+pub use shell::WinShell;
+#[cfg(all(windows, feature = "full"))]
+pub use unbuilt::build_platform;
 #[cfg(all(windows, feature = "full"))]
 pub use windows::WinWindows;

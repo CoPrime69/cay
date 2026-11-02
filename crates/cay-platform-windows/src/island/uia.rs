@@ -1,0 +1,827 @@
+//! The island for screen readers and other accessibility clients: a pure tree built from the scene,
+//! and the COM provider over it. UI Automation may call a provider on any thread, so a provider only
+//! reads the shared tree and posts what the client asked for to the UI thread.
+
+#![allow(non_upper_case_globals, non_snake_case)] // Named as Windows names them.
+
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use cay_platform::{ControlId, IslandInput, Scene, StepState, View};
+use crossbeam_channel::Sender;
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, S_OK, WPARAM};
+use windows::Win32::System::Com::SAFEARRAY;
+use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
+use windows::Win32::UI::Accessibility::{
+    Assertive, IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple, IValueProvider,
+    IValueProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
+    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
+    NavigateDirection_PreviousSibling, Polite, ProviderOptions, ProviderOptions_ServerSideProvider,
+    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_ListItemControlTypeId, UIA_LiveRegionChangedEventId,
+    UIA_LiveSettingPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_ValuePatternId, UiaAppendRuntimeId,
+    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRect,
+    UiaReturnRawElementProvider,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW};
+use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result as ComResult};
+use windows_core::{ComObjectInner, IUnknown_Vtbl, IUnknownImpl, implement, interface};
+
+use super::WM_PUMP;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    Text,
+    Edit,
+    Button,
+    ListItem,
+    Group,
+}
+
+/// One accessible element. `parent` indexes the same list; `None` is the island itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Node {
+    pub role: Role,
+    pub name: String,
+    pub parent: Option<usize>,
+    pub control: Option<ControlId>,
+    /// `Assertive` while listening, `Polite` otherwise; only live text has it.
+    pub live: Option<bool>,
+}
+
+fn node(role: Role, name: &str, parent: Option<usize>) -> Node {
+    Node {
+        role,
+        name: name.to_string(),
+        parent,
+        control: None,
+        live: None,
+    }
+}
+
+fn button(id: ControlId, name: &str, parent: Option<usize>) -> Node {
+    Node {
+        control: Some(id),
+        ..node(Role::Button, name, parent)
+    }
+}
+
+/// What the island shows, as a screen reader should meet it.
+pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
+    let mut out = Vec::new();
+    let live = |text: &str, assertive| Node {
+        live: Some(assertive),
+        ..node(Role::Text, text, None)
+    };
+    match &scene.view {
+        View::Empty => {}
+        View::Listening { transcript, .. } => out.push(live(transcript, true)),
+        View::Typing { text, send, .. } => {
+            out.push(node(Role::Edit, text, None));
+            out.push(button(send.id, &send.label, None));
+        }
+        View::Thinking { transcript } => out.push(live(transcript, false)),
+        View::Cards {
+            header,
+            cards,
+            note,
+            ..
+        } => {
+            if let Some(h) = header {
+                out.push(live(h, false));
+            }
+            for c in cards {
+                let group = Some(out.len());
+                out.push(node(Role::Group, &c.title, None));
+                if !c.body.is_empty() {
+                    out.push(node(Role::Text, &c.body, group));
+                }
+                for o in &c.options {
+                    out.push(Node {
+                        control: Some(o.id),
+                        ..node(Role::ListItem, &o.label, group)
+                    });
+                }
+                for b in &c.buttons {
+                    out.push(button(b.id, &b.label, group));
+                }
+            }
+            if let Some(n) = note {
+                out.push(live(n, false));
+            }
+        }
+        View::Progress { title, steps, stop } => {
+            out.push(live(title, false));
+            for s in steps {
+                let state = match s.state {
+                    StepState::Done => "done",
+                    StepState::Running => "running",
+                    StepState::Todo => "to do",
+                };
+                out.push(node(Role::Text, &format!("{}, {state}", s.line), None));
+            }
+            out.push(button(stop.id, &stop.label, None));
+        }
+        View::Done {
+            line,
+            receipt,
+            undo,
+        } => {
+            out.push(live(line, false));
+            if let Some(r) = receipt {
+                out.push(node(Role::Text, r, None));
+            }
+            if let Some(u) = undo {
+                out.push(button(u.id, &u.label, None));
+            }
+        }
+        View::Error { line } => out.push(live(line, false)),
+    }
+    out
+}
+
+/// The element a screen reader announces: a live-region event counts only on a live element.
+fn live_node(nodes: &[Node]) -> Option<usize> {
+    nodes.iter().position(|n| n.live.is_some())
+}
+
+/// What the providers read and where they send what a client asked for.
+pub(super) struct Shared {
+    hwnd: usize,
+    tree: Mutex<Tree>,
+    actions: Sender<IslandInput>,
+}
+
+#[derive(Default)]
+struct Tree {
+    version: u64,
+    nodes: Vec<Node>,
+}
+
+/// `UIA_E_ELEMENTNOTAVAILABLE`: the scene this element came from has gone.
+const ELEMENT_NOT_AVAILABLE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+
+fn unavailable() -> Error {
+    Error::from_hresult(ELEMENT_NOT_AVAILABLE)
+}
+
+impl Shared {
+    pub fn new(hwnd: HWND, actions: Sender<IslandInput>) -> Arc<Shared> {
+        Arc::new(Shared {
+            hwnd: hwnd.0 as usize,
+            tree: Mutex::new(Tree::default()),
+            actions,
+        })
+    }
+
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+
+    fn tree(&self) -> std::sync::MutexGuard<'_, Tree> {
+        self.tree.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn post(&self, input: IslandInput) -> ComResult<()> {
+        self.actions.send(input).map_err(|_| Error::from(E_FAIL))?;
+        // SAFETY: posting takes no pointers, and fails on a window that has gone.
+        unsafe { PostMessageW(Some(self.hwnd()), WM_PUMP, WPARAM(0), LPARAM(0)) }
+    }
+
+    fn rect(&self) -> UiaRect {
+        let mut r = RECT::default();
+        // SAFETY: `r` is valid for writing; a dead handle fails and leaves it empty.
+        let _ = unsafe { GetWindowRect(self.hwnd(), &mut r) };
+        UiaRect {
+            left: f64::from(r.left),
+            top: f64::from(r.top),
+            width: f64::from(r.right - r.left),
+            height: f64::from(r.bottom - r.top),
+        }
+    }
+
+    /// Replaces the tree. With a new kind of view it raises the live-region event once, so a screen
+    /// reader announces a change of state and not every key typed.
+    pub fn update(self: &Arc<Self>, scene: &Scene, new_state: bool) {
+        {
+            let mut t = self.tree();
+            t.version = scene.version;
+            t.nodes = nodes(scene);
+        }
+        // SAFETY: takes no arguments and only reads.
+        if new_state && unsafe { UiaClientsAreListening() }.as_bool() {
+            let live = live_node(&self.tree().nodes);
+            let Some(index) = live else { return };
+            let element = self.fragment(scene.version, index);
+            if let Ok(element) = element.cast::<IRawElementProviderSimple>() {
+                // SAFETY: the provider is alive for the call.
+                let _ = unsafe { UiaRaiseAutomationEvent(&element, UIA_LiveRegionChangedEventId) };
+            }
+        }
+    }
+
+    fn fragment(self: &Arc<Self>, version: u64, index: usize) -> IFragment {
+        Element {
+            shared: self.clone(),
+            version,
+            index,
+        }
+        .into_object()
+        .into_interface()
+    }
+
+    fn root_fragment(self: &Arc<Self>) -> IFragment {
+        Root {
+            shared: self.clone(),
+        }
+        .into_object()
+        .into_interface()
+    }
+}
+
+/// Answers `WM_GETOBJECT` for the island's root.
+pub(super) fn answer(shared: &Arc<Shared>, hwnd: HWND, wp: WPARAM, lp: LPARAM) -> isize {
+    let root: ISimple = Root {
+        shared: shared.clone(),
+    }
+    .into_object()
+    .into_interface();
+    match root.cast::<IRawElementProviderSimple>() {
+        // SAFETY: passes the message's own arguments, as this call requires.
+        Ok(root) => unsafe { UiaReturnRawElementProvider(hwnd, wp, lp, &root) }.0,
+        Err(_) => 0,
+    }
+}
+
+/// Tells UI Automation the window has gone, so it lets go of what it holds for it. Clients still
+/// holding an element get "not available" from the tree's version, or an error from the window.
+pub(super) fn window_destroyed(hwnd: HWND) {
+    // SAFETY: zero arguments and no provider are the documented form of this call for a window
+    // being destroyed.
+    unsafe {
+        UiaReturnRawElementProvider(
+            hwnd,
+            WPARAM(0),
+            LPARAM(0),
+            None::<&IRawElementProviderSimple>,
+        );
+    }
+}
+
+fn v_bstr(s: &str) -> VARIANT {
+    let mut v = VARIANT::default();
+    // SAFETY: writing the tag and its matching union field; `VARIANT` owns the string from here.
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_BSTR;
+        inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(s));
+    }
+    v
+}
+
+fn v_i4(n: i32) -> VARIANT {
+    let mut v = VARIANT::default();
+    // SAFETY: writing the tag and its matching union field.
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = n;
+    }
+    v
+}
+
+fn v_bool(b: bool) -> VARIANT {
+    let mut v = VARIANT::default();
+    // SAFETY: writing the tag and its matching union field.
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_BOOL;
+        inner.Anonymous.boolVal = b.into();
+    }
+    v
+}
+
+fn runtime_id(index: i32) -> ComResult<*mut SAFEARRAY> {
+    // SAFETY: a new array of two ints, each written within bounds; the caller receives ownership.
+    unsafe {
+        let array = SafeArrayCreateVector(VT_I4, 0, 2);
+        if array.is_null() {
+            return Err(E_FAIL.into());
+        }
+        for (i, v) in [UiaAppendRuntimeId as i32, index].iter().enumerate() {
+            let at = i as i32;
+            SafeArrayPutElement(array, &at, std::ptr::from_ref(v).cast())?;
+        }
+        Ok(array)
+    }
+}
+
+// UI Automation's three provider interfaces, declared here over the same IIDs and vtable order as the
+// bindings'. A provider says "there is none" with S_OK and a null out-pointer, which the bindings'
+// traits cannot express: their one way is `Error::empty()`, which returns S_OK and leaves `*out`
+// unwritten. UI Automation passes out-pointers uninitialised, so it would then use whatever the slot
+// held as an interface. Here every path writes the out-pointer, through `give`.
+#[interface("d6dd68d1-86fd-4332-8666-9abedea2d24c")]
+unsafe trait ISimple: IUnknown {
+    unsafe fn ProviderOptions(&self, out: *mut ProviderOptions) -> HRESULT;
+    unsafe fn GetPatternProvider(&self, id: UIA_PATTERN_ID, out: *mut *mut c_void) -> HRESULT;
+    unsafe fn GetPropertyValue(&self, id: UIA_PROPERTY_ID, out: *mut VARIANT) -> HRESULT;
+    unsafe fn HostRawElementProvider(&self, out: *mut *mut c_void) -> HRESULT;
+}
+
+#[interface("f7063da8-8359-439c-9297-bbc5299a7d87")]
+unsafe trait IFragment: IUnknown {
+    unsafe fn Navigate(&self, direction: NavigateDirection, out: *mut *mut c_void) -> HRESULT;
+    unsafe fn GetRuntimeId(&self, out: *mut *mut SAFEARRAY) -> HRESULT;
+    unsafe fn BoundingRectangle(&self, out: *mut UiaRect) -> HRESULT;
+    unsafe fn GetEmbeddedFragmentRoots(&self, out: *mut *mut SAFEARRAY) -> HRESULT;
+    unsafe fn SetFocus(&self) -> HRESULT;
+    unsafe fn FragmentRoot(&self, out: *mut *mut c_void) -> HRESULT;
+}
+
+#[interface("620ce2a5-ab8f-40a9-86cb-de3c75599b58")]
+unsafe trait IFragmentRoot: IUnknown {
+    unsafe fn ElementProviderFromPoint(&self, x: f64, y: f64, out: *mut *mut c_void) -> HRESULT;
+    unsafe fn GetFocus(&self, out: *mut *mut c_void) -> HRESULT;
+}
+
+/// Writes a COM out-pointer: the interface, or null for "none" and for any failure.
+///
+/// # Safety
+/// `out` is valid for writing, as the COM contract of every caller here requires.
+unsafe fn give<T: Interface>(out: *mut *mut c_void, value: ComResult<Option<T>>) -> HRESULT {
+    let (raw, code) = match value {
+        Ok(found) => (
+            found.map_or(std::ptr::null_mut(), Interface::into_raw),
+            S_OK,
+        ),
+        Err(e) => (std::ptr::null_mut(), e.into()),
+    };
+    // SAFETY: the caller's contract; it holds nothing to release, being passed uninitialised.
+    unsafe { out.write(raw) };
+    code
+}
+
+/// The island itself: a `Pane` named "Cay".
+#[implement(ISimple, IFragment, IFragmentRoot)]
+struct Root {
+    shared: Arc<Shared>,
+}
+
+impl ISimple_Impl for Root_Impl {
+    unsafe fn ProviderOptions(&self, out: *mut ProviderOptions) -> HRESULT {
+        // SAFETY: the COM contract makes `out` valid for writing.
+        unsafe { out.write(ProviderOptions_ServerSideProvider) };
+        S_OK
+    }
+    unsafe fn GetPatternProvider(&self, _: UIA_PATTERN_ID, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give::<IUnknown>(out, Ok(None)) }
+    }
+    unsafe fn GetPropertyValue(&self, id: UIA_PROPERTY_ID, out: *mut VARIANT) -> HRESULT {
+        let value = match id {
+            UIA_NamePropertyId => v_bstr("Cay"),
+            UIA_ControlTypePropertyId => v_i4(UIA_PaneControlTypeId.0),
+            _ => VARIANT::default(),
+        };
+        // SAFETY: as above; it is passed uninitialised, so nothing is overwritten that needs dropping.
+        unsafe { out.write(value) };
+        S_OK
+    }
+    unsafe fn HostRawElementProvider(&self, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: the handle is this island's window, and a dead one fails. `out`: as above.
+        unsafe { give(out, UiaHostProviderFromHwnd(self.shared.hwnd()).map(Some)) }
+    }
+}
+
+impl IFragment_Impl for Root_Impl {
+    unsafe fn Navigate(&self, direction: NavigateDirection, out: *mut *mut c_void) -> HRESULT {
+        let t = self.shared.tree();
+        let children: Vec<usize> = (0..t.nodes.len())
+            .filter(|&i| t.nodes[i].parent.is_none())
+            .collect();
+        let pick = match direction {
+            NavigateDirection_FirstChild => children.first(),
+            NavigateDirection_LastChild => children.last(),
+            _ => None,
+        };
+        let found = pick.map(|&i| self.shared.fragment(t.version, i));
+        // SAFETY: the COM contract makes `out` valid for writing.
+        unsafe { give(out, Ok(found)) }
+    }
+    unsafe fn GetRuntimeId(&self, out: *mut *mut SAFEARRAY) -> HRESULT {
+        // SAFETY: as above. A root hosted by a window takes its id from the host.
+        unsafe { out.write(std::ptr::null_mut()) };
+        S_OK
+    }
+    unsafe fn BoundingRectangle(&self, out: *mut UiaRect) -> HRESULT {
+        // SAFETY: as above. A root hosted by a window takes its rectangle from the host.
+        unsafe { out.write(UiaRect::default()) };
+        S_OK
+    }
+    unsafe fn GetEmbeddedFragmentRoots(&self, out: *mut *mut SAFEARRAY) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { out.write(std::ptr::null_mut()) };
+        S_OK
+    }
+    unsafe fn SetFocus(&self) -> HRESULT {
+        S_OK
+    }
+    unsafe fn FragmentRoot(&self, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give(out, Ok(Some(self.shared.root_fragment()))) }
+    }
+}
+
+impl IFragmentRoot_Impl for Root_Impl {
+    unsafe fn ElementProviderFromPoint(&self, _: f64, _: f64, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give(out, Ok(Some(self.shared.root_fragment()))) }
+    }
+    unsafe fn GetFocus(&self, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give::<IUnknown>(out, Ok(None)) }
+    }
+}
+
+/// One node of the tree, valid for the scene it was made from.
+#[implement(ISimple, IFragment, IInvokeProvider, IValueProvider)]
+struct Element {
+    shared: Arc<Shared>,
+    version: u64,
+    index: usize,
+}
+
+impl Element_Impl {
+    fn node(&self) -> ComResult<Node> {
+        let t = self.shared.tree();
+        if t.version != self.version {
+            return Err(unavailable());
+        }
+        t.nodes.get(self.index).cloned().ok_or_else(unavailable)
+    }
+
+    fn pattern(&self, id: UIA_PATTERN_ID) -> ComResult<Option<IUnknown>> {
+        let n = self.node()?;
+        let wanted = match id {
+            UIA_InvokePatternId => n.control.is_some(),
+            UIA_ValuePatternId => n.role == Role::Edit,
+            _ => false,
+        };
+        if !wanted {
+            return Ok(None);
+        }
+        let me: ISimple = self.to_object().into_interface();
+        me.cast().map(Some)
+    }
+
+    fn property(&self, id: UIA_PROPERTY_ID) -> ComResult<VARIANT> {
+        let n = self.node()?;
+        Ok(match id {
+            UIA_NamePropertyId => v_bstr(&n.name),
+            UIA_ControlTypePropertyId => v_i4(
+                match n.role {
+                    Role::Text => UIA_TextControlTypeId,
+                    Role::Edit => UIA_EditControlTypeId,
+                    Role::Button => UIA_ButtonControlTypeId,
+                    Role::ListItem => UIA_ListItemControlTypeId,
+                    Role::Group => UIA_GroupControlTypeId,
+                }
+                .0,
+            ),
+            UIA_LiveSettingPropertyId => match n.live {
+                Some(true) => v_i4(Assertive.0),
+                Some(false) => v_i4(Polite.0),
+                None => VARIANT::default(),
+            },
+            UIA_IsEnabledPropertyId => v_bool(true),
+            UIA_IsKeyboardFocusablePropertyId => v_bool(n.control.is_some()),
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn navigate(&self, direction: NavigateDirection) -> ComResult<Option<IFragment>> {
+        let t = self.shared.tree();
+        if t.version != self.version {
+            return Err(unavailable());
+        }
+        let Some(me) = t.nodes.get(self.index) else {
+            return Err(unavailable());
+        };
+        let siblings: Vec<usize> = (0..t.nodes.len())
+            .filter(|&i| t.nodes[i].parent == me.parent)
+            .collect();
+        let children: Vec<usize> = (0..t.nodes.len())
+            .filter(|&i| t.nodes[i].parent == Some(self.index))
+            .collect();
+        let here = siblings.iter().position(|&i| i == self.index);
+        let pick = match direction {
+            NavigateDirection_Parent => match me.parent {
+                Some(p) => Some(p),
+                None => return Ok(Some(self.shared.root_fragment())),
+            },
+            NavigateDirection_NextSibling => here.and_then(|h| siblings.get(h + 1)).copied(),
+            NavigateDirection_PreviousSibling => here.filter(|&h| h > 0).map(|h| siblings[h - 1]),
+            NavigateDirection_FirstChild => children.first().copied(),
+            NavigateDirection_LastChild => children.last().copied(),
+            _ => None,
+        };
+        Ok(pick.map(|i| self.shared.fragment(t.version, i)))
+    }
+}
+
+impl ISimple_Impl for Element_Impl {
+    unsafe fn ProviderOptions(&self, out: *mut ProviderOptions) -> HRESULT {
+        // SAFETY: the COM contract makes `out` valid for writing.
+        unsafe { out.write(ProviderOptions_ServerSideProvider) };
+        S_OK
+    }
+    unsafe fn GetPatternProvider(&self, id: UIA_PATTERN_ID, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give(out, self.pattern(id)) }
+    }
+    unsafe fn GetPropertyValue(&self, id: UIA_PROPERTY_ID, out: *mut VARIANT) -> HRESULT {
+        let (value, code) = match self.property(id) {
+            Ok(v) => (v, S_OK),
+            Err(e) => (VARIANT::default(), e.into()),
+        };
+        // SAFETY: as above; it is passed uninitialised, so nothing is overwritten that needs dropping.
+        unsafe { out.write(value) };
+        code
+    }
+    unsafe fn HostRawElementProvider(&self, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give::<IUnknown>(out, Ok(None)) }
+    }
+}
+
+impl IFragment_Impl for Element_Impl {
+    unsafe fn Navigate(&self, direction: NavigateDirection, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: the COM contract makes `out` valid for writing.
+        unsafe { give(out, self.navigate(direction)) }
+    }
+    unsafe fn GetRuntimeId(&self, out: *mut *mut SAFEARRAY) -> HRESULT {
+        let (array, code) = match runtime_id(self.index as i32 + 1) {
+            Ok(a) => (a, S_OK),
+            Err(e) => (std::ptr::null_mut(), e.into()),
+        };
+        // SAFETY: as above; the caller receives ownership of the array.
+        unsafe { out.write(array) };
+        code
+    }
+    unsafe fn BoundingRectangle(&self, out: *mut UiaRect) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { out.write(self.shared.rect()) };
+        S_OK
+    }
+    unsafe fn GetEmbeddedFragmentRoots(&self, out: *mut *mut SAFEARRAY) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { out.write(std::ptr::null_mut()) };
+        S_OK
+    }
+    unsafe fn SetFocus(&self) -> HRESULT {
+        S_OK
+    }
+    unsafe fn FragmentRoot(&self, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: as above.
+        unsafe { give(out, Ok(Some(self.shared.root_fragment()))) }
+    }
+}
+
+impl IInvokeProvider_Impl for Element_Impl {
+    fn Invoke(&self) -> ComResult<()> {
+        let id = self.node()?.control.ok_or_else(unavailable)?;
+        self.shared.post(IslandInput::Control(id))
+    }
+}
+
+impl IValueProvider_Impl for Element_Impl {
+    fn SetValue(&self, val: &PCWSTR) -> ComResult<()> {
+        if self.node()?.role != Role::Edit {
+            return Err(unavailable());
+        }
+        // SAFETY: the client passes a NUL-terminated string that lives for this call.
+        let text = unsafe { val.to_string() }.map_err(|_| Error::from(E_FAIL))?;
+        self.shared.post(IslandInput::SetText(text))
+    }
+    fn Value(&self) -> ComResult<BSTR> {
+        Ok(BSTR::from(self.node()?.name.as_str()))
+    }
+    fn IsReadOnly(&self) -> ComResult<BOOL> {
+        Ok(BOOL::from(self.node()?.role != Role::Edit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cay_platform::{CardView, Control, StepView};
+    use windows::Win32::UI::Accessibility::{
+        IRawElementProviderFragment, IRawElementProviderFragmentRoot, UIA_ScrollPatternId,
+    };
+
+    use super::*;
+
+    /// What UI Automation may leave in an out-pointer: it passes them uninitialised.
+    const STALE: *mut c_void = 0xDEAD_BEE0_usize as *mut c_void;
+
+    fn provider(view: View) -> Arc<Shared> {
+        let (actions, _) = crossbeam_channel::unbounded();
+        let shared = Shared::new(HWND(std::ptr::null_mut()), actions);
+        shared.update(&Scene { version: 1, view }, false);
+        shared
+    }
+
+    fn check(what: &str, call: impl FnOnce(*mut *mut c_void) -> HRESULT) {
+        let mut out = STALE;
+        assert_eq!(call(&mut out), S_OK, "{what}");
+        assert!(out.is_null(), "{what} left the out-pointer as it was");
+    }
+
+    /// Every "there is none" must be S_OK with null written, through the real interface's vtable.
+    #[test]
+    fn a_provider_with_nothing_to_give_writes_null() {
+        let shared = provider(View::Error { line: "x".into() });
+        let root = shared.root_fragment();
+        let element = shared.fragment(1, 0);
+        let root_fragment: IRawElementProviderFragment = root.cast().unwrap();
+        let root_simple: IRawElementProviderSimple = root.cast().unwrap();
+        let root_root: IRawElementProviderFragmentRoot = root.cast().unwrap();
+        let element_fragment: IRawElementProviderFragment = element.cast().unwrap();
+        let element_simple: IRawElementProviderSimple = element.cast().unwrap();
+        // SAFETY: each call is through a live interface's own vtable with a valid out-pointer.
+        unsafe {
+            check("root sibling", |out| {
+                (root_fragment.vtable().Navigate)(
+                    root_fragment.as_raw(),
+                    NavigateDirection_NextSibling,
+                    out,
+                )
+            });
+            check("root pattern", |out| {
+                (root_simple.vtable().GetPatternProvider)(
+                    root_simple.as_raw(),
+                    UIA_ScrollPatternId,
+                    out,
+                )
+            });
+            check("root focus", |out| {
+                (root_root.vtable().GetFocus)(root_root.as_raw(), out)
+            });
+            check("element sibling", |out| {
+                (element_fragment.vtable().Navigate)(
+                    element_fragment.as_raw(),
+                    NavigateDirection_NextSibling,
+                    out,
+                )
+            });
+            check("element child", |out| {
+                (element_fragment.vtable().Navigate)(
+                    element_fragment.as_raw(),
+                    NavigateDirection_FirstChild,
+                    out,
+                )
+            });
+            check("element pattern", |out| {
+                (element_simple.vtable().GetPatternProvider)(
+                    element_simple.as_raw(),
+                    UIA_ScrollPatternId,
+                    out,
+                )
+            });
+            check("element host", |out| {
+                (element_simple.vtable().HostRawElementProvider)(element_simple.as_raw(), out)
+            });
+        }
+    }
+
+    /// A failure writes null too, and what it found still reaches the client.
+    #[test]
+    fn a_provider_that_fails_still_writes_null() {
+        let shared = provider(View::Error { line: "x".into() });
+        let stale: IRawElementProviderFragment = shared.fragment(99, 0).cast().unwrap();
+        let mut out = STALE;
+        // SAFETY: through a live interface's own vtable with a valid out-pointer.
+        let hr = unsafe {
+            (stale.vtable().Navigate)(stale.as_raw(), NavigateDirection_NextSibling, &mut out)
+        };
+        assert_eq!(hr, ELEMENT_NOT_AVAILABLE);
+        assert!(out.is_null());
+    }
+
+    fn control(id: u32, label: &str) -> Control {
+        Control {
+            id: ControlId(id),
+            label: label.into(),
+            primary: false,
+        }
+    }
+
+    /// The tree as text, one element a line, indented under its parent.
+    fn dump(view: View) -> String {
+        let list = nodes(&Scene { version: 1, view });
+        list.iter()
+            .map(|n| {
+                let indent = if n.parent.is_some() { "  " } else { "" };
+                let invoke = if n.control.is_some() { " invoke" } else { "" };
+                let live = match n.live {
+                    Some(true) => " assertive",
+                    Some(false) => " polite",
+                    None => "",
+                };
+                format!("{indent}{:?} {:?}{invoke}{live}\n", n.role, n.name)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_announcement_goes_on_the_first_live_element() {
+        let list = nodes(&Scene {
+            version: 1,
+            view: View::Done {
+                line: "Done".into(),
+                receipt: None,
+                undo: None,
+            },
+        });
+        assert_eq!(live_node(&list), Some(0));
+        let list = nodes(&Scene {
+            version: 1,
+            view: View::Typing {
+                text: "x".into(),
+                caret: 1,
+                placeholder: String::new(),
+                send: control(1, "Send"),
+            },
+        });
+        assert_eq!(live_node(&list), None);
+    }
+
+    #[test]
+    fn the_tree_of_each_state() {
+        assert_eq!(dump(View::Empty), "");
+        assert_eq!(
+            dump(View::Listening {
+                session: false,
+                transcript: "open".into()
+            }),
+            "Text \"open\" assertive\n"
+        );
+        assert_eq!(
+            dump(View::Typing {
+                text: "open".into(),
+                caret: 4,
+                placeholder: "Type".into(),
+                send: control(1, "Send"),
+            }),
+            "Edit \"open\"\nButton \"Send\" invoke\n"
+        );
+        assert_eq!(
+            dump(View::Thinking {
+                transcript: "open".into()
+            }),
+            "Text \"open\" polite\n"
+        );
+        assert_eq!(
+            dump(View::Cards {
+                header: Some("2 waiting".into()),
+                cards: vec![CardView {
+                    title: "WhatsApp â†’ Mom".into(),
+                    body: "hi".into(),
+                    options: vec![control(18, "One")],
+                    buttons: vec![control(17, "Cancel"), control(16, "Send it")],
+                    ..CardView::default()
+                }],
+                note: Some("This card needs".into()),
+                reply_line: None,
+            }),
+            "Text \"2 waiting\" polite\nGroup \"WhatsApp â†’ Mom\"\n  Text \"hi\"\n  ListItem \"One\" invoke\n  Button \"Cancel\" invoke\n  Button \"Send it\" invoke\nText \"This card needs\" polite\n"
+        );
+        assert_eq!(
+            dump(View::Progress {
+                title: "Open an app".into(),
+                steps: vec![StepView {
+                    line: "Open".into(),
+                    state: StepState::Running
+                }],
+                stop: control(2, "Stop"),
+            }),
+            "Text \"Open an app\" polite\nText \"Open, running\"\nButton \"Stop\" invoke\n"
+        );
+        assert_eq!(
+            dump(View::Done {
+                line: "Done".into(),
+                receipt: Some("r".into()),
+                undo: Some(control(3, "Undo")),
+            }),
+            "Text \"Done\" polite\nText \"r\"\nButton \"Undo\" invoke\n"
+        );
+        assert_eq!(
+            dump(View::Error { line: "No".into() }),
+            "Text \"No\" polite\n"
+        );
+    }
+}

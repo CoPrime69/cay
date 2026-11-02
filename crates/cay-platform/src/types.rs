@@ -177,26 +177,6 @@ pub enum Anchor {
     MonitorOf(WindowId),
 }
 
-/// What the island draws; text only until the island milestone gives each part its view type.
-#[derive(Clone, Default, PartialEq)]
-pub struct Scene {
-    pub pill: Option<String>,
-    pub card: Option<String>,
-    pub chips: Vec<String>,
-}
-
-// The island's text can quote the command, a recipient or a draft, so `Debug` shows only which
-// parts are set.
-impl fmt::Debug for Scene {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Scene")
-            .field("pill", &self.pill.as_ref().map(|_| ".."))
-            .field("card", &self.card.as_ref().map(|_| ".."))
-            .field("chips", &self.chips.len())
-            .finish()
-    }
-}
-
 /// A short id drawn over an on-screen element.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Badge {
@@ -690,6 +670,15 @@ impl fmt::Debug for Listener {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Listener").finish_non_exhaustive()
     }
+}
+
+/// An app from the OS's list. `id` is the backend's own key for starting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: String,
+    pub id: String,
+    /// Its executable, where the OS says.
+    pub exe: Option<PathBuf>,
 }
 
 /// A well-known user folder.

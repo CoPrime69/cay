@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["full"]
 # Every trait. `cay-bridge` turns this off and takes `ipc` alone, which leaves out COM.
-full = ["ipc", "dep:windows", "dep:windows-core"]
+full = ["ipc", "dep:windows", "dep:windows-core", "dep:windows-numerics"]
 ipc = ["process_info"]
 process_info = []
 
@@ -25,17 +25,35 @@ windows = { version = "=0.62.2", optional = true, features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_DXCore",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = { version = "=0.62.2", optional = true }
+windows-numerics = { version = "=0.3.1", optional = true }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
