@@ -1,6 +1,7 @@
-//! The microphone while the hotkey is held: its own thread opens it and fills a buffer, so neither a
-//! slow device nor a long hold ever waits on the coordinator or holds it up.
+//! The microphone after a press: its own thread opens it, fills a buffer and notices when the speaker
+//! has finished, so neither a slow device nor a long capture ever waits on the coordinator or holds it up.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::thread;
 
@@ -8,13 +9,28 @@ use cay_core::speech::SAMPLE_RATE;
 use cay_platform::{MicSource, MicStream, Platform};
 use crossbeam_channel::{Receiver, Sender, bounded, select};
 
-/// The most audio one press keeps. Past this the microphone closes and the release decodes what came.
+/// The most audio one press keeps. Past this the capture ends and what came is decoded.
 pub const MAX_SAMPLES: usize = 30 * SAMPLE_RATE;
+
+/// Loudness is judged over frames of this many samples: 20 ms.
+const FRAME: usize = SAMPLE_RATE / 50;
+/// The first frames, about 240 ms, say how loud the room is.
+const NOISE_FRAMES: usize = 12;
+/// Speech is this many times the room's noise...
+const OVER_NOISE: f64 = 3.0;
+/// ...and never under this, the level `is_silent` calls sound.
+const MIN_SPEECH_RMS: f64 = 330.0;
+/// This many loud frames in a row are speech, about 100 ms, so the click of the hotkey is not.
+const SPEECH_FRAMES: usize = 5;
+/// This long quiet after speech, 1 s, ends the capture.
+const QUIET_FRAMES: usize = 50;
+/// This long with no speech, 6 s, ends it with nothing heard.
+const NO_SPEECH_FRAMES: usize = 300;
 
 /// What one press heard. Only in memory, and never in a log: it has no `Debug`.
 pub struct Captured {
     pub utt: u64,
-    /// `None`: the microphone could not be opened.
+    /// `None`: the microphone could not be opened. Empty: nobody spoke.
     pub audio: Option<Vec<i16>>,
 }
 
@@ -24,13 +40,14 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// The release: what was heard arrives on the channel given to [`start`].
+    /// The second press: what was heard arrives on the channel given to [`start`].
     pub fn finish(self) {
         let _ = self.stop.send(true);
     }
 }
 
-/// `None` only if the OS refuses a thread: the release then says the microphone is out of reach.
+/// `None` only if the OS refuses a thread. What was heard arrives on `done`, once, when the capture
+/// ends by itself or by [`Capture::finish`]; a capture dropped first sends nothing.
 pub fn start(platform: Arc<Platform>, utt: u64, done: Sender<Captured>) -> Option<Capture> {
     let (stop, stopped) = bounded(1);
     thread::Builder::new()
@@ -40,10 +57,7 @@ pub fn start(platform: Arc<Platform>, utt: u64, done: Sender<Captured>) -> Optio
             let mic = platform.audio.open_mic(false, MicSource::Default).ok();
             let opened = mic.is_some();
             let mut samples = Vec::new();
-            let wanted = match mic {
-                Some((mic, _)) => gather(mic, &stopped, &mut samples),
-                None => stopped.recv().unwrap_or(false),
-            };
+            let wanted = mic.is_none_or(|(mic, _)| gather(mic, &stopped, &mut samples));
             if wanted {
                 let _ = done.send(Captured {
                     utt,
@@ -55,9 +69,10 @@ pub fn start(platform: Arc<Platform>, utt: u64, done: Sender<Captured>) -> Optio
     Some(Capture { stop })
 }
 
-/// Until the stop: returns whether the audio is wanted. A lost microphone or a full buffer ends the
-/// listening, not the press.
+/// Until the stop or the end of the speech: returns whether the audio is wanted. A lost microphone or a
+/// full buffer sends what came; if nobody spoke, `samples` ends empty.
 fn gather(mic: MicStream, stop: &Receiver<bool>, samples: &mut Vec<i16>) -> bool {
+    let mut ear = Endpoint::default();
     loop {
         select! {
             recv(stop) -> wanted => {
@@ -67,10 +82,18 @@ fn gather(mic: MicStream, stop: &Receiver<bool>, samples: &mut Vec<i16>) -> bool
                 return wanted.unwrap_or(false);
             }
             recv(mic.frames) -> frame => {
-                let room = frame.is_ok_and(|f| push(samples, &f));
-                if !room {
-                    drop(mic);
-                    return stop.recv().unwrap_or(false);
+                let Ok(frame) = frame else {
+                    return true;
+                };
+                let room = push(samples, &frame);
+                match ear.hear(&frame) {
+                    Some(Heard::Finished) => return true,
+                    Some(Heard::Nothing) => {
+                        samples.clear();
+                        return true;
+                    }
+                    None if !room => return true,
+                    None => {}
                 }
             }
         }
@@ -84,6 +107,74 @@ fn push(samples: &mut Vec<i16>, frame: &[i16]) -> bool {
     samples.len() < MAX_SAMPLES
 }
 
+/// How a capture ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heard {
+    Finished,
+    Nothing,
+}
+
+/// Notices the end of speech from the loudness of each frame. It counts samples, not the clock, and
+/// keeps no audio.
+#[derive(Default)]
+struct Endpoint {
+    /// Sum of squares and count of the frame being filled.
+    sum: f64,
+    count: usize,
+    /// Every whole frame's RMS.
+    levels: Vec<f64>,
+    /// The quietest the room has been: the median of the noise frames, then lower if it gets lower.
+    /// Someone already speaking at the press raises it until their first pause, which is why `heard`
+    /// looks back over every level.
+    floor: f64,
+    heard: bool,
+}
+
+impl Endpoint {
+    fn hear(&mut self, samples: &[i16]) -> Option<Heard> {
+        let mut ended = None;
+        for &s in samples {
+            self.sum += f64::from(s) * f64::from(s);
+            self.count += 1;
+            if self.count == FRAME {
+                let rms = (self.sum / FRAME as f64).sqrt();
+                (self.sum, self.count) = (0.0, 0);
+                ended = ended.or(self.frame(rms));
+            }
+        }
+        ended
+    }
+
+    fn frame(&mut self, rms: f64) -> Option<Heard> {
+        self.levels.push(rms);
+        let n = self.levels.len();
+        match n.cmp(&NOISE_FRAMES) {
+            Ordering::Less => return None,
+            Ordering::Equal => {
+                let mut first = self.levels.clone();
+                first.sort_by(f64::total_cmp);
+                self.floor = first[NOISE_FRAMES / 2];
+            }
+            Ordering::Greater => self.floor = self.floor.min(rms),
+        }
+        let speech = (self.floor * OVER_NOISE).max(MIN_SPEECH_RMS);
+        let loud = |level: &f64| *level >= speech;
+        self.heard = self.heard
+            || self
+                .levels
+                .windows(SPEECH_FRAMES)
+                .any(|run| run.iter().all(loud));
+        let quiet = self.levels.iter().rev().take_while(|l| !loud(l)).count();
+        if self.heard && quiet >= QUIET_FRAMES {
+            Some(Heard::Finished)
+        } else if !self.heard && n >= NO_SPEECH_FRAMES {
+            Some(Heard::Nothing)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +186,119 @@ mod tests {
         assert_eq!(samples.len(), MAX_SAMPLES);
         assert!(!push(&mut samples, &[1; 320]));
         assert_eq!(samples.len(), MAX_SAMPLES);
+    }
+
+    /// Noise with this RMS, near enough.
+    fn noise(rng: &mut u32, rms: f64, secs: f64) -> Vec<i16> {
+        let n = (secs * SAMPLE_RATE as f64) as usize;
+        (0..n)
+            .map(|_| {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 17;
+                *rng ^= *rng << 5;
+                // Uniform on [-1, 1] has an RMS of 1 / sqrt(3).
+                let unit = f64::from(*rng) / f64::from(u32::MAX) * 2.0 - 1.0;
+                (unit * rms * 3f64.sqrt()) as i16
+            })
+            .collect()
+    }
+
+    /// Feeds (RMS, seconds) parts in turn, as 10 ms mic frames; returns how it ended and after how much
+    /// audio.
+    fn listen(parts: &[(f64, f64)]) -> Option<(Heard, f64)> {
+        let mut rng = 0x9e37_79b9;
+        let mut ear = Endpoint::default();
+        let mut fed = 0;
+        for &(rms, secs) in parts {
+            for frame in noise(&mut rng, rms, secs).chunks(160) {
+                fed += frame.len();
+                if let Some(h) = ear.hear(frame) {
+                    return Some((h, fed as f64 / SAMPLE_RATE as f64));
+                }
+            }
+        }
+        None
+    }
+
+    fn near(got: f64, want: f64) {
+        assert!((got - want).abs() < 0.1, "{got} s, not {want} s");
+    }
+
+    #[test]
+    fn quiet_after_speech_stops_about_a_second_later() {
+        let (how, at) = listen(&[(40.0, 0.5), (2500.0, 2.0), (40.0, 3.0)]).unwrap();
+        assert_eq!(how, Heard::Finished);
+        near(at, 3.5);
+    }
+
+    #[test]
+    fn a_pause_shorter_than_a_second_does_not_stop() {
+        let parts = [
+            (40.0, 0.5),
+            (2500.0, 1.0),
+            (40.0, 0.7),
+            (2500.0, 1.0),
+            (40.0, 3.0),
+        ];
+        let (how, at) = listen(&parts).unwrap();
+        assert_eq!(how, Heard::Finished);
+        near(at, 4.2);
+    }
+
+    #[test]
+    fn no_speech_stops_at_six_seconds_with_nothing_heard() {
+        let (how, at) = listen(&[(40.0, 10.0)]).unwrap();
+        assert_eq!(how, Heard::Nothing);
+        near(at, 6.0);
+    }
+
+    #[test]
+    fn the_threshold_adapts_to_a_noisy_room() {
+        // Over the 330 gate all along: a fan is not speech, and counts as quiet once speech has ended.
+        let (how, _) = listen(&[(900.0, 10.0)]).unwrap();
+        assert_eq!(how, Heard::Nothing);
+        let (how, at) = listen(&[(900.0, 0.5), (6000.0, 2.0), (900.0, 3.0)]).unwrap();
+        assert_eq!(how, Heard::Finished);
+        near(at, 3.5);
+    }
+
+    #[test]
+    fn the_gate_is_the_least_speech_can_be() {
+        let (how, _) = listen(&[(5.0, 0.5), (200.0, 2.0), (5.0, 6.0)]).unwrap();
+        assert_eq!(how, Heard::Nothing);
+    }
+
+    #[test]
+    fn the_click_of_the_hotkey_is_not_speech() {
+        let (how, at) = listen(&[(40.0, 0.1), (5000.0, 0.04), (40.0, 8.0)]).unwrap();
+        assert_eq!(how, Heard::Nothing);
+        near(at, 6.0);
+    }
+
+    #[test]
+    fn speech_already_under_way_at_the_press_counts_once_it_pauses() {
+        let (how, at) = listen(&[(2500.0, 2.0), (40.0, 3.0)]).unwrap();
+        assert_eq!(how, Heard::Finished);
+        near(at, 3.0);
+    }
+
+    /// `CAY_VOICE_CLIP`: a 16 kHz mono 16-bit WAV with a 44-byte header.
+    #[test]
+    #[ignore = "needs a real clip"]
+    fn a_real_clip_stops_after_it_ends() {
+        let bytes = std::fs::read(std::env::var_os("CAY_VOICE_CLIP").unwrap()).unwrap();
+        let clip: Vec<i16> = bytes[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        let mut ear = Endpoint::default();
+        let silent = vec![0; 2 * SAMPLE_RATE];
+        let ended = clip
+            .chunks(160)
+            .chain(silent.chunks(160))
+            .find_map(|f| ear.hear(f));
+        assert_eq!(ended, Some(Heard::Finished));
     }
 }

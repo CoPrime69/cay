@@ -1,34 +1,27 @@
-//! The hotkey state machine: what a press, a hold, a tap, a double tap and the stop hotkey mean.
-//! Pure and clock-injected: the caller passes the monotonic time with every input and acts on the
-//! outputs; nothing here touches the OS. docs/architecture.md, "Hotkey", describes it.
+//! The hotkey state machine: what a press and the stop hotkey mean. One press starts listening and the
+//! next ends it; nothing is held. Pure and clock-injected: the caller passes the monotonic time with
+//! every input and acts on the outputs; nothing here touches the OS. docs/architecture.md, "Hotkey",
+//! describes it.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::memory::InputMode;
-
-/// A press held this long is push-to-talk; a shorter one is a tap.
-pub const HOLD_THRESHOLD: Duration = Duration::from_millis(250);
-/// A second press this soon after a tap's release starts a voice session.
-pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(300);
-/// The default of the session's silence setting: a session with no speech this long ends.
-pub const SESSION_SILENCE_DEFAULT: Duration = Duration::from_secs(20);
+/// A press this soon after the last one is the same press: a bouncing key, or a repeat the hotkey
+/// backend can only report as a missed release (`Up` then `Down`).
+pub const REPRESS_GUARD: Duration = Duration::from_millis(200);
 
 /// What the machine is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     /// The main hotkey went down.
     HotkeyDown,
-    /// The main hotkey came up.
+    /// The main hotkey came up. A release means nothing, but a further `HotkeyDown` before it is a
+    /// key repeat.
     HotkeyUp,
     /// The emergency-stop hotkey went down.
     StopDown,
-    /// Time passed; sent at [`HotkeyMachine::next_wake`].
-    Tick,
-    /// Speech was heard in a session; restarts its silence limit.
-    Speech,
-    /// "done", "bas" or "that's all" ended a session.
-    SessionDone,
+    /// The capture ended by itself: the speaker finished, nobody spoke, the cap or a lost microphone.
+    EndOfSpeech,
     /// The final transcript of the utterance with this id is ready. Utterances are routed in
     /// press order, so one whose final comes early waits for the earlier finals. Send one for
     /// every [`Output::Finalise`], even when nothing was said or the decode failed, or the
@@ -38,8 +31,8 @@ pub enum Input {
     /// Enter in the text box.
     Enter,
     /// Esc in the focused text box, or while the listening pill shows (Esc is registered through
-    /// the `Hotkeys` trait only while the pill is listening): closes the text box, or cancels a
-    /// capture.
+    /// the `Hotkeys` trait only while the pill is listening): closes the text box, or goes from
+    /// listening to typing.
     Esc,
     /// The text box lost focus.
     FocusLost,
@@ -56,8 +49,6 @@ pub enum Input {
 pub struct Utterance {
     /// Its id, from [`Output::StartCapture`]; the speech worker's `utt`.
     pub utt: u64,
-    /// [`InputMode::Ptt`] or [`InputMode::Session`]; typed text is [`Output::RouteTyped`].
-    pub mode: InputMode,
     /// Pressed while a question was open: routed as the answer to that question.
     pub clarification: bool,
 }
@@ -74,8 +65,6 @@ pub enum Output {
     OpenTextBox,
     /// Give the island focus so the keyboard can answer its card.
     FocusIsland,
-    /// The capture becomes a voice session: close the text box, show the waveform.
-    StartSession,
     /// End of the utterance: stop capturing and decode its final transcript.
     Finalise(Utterance),
     /// Route this utterance's final transcript.
@@ -86,45 +75,21 @@ pub enum Output {
     StopAll,
 }
 
-/// The machine's state, without its timers.
+/// The machine's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
-    Pressed,
-    Holding,
-    Tapped,
-    Session,
+    Listening,
     Typing,
-    /// Waiting for final transcripts, with the hotkey up.
+    /// Waiting for final transcripts.
     Finalising,
 }
 
-/// What a tap does once released.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TapThen {
-    TextBox,
-    FocusIsland,
-    /// A game is in front: typing needs the island, so the tap does nothing.
-    Nothing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
+    #[default]
     Idle,
-    Pressed {
-        since: Instant,
-        clarification: bool,
-    },
-    Holding {
-        clarification: bool,
-    },
-    Tapped {
-        at: Instant,
-        then: TapThen,
-        clarification: bool,
-    },
-    Session {
-        last_speech: Instant,
+    Listening {
         clarification: bool,
     },
     Typing,
@@ -132,121 +97,66 @@ enum State {
 }
 
 /// The hotkey state machine. Feed it every [`Input`] with the current time.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct HotkeyMachine {
     state: State,
     /// Finalised utterances not yet routed, oldest first, each with whether its final came.
     decoding: VecDeque<(Utterance, bool)>,
     /// The id of the latest press's utterance.
     utt: u64,
+    /// The main hotkey is down, so another `HotkeyDown` is a repeat.
+    key_down: bool,
+    /// When the last press that counted came.
+    last_press: Option<Instant>,
     card: bool,
     question: bool,
     game: bool,
-    silence: Duration,
 }
 
 impl HotkeyMachine {
-    /// `silence` is the session's silence setting ([`SESSION_SILENCE_DEFAULT`] by default).
-    pub fn new(silence: Duration) -> Self {
-        HotkeyMachine {
-            state: State::Idle,
-            decoding: VecDeque::new(),
-            utt: 0,
-            card: false,
-            question: false,
-            game: false,
-            silence,
-        }
-    }
-
     pub fn phase(&self) -> Phase {
         match self.state {
             State::Idle => Phase::Idle,
-            State::Pressed { .. } => Phase::Pressed,
-            State::Holding { .. } => Phase::Holding,
-            State::Tapped { .. } => Phase::Tapped,
-            State::Session { .. } => Phase::Session,
+            State::Listening { .. } => Phase::Listening,
             State::Typing => Phase::Typing,
             State::Finalising => Phase::Finalising,
-        }
-    }
-
-    /// When to send the next [`Input::Tick`]: the next timer. `None` when nothing is timed, so
-    /// an idle machine causes no wakeups; the release is an input, never polled for here.
-    pub fn next_wake(&self) -> Option<Instant> {
-        match self.state {
-            State::Pressed { since, .. } => Some(since + HOLD_THRESHOLD),
-            State::Tapped { at, .. } => Some(at + DOUBLE_TAP_WINDOW),
-            State::Session { last_speech, .. } => Some(last_speech + self.silence),
-            State::Idle | State::Holding { .. } | State::Typing | State::Finalising => None,
         }
     }
 
     /// Applies one input at `now` (monotonic, never earlier than the last call).
     pub fn step(&mut self, now: Instant, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
-        if input == Input::StopDown {
-            self.state = State::Idle;
-            self.decoding.clear();
-            out.push(Output::StopAll);
-            return out;
-        }
-        self.expire(now, &mut out);
         match (self.state, input) {
-            (State::Idle | State::Typing | State::Finalising, Input::HotkeyDown) => {
-                self.state = State::Pressed {
-                    since: now,
-                    clarification: self.question,
-                };
-                self.utt += 1;
-                out.push(Output::StartCapture {
-                    warm: !self.game,
-                    utt: self.utt,
-                });
+            (_, Input::StopDown) => {
+                self.state = State::Idle;
+                self.decoding.clear();
+                out.push(Output::StopAll);
             }
-            (State::Pressed { clarification, .. }, Input::HotkeyUp) => {
-                let then = if self.game {
-                    TapThen::Nothing
-                } else if self.card || self.question {
-                    out.push(Output::FocusIsland);
-                    TapThen::FocusIsland
+            (_, Input::HotkeyUp) => self.key_down = false,
+            (state, Input::HotkeyDown) => {
+                let repeat = std::mem::replace(&mut self.key_down, true)
+                    || self.last_press.is_some_and(|at| now < at + REPRESS_GUARD);
+                if !repeat {
+                    self.last_press = Some(now);
+                    match state {
+                        State::Listening { clarification } => {
+                            self.finalise(clarification, &mut out);
+                        }
+                        _ => self.listen(&mut out),
+                    }
+                }
+            }
+            (State::Listening { clarification }, Input::EndOfSpeech) => {
+                self.finalise(clarification, &mut out);
+            }
+            (State::Listening { .. }, Input::Esc) => {
+                // The text box first: the island then goes straight from listening to typing.
+                if self.game || self.card || self.question {
+                    self.state = self.rest();
                 } else {
+                    self.state = State::Typing;
                     out.push(Output::OpenTextBox);
-                    TapThen::TextBox
-                };
-                self.state = State::Tapped {
-                    at: now,
-                    then,
-                    clarification,
-                };
-            }
-            (State::Holding { clarification }, Input::HotkeyUp) => {
-                self.finalise(InputMode::Ptt, clarification, &mut out);
-            }
-            (State::Tapped { clarification, .. }, Input::HotkeyDown) => {
-                self.state = State::Session {
-                    last_speech: now,
-                    clarification,
-                };
-                out.push(Output::StartSession);
-            }
-            (State::Session { clarification, .. }, Input::Speech) => {
-                self.state = State::Session {
-                    last_speech: now,
-                    clarification,
-                };
-            }
-            (State::Session { clarification, .. }, Input::HotkeyDown | Input::SessionDone) => {
-                self.finalise(InputMode::Session, clarification, &mut out);
-            }
-            (
-                State::Pressed { .. }
-                | State::Holding { .. }
-                | State::Tapped { .. }
-                | State::Session { .. },
-                Input::Esc,
-            ) => {
-                self.state = self.rest();
+                }
                 out.push(Output::StopCapture);
             }
             (State::Typing, Input::Enter) => {
@@ -274,36 +184,24 @@ impl HotkeyMachine {
         out
     }
 
-    /// Fires the timers that ran out by `now`.
-    fn expire(&mut self, now: Instant, out: &mut Vec<Output>) {
-        match self.state {
-            State::Pressed {
-                since,
-                clarification,
-            } if now >= since + HOLD_THRESHOLD => {
-                self.state = State::Holding { clarification };
-            }
-            State::Tapped { at, then, .. } if now >= at + DOUBLE_TAP_WINDOW => {
-                out.push(Output::StopCapture);
-                self.state = match then {
-                    TapThen::TextBox => State::Typing,
-                    TapThen::FocusIsland | TapThen::Nothing => self.rest(),
-                };
-            }
-            State::Session {
-                last_speech,
-                clarification,
-            } if now >= last_speech + self.silence => {
-                self.finalise(InputMode::Session, clarification, out);
-            }
-            _ => {}
+    fn listen(&mut self, out: &mut Vec<Output>) {
+        self.state = State::Listening {
+            clarification: self.question,
+        };
+        self.utt += 1;
+        out.push(Output::StartCapture {
+            warm: !self.game,
+            utt: self.utt,
+        });
+        // No listening island covers a card, so the keyboard can still answer it.
+        if !self.game && (self.card || self.question) {
+            out.push(Output::FocusIsland);
         }
     }
 
-    fn finalise(&mut self, mode: InputMode, clarification: bool, out: &mut Vec<Output>) {
+    fn finalise(&mut self, clarification: bool, out: &mut Vec<Output>) {
         let u = Utterance {
             utt: self.utt,
-            mode,
             clarification,
         };
         self.decoding.push_back((u, false));
@@ -311,7 +209,7 @@ impl HotkeyMachine {
         out.push(Output::Finalise(u));
     }
 
-    /// Where the machine rests with the hotkey up and nothing captured.
+    /// Where the machine rests with nothing captured.
     fn rest(&self) -> State {
         if self.decoding.is_empty() {
             State::Idle

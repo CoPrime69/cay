@@ -8,7 +8,7 @@ use cay_platform::{Chord, Key, Mods};
 pub const DEFAULT_HOTKEY: Chord = Chord {
     mods: Mods {
         ctrl: true,
-        alt: true,
+        alt: false,
         shift: false,
         win: false,
     },
@@ -143,6 +143,7 @@ mod tests {
         .unwrap();
         assert_eq!(o.hotkey.key, Key::F(23));
         assert!(o.hotkey.mods.ctrl && o.hotkey.mods.alt && o.hotkey.mods.shift);
+        assert_eq!(chord("ctrl+space"), Some(DEFAULT_HOTKEY));
         assert_eq!(o.stop.key, Key::F(24));
         assert_eq!(o.projects, Some("C:/t".into()));
     }

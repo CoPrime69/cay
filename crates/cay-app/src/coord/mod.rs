@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::gate::{ARM_DELAY, Answer, Press, ReplyEffect, on_reply};
 use cay_core::exec::step::{CardAnswer, TaskEvent, WorkerCmd};
-use cay_core::input::{HotkeyMachine, Input, Output, Phase, SESSION_SILENCE_DEFAULT, Utterance};
-use cay_core::memory::InputMode;
+use cay_core::input::{HotkeyMachine, Input, Output, Phase, Utterance};
 use cay_core::model::Line as ModelLine;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::reply::Reply as Heard;
@@ -193,7 +192,7 @@ impl Coord {
             ui: w.ui,
             commands: w.commands,
             own_window: w.own_window,
-            machine: HotkeyMachine::new(SESSION_SILENCE_DEFAULT),
+            machine: HotkeyMachine::default(),
             sched,
             sched_wake: None,
             main_id: None,
@@ -299,10 +298,7 @@ impl Coord {
     /// The soonest time anything here is waiting for; `None` when nothing is timed.
     pub fn next_wake(&self) -> Option<Instant> {
         let cards = self.cards.iter().filter_map(|c| c.expires).min();
-        [self.machine.next_wake(), self.sched_wake, cards]
-            .into_iter()
-            .flatten()
-            .min()
+        [self.sched_wake, cards].into_iter().flatten().min()
     }
 
     pub fn on_timer(&mut self, now: Instant) {
@@ -315,7 +311,6 @@ impl Coord {
         for id in expired {
             self.answer_card(id, CardAnswer::Declined, now);
         }
-        self.machine_step(Input::Tick, now);
         if self.input_waiting() {
             self.note_user_input(now);
         }
@@ -345,12 +340,11 @@ impl Coord {
         self.machine_step(input, now);
     }
 
-    /// The hotkey backend has gone, so no release will ever arrive: treat every key as released.
+    /// The hotkey backend has gone, so no release will ever arrive: treat every key as released. A
+    /// capture under way still ends by itself.
     pub fn on_hotkeys_gone(&mut self, now: Instant) {
         self.platform.input.release_all();
-        if matches!(self.machine.phase(), Phase::Pressed | Phase::Holding) {
-            self.machine_step(Input::HotkeyUp, now);
-        }
+        self.machine_step(Input::HotkeyUp, now);
         self.main_id = None;
         self.stop_id = None;
         self.esc_id = None;
@@ -495,9 +489,14 @@ impl Coord {
         }
     }
 
-    /// A released press's audio has arrived. Only sound worth decoding goes on to the model thread; each
-    /// other way out tells the hotkey machine, which waits for a final from every release.
+    /// A press's audio has arrived. Only sound worth decoding goes on to the model thread; each other way
+    /// out tells the hotkey machine, which waits for a final from every utterance. The listening island
+    /// stays until here, so it turns straight into thinking or the line to say, with nothing between.
     fn on_captured(&mut self, c: Captured, now: Instant) {
+        // Still the open capture: it ended by itself, not by a second press.
+        if self.capture.as_ref().is_some_and(|(p, _)| p.utt == c.utt) {
+            self.machine_step(Input::EndOfSpeech, now);
+        }
         let Some(press) = self.awaiting_audio.remove(&c.utt) else {
             return;
         };
@@ -508,6 +507,12 @@ impl Coord {
         };
         if let Some(line) = line {
             self.say(s(line, &[]));
+        }
+        // A new press may already be listening.
+        if self.machine.phase() != Phase::Listening {
+            self.tell(UiEvent::ListeningEnded);
+        }
+        if line.is_some() {
             self.machine_step(Input::FinalTranscript(press.utt), now);
         }
     }
@@ -618,13 +623,16 @@ impl Coord {
             for out in self.machine.step(now, input) {
                 match out {
                     Output::StartCapture { utt, .. } => {
-                        // Over a card no listening island shows: the card stays, and a tap gives it focus.
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
-                        if self.cards.is_empty() {
+                        self.start_capture(utt, now);
+                        if self.capture.is_none() {
+                            // Nothing can hear it, so nothing would end it: say why, with no island.
+                            queue.push_back(Input::EndOfSpeech);
+                        } else if self.cards.is_empty() {
+                            // Over a card no listening island shows: the card stays, with focus.
                             self.tell(UiEvent::Listening { session: false });
                         }
-                        self.start_capture(utt, now);
                     }
                     Output::StopCapture => {
                         self.capture = None;
@@ -632,16 +640,9 @@ impl Coord {
                     }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
-                    Output::StartSession => {
-                        // No session reads the microphone yet.
-                        self.capture = None;
-                        self.esc_refused = false;
-                        self.to_models(ToModels::Press);
-                        self.tell(UiEvent::Listening { session: true });
-                    }
                     Output::Finalise(u) => {
-                        self.tell(UiEvent::ListeningEnded);
                         if !self.finish_capture(u) {
+                            self.tell(UiEvent::ListeningEnded);
                             queue.push_back(Input::FinalTranscript(u.utt));
                         }
                     }
@@ -669,14 +670,10 @@ impl Coord {
             .map(|capture| (press, capture));
     }
 
-    /// The hotkey came up. Returns whether a final will follow on its own; otherwise whatever there is to
-    /// say about it has been said and its final is an empty one, now.
+    /// The utterance is over. Returns whether a final will follow on its own; otherwise whatever there is
+    /// to say about it has been said and its final is an empty one, now.
     fn finish_capture(&mut self, u: Utterance) -> bool {
-        let open = self.capture.take().filter(|(p, _)| p.utt == u.utt);
-        if u.mode != InputMode::Ptt {
-            return false;
-        }
-        match open {
+        match self.capture.take().filter(|(p, _)| p.utt == u.utt) {
             Some((press, capture)) => {
                 self.awaiting_audio.insert(u.utt, press);
                 capture.finish();
@@ -694,12 +691,9 @@ impl Coord {
     }
 
     /// An utterance's turn: its words enter the same way a typed line does. One with no words has said
-    /// why already, but for a session, which has no speech path yet.
+    /// why already.
     fn route_utterance(&mut self, u: Utterance, now: Instant) {
         let Some((text, press)) = self.finals.remove(&u.utt) else {
-            if u.mode != InputMode::Ptt {
-                self.say_models_unavailable();
-            }
             return;
         };
         let to_cards = !self.cards.is_empty();
@@ -717,10 +711,7 @@ impl Coord {
     /// Esc is a hotkey only while the listening island shows, and is freed the moment it closes.
     fn sync_esc(&mut self) {
         let listening = self.main_id.is_some()
-            && matches!(
-                self.machine.phase(),
-                Phase::Pressed | Phase::Holding | Phase::Session
-            )
+            && self.machine.phase() == Phase::Listening
             && self.cards.is_empty();
         if listening && self.esc_id.is_none() && !self.esc_refused {
             let esc = Chord {
@@ -729,7 +720,7 @@ impl Coord {
             };
             match self.platform.hotkeys.register(esc) {
                 Ok(id) => self.esc_id = Some(id),
-                // Another app holds Esc: the capture still ends by its release or the hotkey.
+                // Another app holds Esc: the capture still ends by itself or by the hotkey.
                 Err(_) => self.esc_refused = true,
             }
         } else if !listening && let Some(id) = self.esc_id.take() {
@@ -805,8 +796,8 @@ impl Coord {
     /// card's arm delay is measured against.
     fn on_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
         if !to_cards {
-            // Enter while the machine is still counting a tap's double-tap window is ignored there,
-            // and the line is routed all the same.
+            // Enter from a text box the machine did not open, as the tray's, is ignored there, and the
+            // line is routed all the same.
             self.machine_step(Input::Enter, now);
         }
         self.route_line(text, started, to_cards, now);

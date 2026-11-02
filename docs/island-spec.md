@@ -11,9 +11,8 @@ a card, the Esc rule) is not provisional.
 
 **One home per number.** Every size is in [Sizes](#sizes) and every timing in [Timings](#timings);
 the rest of this document uses their names. Type and border sizes are in [Type and colour](#type-and-colour). Sound lengths are in [Sounds](#sounds) and setting
-defaults in [Settings](#settings). The hotkey's own constants (`HOLD_THRESHOLD`,
-`DOUBLE_TAP_WINDOW`, `SESSION_SILENCE_DEFAULT`) live in `docs/architecture.md`, section "Hotkey",
-and the stop's limit (`STOP_DEADLINE`) in section "Scheduler". Every figure here is a design value,
+defaults in [Settings](#settings). The hotkey's own constant (`REPRESS_GUARD`) and the end-of-speech
+timings live in `docs/architecture.md`, section "Hotkey", and the stop's limit (`STOP_DEADLINE`) in section "Scheduler". Every figure here is a design value,
 marked (est.), until the island is built and measured.
 
 **Not fixed here.** Corner radii, shadows, padding, button and row heights and icon drawings are
@@ -106,8 +105,8 @@ limits grow with the text scale. `island_width` and `island_height_max` do not g
   content, growing as speech gets longer, up to `island_height_max`; past that the text scrolls inside
   it. A live transcript keeps its newest words in view and is never cut with "…".
 - **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
-  left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). A push-to-talk hold shows the
-  glyph without the chevron, since the hand stays on the key.
+  left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). While listening it shows the
+  glyph without the chevron.
 - **Card.** The island showing Question, Confirm, Progress, Done or Error. A long message scrolls in
   the card and never grows it past `island_height_max`.
 - **App icons.** Cards always show the app's icon. Cay keeps a local icon list on the PC, read from each
@@ -127,8 +126,8 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | State | Entry | Shows | Accepts | Exit |
 | --- | --- | --- | --- | --- |
 | Hidden | Start; Done or Error timing out; Esc; a click outside while idle | Nothing; the tray icon only | Hotkey, tray | To Listening, Typing or a panel |
-| Listening | Hotkey down; session start | Island: mic glyph, live waveform, live transcript with the committed part solid and the tail dimmed; a small "session" tag in a session | Speech; Esc (see [Esc](#esc-while-the-island-listens)); the stop hotkey | Key up after a hold, or end of turn in a session: Thinking. A tap: Typing, unless a second tap starts a session. Esc or stop: Hidden |
-| Typing | A tap of the hotkey; clicking the Listening island; tray "Open Cay" | Island: mic glyph and chevron, a text field with the placeholder, a send glyph | Typing; Enter; Esc; ↑ for the last command | Enter on non-empty text: Thinking. Esc or lost focus: Hidden |
+| Listening | One press of the hotkey | Island: mic glyph, live waveform, live transcript with the committed part solid and the tail dimmed | Speech; a second press; Esc (see [Esc](#esc-while-the-island-listens)); the stop hotkey | About 1 s of quiet after speech, or a second press: Thinking. Esc or a click: Typing. 6 s with no speech: Error. Stop: Hidden |
+| Typing | Esc or a click on the Listening island; tray "Open Cay" | Island: mic glyph and chevron, a text field with the placeholder, a send glyph | Typing; Enter; Esc; ↑ for the last command | Enter on non-empty text: Thinking. Esc or lost focus: Hidden |
 | Thinking | A final transcript, or Enter | Island with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
@@ -139,11 +138,11 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 ```mermaid
 stateDiagram-v2
   [*] --> Hidden
-  Hidden --> Listening: hotkey down, session start
+  Hidden --> Listening: one press
   Hidden --> Typing: tray Open Cay
-  Listening --> Thinking: key up, end of turn
-  Listening --> Typing: a tap, or a click on the island
-  Listening --> Hidden: Esc, stop
+  Listening --> Thinking: quiet after speech, a second press
+  Listening --> Typing: Esc, or a click on the island
+  Listening --> Hidden: stop
   Typing --> Thinking: Enter
   Typing --> Hidden: Esc, focus lost
   Thinking --> Progress: plan with no gate
@@ -166,13 +165,12 @@ stateDiagram-v2
 
 | From | Event | Guard | Action | To |
 | --- | --- | --- | --- | --- |
-| Hidden | Hotkey down, session start | Not withheld for a game | Show the island; "listen" cue; record the previous window | Listening |
+| Hidden | One press of the hotkey | Not withheld for a game | Show the island; "listen" cue; record the previous window | Listening |
 | Hidden | Tray "Open Cay" | | Activate the window; open the text field | Typing |
 | Listening | Final transcript | | Shimmer; transcript | Thinking |
-| Listening | Stop hotkey, Esc | | Hide; "stop" cue on the stop | Hidden |
-| Listening | A tap's release | "Tap opens text" on | Open the text field and take focus at once; capture runs until `DOUBLE_TAP_WINDOW` passes | Typing |
-| Listening | A tap's release | "Tap opens text" off | Hide when `DOUBLE_TAP_WINDOW` passes with no second tap | Hidden |
-| Typing | A second tap within `DOUBLE_TAP_WINDOW` | | Close the text field; show the waveform; "listen" cue | Listening (session) |
+| Listening | Stop hotkey | | Hide; "stop" cue | Hidden |
+| Listening | Esc | | Open the text field and take focus at once; drop the capture | Typing |
+| Typing | One press of the hotkey | | Close the text field; show the waveform; "listen" cue | Listening |
 | Typing | Enter | Text not empty | Route the text; return focus to the target | Thinking |
 | Typing | Esc, focus lost | | Hide; return focus | Hidden |
 | Thinking | A card, question or step arrives | | Render it | Confirm, Question or Progress |
@@ -199,9 +197,9 @@ blocks input while it animates.
 The island never steals focus. `Listening`, `Thinking`, `Progress`, `Done` and `Error` never activate
 the window. Typing and the panels take focus when they open, using the foreground right the hotkey
 press granted. Question and Confirm show without taking focus, so typing in another app can never
-confirm a card; they take focus only on a hotkey tap or a click into them. A tap while a card or
+confirm a card; they take focus only on a hotkey press or a click into them. A press while a card or
 question shows brings the island forward with focus, so a keyboard-only user can answer any card
-after one tap. A click on the Thinking island gives it focus without changing the state.
+after one press; it also listens, so the answer can be spoken. A click on the Thinking island gives it focus without changing the state.
 
 When the island stops needing focus, focus goes back to the window that had it before the hotkey,
 after checking that window still exists. Cay always acts on the last foreign foreground window, and
@@ -209,11 +207,11 @@ each task keeps its own target window.
 
 ### Esc while the island listens
 
-Esc cancels a voice capture while the Listening island shows, even though another app has focus. Cay
+Esc drops a voice capture and opens the text box while the Listening island shows, even though another app has focus. Cay
 registers Esc as a temporary hotkey when the island opens and releases it the moment the island closes.
 No other key ever becomes global, Esc is registered in no other state, and Enter, Esc and digits
 otherwise work only while the island has focus. If another app already holds Esc, the island shows
-without it, and the capture ends by its release, the hotkey or the emergency stop. See
+without it, and the capture ends by itself, the hotkey or the emergency stop. See
 `docs/architecture.md`, section "Hotkey".
 
 ### Chat sub-state
@@ -389,7 +387,7 @@ game is in front.
 
 | Where | Key | Does |
 | --- | --- | --- |
-| Global | Ctrl+Alt+Space, changeable | The command hotkey; see `docs/architecture.md`, section "Hotkey" |
+| Global | Ctrl+Space, changeable | The command hotkey; see `docs/architecture.md`, section "Hotkey" |
 | Global | Ctrl+Alt+Shift+Backspace, changeable | The emergency stop |
 | Global, only while the Listening island shows | Esc | Cancels the capture |
 | Focused | Enter | Answers the card with its reply, once armed and the full text has shown |
@@ -454,8 +452,8 @@ Manager.
 
 | Group | Setting | Default |
 | --- | --- | --- |
-| Hotkeys | Command hotkey; emergency stop; "tap opens text" | See [Keyboard](#keyboard); see [Keyboard](#keyboard); on |
-| Voice | Microphone (also set from the mic menu; one setting); hold to talk; show loopback inputs; echo cancellation (auto / off); session mode (double-tap toggles, auto-end on silence); partial transcript shown; Hinglish verbs on buttons; Hinglish on a PC without a usable GPU (only shown on such PCs) | Windows default; on; off; auto; on, `SESSION_SILENCE_DEFAULT`; on; on; on |
+| Hotkeys | Command hotkey; emergency stop | See [Keyboard](#keyboard); see [Keyboard](#keyboard) |
+| Voice | Microphone (also set from the mic menu; one setting); hold to talk; show loopback inputs; echo cancellation (auto / off); partial transcript shown; Hinglish verbs on buttons; Hinglish on a PC without a usable GPU (only shown on such PCs) | Windows default; on; off; auto; on; on; on |
 | Memory | Learning mode (learn / ask first / off); episodes kept (days); outcome notes and how long they are kept; review of memories unused for 12 months | learn; 30; on, 180 days; on |
 | Confirmations | Card buttons count as "send it"; arm delay | on; `arm_delay` |
 | Pace | Action pace (instant / visible / slow / custom); pause between on-screen steps (custom: 0 to 2 s); typing speed (instant / human-like); "slow down" and "speed up" by voice | instant; 0 s; instant; on |
@@ -537,7 +535,7 @@ until a screen is completed. Re-running it is a settings button.
 ## Game mode
 
 While a fullscreen game is in front the island is withheld: no window is created over the game. The
-hotkey still works; a key-down captures, and a tap opens nothing because typing needs the island.
+hotkey still works; a press captures, and Esc opens nothing because typing needs the island.
 Listening and Thinking show only as a `tray_dot` dot on the tray icon. Rule commands run and show
 nothing. A routed command's result is queued as a card that appears when the game loses the foreground,
 and the Needs you cue plays once so you know a card waits. A confirm card is never shown over a game,
@@ -708,7 +706,7 @@ Each line is signed on the design and again on the build.
 3. Light, dark and high-contrast looks; the accent colour followed; text scaling at 125% and 150%.
 4. Reduced motion honoured from the Windows setting and from the override.
 5. All five sounds, muted by the setting, safety-only mode.
-6. Keyboard-only: a card answered after one hotkey tap; Tab order; focus returned to the previous window.
+6. Keyboard-only: a card answered after one hotkey press; Tab order; focus returned to the previous window.
 7. Narrator reads a card's title and its reply in one utterance; the UIA dump matches the committed tree.
 8. The typing-through test: Notepad gets every key typed while a delete card shows, and the card stays
    unconfirmed.
