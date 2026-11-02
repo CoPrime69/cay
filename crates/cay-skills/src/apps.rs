@@ -58,7 +58,8 @@ fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
     }
 }
 
-/// Exact name first, then a name holding every word asked for as a whole word.
+/// Exact name first, then a name holding every word asked for as a whole word. An uninstaller in the
+/// list opens only when its own word is asked for, since a launch shows no card.
 fn matching<'a>(apps: &'a [InstalledApp], wanted: &str) -> Vec<&'a InstalledApp> {
     let lower = wanted.to_lowercase();
     let exact: Vec<&InstalledApp> = apps
@@ -76,7 +77,8 @@ fn matching<'a>(apps: &'a [InstalledApp], wanted: &str) -> Vec<&'a InstalledApp>
         .filter(|a| {
             let name = a.name.to_lowercase();
             let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
-            asked.iter().all(|w| words.contains(w))
+            let removes = words.contains(&"uninstall") && !asked.contains(&"uninstall");
+            !removes && asked.iter().all(|w| words.contains(w))
         })
         .collect()
 }
@@ -272,6 +274,16 @@ mod tests {
         let w = world(vec![app("Microsoft Word", None), app("Paint", None)]);
         Launch::default().run(&named("word"), &w.ctx()).unwrap();
         assert!(opened(&w)[0].contains("Microsoft Word"));
+    }
+
+    #[test]
+    fn a_word_of_an_uninstallers_name_does_not_open_it() {
+        let w = world(vec![app("Uninstall Foo", None)]);
+        let s = Launch::default();
+        assert!(err(s.run(&named("foo"), &w.ctx()).unwrap_err()).contains("can't find"));
+        assert!(opened(&w).is_empty());
+        s.run(&named("uninstall foo"), &w.ctx()).unwrap();
+        assert_eq!(opened(&w).len(), 1);
     }
 
     #[test]

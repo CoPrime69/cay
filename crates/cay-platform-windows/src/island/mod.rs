@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::HiDpi::{
@@ -44,11 +45,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, SM_CYCAPTION, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    GetMessageTime, GetMessageW, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, KillTimer,
+    MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SM_CYCAPTION, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST,
     WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -93,10 +94,22 @@ enum Cmd {
 enum Raw {
     Pump,
     Timer(usize),
-    Key { vk: u16, repeat: bool },
-    KeyUp(u16),
-    Char { unit: u16, repeat: bool },
-    Click { x: i32, y: i32 },
+    Key {
+        vk: u16,
+        repeat: bool,
+        at: Instant,
+    },
+    KeyUp(u16, Instant),
+    Char {
+        unit: u16,
+        repeat: bool,
+        at: Instant,
+    },
+    Click {
+        x: i32,
+        y: i32,
+        at: Instant,
+    },
     Wheel(i32),
     Moved,
     Left,
@@ -125,6 +138,21 @@ fn record(hwnd: HWND, raw: Raw) {
     }
 }
 
+/// When the input being dispatched happened. A key or click that waited in the queue behind a slow
+/// frame came before that frame showed, whatever the time is when the loop reads it.
+fn input_time() -> Instant {
+    // SAFETY: both only read this thread's clock and its last message's time.
+    let (tick, sent) = unsafe { (GetTickCount(), GetMessageTime()) };
+    time_of(sent, tick, Instant::now())
+}
+
+/// A message's time from Windows' millisecond tick, which wraps about every 49 days.
+fn time_of(sent: i32, tick: u32, now: Instant) -> Instant {
+    let age = tick.wrapping_sub(sent as u32);
+    now.checked_sub(Duration::from_millis(age.into()))
+        .unwrap_or(now)
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let low = (lp.0 & 0xffff) as i16 as i32;
     let high = ((lp.0 >> 16) & 0xffff) as i16 as i32;
@@ -138,13 +166,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KEYDOWN | WM_SYSKEYDOWN => Raw::Key {
             vk: wp.0 as u16,
             repeat,
+            at: input_time(),
         },
-        WM_KEYUP | WM_SYSKEYUP => Raw::KeyUp(wp.0 as u16),
+        WM_KEYUP | WM_SYSKEYUP => Raw::KeyUp(wp.0 as u16, input_time()),
         WM_CHAR => Raw::Char {
             unit: wp.0 as u16,
             repeat,
+            at: input_time(),
         },
-        WM_LBUTTONUP => Raw::Click { x: low, y: high },
+        WM_LBUTTONUP => Raw::Click {
+            x: low,
+            y: high,
+            at: input_time(),
+        },
         WM_MOUSEWHEEL => Raw::Wheel(((wp.0 >> 16) & 0xffff) as i16 as i32),
         WM_MOUSEMOVE => Raw::Moved,
         WM_MOUSELEAVE => Raw::Left,
@@ -152,7 +186,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KILLFOCUS => Raw::Focus(false),
         WM_TRAY => Raw::Tray(lp.0 as u32 & 0xffff),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => Raw::Relayout,
-        WM_DESTROY => Raw::Quit,
+        WM_DESTROY => {
+            uia::window_destroyed(hwnd);
+            Raw::Quit
+        }
         // The island decides when focus moves; a click never does it on its own.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // Alt+F4 and the like: nothing closes the island but the app.
@@ -416,6 +453,8 @@ impl UiLoop {
             self.pump(handler);
         }
         self.tray.remove(self.hwnd);
+        // The composition target goes while its window is still there.
+        self.gfx = None;
         // SAFETY: the window belongs to this thread.
         let _ = unsafe { DestroyWindow(self.hwnd) };
         // SAFETY: no preconditions; ends any later GetMessageW on this thread.
@@ -481,7 +520,7 @@ impl UiLoop {
                 self.text = None;
             }
             Raw::Timer(_) => return true,
-            Raw::Key { vk, repeat } => {
+            Raw::Key { vk, repeat, at } => {
                 if let Some(key) = key_of(vk) {
                     self.scroll_key(key, h);
                     h.on_input(
@@ -490,27 +529,27 @@ impl UiLoop {
                             mods: mods(),
                             repeat,
                         },
-                        now,
+                        at,
                     );
                 }
             }
-            Raw::KeyUp(vk) => {
+            Raw::KeyUp(vk, at) => {
                 if let Some(key) = key_of(vk) {
-                    h.on_input(IslandInput::KeyUp(key), now);
+                    h.on_input(IslandInput::KeyUp(key), at);
                 }
             }
-            Raw::Char { unit, repeat } => {
+            Raw::Char { unit, repeat, at } => {
                 if let Some(c) = self.char_of(unit) {
-                    h.on_input(IslandInput::Char { c, repeat }, now);
+                    h.on_input(IslandInput::Char { c, repeat }, at);
                 }
             }
-            Raw::Click { x, y } => {
+            Raw::Click { x, y, at } => {
                 let scale = self.dpi() as f32 / 96.0;
                 let hit = self
                     .layout
                     .hit(x as f32 / scale, y as f32 / scale, self.scroll);
                 let input = hit.map_or(IslandInput::ClickBody, IslandInput::Control);
-                h.on_input(input, now);
+                h.on_input(input, at);
             }
             Raw::Wheel(delta) => self.scroll_by(-delta as f32 / 120.0 * WHEEL_STEP, h),
             Raw::Moved => {
@@ -561,7 +600,13 @@ impl UiLoop {
                     .scene
                     .as_ref()
                     .is_none_or(|old| kind_changed(&old.view, &scene.view));
-                if new_state {
+                // What was scrolled through was the old text: at its end, a shorter new card would
+                // report its own end as seen while its start never was.
+                let new_text = self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|old| cards_changed(&old.view, &scene.view));
+                if new_state || new_text {
                     self.scroll = 0.0;
                 }
                 self.anchor = anchor;
@@ -588,14 +633,21 @@ impl UiLoop {
             }
             Cmd::TakeFocus => {
                 self.set_activatable(true);
-                // SAFETY: the window belongs to this thread. Windows may refuse the foreground; the
-                // island then simply never hears that it has focus.
-                unsafe {
-                    if SetForegroundWindow(self.hwnd).as_bool() {
-                        let _ = SetFocus(Some(self.hwnd));
-                    } else {
-                        self.set_activatable(false);
-                    }
+                // SAFETY: the window belongs to this thread. Windows may refuse the foreground.
+                let got = unsafe { SetForegroundWindow(self.hwnd).as_bool() };
+                if got {
+                    // SAFETY: as above.
+                    let _ = unsafe { SetFocus(Some(self.hwnd)) };
+                } else {
+                    self.set_activatable(false);
+                    // A text box nobody can type in must not stay open.
+                    h.on_input(
+                        IslandInput::Focus {
+                            focused: false,
+                            held: Vec::new(),
+                        },
+                        Instant::now(),
+                    );
                 }
             }
             Cmd::Icon(i) => self.tray.set_look(self.hwnd, i),
@@ -689,7 +741,7 @@ impl UiLoop {
         self.scroll = self.scroll.clamp(0.0, self.layout.max_scroll());
         let height = (self.layout.height * scale).ceil() as i32;
         let (x, y) = self.origin(w, scale, dpi);
-        // SAFETY: the window belongs to this thread, and neither flag can activate it.
+        // SAFETY: the window belongs to this thread, and this flag keeps it from activating.
         let _ = unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -698,11 +750,9 @@ impl UiLoop {
                 y,
                 w,
                 height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE,
             )
         };
-        // SAFETY: as above.
-        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         if self.gfx.is_none() {
             let full = (HEIGHT_MAX * scale).ceil() as u32;
             self.gfx = Gfx::new(self.hwnd, w as u32, full, dpi).ok();
@@ -719,6 +769,10 @@ impl UiLoop {
             self.gfx = None;
             return;
         }
+        // Up only now: before its frame the window would take clicks on nothing, or show the last
+        // card that was on it.
+        // SAFETY: the window belongs to this thread, and this show cannot activate it.
+        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         self.overlay.frames.fetch_add(1, Ordering::Relaxed);
         if let Some(sent) = self.shown_at.take() {
             self.overlay
@@ -781,6 +835,10 @@ fn kind_changed(a: &View, b: &View) -> bool {
     std::mem::discriminant(a) != std::mem::discriminant(b)
 }
 
+fn cards_changed(a: &View, b: &View) -> bool {
+    matches!((a, b), (View::Cards { cards: x, .. }, View::Cards { cards: y, .. }) if x != y)
+}
+
 fn mods() -> Mods {
     // SAFETY: only reads this thread's key state; the high bit means down.
     let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
@@ -796,6 +854,7 @@ fn mods() -> Mods {
 fn held_keys() -> Vec<Key> {
     let mut keys = vec![VK_RETURN.0, VK_ESCAPE.0, VK_SPACE.0];
     keys.extend(u16::from(b'0')..=u16::from(b'9'));
+    keys.extend(VK_NUMPAD0.0..=VK_NUMPAD9.0);
     keys.into_iter()
         // SAFETY: only reads key state; the high bit means down.
         .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
@@ -828,4 +887,27 @@ fn key_of(vk: u16) -> Option<Key> {
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_input_that_waited_in_the_queue_keeps_its_own_time() {
+        // Unattended for a day first, so that subtracting 300 ms from `now` cannot underflow.
+        let now = Instant::now() + Duration::from_secs(86_400);
+        assert_eq!(time_of(1000, 1300, now), now - Duration::from_millis(300));
+        assert_eq!(time_of(1300, 1300, now), now);
+    }
+
+    #[test]
+    fn the_tick_wrapping_changes_nothing() {
+        let now = Instant::now() + Duration::from_secs(86_400);
+        let sent = u32::MAX - 99;
+        assert_eq!(
+            time_of(sent as i32, 200, now),
+            now - Duration::from_millis(300)
+        );
+    }
 }

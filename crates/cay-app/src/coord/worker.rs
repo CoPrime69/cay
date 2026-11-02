@@ -40,7 +40,8 @@ pub(super) struct Spawn {
 
 pub(super) fn spawn(s: Spawn) {
     let name = format!("task-{}", s.task.0);
-    // A thread that cannot start leaves the task waiting until its step times out in the scheduler.
+    // A thread that cannot start leaves the task running with no step, until its time limit parks it
+    // and the coordinator ends it.
     let _ = std::thread::Builder::new().name(name).spawn(move || run(s));
 }
 

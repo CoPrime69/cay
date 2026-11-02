@@ -1129,7 +1129,7 @@ pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Canc
   `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
   `child_up`. A lost connection doesn't prove the child died, so on `ChildGone` the driver probes
   `/health` and calls `child_up` once it answers.
-- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
+- **Not here yet.** The coordinator and `http-<child>` threads that drive it, and Srota behind the
   speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.
 
 ## 17. Island
@@ -1149,18 +1149,29 @@ The island is built in three layers, so its look can change without touching wha
   procedure only records what arrived and the loop acts on it afterwards, so a call into Windows that
   sends a message back cannot re-enter anything. `WinOverlay` and `WinTray` only queue a command and
   post a message, so they work from any thread.
+- **Drawing device.** Windows' software rasterizer (WARP), on every PC. A hardware device on the
+  integrated adapter still made the swap chain load the discrete GPU's driver and run on that GPU. On
+  the baseline laptop, cold, in a release build: the device's private memory is 4 MB against 64 MB, its
+  first frame 62 ms against 489 ms, and the discrete GPU does no work. A later frame takes under 1 ms
+  of CPU, and the swap chain reaches the screen the same way (read back through Desktop Duplication).
 - **Keys never leak into a card.** A key reaches the state machine only while the island has focus,
   and a card appearing never takes focus: only a hotkey tap, a click or the tray does. A card that
-  arrives while the text box or the listening island is open waits behind it, and is armed from when
-  it first shows. Enter in the text box routes the line and is never a reply. The arm delay runs from
-  the later of the card's own time and when it first showed. A key down when the card appeared, or
-  when focus arrived, or repeating, counts for nothing until it comes up. Letters typed on a focused
-  card form a reply line, which Enter sends with the time of its first key.
+  arrives while the text box or the listening island is open waits behind it, and starts again when it
+  comes back. Enter in the text box routes the line and is never a reply. A key down when the card
+  appeared, or when focus arrived, or repeating, counts for nothing until it comes up. Letters typed on
+  a focused card form a reply line, which Enter sends with the time of its first key.
+- **The arm delay runs from what was on screen.** It starts at the later of the card's own time and
+  when the frame holding the card was presented, and nothing counts before that frame. A key or click
+  is judged at the time Windows gives it, not when the loop reads it, so one that waited behind a slow
+  frame came before that frame. The window goes up only after its frame, so it never takes a click on
+  nothing. Cards that move up when one above them goes arm again, so a click on its way cannot land on
+  the wrong one.
 - **Focus goes back on key-up.** While the island has focus and a key is down, neither focus nor the
   window moves, so a held Enter or Esc cannot repeat into the other app.
 - **The send gate's "full text shown".** The backend reports each drawn frame by its version and
-  whether all of its body has been in view. Only a report for the frame on screen counts, and the
-  state machine keeps it until the card changes.
+  whether all of its body has been in view. Only a report for a frame of the cards themselves counts,
+  and the state machine keeps it until the card changes or goes behind something. A card with new text
+  starts scrolled to its top.
 - **Size.** One width. The window's height follows the content up to the maximum, and past that the
   body scrolls by wheel or the arrow and page keys while the buttons stay put. A live transcript and
   the text field keep their end in view.
@@ -1170,7 +1181,9 @@ The island is built in three layers, so its look can change without touching wha
   compares it for every state. The provider serves that tree: the island is a `Pane` named "Cay",
   and buttons and options have `Invoke`, the text field `Value`. A change of state raises one
   live-region event. A provider only reads the tree and posts what a client asked for to the UI
-  thread, since UI Automation may call it on any thread.
+  thread, since UI Automation may call it on any thread. Its three main interfaces are declared by
+  hand, because a provider must answer "none" with `S_OK` and a null out-pointer and the bindings'
+  traits cannot write one. The window tells UI Automation when it is destroyed.
 - **Not here yet.** Motion (show and hide springs, shimmer, a live waveform), sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
@@ -1189,15 +1202,21 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
 - **Typed lines.** The rules route a line. A plan becomes a task; a miss says models aren't available
   until the model path lands. A line from the text box is never a reply, since no card shows beside it.
 - **Answers.** Each carries the time of its input, and a typed reply the time of its first key, so
-  what began before a card armed never counts however late it arrives. Expired cards are taken out at the
-  real time first. `on_reply` decides; a card's expiry ends its task as "not done".
+  what began before a card armed never counts however late it arrives, and a reply begun before a
+  card's number changed never counts either. Expired cards are taken out at the real time first.
+  `on_reply` decides; a card's expiry ends its task as "not done".
 - **Typing rule without a hook.** While a step waits for `input`, the coordinator reads the age of
   the user's last input. Input within 300 ms (est.) of the island's own gesture is that gesture.
-- **Stop.** The stop hotkey or button lets go of held keys, plays the cue, stops every task in one
-  scheduler call and cancels each worker.
+- **Stop.** The stop hotkey or button stops every task in one scheduler call and cancels each worker
+  first, since what follows can wait: it then lets go of held keys and plays the cue. It never waits
+  for a worker or the UI thread.
+- **Keeping a display change.** A change of topology waits 15 s for "keep it", then goes back by
+  itself, as does a Cancel or a stop, since the change may have left no screen to answer on. A second
+  change in that time keeps the first way back, the last screen known to work.
 - **Undo** is a task of its own, so a stop ends it like any other.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. Task rows are
-  not written, so nothing resumes after a restart. Memory and aliases are empty; a card's `Pick`,
+  not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
+  what was running, including a step that may have acted. Memory and aliases are empty; a card's `Pick`,
   "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
   (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,
   and most of `Platform` beyond the backends listed in "Windows backend", which refuse with `Unsupported`.

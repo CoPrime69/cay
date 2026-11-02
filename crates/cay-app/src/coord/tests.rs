@@ -8,7 +8,7 @@ use cay_core::router::normalise::Lexicon;
 use cay_core::sched::TYPING_QUIET;
 use cay_core::skills::SkillRegistry;
 use cay_platform::fakes::{self, Fakes};
-use cay_platform::{Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, WindowEvent, WindowId};
+use cay_platform::{Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId};
 use cay_skill_api::args::Args;
 use cay_skill_api::card::{CardKind, Fingerprint, Reply};
 use cay_skill_api::class::ActionClass;
@@ -248,7 +248,12 @@ struct H {
 }
 
 fn start(skills: Vec<Probe>) -> H {
-    let (platform, f) = fakes::platform();
+    start_with(skills, |_| {})
+}
+
+fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
+    let (mut platform, f) = fakes::platform();
+    prepare(&mut platform);
     let manifests = skills
         .iter()
         .map(|p| Manifest::from_toml(&p.toml).unwrap())
@@ -1042,6 +1047,245 @@ fn the_stop_button_works_like_the_hotkey() {
     h.c.on_ui(UiCommand::Stop, now);
     h.collect();
     assert!(h.events.iter().any(|e| matches!(e, UiEvent::Stopped)));
+}
+
+/// What `release_all` saw of a task's cancel token. A real `release_all` waits behind a worker's
+/// `SendInput`, so the workers must already have been told by then.
+struct ReleaseSpy {
+    token: Arc<Mutex<Option<CancelToken>>>,
+    cancelled_at_release: Arc<Mutex<Option<bool>>>,
+}
+
+impl cay_platform::Input for ReleaseSpy {
+    fn type_text(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: &str,
+        _: &mut dyn FnMut() -> cay_platform::Result<()>,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn key(&self, _: &cay_skill_api::lock::HeldLocks, _: Key, _: Mods) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn click(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: cay_platform::Point,
+        _: cay_platform::Button,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn release_all(&self) {
+        let cancelled = self
+            .token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(CancelToken::is_cancelled);
+        *self.cancelled_at_release.lock().unwrap() = cancelled;
+    }
+    fn last_input_age(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+#[test]
+fn the_stop_tells_every_worker_before_it_touches_the_input_backend() {
+    let token = Arc::new(Mutex::new(None));
+    let cancelled = Arc::new(Mutex::new(None));
+    let spy = ReleaseSpy {
+        token: token.clone(),
+        cancelled_at_release: cancelled.clone(),
+    };
+    let mut h = start_with(vec![delete_probe()], |p| p.input = Box::new(spy));
+    h.line("delete now");
+    h.card();
+    *token.lock().unwrap() = Some(h.c.tasks.values().next().unwrap().cancel.clone());
+    h.down(h.stop);
+    assert_eq!(*cancelled.lock().unwrap(), Some(true));
+}
+
+/// A second skill to delete with, under its own id, letter and phrase.
+fn another_delete(id: &str, short: &str, phrase: &str) -> Probe {
+    let toml = DELETE
+        .replace("t.delete", id)
+        .replace("short = \"d\"", &format!("short = \"{short}\""))
+        .replace("delete now", phrase);
+    Probe::new(&toml, ActionClass::Destructive)
+}
+
+#[test]
+fn a_reply_started_before_the_numbers_changed_counts_for_nothing() {
+    let a = delete_probe();
+    let b = another_delete("t.other", "o", "drop now");
+    let c = another_delete("t.third", "t", "toss now");
+    let runs = [a.runs.clone(), b.runs.clone(), c.runs.clone()];
+    let mut h = start(vec![a, b, c]);
+    h.line("delete now");
+    let first = h.card();
+    h.events.clear();
+    h.line("drop now");
+    let numbered = |ev: &[UiEvent]| {
+        ev.iter()
+            .filter(|e| matches!(e, UiEvent::Card(c) if c.number.is_some()))
+            .count()
+            >= 2
+    };
+    h.until("two numbered", numbered);
+    h.events.clear();
+    // The user starts typing "yes 1", for the first card.
+    h.now = h.now.max(Instant::now()) + ARM * 2;
+    let started = h.now;
+    h.tick(Duration::from_millis(10));
+    // That card goes and a third arrives, which makes the second card number 1.
+    let now = h.now;
+    h.c.on_ui(
+        UiCommand::Dismiss {
+            card: first.id,
+            at: now,
+        },
+        now,
+    );
+    h.line("toss now");
+    h.until("renumbered", numbered);
+    assert!(h.c.cards.iter().any(|c| c.number == Some(1)));
+    // Every card's own arm delay is long over, so only the renumbering can hold the reply.
+    for c in &mut h.c.cards {
+        c.armed_at = started - ARM;
+    }
+    h.reply("yes 1", started);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        runs.iter().map(|r| r.load(Ordering::SeqCst)).sum::<usize>(),
+        0
+    );
+    assert_eq!(h.c.cards.len(), 2, "no card was answered");
+}
+
+#[test]
+fn a_task_keeps_the_window_of_its_command() {
+    let mut h = start(vec![delete_probe()]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.line("delete now");
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(6)), now);
+    assert_eq!(h.c.tasks.values().next().unwrap().target, Some(WindowId(5)));
+}
+
+#[test]
+fn a_miss_behind_a_card_leaves_nothing_thinking() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    h.card();
+    h.events.clear();
+    h.line("what is this");
+    assert!(
+        h.events.iter().any(|e| matches!(e, UiEvent::Hide)),
+        "the text box left the island thinking: {:?}",
+        h.events
+    );
+}
+
+// Keeping a display change.
+
+fn display_probe() -> Probe {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.undo = Some(UndoRecord::Topology(vec![1, 2, 3]));
+    p
+}
+
+#[test]
+fn a_display_change_nobody_keeps_goes_back_by_itself() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let card = h.card();
+    assert!(card.expires.is_some());
+    assert_eq!(undone.load(Ordering::SeqCst), 0);
+    h.now = card.expires.unwrap();
+    h.timer();
+    h.until("the change undone", |ev| {
+        ev.iter()
+            .filter(|e| matches!(e, UiEvent::Done { .. }))
+            .count()
+            >= 2
+    });
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn keeping_a_display_change_leaves_it() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let card = h.card();
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    assert!(!h.c.has_card(card.id));
+    h.now = card.expires.unwrap() + ARM;
+    h.timer();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(undone.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_stop_during_the_keep_prompt_changes_the_display_back() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.card();
+    h.events.clear();
+    h.down(h.stop);
+    h.until("the change undone", |ev| {
+        ev.iter().any(|e| matches!(e, UiEvent::Done { .. }))
+    });
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn another_task_finishing_does_not_lose_the_way_back() {
+    let p = display_probe();
+    let undone = p.undone.clone();
+    let mut h = start(vec![p, Probe::new(READ, ActionClass::Navigate)]);
+    h.line("write now");
+    let card = h.card();
+    h.events.clear();
+    h.line("read now");
+    h.until("the other task", |e| done_line(e).is_some());
+    h.events.clear();
+    h.now = h.now.max(card.expires.unwrap());
+    h.timer();
+    h.until("the change undone", |e| done_line(e).is_some());
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_second_change_keeps_the_first_way_back() {
+    let p = display_probe();
+    let mut h = start(vec![p]);
+    h.line("write now");
+    let first = h.card();
+    h.events.clear();
+    h.line("write now");
+    let second = h.card();
+    assert_eq!(h.c.cards.len(), 1, "one prompt, for the latest change");
+    assert_ne!(first.id, second.id);
+    let (_, _, record) = h.c.keep.as_ref().unwrap();
+    assert!(matches!(record, UndoRecord::Topology(_)));
+}
+
+#[test]
+fn another_undo_asks_nothing() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.undo = Some(UndoRecord::CreatedPath("C:/x".into()));
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(h.c.cards.is_empty());
 }
 
 // Foreground steps and the typing rule.

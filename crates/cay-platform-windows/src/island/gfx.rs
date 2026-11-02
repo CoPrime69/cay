@@ -12,9 +12,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
     ID2D1DeviceContext, ID2D1Factory1,
 };
-use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
-};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
@@ -25,9 +23,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
+    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
 };
 use windows::core::Interface;
 
@@ -44,64 +41,27 @@ pub(super) struct Gfx {
     pub dpi: u32,
 }
 
-/// The integrated GPU on a hybrid laptop, so the discrete one never wakes for the island.
-fn low_power_adapter() -> Option<IDXGIAdapter> {
-    // SAFETY: both only return new interfaces or an error.
-    unsafe {
-        let factory: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
-        factory
-            .EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
-            .ok()
-    }
-}
-
+/// Windows' software rasterizer, on every PC. A hardware device on any adapter makes a hybrid laptop's
+/// swap chain load the discrete GPU's driver and wake that GPU; this one costs about 3 MB of private
+/// memory against about 60, and a first frame of about 60 ms against about 490 (measured,
+/// docs/architecture.md, "Island"). The island is small and redraws rarely, so the CPU does it easily.
 fn device() -> Result<ID3D11Device> {
     let mut device = None;
-    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    // SAFETY: `device` is a valid out-pointer; an adapter needs the UNKNOWN driver type.
-    let hardware = unsafe {
-        match low_power_adapter() {
-            Some(a) => D3D11CreateDevice(
-                &a,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                flags,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            ),
-            None => D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                flags,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            ),
-        }
-    };
-    if hardware.is_err() {
-        // SAFETY: as above; WARP is the software rasterizer, there on a machine with no usable GPU.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                HMODULE::default(),
-                flags,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )
-        }
-        .map_err(from_hresult)?;
+    // SAFETY: `device` is a valid out-pointer.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_WARP,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
     }
+    .map_err(from_hresult)?;
     device.ok_or(PlatformError::Unsupported)
 }
 
@@ -192,5 +152,20 @@ impl Gfx {
                 .map_err(from_hresult)?;
             self.dcomp.Commit().map_err(from_hresult)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hardware device, even on the integrated adapter, makes DXGI load the discrete GPU's driver
+    /// and wake that GPU on a hybrid laptop. Windows' software rasterizer is vendor 0x1414, device 0x8c.
+    #[test]
+    fn the_device_touches_no_gpu() {
+        let dxgi: IDXGIDevice = device().unwrap().cast().unwrap();
+        // SAFETY: both take a live interface.
+        let desc = unsafe { dxgi.GetAdapter().unwrap().GetDesc().unwrap() };
+        assert_eq!((desc.VendorId, desc.DeviceId), (0x1414, 0x8c));
     }
 }

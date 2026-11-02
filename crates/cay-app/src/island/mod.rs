@@ -5,6 +5,7 @@
 mod field;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use cay_core::exec::gate::ARM_DELAY;
@@ -40,7 +41,6 @@ const OFFSET_CANCEL: u32 = 1;
 const OFFSET_OPTIONS: u32 = 2;
 
 /// What the coordinator tells the island.
-#[derive(Debug)]
 pub enum UiEvent {
     /// Where the island opens next; what shows stays on its monitor.
     Anchor(Anchor),
@@ -82,9 +82,32 @@ pub enum UiEvent {
     Hide,
 }
 
+// Lines and transcripts hold what the user said or typed, so `Debug` shows only the kind.
+impl fmt::Debug for UiEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Anchor(_) => "Anchor",
+            Self::Listening { .. } => "Listening",
+            Self::ListeningEnded => "ListeningEnded",
+            Self::OpenTextBox => "OpenTextBox",
+            Self::FocusIsland => "FocusIsland",
+            Self::Thinking { .. } => "Thinking",
+            Self::Card(_) => "Card",
+            Self::CardGone(_) => "CardGone",
+            Self::Note(_) => "Note",
+            Self::Progress { .. } => "Progress",
+            Self::StepDone { .. } => "StepDone",
+            Self::Done { .. } => "Done",
+            Self::Error { .. } => "Error",
+            Self::Stopped => "Stopped",
+            Self::Hide => "Hide",
+        })
+    }
+}
+
 /// What the island tells the coordinator. Each answer carries the time of the input that caused it,
 /// so time spent in the channel never counts toward an arm delay.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum UiCommand {
     /// Enter on a typed line. `started`: its first key. `to_cards`: typed on a focused card, so it
     /// may be a reply; a line from the text box never is, since no card shows beside it.
@@ -125,6 +148,24 @@ pub enum UiCommand {
     /// The island no longer needs focus: put it back where it was.
     ReleaseFocus,
     Quit,
+}
+
+impl fmt::Debug for UiCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Line { .. } => "Line",
+            Self::Press { .. } => "Press",
+            Self::Pick { .. } => "Pick",
+            Self::Dismiss { .. } => "Dismiss",
+            Self::TextBoxClosed { .. } => "TextBoxClosed",
+            Self::ListeningToTyping => "ListeningToTyping",
+            Self::CancelThinking => "CancelThinking",
+            Self::Undo(_) => "Undo",
+            Self::Stop => "Stop",
+            Self::ReleaseFocus => "ReleaseFocus",
+            Self::Quit => "Quit",
+        })
+    }
 }
 
 /// What the UI thread must do, in order.
@@ -169,8 +210,11 @@ enum Base {
 /// A card and when the user could first see it.
 struct Shown {
     card: Box<Card>,
-    /// `None` while it waits behind the text box or the listening island.
+    /// `None` while it waits behind the text box or the listening island. Its first frame's time
+    /// once that frame has been presented.
     shown_at: Option<Instant>,
+    /// That frame has been presented. Nothing counts before: the window may take long to draw it.
+    framed: bool,
     /// Keys down when it appeared; they count for nothing until they come up.
     held: HashSet<Key>,
     full_seen: bool,
@@ -302,6 +346,7 @@ impl Island {
                 let shown = Shown {
                     card,
                     shown_at: None,
+                    framed: false,
                     held: HashSet::new(),
                     full_seen: false,
                 };
@@ -312,9 +357,17 @@ impl Island {
             }
             UiEvent::CardGone(id) => {
                 self.note = None;
+                let before = self.cards.len();
                 self.cards.retain(|c| c.card.id != id);
                 if self.cards.is_empty() {
                     self.reply = None;
+                }
+                // The rest moved, so a click on its way may land on one it was not meant for.
+                if self.cards.len() != before {
+                    for c in &mut self.cards {
+                        c.shown_at = None;
+                        c.framed = false;
+                    }
                 }
             }
             UiEvent::Note(line) => self.note = Some(line),
@@ -417,6 +470,10 @@ impl Island {
                     }
                 } else {
                     self.down.clear();
+                    // Their keys may come up unseen now; a new focus reads what is down again.
+                    for c in &mut self.cards {
+                        c.held.clear();
+                    }
                     self.click_focus = false;
                     if matches!(self.open, Open::Typing(_)) {
                         self.open = Open::None;
@@ -425,11 +482,15 @@ impl Island {
                 }
             }
             IslandInput::Viewed { version, at_end } => {
-                if at_end && version == self.version {
+                // A frame of what is on top of the cards says nothing about them: `settle` below
+                // clears this for a card that is behind something.
+                if version == self.version {
                     for c in &mut self.cards {
-                        if c.shown_at.is_some() {
-                            c.full_seen = true;
+                        if !c.framed {
+                            c.framed = true;
+                            c.shown_at = Some(now);
                         }
+                        c.full_seen |= at_end;
                     }
                 }
             }
@@ -548,7 +609,7 @@ impl Island {
             field.insert(c, now);
             return;
         }
-        if !self.on_top_cards() {
+        if !self.on_top_cards() || repeat {
             return;
         }
         if let Some((field, _)) = &mut self.reply {
@@ -556,7 +617,7 @@ impl Island {
             return;
         }
         if let Some(n) = c.to_digit(10).filter(|n| (1..=9).contains(n)) {
-            self.number(n as u8, repeat, now, out);
+            self.number(n as u8, now, out);
         } else if !c.is_whitespace() {
             let mut field = TextField::default();
             field.insert(c, now);
@@ -565,14 +626,15 @@ impl Island {
     }
 
     /// A number answers the card with that number, or a question's option.
-    fn number(&mut self, n: u8, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+    fn number(&mut self, n: u8, now: Instant, out: &mut Vec<Effect>) {
+        let key = Key::Char(char::from(b'0' + n));
         if let Some(id) = self
             .cards
             .iter()
             .find(|c| c.card.number == Some(n))
             .map(|c| c.card.id)
         {
-            self.press(id, Key::Char(char::from(b'0' + n)), repeat, now, out);
+            self.press(id, key, false, now, out);
             return;
         }
         let open = self.cards.iter().find(|c| match &c.card.accepts {
@@ -581,7 +643,7 @@ impl Island {
         });
         if let Some(c) = open
             && self.armed(c, now)
-            && !repeat
+            && !c.held.contains(&key)
         {
             out.push(Effect::Send(UiCommand::Pick { n, at: now }));
         }
@@ -673,10 +735,11 @@ impl Island {
         }));
     }
 
-    /// Armed from the later of when the card was built and when the user could first see it.
+    /// Armed from the later of when the card was built and when its first frame was presented.
     fn armed(&self, c: &Shown, now: Instant) -> bool {
-        c.shown_at
-            .is_some_and(|at| now >= at.max(c.card.armed_at) + ARM_DELAY)
+        c.framed
+            && c.shown_at
+                .is_some_and(|at| now >= at.max(c.card.armed_at) + ARM_DELAY)
     }
 
     fn send_line(&mut self, now: Instant, out: &mut Vec<Effect>) {
@@ -723,12 +786,18 @@ impl Island {
     /// Brings the screen and focus into line with the state. While the island has focus and a key is
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
-        if self.on_top_cards() {
-            for c in &mut self.cards {
-                if c.shown_at.is_none() {
-                    c.shown_at = Some(now);
-                    c.held = self.down.clone();
-                }
+        let on_top = self.on_top_cards();
+        // A card that goes back on top starts again: it may have changed nothing, but it was gone.
+        let mut needs_frame = false;
+        for c in &mut self.cards {
+            if !on_top {
+                c.shown_at = None;
+                c.framed = false;
+                c.full_seen = false;
+            } else if c.shown_at.is_none() {
+                c.shown_at = Some(now);
+                c.held = self.down.clone();
+                needs_frame = true;
             }
         }
         let view = self.view();
@@ -746,7 +815,7 @@ impl Island {
             if self.on_screen.is_none() {
                 self.anchor = self.next_anchor;
             }
-            if self.on_screen.as_ref() != Some(&view) {
+            if self.on_screen.as_ref() != Some(&view) || needs_frame {
                 self.version += 1;
                 self.on_screen = Some(view.clone());
                 out.insert(
