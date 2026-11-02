@@ -140,7 +140,9 @@ uv pip install --python <venv>/Scripts/python.exe -r training/requirements-lora.
 `--base` is filled from the pinned URLs if empty. The `laptop` profile uses batch 1 and 8 accumulated steps, because the attention matrices kept for the backward pass grow with batch x row length x prefix. To stop,
 press Ctrl-C, create a file named `STOP` in the run folder, or pass `--max-minutes`: the run checkpoints and exits with
 code 3, and the same command resumes from the newest checkpoint. A checkpoint with other data, prefix or settings is
-refused. The `smoke` profile runs 4 steps on 6 rows on the CPU, to prove the pipeline, not the model.
+refused. A checkpoint can move to another machine: copy the run folder and use the `kaggle` or `laptop` profile there, since
+both see as many rows per update. It carries on at the same count of rows. For Srota the rows of that epoch come in another
+order, so a few may repeat or be missed; run `data` there first to remake the audio. The `smoke` profile runs 4 steps on 6 rows on the CPU, to prove the pipeline, not the model.
 
 ### On Kaggle
 

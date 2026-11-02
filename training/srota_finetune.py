@@ -246,7 +246,7 @@ def preflight(torch, model, processor, rows, work, batch, device, dtype):
 
 
 def settings_of(config, profile):
-    return {name: config[name] for name in ("lora", "mix", "train")} | {"profile": config["profile"][profile]}
+    return {name: config[name] for name in ("lora", "mix", "train")} | rl.update_shape(config["profile"][profile])
 
 
 def train(config, profile, run_dir, base_dir, work, max_minutes=0, max_steps=0):
@@ -294,7 +294,7 @@ def train(config, profile, run_dir, base_dir, work, max_minutes=0, max_steps=0):
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
     log = (run_dir / "metrics.jsonl").open("a", encoding="utf-8")
     started = time.monotonic()
-    step = state["step"]
+    state["step"] = step = rl.step_here(state, batch, accumulate)
     losses, out_of_memory = [], 0
     prefetch = Prefetch(work, schedule, rows, step, end)
     try:
@@ -337,12 +337,12 @@ def train(config, profile, run_dir, base_dir, work, max_minutes=0, max_steps=0):
                 if loss_now < best_loss(run_dir):
                     save_best(run_dir, model, step, loss_now)
             if step % profile_cfg["checkpoint_every"] == 0:
-                rl.save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+                rl.save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
     finally:
         prefetch.close()
         signal.signal(signal.SIGINT, previous)
         log.close()
-    rl.save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+    rl.save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
     model.save_pretrained(run_dir / "adapter")
     return step >= steps
 

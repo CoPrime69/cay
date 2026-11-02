@@ -163,6 +163,19 @@ def fingerprint(settings, train_sha, prefix_sha, revision):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def update_shape(profile_cfg):
+    """What a profile changes about the training itself. Batch alone is the machine's, so a checkpoint can move between
+    machines as long as each update still sees as many rows."""
+    return {"rows_per_update": profile_cfg["batch"] * profile_cfg["accumulate"], "rows": profile_cfg.get("rows", 0)}
+
+
+def step_here(state, batch, accumulate):
+    """The step to carry on from. From a machine with another batch size: the same rows seen, back to a whole update."""
+    if state.get("batch", batch) == batch:
+        return state["step"]
+    return state["step"] * state["batch"] // (batch * accumulate) * accumulate
+
+
 def latest_checkpoint(run_dir):
     """The newest whole checkpoint. One is whole once its folder has the final name, because it is renamed last."""
     found = []
@@ -379,9 +392,8 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
     if profile_cfg.get("rows"):
         rows = rows[: profile_cfg["rows"]]
     prefix = PREFIX.read_text(encoding="utf-8")
-    finger = fingerprint(
-        settings_of(config, profile), sha256_file(train_jsonl), sha256_file(PREFIX), config["base"]["revision"]
-    )
+    shape = {"lora": config["lora"], "train": config["train"], **update_shape(profile_cfg)}
+    finger = fingerprint(shape, sha256_file(train_jsonl), sha256_file(PREFIX), config["base"]["revision"])
     set_seed(config["train"]["seed"])
 
     checkpoint = latest_checkpoint(run_dir)
@@ -416,7 +428,7 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
     log = (run_dir / "metrics.jsonl").open("a", encoding="utf-8")
     started = time.monotonic()
-    step = state["step"]
+    state["step"] = step = step_here(state, batch, accumulate)
     losses = []
     try:
         while step < steps and not should_stop(run_dir, started, max_minutes, interrupted):
@@ -447,13 +459,13 @@ def train(config, profile, run_dir, base_dir, train_jsonl, max_minutes=0):
                 write_metrics(torch, log, step, steps, losses, started, state["step"], gap)
                 losses = []
             if step % profile_cfg["checkpoint_every"] == 0:
-                save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+                save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
         if losses:
             write_metrics(torch, log, step, steps, losses, started, state["step"], gap)
     finally:
         signal.signal(signal.SIGINT, previous)
         log.close()
-    save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler)
+    save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler)
     model.save_pretrained(run_dir / "adapter")
     return step >= steps
 
@@ -473,7 +485,7 @@ def write_metrics(torch, log, step, steps, losses, started, first_step, gap):
     print(json.dumps(row), flush=True)
 
 
-def save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler):
+def save_checkpoint(torch, run_dir, step, batch, finger, model, optimizer, scaler):
     final = Path(run_dir) / f"checkpoint-{step}"
     if final.exists():
         return
@@ -482,7 +494,7 @@ def save_checkpoint(torch, run_dir, step, finger, model, optimizer, scaler):
     model.save_pretrained(temporary / "adapter")
     torch.save(optimizer.state_dict(), temporary / "optimizer.pt")
     torch.save(scaler.state_dict(), temporary / "scaler.pt")
-    (temporary / "state.json").write_text(json.dumps({"step": step, "fingerprint": finger}), encoding="utf-8")
+    (temporary / "state.json").write_text(json.dumps({"step": step, "batch": batch, "fingerprint": finger}), encoding="utf-8")
     temporary.rename(final)
     prune_checkpoints(run_dir)
 

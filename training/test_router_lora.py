@@ -164,6 +164,23 @@ class Checkpoints(unittest.TestCase):
                 rl.check_resume({"fingerprint": other}, same)
         rl.check_resume({"fingerprint": same}, same)
 
+    def test_a_checkpoint_moves_between_machines_that_see_as_many_rows_per_update(self):
+        kaggle = {"batch": 4, "accumulate": 4, "log_every": 100}
+        laptop = {"batch": 1, "accumulate": 16, "log_every": 400}
+        self.assertEqual(rl.update_shape(kaggle), rl.update_shape(laptop))
+        self.assertNotEqual(rl.update_shape(kaggle), rl.update_shape({"batch": 4, "accumulate": 2}))
+        self.assertNotEqual(rl.update_shape(kaggle), rl.update_shape({**kaggle, "rows": 64}))
+
+    def test_a_moved_checkpoint_carries_on_at_the_same_rows_on_a_whole_update(self):
+        self.assertEqual(rl.step_here({"step": 1500, "batch": 4}, 1, 16), 6000)
+        self.assertEqual(rl.step_here({"step": 1501, "batch": 4}, 1, 16), 6000)
+        self.assertEqual(rl.step_here({"step": 6000, "batch": 1}, 4, 4), 1500)
+        self.assertEqual(rl.step_here({"step": 6007, "batch": 1}, 4, 4), 1500)
+
+    def test_the_same_machine_carries_on_at_its_own_step(self):
+        self.assertEqual(rl.step_here({"step": 1501, "batch": 4}, 4, 4), 1501)
+        self.assertEqual(rl.step_here({"step": 1501}, 4, 4), 1501)
+
     def test_a_stop_comes_from_a_signal_a_file_or_the_clock(self):
         now = rl.time.monotonic()
         self.assertFalse(rl.should_stop(self.path, now, 0, []))
