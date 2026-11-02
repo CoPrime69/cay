@@ -114,10 +114,13 @@ fn is_running(app: &InstalledApp, ctx: &Ctx) -> Result<bool, SkillError> {
         .iter()
         .any(|p| match &app.exe {
             Some(exe) => p.exe.as_os_str().eq_ignore_ascii_case(exe.as_os_str()),
-            None => p
-                .exe
-                .file_stem()
-                .is_some_and(|s| s.to_string_lossy().to_lowercase() == name),
+            // The OS gave no path. "Google Chrome" runs as chrome.exe and is listed as "Chrome".
+            None => p.exe.file_stem().is_some_and(|s| {
+                let stem = s.to_string_lossy().to_lowercase();
+                stem == name
+                    || stem == app.id.to_lowercase()
+                    || name.split_whitespace().any(|word| word == stem)
+            }),
         }))
 }
 
@@ -359,6 +362,18 @@ mod tests {
         w.fakes.processes.state().procs.push(ProcInfo {
             pid: 7,
             exe: "C:/Program Files/WindowsApps/x/Notepad.exe".into(),
+        });
+        assert!(matches!(s.verify(&out, &w.ctx()).unwrap(), Verified::Yes));
+    }
+
+    #[test]
+    fn verify_sees_an_app_whose_process_is_one_word_of_its_name() {
+        let w = world(vec![app("Google Chrome", None)]);
+        let s = Launch::default();
+        let out = s.run(&named("google chrome"), &w.ctx()).unwrap();
+        w.fakes.processes.state().procs.push(ProcInfo {
+            pid: 7,
+            exe: "C:/Program Files/Google/Chrome/Application/chrome.exe".into(),
         });
         assert!(matches!(s.verify(&out, &w.ctx()).unwrap(), Verified::Yes));
     }
