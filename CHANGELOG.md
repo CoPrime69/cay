@@ -10,7 +10,7 @@ release may change behaviour when its entry says so.
 ### Added
 
 - Hold the hotkey, speak and release: the words run as a typed command would. `cay doctor --fetch-models` fetches Srota and IndicXlit on a usable GPU.
-- `cay doctor` fetches the fine-tuned routers, with the 1.7B at 91.5% in English and 82.6% in Hinglish on the router test set.
+- `cay doctor` fetches the fine-tuned routers, with the 1.7B at 90.6% in English and 84.8% in Hinglish on the router test set.
 - Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read or anything shaped like a code, refuses secrets, and finds them again for a request.
 - Memory is sealed under keys kept outside the database; forgetting deletes the keys first, a lost key starts a new memory and keeps the old file, and a key that will not open right now changes nothing.
 - Repository scaffold: workspace, crate skeletons, contributor files.
