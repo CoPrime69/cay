@@ -73,6 +73,43 @@
   var content = isl.querySelector('.d-content');
   var live = root.querySelector('.d-live');
   var canvas = root.querySelector('.d-canvas');
+  var composeBox = root.querySelector('.d-compose .ct');
+  var SENT_TEXT = 'I’m running 20 minutes late, don’t wait for dinner.';
+  var composeTimer = null;
+
+  // The chat window behind the island: Cay types the message into the box,
+  // waits for "Send it", then the message lands in the thread.
+  function compose(mode, instant) {
+    clearInterval(composeTimer);
+    canvas.classList.remove('press');
+    if (mode === 'clear') {
+      canvas.classList.remove('typing', 'ready');
+      composeBox.innerHTML = '<span class="ph">Type a message</span>';
+      return;
+    }
+    if (mode === 'sent') {
+      canvas.classList.remove('typing', 'ready');
+      composeBox.innerHTML = '<span class="ph">Type a message</span>';
+      return;
+    }
+    // mode === 'type'
+    canvas.classList.add('typing');
+    var i = 0, tick = 0, n = SENT_TEXT.length;
+    function draw() { composeBox.innerHTML = '<span>' + esc(SENT_TEXT.slice(0, i)) + '</span>'; }
+    if (instant || reduce) { i = n; draw(); canvas.classList.add('ready'); return; }
+    composeBox.innerHTML = '<span></span>';
+    composeTimer = setInterval(function () {
+      if (!playing) return;
+      tick++;
+      if (i < n) { i = Math.min(n, i + 2); draw(); if (i >= n) canvas.classList.add('ready'); }
+      // About half a second before the step ends, "Send it" gets pressed.
+      if (tick === 40) {
+        var go = isl.querySelector('.acts .go');
+        if (go) go.classList.add('press');
+        canvas.classList.add('press');
+      }
+    }, 60);
+  }
 
   // ---------- Spring (size of the island + slot of the companion) ----------
   function Spring(v) { this.x = v; this.v = 0; this.t = v; this.k = 170; this.c = 22; }
@@ -143,10 +180,10 @@
       swap('<div class="d-voice"><small>Listening</small><span class="heard"></span></div>', function () {
         var el = content.querySelector('.heard'); var words = s.heard.split(' '); var i = 0;
         var per = Math.max(90, (s.ms * 0.8) / words.length);
-        if (instant || reduce) { el.textContent = s.heard; return; }
+        if (instant || reduce) { el.innerHTML = '<span>' + esc(s.heard) + '</span>'; return; }
         typeTimer = setInterval(function () {
           if (!playing) return;
-          i++; el.innerHTML = esc(words.slice(0, i).join(' ')) + (i < words.length ? '<i> …</i>' : '');
+          i++; el.innerHTML = '<span>' + esc(words.slice(0, i).join(' ')) + (i < words.length ? '<i> …</i>' : '') + '</span>';
           if (i >= words.length) clearInterval(typeTimer);
         }, per);
       });
@@ -179,11 +216,15 @@
       place(Math.min(360, wide), H.t, 'right', 1, 'card');
     }
     canvas.classList.toggle('sent', s.mood === 'done');
+    if (s.mode === 'card') compose('type', instant);
+    else if (s.mood === 'done') compose('sent');
+    else compose('clear');
     live.textContent = s.cap;
   }
 
   function rest() {
     clearInterval(typeTimer);
+    clearInterval(composeTimer);
     setTimeout(function () { canvas.classList.remove('sent'); }, 2400);
     isl.classList.remove('big');
     setMood('idle');
@@ -311,7 +352,7 @@
         visible = true;
         if (!userPaused) setPlaying(!document.hidden);
       }
-    }, { threshold: 1 }).observe(base);
+    }, { threshold: 0.9 }).observe(base);
     new IntersectionObserver(function (es) {
       if (!es[0].isIntersecting && visible) {
         visible = false;
