@@ -51,20 +51,32 @@ pub trait Input: Send + Sync {
     fn release_all(&self);
     /// Time since the user's last keyboard or mouse input, not counting Cay's own.
     fn last_input_age(&self) -> Duration;
+    /// Whether a modifier is down now, whoever holds it: what a `Busy` waits on. Needs no lock.
+    fn modifier_held(&self) -> bool;
 }
 
-/// The accessibility tree of other apps' windows.
+/// The accessibility tree of other apps' windows. What it returns is what the app wrote, so a caller
+/// treats it as data. `Busy` means the app did not answer in time.
 pub trait A11y: Send + Sync {
     /// The element with keyboard focus.
     fn focused(&self) -> Result<Element>;
-    /// Elements under `root` down to `depth`, stopping at `budget`.
+    /// On-screen elements under `root`, nearest the root first, down to `depth`. At `budget` it stops
+    /// and returns what it has.
     fn tree(&self, root: WindowId, depth: u8, budget: Duration) -> Result<Vec<Element>>;
-    /// Invokes an element's default action.
+    /// The same element read again, in one quick call to its app; `NotFound` once it has gone or a
+    /// page has hidden it.
+    fn refresh(&self, e: &Element) -> Result<Element>;
+    /// The text inside an element, which is what a person reads on it: its name can say otherwise.
+    fn inner_text(&self, e: &Element) -> Result<String>;
+    /// Invokes an element's default action; `Unsupported` when it has none. A `Busy` may have acted.
     fn invoke(&self, e: &Element) -> Result<()>;
-    /// Sets an element's value.
+    /// Sets an element's value; `Denied` on a password field, `Unsupported` when it has no value.
     fn set_value(&self, e: &Element, v: &str) -> Result<()>;
     /// The integrity level of a window's process.
     fn integrity(&self, w: WindowId) -> Result<Integrity>;
+    /// Lets go of the reader: an open client keeps other apps' accessibility trees switched on, so
+    /// none stays open while idle. The next call opens a new one, and earlier elements are gone.
+    fn release(&self);
 }
 
 /// Top-level windows and foreground changes.
@@ -79,6 +91,8 @@ pub trait Windows: Send + Sync {
     fn bring_forward(&self, w: WindowId) -> Result<()>;
     /// A window's title.
     fn title(&self, w: WindowId) -> Result<String>;
+    /// The top-level window a click at this point would reach, if any.
+    fn window_at(&self, p: Point) -> Option<WindowId>;
 }
 
 /// The island and element badges, drawn by the backend.

@@ -1088,6 +1088,9 @@ impl cay_platform::Input for ReleaseSpy {
     fn last_input_age(&self) -> Duration {
         Duration::from_secs(60)
     }
+    fn modifier_held(&self) -> bool {
+        false
+    }
 }
 
 #[test]

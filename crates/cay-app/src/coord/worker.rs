@@ -55,6 +55,7 @@ fn run(s: Spawn) {
                 ext: None,
                 to_coord: s.to_coord.clone(),
                 from_coord: s.from_coord,
+                waited: Default::default(),
             };
             let run = TaskRun {
                 id: s.task,
@@ -107,6 +108,7 @@ fn undo(s: &Spawn, skill: &SkillId, record: &UndoRecord) {
         bench: false,
         profile: None,
         target: s.target,
+        turns: None,
     };
     match object.undo(record, &ctx) {
         Ok(()) => {

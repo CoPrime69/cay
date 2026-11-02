@@ -407,7 +407,7 @@ impl Coord {
                     t.undo = Some((skill, undo));
                 }
             }
-            TaskEvent::Failed { task, why, .. } => {
+            TaskEvent::Failed { task, why, .. } | TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
                 }

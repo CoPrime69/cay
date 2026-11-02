@@ -1,0 +1,266 @@
+//! Real input for a step: `input` only for the moment of each press, a held modifier waited out and
+//! the target checked again, and text put in by typing or by paste.
+
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use cay_platform::{Button, ClipSnapshot, Element, Key, Mods, PlatformError, Point};
+use cay_skill_api::notes::Entry;
+use cay_skill_api::skill::{Ctx, InputTurns, SkillError};
+
+use super::said;
+use crate::exec::step::LOOK_FRESH;
+use crate::perception::same_text;
+
+const POLL: Duration = Duration::from_millis(25);
+/// How long a box has to take focus after a click.
+const FOCUS_WAIT: Duration = Duration::from_millis(400);
+/// How long an app has to take text in, which a paste does in its own time.
+const TEXT_WAIT: Duration = Duration::from_millis(1000);
+/// How long another app may hold the clipboard before the user is told it did not come back.
+const PUT_BACK_TRIES: u32 = 8;
+const PUT_BACK_WAIT: Duration = Duration::from_millis(100);
+/// Text longer than this goes in by paste: typing it would take many batches.
+const PASTE_OVER_CHARS: usize = 400;
+
+pub(super) type Check<'a> = &'a mut dyn FnMut() -> Result<(), SkillError>;
+
+/// With no window named at the command, there is nothing to hold in front, so no real input goes out.
+fn turns<'a>(ctx: &Ctx<'a>) -> Result<&'a dyn InputTurns, SkillError> {
+    if ctx.target.is_none() {
+        return Err(said("I can't tell which window you mean."));
+    }
+    ctx.turns
+        .ok_or_else(|| said("I don't have the keyboard for this step."))
+}
+
+/// What a platform error from input means to the user. `Denied` from a turn means the window is no
+/// longer in front; from the OS it means it refused the input, and either way nothing was pressed.
+pub(super) fn input_error(e: PlatformError) -> SkillError {
+    match e {
+        PlatformError::Cancelled => SkillError::Cancelled,
+        PlatformError::Denied => said("That window isn't in front, so I stopped."),
+        other => SkillError::Platform(other),
+    }
+}
+
+/// Waits until no modifier is down, holding nothing; the step's own time limit bounds it.
+fn wait_out_modifiers(ctx: &Ctx) -> Result<(), SkillError> {
+    while ctx.platform.input.modifier_held() {
+        if ctx.cancel.is_cancelled() {
+            return Err(SkillError::Cancelled);
+        }
+        if Instant::now() >= ctx.deadline {
+            return Err(SkillError::Timeout);
+        }
+        sleep(POLL);
+    }
+    Ok(())
+}
+
+/// Comes back holding `input`, right after a look at the target that found it unchanged. The look holds
+/// no `input`, since it can outlast a batch. Waiting for `input` can take as long as the user types, in
+/// which time a chat can change, so a look that aged in that wait is done again.
+fn fresh_turn(ctx: &Ctx, check: Check) -> Result<(), SkillError> {
+    let turns = turns(ctx)?;
+    loop {
+        turns.give_back();
+        check()?;
+        let looked = Instant::now();
+        turns.ensure().map_err(input_error)?;
+        if looked.elapsed() <= LOOK_FRESH {
+            return Ok(());
+        }
+    }
+}
+
+/// One press, straight after a fresh look. A `Busy` means nothing went out, so it is the one thing
+/// that goes round again.
+pub(super) fn press(
+    ctx: &Ctx,
+    send: &mut dyn FnMut() -> cay_platform::Result<()>,
+    check: Check,
+) -> Result<(), SkillError> {
+    loop {
+        fresh_turn(ctx, &mut *check)?;
+        match send() {
+            Err(PlatformError::Busy) => {
+                turns(ctx)?.give_back();
+                wait_out_modifiers(ctx)?;
+            }
+            other => return other.map_err(input_error),
+        }
+    }
+}
+
+pub(super) fn centre(e: &Element) -> Point {
+    Point {
+        x: e.rect.x + e.rect.w / 2,
+        y: e.rect.y + e.rect.h / 2,
+    }
+}
+
+/// A real click at the element's centre, as long as that is still where it is: the same point can be
+/// another control by now, and the classifier never saw that one. A click goes to whatever is at the
+/// point, not to the window in front, so a window on top of the target there stops it too.
+pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
+    let at = centre(e);
+    let moved = || said("That moved, so I didn't click it.");
+    press(
+        ctx,
+        &mut || {
+            if ctx.platform.windows.window_at(at) != ctx.target {
+                return Err(PlatformError::Denied);
+            }
+            ctx.platform.input.click(ctx.locks, at, Button::Left)
+        },
+        &mut || {
+            check()?;
+            let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
+            if now.rect != e.rect || now.name != e.name || !now.enabled {
+                return Err(moved());
+            }
+            Ok(())
+        },
+    )
+}
+
+/// How this text goes in: a control character can only be pasted, since typing refuses it.
+pub(super) fn entry_for(text: &str, note: Option<Entry>) -> Entry {
+    if text.chars().any(char::is_control) || text.chars().count() > PASTE_OVER_CHARS {
+        return Entry::Paste;
+    }
+    note.unwrap_or(Entry::Type)
+}
+
+/// Puts the cursor in the box, if it isn't there, and the text in it, then holds nothing. `check` guards
+/// each press and each batch, and so does the cursor still being in the box: a key with no box to go
+/// to can be an app's shortcut. An error after typing began can leave part of the text in the box, and
+/// never goes round again.
+pub(super) fn put_text(
+    ctx: &Ctx,
+    target: &Element,
+    text: &str,
+    entry: Entry,
+    check: Check,
+) -> Result<(), SkillError> {
+    let turns = turns(ctx)?;
+    let a11y = &ctx.platform.a11y;
+    let has_cursor = || a11y.refresh(target).is_ok_and(|e| e.focused && !e.password);
+    if !has_cursor() {
+        click(ctx, target, &mut *check)?;
+        turns.give_back();
+        let until = Instant::now() + FOCUS_WAIT;
+        while !has_cursor() {
+            if Instant::now() >= until {
+                return Err(said(
+                    "I couldn't put the cursor in the box, so nothing was typed.",
+                ));
+            }
+            sleep(POLL);
+        }
+    }
+    let mut guarded = || {
+        check()?;
+        if has_cursor() {
+            Ok(())
+        } else {
+            Err(said("The cursor left the box, so I stopped."))
+        }
+    };
+    match entry {
+        Entry::Type => type_in(ctx, text, &mut guarded)?,
+        Entry::Paste => paste_in(ctx, target, text, &mut guarded)?,
+    }
+    turns.give_back();
+    Ok(())
+}
+
+fn type_in(ctx: &Ctx, text: &str, check: Check) -> Result<(), SkillError> {
+    loop {
+        fresh_turn(ctx, &mut *check)?;
+        let mut went_out = false;
+        let mut stopped = None;
+        let typed = ctx.platform.input.type_text(ctx.locks, text, &mut || {
+            went_out = true;
+            fresh_turn(ctx, &mut *check).map_err(|e| {
+                stopped = Some(e);
+                PlatformError::Cancelled
+            })
+        });
+        if let Some(e) = stopped {
+            return Err(e);
+        }
+        match typed {
+            Err(PlatformError::Busy) if !went_out => {
+                turns(ctx)?.give_back();
+                wait_out_modifiers(ctx)?;
+            }
+            Err(PlatformError::Busy) => {
+                return Err(said(
+                    "A key was held down partway, so some of the text went in and nothing was sent.",
+                ));
+            }
+            other => return other.map_err(input_error),
+        }
+    }
+}
+
+/// The user's clipboard is saved first and put back whatever happens.
+fn paste_in(ctx: &Ctx, target: &Element, text: &str, check: Check) -> Result<(), SkillError> {
+    let p = ctx.platform;
+    let saved = p.clipboard.save().map_err(SkillError::Platform)?;
+    let pasted = (|| {
+        p.clipboard
+            .set_text(text, true)
+            .map_err(SkillError::Platform)?;
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        press(
+            ctx,
+            &mut || p.input.key(ctx.locks, Key::Char('v'), ctrl),
+            check,
+        )?;
+        turns(ctx)?.give_back();
+        // The app reads the clipboard in its own time: it must not be put back before that.
+        wait_for_text(ctx, target, text);
+        Ok(())
+    })();
+    put_back(ctx, saved, text).and(pasted)
+}
+
+/// Puts the user's clipboard back within the plan's two seconds, or says so: what the card showed must
+/// not stay there unknown to them. Anything but Cay's text on it by now is the user's newer copy.
+fn put_back(ctx: &Ctx, saved: ClipSnapshot, text: &str) -> Result<(), SkillError> {
+    let clipboard = &ctx.platform.clipboard;
+    for _ in 0..PUT_BACK_TRIES {
+        match clipboard.save() {
+            Ok(now) if now.text.as_deref() != Some(text) => return Ok(()),
+            Ok(_) if clipboard.restore(saved.clone()).is_ok() => return Ok(()),
+            _ => sleep(PUT_BACK_WAIT),
+        }
+    }
+    Err(said(
+        "Your clipboard still holds this message: I couldn't put back what was there.",
+    ))
+}
+
+/// Waits for the box to hold `text`, and says whether it does. A box that reports no value says no.
+pub(super) fn wait_for_text(ctx: &Ctx, target: &Element, text: &str) -> bool {
+    let until = Instant::now() + TEXT_WAIT;
+    loop {
+        let holds = ctx
+            .platform
+            .a11y
+            .refresh(target)
+            .ok()
+            .and_then(|e| e.value)
+            .is_some_and(|v| same_text(&v, text));
+        if holds || Instant::now() >= until {
+            return holds;
+        }
+        sleep(POLL);
+    }
+}

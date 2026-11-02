@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f0b1cf1d73be0e168336d390303572cfa25bf0dc3ab3d27a7486fd811b0a0711 # shrinks to ops = [Cmd(Submit { task: TaskId(0), spec: TaskSpec { origin: Trigger, kind: Plain, after: None } }), Cmd(StepStarted { task: TaskId(0), timeout: 1ms, side_effect: true }), Cmd(CardWait { task: TaskId(0), card: CardId(0) }), Cmd(CardConfirmed { task: TaskId(0), locks: [] }), Cmd(CardMismatch { task: TaskId(0) }), Crash(Index(9223372036854775808)), Cmd(Resume(TaskId(0)))]
+cc e0cb9840155dabbe8126847dc7eddc42c23a76f3bfabea96fb50a89c8fda3385 # shrinks to plans = [(1, 1), (0, 0), (0, 0), (0, 0), (1, 0)], ops = [Submit(0), Typing, Advance(0), Submit(4), Advance(4), Advance(0)]

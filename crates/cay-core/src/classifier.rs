@@ -171,6 +171,11 @@ const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
 /// A word stuck to the end of a verb, as in "buynow" and "deleteall".
 const GLUED: &[&str] = &["now", "all", "message", "msg"];
 
+/// Whether a role is plain navigation, which a form's fields say nothing about.
+pub(crate) fn is_navigation_role(role: &str) -> bool {
+    NAVIGATION_ROLES.contains(&role)
+}
+
 /// The class of acting on `el`. A form with a password or one-time-code field is never touched. Only
 /// plain navigation with a name the tables can read runs without asking, and whatever a site's labels
 /// say, anything else waits. A verb the tables do not hold, in a language they do not hold, on a link,

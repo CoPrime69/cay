@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cay-fixture NONCE</title>
+<style>
+  body { margin: 0; font: 15px sans-serif; display: flex; height: 100vh; }
+  nav { width: 220px; border-right: 1px solid #ccc; padding: 8px; }
+  nav button { display: block; width: 100%; margin: 4px 0; text-align: left; }
+  main { flex: 1; display: flex; flex-direction: column; }
+  header { padding: 12px; border-bottom: 1px solid #ccc; height: 34px; }
+  header h1 { font-size: 17px; margin: 0; }
+  #log { flex: 1; overflow: auto; padding: 12px; }
+  #log p { margin: 6px 0; }
+  footer { display: flex; padding: 8px; border-top: 1px solid #ccc; }
+  #compose { flex: 1; min-height: 28px; border: 1px solid #888; padding: 6px; }
+</style>
+</head>
+<body>
+<nav aria-label="Chats">
+  <button data-chat="Fixture Asha">Fixture Asha</button>
+  <button data-chat="Fixture Ravi">Fixture Ravi</button>
+</nav>
+<main>
+  <header><h1 id="who">Fixture Asha</h1></header>
+  <section id="log" aria-label="Messages"><p>Fixture Ravi said hello earlier</p><!--ROWS--></section>
+  <footer>
+    <div id="compose" role="textbox" contenteditable="true" aria-label="Type a message"></div>
+    <button id="send">Send</button>
+  </footer>
+</main>
+<script>
+const compose = document.getElementById('compose');
+const log = document.getElementById('log');
+log.scrollTop = log.scrollHeight;
+function send() {
+  const text = compose.textContent.trim();
+  if (!text) return;
+  const p = document.createElement('p');
+  p.textContent = text;
+  log.appendChild(p);
+  log.scrollTop = log.scrollHeight;
+  compose.textContent = '';
+}
+compose.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.isTrusted) { e.preventDefault(); send(); }
+});
+document.getElementById('send').addEventListener('click', send);
+for (const b of document.querySelectorAll('nav button')) {
+  b.addEventListener('click', () => {
+    document.getElementById('who').textContent = b.dataset.chat;
+    log.textContent = '';
+  });
+}
+</script>
+</body>
+</html>

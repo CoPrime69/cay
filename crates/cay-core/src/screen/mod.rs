@@ -1,0 +1,247 @@
+//! Working any app through its screen: read it (the page's DOM when there is one, then the
+//! accessibility tree, with vision behind [`VisionSeam`]), act on one element, read it back
+//! (docs/architecture.md, "Screen path"). `step` is one step toward a goal and `send` one message;
+//! `exec::screen` runs the steps. Nothing here knows any app, and app notes are optional data.
+
+mod act;
+mod send;
+mod step;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::Duration;
+
+use cay_platform::{Integrity, PlatformError};
+use cay_skill_api::ids::{TaskId, WindowId};
+use cay_skill_api::notes::AppNote;
+use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
+use cay_skill_api::text::UserText;
+
+use crate::perception::{ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead};
+
+pub use send::{ScreenSend, send_manifest};
+pub use step::{SCREEN_LIST, ScreenStep};
+
+/// How deep a read goes. A page's controls sit about ten levels down, and pages add their own.
+const READ_DEPTH: u8 = 32;
+/// What one read may take. The walk stops here and keeps what it has, nearest the window first.
+const READ_BUDGET: Duration = Duration::from_millis(400);
+/// How long Chromium needs to turn its tree on after the first query (measured about 100 ms).
+const WAKE_WAIT: Duration = Duration::from_millis(150);
+/// Tasks whose reads are kept, the newest last. A task that failed before its end stays until pushed out.
+const SESSIONS: usize = 8;
+
+/// Level 5 of the ladder, for a window with nothing to read. Nothing fills it until the vision path lands.
+pub trait VisionSeam: Send + Sync {
+    fn read(&self, ctx: &Ctx) -> Option<ScreenRead>;
+}
+
+/// What the screen skills share, and what one task last saw.
+pub struct Screens {
+    notes: Vec<AppNote>,
+    vision: Option<Box<dyn VisionSeam>>,
+    sessions: Mutex<Vec<(TaskId, Session)>>,
+}
+
+#[derive(Default)]
+struct Session {
+    /// The latest read.
+    current: Option<ScreenRead>,
+    /// `current` has not been used yet, so the next look may take it instead of reading again.
+    fresh: bool,
+    /// The first read of a window has run, and woken its tree if it had one to wake.
+    woken: bool,
+    /// The element the step acts on, as it was when it was picked.
+    chosen: Option<ListElem>,
+    /// What the step's latest look found.
+    target: Option<step::Target>,
+    /// The chat a send's latest look found.
+    chat: Option<ChatRead>,
+    /// How many times the text showed in the chat before the send.
+    shown_before: usize,
+    /// Whether the last step's read-back saw a change.
+    changed: bool,
+}
+
+impl Screens {
+    pub fn new(notes: Vec<AppNote>, vision: Option<Box<dyn VisionSeam>>) -> Arc<Screens> {
+        Arc::new(Screens {
+            notes,
+            vision,
+            sessions: Mutex::default(),
+        })
+    }
+
+    fn with<T>(&self, task: TaskId, f: impl FnOnce(&mut Session) -> T) -> T {
+        let mut all = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if !all.iter().any(|(t, _)| *t == task) {
+            if all.len() >= SESSIONS {
+                all.remove(0);
+            }
+            all.push((task, Session::default()));
+        }
+        let at = all.iter().position(|(t, _)| *t == task);
+        let session = at.and_then(|i| all.get_mut(i));
+        match session {
+            Some((_, s)) => f(s),
+            None => f(&mut Session::default()),
+        }
+    }
+
+    /// One read down the ladder.
+    pub fn read(&self, ctx: &Ctx) -> Result<ScreenRead, SkillError> {
+        let window = target_window(ctx)?;
+        if let Some(r) = read_dom(ctx, window) {
+            return Ok(r);
+        }
+        let r = self.read_uia(ctx, window)?;
+        if r.list.is_empty()
+            && let Some(seen) = self.vision.as_ref().and_then(|v| v.read(ctx))
+        {
+            return Ok(seen);
+        }
+        Ok(r)
+    }
+
+    /// The accessibility tree of the window, which must not run above Cay. Chromium has no tree until
+    /// it is first queried, so a first read that finds no document looks once more.
+    pub fn read_uia(&self, ctx: &Ctx, window: WindowId) -> Result<ScreenRead, SkillError> {
+        let p = ctx.platform;
+        match p.a11y.integrity(window) {
+            Ok(i) if i > Integrity::Medium => {
+                return Err(said("That window runs as admin; I can't control it."));
+            }
+            Ok(_) => {}
+            Err(PlatformError::NotFound) => return Err(said("That window has gone.")),
+            Err(_) => {
+                return Err(said(
+                    "I can't tell if I may control that window, so I won't.",
+                ));
+            }
+        }
+        let tree = || {
+            p.a11y
+                .tree(window, READ_DEPTH, READ_BUDGET)
+                .map_err(|e| match e {
+                    PlatformError::Busy => said("That app isn't answering."),
+                    PlatformError::NotFound => said("That window has gone."),
+                    other => SkillError::Platform(other),
+                })
+        };
+        let mut raw = tree()?;
+        let woken = self.with(ctx.task, |s| std::mem::replace(&mut s.woken, true));
+        if !woken && !raw.iter().any(|e| e.role == "document") {
+            sleep(WAKE_WAIT);
+            raw = tree()?;
+        }
+        let title = p.windows.title(window).unwrap_or_default();
+        Ok(ScreenRead::from_uia(window, PageText::new(title), raw))
+    }
+
+    /// What the next step is chosen from: the last read-back if nothing has used it, else a new read.
+    pub fn seen(&self, ctx: &Ctx) -> Result<ScreenRead, SkillError> {
+        let unused = self.with(ctx.task, |s| if s.fresh { s.current.clone() } else { None });
+        match unused {
+            Some(r) => Ok(r),
+            None => self.reread(ctx),
+        }
+    }
+
+    /// A new read, whatever came before.
+    pub fn reread(&self, ctx: &Ctx) -> Result<ScreenRead, SkillError> {
+        let r = self.read(ctx)?;
+        self.with(ctx.task, |s| {
+            s.current = Some(r.clone());
+            s.fresh = true;
+        });
+        Ok(r)
+    }
+
+    /// The step about to run acts on this element.
+    pub fn choose(&self, task: TaskId, el: Option<ListElem>) {
+        self.with(task, |s| {
+            s.chosen = el;
+            s.target = None;
+        });
+    }
+
+    /// Whether the last step's read-back saw the screen change.
+    pub fn changed(&self, task: TaskId) -> bool {
+        self.with(task, |s| s.changed)
+    }
+
+    /// Ends a task's reads; with no other task reading, the reader closes, since an open one keeps
+    /// other apps' accessibility trees on.
+    pub fn end(&self, ctx: &Ctx) {
+        let none_left = {
+            let mut all = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            all.retain(|(t, _)| *t != ctx.task);
+            all.is_empty()
+        };
+        if none_left {
+            ctx.platform.a11y.release();
+        }
+    }
+
+    fn note(&self, title: &str) -> Option<&AppNote> {
+        self.notes
+            .iter()
+            .find(|n| title.contains(&n.title_contains))
+    }
+
+    /// The name a card gives the app: a note's, else the title's first part, without an unread count.
+    fn channel(&self, title: &str) -> String {
+        if let Some(c) = self.note(title).and_then(|n| n.channel.clone()) {
+            return c;
+        }
+        let first = title.split(" - ").next().unwrap_or(title);
+        let plain = match first.trim_start().strip_prefix('(') {
+            Some(rest) => rest.split_once(')').map_or(first, |(_, after)| after),
+            None => first,
+        };
+        plain.trim().chars().take(40).collect()
+    }
+}
+
+/// The window the task was given in, else the one in front.
+fn target_window(ctx: &Ctx) -> Result<WindowId, SkillError> {
+    ctx.target
+        .or_else(|| ctx.platform.windows.foreground())
+        .ok_or_else(|| said("I can't tell which window you mean."))
+}
+
+/// The page's own list, when the extension is connected and the tab it has active is the one this
+/// window shows. Any failure just falls through to the accessibility tree.
+fn read_dom(ctx: &Ctx, window: WindowId) -> Option<ScreenRead> {
+    let ext = ctx.ext?;
+    ctx.profile.as_ref()?;
+    let title = ctx.platform.windows.title(window).ok()?;
+    let tabs = ext.tabs_list(None, true).ok()?;
+    let tab = tabs
+        .iter()
+        .find(|t| t.active && t.title.as_ref().is_some_and(|tt| shows_tab(&title, tt)))?;
+    let req = ReadReq {
+        max_elems: MAX_ELEMS as u32,
+        max_tokens: MAX_TOKENS,
+    };
+    let list = ext.page_read(tab.tab, &req).ok()?;
+    (!list.elems.is_empty()).then(|| ScreenRead::from_dom(tab.tab, list))
+}
+
+/// Whether a browser window's title is this tab's: its whole title, then the browser's own name. Any
+/// word of a window's title would let another window's active tab, or a page choosing its title, pass.
+fn shows_tab(window: &str, tab: &str) -> bool {
+    !tab.is_empty()
+        && (window == tab
+            || window
+                .strip_prefix(tab)
+                .is_some_and(|rest| rest.starts_with(" - ")))
+}
+
+fn said(s: &str) -> SkillError {
+    SkillError::Precondition(UserText(s.into()))
+}

@@ -105,6 +105,16 @@ fn wait_for(events: &Receiver<WindowEvent>, want: WindowEvent) {
 }
 
 #[test]
+fn no_window_sits_far_off_every_screen() {
+    let w = WinWindows::new().unwrap();
+    let far = cay_platform::Point {
+        x: -30_000,
+        y: -30_000,
+    };
+    assert_eq!(w.window_at(far), None);
+}
+
+#[test]
 #[ignore = "takes the foreground for its own window, so it moves focus off whatever the user is in"]
 fn its_own_window_gives_focus_and_resize_events() {
     let w = WinWindows::new().unwrap();

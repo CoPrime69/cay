@@ -87,6 +87,10 @@ impl Input for WinInput {
     fn last_input_age(&self) -> Duration {
         self.engine.last_input_age()
     }
+
+    fn modifier_held(&self) -> bool {
+        RealOs.modifier_down()
+    }
 }
 
 struct RealOs;

@@ -14,6 +14,9 @@ release may change behaviour when its entry says so.
 - Repository scaffold: workspace, crate skeletons, contributor files.
 - The island: a plain window at the top of the screen with a tray icon, text input and question, confirm, progress, done and error views.
 - Typed commands run end to end: "open notepad", "make a folder called X", display and audio switching, with the emergency stop hotkey. A display change goes back by itself after 15 seconds unless you keep it.
+- Cay can read and use any app's screen: UI Automation on Windows, one action on one element at a time,
+  read back after each. A message in any app goes to the chat the screen shows, only if that is who you
+  named, only on "send it", and is checked in the chat afterwards.
 - Composite skills run as their own gated steps, and a generic click takes its class from the element
   it acts on, so a "Send" button needs "send it", a "Pay" button is never clicked, and any other
   button or menu item waits for "yes" on every site.

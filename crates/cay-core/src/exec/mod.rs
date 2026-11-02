@@ -18,6 +18,7 @@ use crate::sched::Origin;
 pub mod composite;
 pub mod gate;
 pub mod provenance;
+pub mod screen;
 pub mod step;
 
 #[cfg(test)]
@@ -25,7 +26,7 @@ mod props;
 #[cfg(test)]
 mod step_tests;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;
 

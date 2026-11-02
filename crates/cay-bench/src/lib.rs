@@ -10,4 +10,6 @@ pub mod eval_text;
 pub mod metrics;
 pub mod personal;
 pub mod retrieval;
+#[cfg(windows)]
+pub mod s28;
 pub mod size;

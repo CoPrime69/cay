@@ -18,8 +18,9 @@ cay-skill-api = { path = "../cay-skill-api", version = "0.0.0" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
-# Scores run on the real seal on Windows; elsewhere the fake stands in, for the portable tests.
+# S28 drives real windows with the real backends; everything a send never touches stays a fake.
 [target.'cfg(windows)'.dependencies]
+cay-platform = { path = "../cay-platform", version = "0.0.0", features = ["fakes"] }
 cay-platform-windows = { path = "../cay-platform-windows", version = "0.0.0" }
 
 [target.'cfg(not(windows))'.dependencies]
