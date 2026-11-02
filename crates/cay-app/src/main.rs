@@ -76,6 +76,7 @@ fn main() -> std::process::ExitCode {
         own_window,
         hotkey: options.hotkey,
         stop: options.stop,
+        mic: options.mic,
         models: Layout::resolve(options.data_dir).map(|layout| ModelSetup {
             layout,
             manifest: Manifest::shipped(),

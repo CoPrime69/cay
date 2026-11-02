@@ -9,7 +9,10 @@ SET UP
 3. Start cay.exe. It sits in the tray; right-click the tray icon to quit.
 
 USE
-Tap Ctrl+Alt+Space, type a command, press Enter. Esc closes the box.
+Press Ctrl+Space once and speak; no need to hold it. It stops by itself about a second after
+you finish, and a second press sends at once. Nothing said for 6 seconds: it says so and stops.
+To type instead, press Esc while it listens, or right-click the tray icon and choose Open Cay.
+Type a command and press Enter. Esc closes the box.
 Ctrl+Alt+Shift+Backspace stops everything at any time.
 
 TRY THESE (rules: instant, no models needed)
@@ -29,7 +32,8 @@ WHAT WILL GO WRONG
 - The router isn't fine-tuned yet. It often picks the right action but the wrong words:
   "launch notepad for me" may look for an app called "me". It can act on a wrong reading, so
   stick to Undo-able commands and tell us what it did.
-- Typing only. Holding the hotkey says models aren't available, because voice isn't in yet.
+- Voice needs the download above. Without it the hotkey says speech isn't installed; typing
+  still works from the tray.
 - The browser extension isn't in this release, so nothing works on web pages yet.
 
 TELL US

@@ -1,5 +1,5 @@
 //! The voice path on the real models, with no microphone: a known clip goes into the fake microphone, and
-//! from the release on everything is real but the platform's input and shell, so no key reaches a window.
+//! from the press on everything is real but the platform's input and shell, so no key reaches a window.
 //! Starts `llama-server` and `cay-stt` as children. Ignored by default; the variables below name the files:
 //! a build folder (`CAY_VOICE_LLAMA`), Srota and its encoder (`CAY_VOICE_SROTA`, `CAY_VOICE_MMPROJ`), the
 //! router (`CAY_VOICE_ROUTER`), the IndicXlit folder under its shipped names (`CAY_VOICE_XLIT`), the
@@ -21,7 +21,6 @@ use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Build, Layout, Manifest, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
-use cay_core::input::HOLD_THRESHOLD;
 use cay_core::model::ModelCfg;
 use cay_platform::fakes;
 use cay_platform::{HotkeyEvent, InstalledApp, Processes};
@@ -146,6 +145,7 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        mic: None,
         models: Some(ModelSetup {
             layout,
             manifest,
@@ -161,15 +161,18 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
     let run = thread::spawn(move || coord.run());
 
     let clips = var("CAY_VOICE_CLIPS");
-    // The first release also waits for the children to load; the rest are what a user feels.
+    // The first also waits for the children to load; the rest are what a user feels. A second of quiet
+    // after each clip ends the capture, as it does for a speaker.
     for (round, path) in clips.to_str().unwrap().split(';').enumerate() {
         let clip = frames(Path::new(path));
         f.hotkeys.state().events.send(HotkeyEvent::Down(main));
+        f.hotkeys.state().events.send(HotkeyEvent::Up(main));
         for frame in &clip {
             f.audio.state().mic.send(*frame);
         }
-        thread::sleep(HOLD_THRESHOLD + Duration::from_millis(50));
-        f.hotkeys.state().events.send(HotkeyEvent::Up(main));
+        for _ in 0..60 {
+            f.audio.state().mic.send([0; 320]);
+        }
         let released = Instant::now();
         let (words, outcome, took) = wait_outcome(&ui, released);
         println!(

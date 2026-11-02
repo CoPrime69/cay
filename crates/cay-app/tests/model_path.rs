@@ -251,6 +251,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        mic: None,
         models: Some(ModelSetup {
             layout,
             manifest,
@@ -814,17 +815,23 @@ fn speech_app(name: &str, prepare: impl FnOnce(&Fakes)) -> App {
     app_on(layout, speech_manifest(), ModelCfg::default(), prepare)
 }
 
-/// The mic hears this level for half a second, while the hotkey is held past the hold threshold.
 impl App {
-    fn hold_and_say(&self, level: i16) {
+    /// One press and its release.
+    fn press(&self) {
         let reg = self.f.hotkeys.state().registered.clone();
         let main = reg.iter().find(|(_, c)| *c == DEFAULT_HOTKEY).unwrap().0;
         self.f.hotkeys.state().events.send(HotkeyEvent::Down(main));
+        self.f.hotkeys.state().events.send(HotkeyEvent::Up(main));
+    }
+
+    /// The mic hears this level for half a second, and a second press sends it.
+    fn press_and_say(&self, level: i16) {
+        self.press();
         for _ in 0..25 {
             self.f.audio.state().mic.send([level; 320]);
         }
-        thread::sleep(cay_core::input::HOLD_THRESHOLD + Duration::from_millis(50));
-        self.f.hotkeys.state().events.send(HotkeyEvent::Up(main));
+        thread::sleep(cay_core::input::REPRESS_GUARD + Duration::from_millis(50));
+        self.press();
     }
 
     /// Every transcript the island shows, on the way to the line the command ends with.
@@ -849,10 +856,10 @@ impl App {
 }
 
 #[test]
-fn a_hold_is_decoded_and_its_words_run_like_a_typed_command() {
+fn a_press_is_decoded_and_its_words_run_like_a_typed_command() {
     let a = speech_app("said", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("open notepad")]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     let (shown, result) = a.shown_and_result();
     assert_eq!(shown, ["", "open notepad"]);
@@ -867,11 +874,60 @@ fn a_hold_is_decoded_and_its_words_run_like_a_typed_command() {
 }
 
 #[test]
+fn quiet_after_speech_sends_it_with_no_second_press() {
+    let a = speech_app("said-quiet", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("open notepad")]));
+    a.press();
+    for level in [3000, 0] {
+        for _ in 0..60 {
+            a.f.audio.state().mic.send([level; 320]);
+        }
+    }
+    a.serve_router_and_srota(&router, &srota);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+fn six_seconds_with_no_speech_says_so_and_runs_nothing() {
+    let a = speech_app("said-none", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[]));
+    a.press();
+    for _ in 0..320 {
+        a.f.audio.state().mic.send([0; 320]);
+    }
+    a.serve_router_and_srota(&router, &srota);
+    assert_eq!(a.result(), Err(s(strings::HEARD_NOTHING, &[])));
+    assert!(srota.requests().is_empty());
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn listening_turns_into_thinking_with_nothing_between() {
+    let a = speech_app("said-order", |_| {});
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("open notepad")]));
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    let mut seen = Vec::new();
+    loop {
+        match a.ui.recv_timeout(WAIT).unwrap() {
+            UiEvent::Listening { .. } => seen.push("listening"),
+            UiEvent::Thinking { .. } => seen.push("thinking"),
+            UiEvent::ListeningEnded => seen.push("ended"),
+            UiEvent::Done { .. } | UiEvent::Error { .. } => break,
+            _ => {}
+        }
+    }
+    // Thinking is in place before listening lets go, so the island never empties.
+    assert_eq!(seen, ["listening", "thinking", "ended", "thinking"]);
+}
+
+#[test]
 fn words_the_rules_miss_go_to_the_router() {
     let a = speech_app("said-miss", |_| {});
     let router = Llama::new(&[Answer::Line("o|4")]);
     let srota = Llama::new(&[Answer::Line(" could you get notepad going ")]);
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
     assert_eq!(a.apps_opened(), [OPENED]);
@@ -883,7 +939,7 @@ fn words_the_rules_miss_go_to_the_router() {
 fn silence_says_so_and_never_reaches_srota() {
     let a = speech_app("silent", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[]));
-    a.hold_and_say(0);
+    a.press_and_say(0);
     a.serve_router_and_srota(&router, &srota);
     assert_eq!(a.result(), Err(s(strings::HEARD_NOTHING, &[])));
     assert!(srota.requests().is_empty());
@@ -894,16 +950,16 @@ fn silence_says_so_and_never_reaches_srota() {
 fn a_decode_with_no_words_says_so_and_runs_nothing() {
     let a = speech_app("no-words", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line(" ")]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     assert_eq!(a.result(), Err(s(strings::HEARD_NOTHING, &[])));
     assert!(a.apps_opened().is_empty());
 }
 
 #[test]
-fn with_no_srota_a_hold_says_so_and_typing_keeps_working() {
+fn with_no_srota_a_press_says_so_and_typing_keeps_working() {
     let a = app("no-srota");
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     assert_eq!(a.result(), Err(s(strings::SPEECH_NOT_INSTALLED, &[])));
     a.typed("open notepad");
     assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
@@ -917,7 +973,7 @@ fn a_microphone_that_will_not_open_says_so() {
             .log
             .fail_next("open_mic", cay_platform::PlatformError::NotFound);
     });
-    a.hold_and_say(3000);
+    a.press();
     assert_eq!(a.result(), Err(s(strings::MIC_UNAVAILABLE, &[])));
 }
 
@@ -925,7 +981,7 @@ fn a_microphone_that_will_not_open_says_so() {
 fn the_emergency_stop_ends_a_decode_and_a_late_transcript_runs_nothing() {
     let a = speech_app("stop-said", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Hang]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     wait_until("the request", || !srota.requests().is_empty());
     a.cmd.send(UiCommand::Stop).unwrap();
@@ -938,7 +994,7 @@ fn the_emergency_stop_ends_a_decode_and_a_late_transcript_runs_nothing() {
 fn esc_on_the_thinking_island_takes_a_decode_back() {
     let a = speech_app("esc-said", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Hang]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     wait_until("the request", || !srota.requests().is_empty());
     a.cmd.send(UiCommand::CancelThinking).unwrap();
@@ -952,7 +1008,7 @@ fn esc_on_the_thinking_island_takes_a_decode_back() {
 fn devanagari_with_no_worker_runs_nothing() {
     let a = speech_app("no-worker", |_| {});
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("नोटपैड खोलो")]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     assert!(a.result().is_err());
     assert!(a.apps_opened().is_empty());
@@ -1005,7 +1061,7 @@ fn devanagari_comes_back_from_the_worker_in_latin_and_runs() {
             Some(Box::new(|line| stand_in_worker(line, "open notepad")));
     });
     let (router, srota) = (Llama::new(&[]), Llama::new(&[Answer::Line("नोटपैड खोलो")]));
-    a.hold_and_say(3000);
+    a.press_and_say(3000);
     a.serve_router_and_srota(&router, &srota);
     let (shown, result) = a.shown_and_result();
     assert_eq!(shown, ["", "open notepad"]);

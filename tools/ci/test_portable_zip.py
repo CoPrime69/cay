@@ -53,7 +53,7 @@ class WriteZip(unittest.TestCase):
 
     def test_the_notes_name_the_setup_and_the_limits(self):
         notes = (portable_zip.EXTRAS / "WHAT-TO-TRY.txt").read_text(encoding="utf8")
-        for needed in ["fetch-models.cmd", "Ctrl+Alt+Space", "open notepad", "Ctrl+Alt+Shift+Backspace"]:
+        for needed in ["fetch-models.cmd", "Ctrl+Space", "open notepad", "Ctrl+Alt+Shift+Backspace"]:
             self.assertIn(needed, notes)
 
     def test_the_script_fetches_through_the_app(self):

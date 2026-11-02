@@ -282,6 +282,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
         own_window: Some(WindowId(99)),
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let reg = f.hotkeys.state().registered.clone();
@@ -397,6 +398,27 @@ impl H {
         self.collect();
     }
 
+    /// Gives the harness a model path with nothing behind it, so a press really opens the fake mic.
+    fn hearing(&mut self) {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let (_, rx) = crossbeam_channel::unbounded();
+        self.c.models = Some(Link {
+            tx,
+            rx,
+            thread: std::thread::spawn(|| {}),
+        });
+    }
+
+    /// Into the text box the way the island does it, from listening.
+    fn go_typing(&mut self) {
+        self.hearing();
+        self.down(self.main);
+        let now = self.now;
+        self.c.on_ui(UiCommand::ListeningToTyping, now);
+        self.collect();
+        assert_eq!(self.c.machine_phase(), Phase::Typing);
+    }
+
     fn esc_id(&self) -> Option<HotkeyId> {
         let reg = self.f.hotkeys.state().registered.clone();
         reg.iter().find(|(_, c)| *c == ESC).map(|(i, _)| *i)
@@ -456,6 +478,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let ev: Vec<UiEvent> = ui.try_iter().collect();
@@ -474,14 +497,16 @@ fn events_for_unregistered_ids_are_dropped() {
 #[test]
 fn an_unregistered_id_does_not_cancel_a_capture() {
     let mut h = start(vec![]);
+    h.hearing();
     h.down(h.main);
     h.down(HotkeyId(12345));
-    assert_eq!(h.c.machine_phase(), Phase::Pressed);
+    assert_eq!(h.c.machine_phase(), Phase::Listening);
 }
 
 #[test]
 fn an_up_queued_after_esc_was_freed_does_nothing() {
     let mut h = start(vec![]);
+    h.hearing();
     h.down(h.main);
     let esc = h.esc_id().unwrap();
     h.tick(Duration::from_millis(10));
@@ -495,14 +520,13 @@ fn an_up_queued_after_esc_was_freed_does_nothing() {
 #[test]
 fn a_disconnected_hotkey_channel_counts_as_every_key_released() {
     let mut h = start(vec![]);
+    h.hearing();
     h.down(h.main);
-    h.tick(Duration::from_millis(300));
-    h.timer();
-    assert_eq!(h.c.machine_phase(), Phase::Holding);
     let now = h.now;
     h.c.on_hotkeys_gone(now);
-    assert_eq!(h.c.machine_phase(), Phase::Idle);
-    assert_eq!(h.esc_id(), None);
+    // The capture still ends by itself.
+    assert_eq!(h.c.machine_phase(), Phase::Listening);
+    assert_eq!(h.c.esc_id, None);
     assert!(
         h.f.input
             .log
@@ -515,56 +539,64 @@ fn a_disconnected_hotkey_channel_counts_as_every_key_released() {
 // Esc is registered only while the listening island shows.
 
 #[test]
-fn esc_is_registered_on_key_down_and_freed_when_the_tap_opens_the_text_box() {
+fn esc_is_registered_on_a_press_and_goes_to_typing_with_no_gap() {
     let mut h = start(vec![]);
+    h.hearing();
     h.down(h.main);
-    assert!(h.esc_id().is_some());
-    h.tick(Duration::from_millis(50));
     h.up(h.main);
-    assert_eq!(h.esc_id(), None);
-    assert!(h.events.iter().any(|e| matches!(e, UiEvent::OpenTextBox)));
-}
-
-#[test]
-fn esc_is_held_through_push_to_talk_and_freed_at_the_release() {
-    let mut h = start(vec![]);
-    h.down(h.main);
-    h.tick(Duration::from_millis(300));
-    h.timer();
-    assert!(h.esc_id().is_some());
-    h.up(h.main);
-    assert_eq!(h.esc_id(), None);
-}
-
-#[test]
-fn esc_comes_back_for_a_session_and_cancels_it() {
-    let mut h = start(vec![]);
-    h.down(h.main);
-    h.tick(Duration::from_millis(50));
-    h.up(h.main);
-    h.tick(Duration::from_millis(50));
-    h.down(h.main);
-    assert_eq!(h.c.machine_phase(), Phase::Session);
-    let esc = h.esc_id().expect("registered in a session");
+    let esc = h.esc_id().expect("registered while listening");
+    h.events.clear();
     h.down(esc);
-    assert_eq!(h.c.machine_phase(), Phase::Idle);
     assert_eq!(h.esc_id(), None);
-    assert!(
-        h.events
-            .iter()
-            .any(|e| matches!(e, UiEvent::ListeningEnded))
-    );
+    assert_eq!(h.c.machine_phase(), Phase::Typing);
+    // The text box first: a capture ending does not close it, but it would hide a bare island.
+    assert!(matches!(
+        h.events[..],
+        [UiEvent::OpenTextBox, UiEvent::ListeningEnded]
+    ));
+}
+
+#[test]
+fn esc_is_held_while_listening_and_freed_at_the_second_press() {
+    let mut h = start(vec![]);
+    h.hearing();
+    h.down(h.main);
+    h.up(h.main);
+    h.tick(Duration::from_millis(300));
+    assert!(h.esc_id().is_some());
+    h.down(h.main);
+    assert_eq!(h.esc_id(), None);
+}
+
+#[test]
+fn a_quick_second_press_or_a_repeat_flashes_nothing() {
+    let mut h = start(vec![]);
+    h.hearing();
+    h.down(h.main);
+    h.down(h.main);
+    h.up(h.main);
+    h.tick(Duration::from_millis(50));
+    h.down(h.main);
+    h.up(h.main);
+    assert_eq!(h.c.machine_phase(), Phase::Listening);
+    assert!(matches!(h.events[..], [UiEvent::Listening { .. }]));
+    // A real second press ends it, and the old session path's line never comes.
+    h.tick(Duration::from_millis(500));
+    h.down(h.main);
+    assert_eq!(h.c.machine_phase(), Phase::Finalising);
+    assert!(!h.events.iter().any(|e| matches!(e, UiEvent::Error { .. })));
 }
 
 #[test]
 fn esc_taken_by_another_app_leaves_the_capture_working() {
     let mut h = start(vec![]);
+    h.hearing();
     h.f.hotkeys
         .log
         .fail_next("register", cay_platform::PlatformError::Busy);
     h.down(h.main);
     assert_eq!(h.esc_id(), None);
-    assert_eq!(h.c.machine_phase(), Phase::Pressed);
+    assert_eq!(h.c.machine_phase(), Phase::Listening);
     assert!(
         h.events
             .iter()
@@ -573,8 +605,9 @@ fn esc_taken_by_another_app_leaves_the_capture_working() {
 }
 
 #[test]
-fn a_press_with_a_card_showing_registers_no_esc_and_a_tap_focuses_it() {
+fn a_press_with_a_card_showing_registers_no_esc_and_focuses_it() {
     let mut h = start(vec![delete_probe()]);
+    h.hearing();
     h.line("delete now");
     h.card();
     h.events.clear();
@@ -585,23 +618,19 @@ fn a_press_with_a_card_showing_registers_no_esc_and_a_tap_focuses_it() {
             .iter()
             .any(|e| matches!(e, UiEvent::Listening { .. }))
     );
-    h.tick(Duration::from_millis(50));
-    h.up(h.main);
     assert!(h.events.iter().any(|e| matches!(e, UiEvent::FocusIsland)));
 }
 
 #[test]
-fn a_hold_with_no_model_path_says_speech_is_not_installed() {
+fn a_press_with_no_model_path_says_speech_is_not_installed() {
     let mut h = start(vec![]);
     h.down(h.main);
-    h.tick(Duration::from_millis(300));
-    h.timer();
     h.up(h.main);
     assert_eq!(h.c.machine_phase(), Phase::Idle);
     assert!(
-        h.events
+        !h.events
             .iter()
-            .any(|e| matches!(e, UiEvent::ListeningEnded))
+            .any(|e| matches!(e, UiEvent::Listening { .. }))
     );
     assert!(
         h.events
@@ -687,11 +716,7 @@ fn undo_runs_the_skills_undo_as_a_task_and_says_done() {
 #[test]
 fn enter_on_the_text_box_keeps_the_machine_in_step() {
     let mut h = start(vec![]);
-    h.down(h.main);
-    h.tick(Duration::from_millis(50));
-    h.up(h.main);
-    h.tick(Duration::from_millis(400));
-    h.timer();
+    h.go_typing();
     assert_eq!(h.c.machine_phase(), Phase::Typing);
     h.line("nothing here");
     assert_eq!(h.c.machine_phase(), Phase::Idle);
@@ -700,11 +725,7 @@ fn enter_on_the_text_box_keeps_the_machine_in_step() {
 #[test]
 fn closing_the_text_box_ends_typing_in_the_machine() {
     let mut h = start(vec![]);
-    h.down(h.main);
-    h.tick(Duration::from_millis(50));
-    h.up(h.main);
-    h.tick(Duration::from_millis(400));
-    h.timer();
+    h.go_typing();
     let now = h.now;
     h.c.on_ui(UiCommand::TextBoxClosed { esc: true }, now);
     assert_eq!(h.c.machine_phase(), Phase::Idle);
@@ -977,6 +998,7 @@ fn a_new_card_tells_the_machine_so_a_tap_focuses_it() {
     );
     h.until("done", |e| done_line(e).is_some());
     h.events.clear();
+    h.hearing();
     h.down(h.main);
     assert!(h.esc_id().is_some(), "no card left");
 }
@@ -1430,6 +1452,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        mic: None,
         models: None,
     });
     let t = std::thread::spawn(move || c.run());

@@ -8,7 +8,7 @@ use cay_platform::{Chord, Key, Mods};
 pub const DEFAULT_HOTKEY: Chord = Chord {
     mods: Mods {
         ctrl: true,
-        alt: true,
+        alt: false,
         shift: false,
         win: false,
     },
@@ -29,6 +29,8 @@ pub const DEFAULT_STOP: Chord = Chord {
 pub struct Options {
     pub hotkey: Chord,
     pub stop: Chord,
+    /// Part of the name of the microphone to use.
+    pub mic: Option<String>,
     pub projects: Option<PathBuf>,
     /// Where models live, instead of `%LOCALAPPDATA%\Cay`.
     pub data_dir: Option<PathBuf>,
@@ -45,6 +47,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             hotkey: DEFAULT_HOTKEY,
+            mic: None,
             stop: DEFAULT_STOP,
             projects: None,
             data_dir: None,
@@ -76,6 +79,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
         match flag.as_str() {
             "--hotkey" => o.hotkey = chord(&value)?,
             "--stop" => o.stop = chord(&value)?,
+            "--mic" => o.mic = Some(value),
             "--projects" => o.projects = Some(value.into()),
             "--data-dir" => o.data_dir = Some(value.into()),
             _ => return None,
@@ -143,6 +147,7 @@ mod tests {
         .unwrap();
         assert_eq!(o.hotkey.key, Key::F(23));
         assert!(o.hotkey.mods.ctrl && o.hotkey.mods.alt && o.hotkey.mods.shift);
+        assert_eq!(chord("ctrl+space"), Some(DEFAULT_HOTKEY));
         assert_eq!(o.stop.key, Key::F(24));
         assert_eq!(o.projects, Some("C:/t".into()));
     }

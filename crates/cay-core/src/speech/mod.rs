@@ -14,7 +14,7 @@ pub const SAMPLE_RATE: usize = 16_000;
 
 /// A 20 ms frame this loud (RMS) counts as sound: about -40 dBFS, over a quiet room's noise floor and
 /// under quiet speech (est.; no VAD runs yet, so this is all that stands before Srota).
-const SOUND_RMS: f64 = 330.0;
+const SOUND_RMS: f64 = 150.0;
 
 /// Whether a capture holds nothing worth decoding: no frame in it rises over the noise floor.
 pub fn is_silent(samples: &[i16]) -> bool {
