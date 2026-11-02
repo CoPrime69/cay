@@ -78,9 +78,24 @@ pub struct ChatRequest<'a> {
 
 impl<'a> ChatRequest<'a> {
     /// Routing: the cached prefix plus the suffix (context and numbered transcript); one line in
-    /// the route grammar, with the top tokens at every position for the margins.
+    /// the route grammar, with the top tokens at every position for the margins. Three lines can
+    /// reach about 36 tokens; greedy decoding stops at the grammar's end, so the cap costs no time.
     pub fn route(prefix: &'a str, suffix: &'a str, grammar: &'a str) -> Self {
-        Self::decision(prefix, suffix, grammar, 16)
+        Self::decision(prefix, suffix, grammar, 40)
+    }
+
+    /// Routing with no grammar: the same call, whose reply is parsed and, if it does not parse, decoded
+    /// once more through [`Self::route`]. The lower cap bounds what a reply that is not a line costs;
+    /// a longer plan comes through the retry.
+    pub fn route_free(prefix: &'a str, suffix: &'a str) -> Self {
+        Self {
+            messages: vec![Message::System(prefix), Message::User(suffix)],
+            sampling: Sampling::Greedy,
+            n_predict: 24,
+            grammar: None,
+            n_probs: DECISION_PROBS,
+            stop: Some("\n\n"),
+        }
     }
 
     /// A click by element id: the suffix holds the element list and the transcript.
@@ -244,7 +259,7 @@ mod tests {
     #[test]
     fn decision_calls_are_greedy_with_grammar_and_top_tokens() {
         for (req, n_predict) in [
-            (ChatRequest::route("prefix", "suffix", "root ::= \"-\""), 16),
+            (ChatRequest::route("prefix", "suffix", "root ::= \"-\""), 40),
             (ChatRequest::click("prefix", "suffix", "root ::= \"-\""), 8),
             (ChatRequest::step("prefix", "suffix", "root ::= \"-\""), 12),
             (

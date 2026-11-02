@@ -277,6 +277,7 @@ fn start(skills: Vec<Probe>) -> H {
         own_window: Some(WindowId(99)),
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let reg = f.hotkeys.state().registered.clone();
     let id = |ch: Chord| reg.iter().find(|(_, c)| *c == ch).map(|(i, _)| *i);
@@ -450,6 +451,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let ev: Vec<UiEvent> = ui.try_iter().collect();
     assert!(ev.iter().any(|e| is_error(e, "taken")), "{ev:?}");
@@ -1181,6 +1183,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let t = std::thread::spawn(move || c.run());
     let now = Instant::now();

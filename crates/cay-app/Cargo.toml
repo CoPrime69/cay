@@ -23,8 +23,13 @@ cay-skills = { path = "../cay-skills", version = "0.0.0" }
 crossbeam-channel = "0.5.17"
 toml = { version = "1.1.2", default-features = false, features = ["std", "parse"] }
 
+# Exact pin, as in cay-core: one version of the client in the tree. Without TLS off Windows, where
+# nothing is downloaded.
+ureq = { version = "=3.4.2", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 cay-platform-windows = { path = "../cay-platform-windows", version = "0.0.0" }
+ureq = { version = "=3.4.2", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 cay-platform = { path = "../cay-platform", version = "0.0.0", features = ["fakes"] }

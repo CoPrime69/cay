@@ -25,6 +25,11 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
 ]
+# `ureq`'s `native-tls` feature always brings this list of root certificates, which Cay's client
+# doesn't read: it asks for the OS's store. The licence is a permissive data licence.
+exceptions = [
+    { name = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

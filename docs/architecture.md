@@ -599,7 +599,9 @@ request decides that.
 
   | Constructor | Messages | Sampling | `n_predict` | Grammar | `n_probs` |
   | --- | --- | --- | --- | --- | --- |
-  | `route`, `clarify` | prefix (system) + suffix (user) | `temperature 0` | 16 | yes | 50 |
+  | `route` | prefix (system) + suffix (user) | `temperature 0` | 40 | yes | 50 |
+  | `route_free` | the same; stops at a blank line | `temperature 0` | 24 | no | 50 |
+  | `clarify` | prefix (system) + suffix (user) | `temperature 0` | 16 | yes | 50 |
   | `click` | same | `temperature 0` | 8 | yes | 50 |
   | `step` | same | `temperature 0` | 12 | yes | 50 |
   | `score` | same, the suffix ending in the question | none | 0 | no | 50 |
@@ -706,12 +708,42 @@ the offload line, spill detection and game detection are not here: they arrive a
   `ApiKey` and the client print no key. The port is free when chosen, not reserved; a child that
   loses it fails to start, which counts as a failed load; until its exit is seen, the client could
   send the key to whatever took the port, a local process winning a race of milliseconds. Reading the child's offload line needs
-  output capture on `LaunchSpec`, which comes next.
+  output capture on `LaunchSpec`, which comes next; until then the model thread reports every child that answers as fully
+  offloaded, since `-ngl all --fit off` places every layer or fails to load.
 - **Not installed.** Every model is optional. A state skips a component that is not installed
   and the island names it: with no router only rule commands run, and with no speech model
   commands are typed. Removing a component kills its child (the router steps the tier down,
   Srota switches speech to English only); a newly installed one is used from the next warming or
   game-mode load.
+
+### Model files
+
+`cay-app::install` holds the pinned list and the layout of `%LOCALAPPDATA%\Cay` (`--data-dir` names
+another folder): `models\<file>`, `llama\<cpu|cuda|vulkan>\llama-server.exe` and `slots\`. A model is
+installed when its file has the pinned size, and a build when its `.pinned` marker holds its zips'
+hashes; a file reaches its final name only after its hash passed. The folder is read again at each press
+and each command the rules miss, so a download finished while Cay runs counts at the next command. A
+component counts only with a build to run it on: the big router needs a GPU build, and the small one any
+build. The speech models are left out until the speech path uses them.
+
+`cay doctor` lists what this PC needs, with each size and host, and `cay doctor --fetch-models` lists it
+and then downloads what is missing (`cay-app::fetch`): always the CPU build and the small router, plus,
+with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulkan one elsewhere.
+
+- **Hosts.** A download starts only over HTTPS on the default port at `github.com` or `huggingface.co`.
+  Those two hand downloads to their own file servers, so a redirect, and only a redirect, may also reach
+  `release-assets.githubusercontent.com`, `objects.githubusercontent.com` or a host under `.hf.co`. Each hop
+  is checked before it is requested, the environment's proxy is ignored, and no flag widens the list.
+- **Trust.** Every file has a compiled-in SHA-256 and size, checked with `Crypto::sha256`. More bytes than
+  the pin stop the download; a mismatch deletes the part file. TLS is the operating system's, through
+  `ureq`'s `native-tls` on Windows.
+- **Resume.** Bytes collect in `<file>.part`, a run resumes it with `Range`, and a server that answers
+  200 starts the file over. The whole file is hashed at the end, so a tampered part file fails too.
+- **Builds.** A build's zips unpack through the system's `tar` into a temporary folder that takes the
+  build's name only when whole. The zips are deleted then.
+- **The merged router.** `Manifest::merged_router` is `None` until the fine-tuned file is built and
+  published. While it is, the unmodified router is fetched and `cay doctor` says so; once pinned, it is
+  fetched instead, and a PC that has it uses it.
 
 ## 11. Hotkey
 
@@ -809,7 +841,15 @@ grammar lets the model emit only lines the parser reads.
   request's local clock shows it.
 - **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
   refuses it, and the reply counts as no plan.
-- **Not built yet.** Vision skills are not filtered by tier or by whether vision is on: no shipped
+- **The model's reply.** `cay-core::prompt` builds the prefix from the manifests: the instructions, each
+  skill's id, summary and arguments, and its examples with their lines, read through its patterns (one
+  no pattern fits is left out). `router::l2` numbers the words for the suffix and reads the reply. A line
+  is decoded first with no grammar and parsed; one that does not parse, or that its token cap cut off, is
+  decoded once more under the grammar; a second failure says "I didn't get that." and nothing runs from an
+  unparsed line. `-` is an answer and is not retried. This is the slow-grammar rule's chosen path, on from
+  the first release.
+- **Not built yet.** Low-confidence numbered guesses: the margin is read and kept in `PlanSource::L2`, and
+  nothing acts on it. Vision skills are not filtered by tier or by whether vision is on: no shipped
   manifest uses `route = "vision"`, so there is nothing to filter, and the filter comes with the
   first one. The clarify grammar (one line for the pending task's skill, or `?`) comes with the
   Clarify call that sends it. A reference is `$n` without a field (`$0.url`): manifests declare
@@ -1082,8 +1122,10 @@ pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Canc
   `child_gone`, or a stream that ended `ChildGone`, ends a child's requests and refuses new ones until
   `child_up`. A lost connection doesn't prove the child died, so on `ChildGone` the driver probes
   `/health` and calls `child_up` once it answers.
-- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. The coordinator and `http-<child>` threads that drive it, and Srota behind the
-  speech worker's pipe, where a running partial cannot be aborted, come with the code that needs them.
+- **Driving it.** The model thread ("Coordinator") owns the queue and runs each stream on an HTTP thread of
+  its own. A request with no step behind it carries `Scheduler::model_grant`, the `model` lock alone.
+- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. Srota behind the
+  speech worker's pipe, where a running partial cannot be aborted, comes with the code that needs it.
 
 ## 17. Island
 
@@ -1139,8 +1181,22 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   the tray still works. An event for an id no longer registered is dropped. A closed event channel
   counts as every key released. Esc is registered only while the listening island shows, never over
   a card, and is freed the moment that ends.
-- **Typed lines.** The rules route a line. A plan becomes a task; a miss says models aren't available
-  until the model path lands. A line from the text box is never a reply, since no card shows beside it.
+- **Typed lines.** The rules route a line. A plan becomes a task; a miss goes to the model thread. A line
+  from the text box is never a reply, since no card shows beside it.
+- **The model thread.** `coord::models` owns the lifecycle `Driver`, the GPU queue and the children's
+  watchers, so a launch, a VRAM reading or a slow child never holds the coordinator up. Two channels join
+  them, and it waits only in `select!`, with a timer only while a request has a deadline or the machine
+  wants its tick, so Dormant has no wakeups. A press warms the models; each command the rules miss waits
+  for a router, then goes through the queue, and its plan comes back into the same path as a rule's. A
+  route the user took back or a stop ended counts for nothing when it returns.
+  - *Loading.* A new child gets a thread that asks `/health` until it answers (120 s at most, est., then a
+    failed load) and one that waits for its exit. A router that answers reads the prefix first, and routes
+    wait for that, so the first command reads the same cached state as the rest; a greedy reply can differ
+    between a prefix read with the command and one read before it.
+  - *A lost child.* On `ChildGone`, or a missed deadline, it probes `/health` three times: an answer calls
+    `child_up`, silence reports `ChildHung`, which respawns the child on the next use.
+  - *No models.* With no router installed a press starts nothing, and a miss says "Models aren't available;
+    rule commands still work".
 - **Answers.** Each carries the time of its input, and a typed reply the time of its first key, so
   what began before a card armed never counts however late it arrives. Expired cards are taken out at the
   real time first. `on_reply` decides; a card's expiry ends its task as "not done".
@@ -1149,7 +1205,8 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
 - **Stop.** The stop hotkey or button lets go of held keys, plays the cue, stops every task in one
   scheduler call and cancels each worker.
 - **Undo** is a task of its own, so a stop ends it like any other.
-- **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. Task rows are
+- **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
+  don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
   not written, so nothing resumes after a restart. Memory and aliases are empty; a card's `Pick`,
   "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
   (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,

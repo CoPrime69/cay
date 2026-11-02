@@ -3,6 +3,7 @@
 //! Pure logic. The coordinator passes each command with the current time to [`Scheduler::handle`] and
 //! carries out the events it returns, in order; the scheduler does no I/O and reads no clock.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cay_skill_api::ids::{CardId, TaskId};
@@ -391,6 +392,13 @@ impl Scheduler {
             persisted: saved,
             ..Scheduler::default()
         }
+    }
+
+    /// The grant for a GPU request with no step behind it (a final transcript, a route, a clarify, a
+    /// partial, a slot build): the shared `model` lock alone. It is shared, so nobody waits for it, and
+    /// the GPU queue takes nothing without one.
+    pub fn model_grant(&self) -> Arc<HeldLocks> {
+        Arc::new(HeldLocks::scheduler_grant(vec![Lock::Model]))
     }
 
     /// Applies one command at `now` and appends what follows to `out`. On an error nothing changes.

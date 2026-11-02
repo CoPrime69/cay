@@ -1,0 +1,35 @@
+Cay test release. Windows 10 or 11, 64-bit. Nothing is installed: delete the folder and
+%LOCALAPPDATA%\Cay to remove it.
+
+SET UP
+1. Unzip this folder anywhere.
+2. Double-click fetch-models.cmd. It lists what it will download and the size first: about
+   2.2 GB on an NVIDIA PC, about 0.4 GB on a PC with no separate graphics card. If it stops,
+   run it again and it picks up where it left off. Rule commands work without it.
+3. Start cay.exe. It sits in the tray; right-click the tray icon to quit.
+
+USE
+Tap Ctrl+Alt+Space, type a command, press Enter. Esc closes the box.
+Ctrl+Alt+Shift+Backspace stops everything at any time.
+
+TRY THESE (rules: instant, no models needed)
+  open notepad
+  make a folder called cay test      (start it with: cay.exe --projects C:\some\folder)
+  extend my display                  (this really changes your display; Undo puts it back)
+  switch audio to my headphones      (this really changes your audio output)
+
+TRY THESE (the model: anything the rules don't know)
+  launch notepad
+  put the display on extend
+The first one after a while takes a few seconds while the model loads. After five idle
+minutes the model unloads, and the next command loads it again.
+
+WHAT WILL GO WRONG
+- The router isn't fine-tuned yet. It often picks the right action but the wrong words:
+  "launch notepad for me" may look for an app called "me". It can act on a wrong reading, so
+  stick to Undo-able commands and tell us what it did.
+- Typing only. Holding the hotkey says models aren't available, because voice isn't in yet.
+- The browser extension isn't in this release, so nothing works on web pages yet.
+
+TELL US
+https://github.com/CoPrime69/cay/issues : what you typed, what you expected, what happened.

@@ -629,3 +629,10 @@ fn a_parked_task_holds_no_running_slot() {
     h.cmd(SchedCmd::KeepGoing(t(1)));
     assert_eq!(h.s.running(), 1);
 }
+
+#[test]
+fn the_grant_for_a_stepless_request_is_the_model_lock_alone() {
+    let grant = Scheduler::new().model_grant();
+    assert!(grant.holds(&Lock::Model));
+    assert!(!grant.holds(&Lock::Input));
+}

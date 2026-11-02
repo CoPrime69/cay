@@ -1,0 +1,435 @@
+//! `cay doctor`: says what the model path has on this PC, and with `--fetch-models` downloads what is
+//! missing, listing it first (docs/architecture.md, "Model files").
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+
+use cay_platform::{Adapter, Crypto};
+
+use crate::fetch::{self, Client, FetchError};
+use crate::install::{Build, Layout, Manifest, Pinned, build_ready, builds_for, mark_build, whole};
+
+const NO_MERGED: &str = "Note: the fine-tuned router isn't ready yet, so Cay uses the unmodified \
+router. Commands the rules don't know may route less well, and a later run fetches the fine-tuned \
+one.";
+
+/// One thing to bring in.
+enum Item<'m> {
+    Model(&'m Pinned),
+    Build(Build, &'m [Pinned]),
+}
+
+impl Item<'_> {
+    fn size(&self) -> u64 {
+        match self {
+            Item::Model(p) => p.size,
+            Item::Build(_, zips) => zips.iter().map(|z| z.size).sum(),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Item::Model(p) => p.file.clone(),
+            Item::Build(b, _) => format!("llama.cpp build ({})", b.folder()),
+        }
+    }
+
+    fn present(&self, layout: &Layout, manifest: &Manifest) -> bool {
+        match self {
+            Item::Model(p) => whole(&layout.model(&p.file), p.size),
+            Item::Build(b, _) => build_ready(layout, manifest, *b),
+        }
+    }
+
+    fn source(&self) -> String {
+        let url = match self {
+            Item::Model(p) => p.url.as_str(),
+            Item::Build(_, zips) => zips.first().map_or("", |z| z.url.as_str()),
+        };
+        url.split("://")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+/// What this PC needs, in the order it is fetched: the build first, so a small download tells early
+/// if the network or a host is wrong.
+fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter]) -> Vec<Item<'m>> {
+    let builds = builds_for(adapters);
+    let mut items: Vec<Item> = builds
+        .iter()
+        .map(|&b| Item::Build(b, manifest.zips(b)))
+        .collect();
+    // The CPU router is needed on every PC, for a busy GPU; the big router only where a GPU can hold it.
+    items.push(Item::Model(&manifest.small_router));
+    if builds.len() > 1 {
+        items.push(Item::Model(manifest.best_router()));
+    }
+    items
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
+}
+
+/// Lists what the model path needs and what is there. Returns whether anything is missing.
+fn list(
+    out: &mut dyn Write,
+    layout: &Layout,
+    manifest: &Manifest,
+    items: &[Item],
+) -> io::Result<bool> {
+    writeln!(out, "Cay's data folder: {}", layout.root.display())?;
+    let mut missing = 0;
+    for item in items {
+        let present = item.present(layout, manifest);
+        let state = if present { "installed" } else { "missing" };
+        writeln!(
+            out,
+            "  {:<9} {:<45} {:>8}  from {}",
+            state,
+            item.name(),
+            gib(item.size()),
+            item.source()
+        )?;
+        if !present {
+            missing += item.size();
+        }
+    }
+    if manifest.merged_router.is_none() {
+        writeln!(out, "{NO_MERGED}")?;
+    }
+    if missing > 0 {
+        writeln!(out, "To fetch: {}", gib(missing))?;
+    }
+    Ok(missing > 0)
+}
+
+/// `cay doctor`: the list, and with `fetch` a client to bring in what is missing. Returns whether the
+/// model path is whole.
+pub fn run(
+    out: &mut dyn Write,
+    layout: &Layout,
+    manifest: &Manifest,
+    adapters: &[Adapter],
+    crypto: &dyn Crypto,
+    fetch: Option<&Client>,
+) -> io::Result<bool> {
+    let items = wanted(manifest, adapters);
+    let missing = list(out, layout, manifest, &items)?;
+    if !missing {
+        writeln!(out, "Everything the model path needs is here.")?;
+        return Ok(true);
+    }
+    let Some(client) = fetch else {
+        writeln!(out, "Run `cay doctor --fetch-models` to download it.")?;
+        return Ok(false);
+    };
+    let mut whole_set = true;
+    for item in &items {
+        if item.present(layout, manifest) {
+            continue;
+        }
+        writeln!(out, "Fetching {}", item.name())?;
+        let done = match item {
+            Item::Model(p) => get(out, client, crypto, p, &layout.model(&p.file)),
+            Item::Build(b, zips) => get_build(out, client, crypto, layout, manifest, *b, zips),
+        };
+        if let Err(e) = done {
+            writeln!(out, "Couldn't fetch {}: {e}", item.name())?;
+            whole_set = false;
+        }
+    }
+    writeln!(
+        out,
+        "{}",
+        if whole_set {
+            "Done. Rule commands and model routing are ready."
+        } else {
+            "Not everything arrived. Run this again to resume; rule commands still work."
+        }
+    )?;
+    Ok(whole_set)
+}
+
+fn get(
+    out: &mut dyn Write,
+    client: &Client,
+    crypto: &dyn Crypto,
+    pin: &Pinned,
+    dest: &Path,
+) -> Result<(), FetchError> {
+    let from = fetch::have(dest);
+    if from > 0 {
+        writeln!(out, "  resuming {} at {}", pin.file, gib(from))?;
+    }
+    let mut shown = from / REPORT_EVERY;
+    fetch::fetch(client, crypto, pin, dest, &mut |at| {
+        if at / REPORT_EVERY > shown {
+            shown = at / REPORT_EVERY;
+            // Progress that can't be written doesn't stop the download.
+            let _ = writeln!(out, "  {} of {}", gib(at), gib(pin.size));
+        }
+    })
+}
+
+const REPORT_EVERY: u64 = 100_000_000;
+
+/// Downloads a build's zips, unpacks them beside each other in a temporary folder and only then gives
+/// it the build's name, so a build is either whole or absent. The zips go once it is whole.
+fn get_build(
+    out: &mut dyn Write,
+    client: &Client,
+    crypto: &dyn Crypto,
+    layout: &Layout,
+    manifest: &Manifest,
+    build: Build,
+    zips: &[Pinned],
+) -> Result<(), FetchError> {
+    let mut paths = Vec::new();
+    for z in zips {
+        let dest = layout.download(&z.file);
+        get(out, client, crypto, z, &dest)?;
+        paths.push(dest);
+    }
+    let dir = layout.build_dir(build);
+    let mut unpacking = dir.as_os_str().to_owned();
+    unpacking.push(".unpacking");
+    let unpacking = Path::new(&unpacking);
+    if unpacking.exists() {
+        fs::remove_dir_all(unpacking)?;
+    }
+    fs::create_dir_all(unpacking)?;
+    for zip in &paths {
+        unzip(zip, unpacking)?;
+    }
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    fs::rename(unpacking, &dir)?;
+    mark_build(layout, manifest, build)?;
+    for zip in &paths {
+        fs::remove_file(zip)?;
+    }
+    Ok(())
+}
+
+/// Windows has carried `tar` since 2018 and it reads zips. The zip's hash has already passed, and tar
+/// refuses a path that climbs out of the folder.
+fn unzip(zip: &Path, into: &Path) -> io::Result<()> {
+    let status = tar().arg("-xf").arg(zip).arg("-C").arg(into).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "couldn't unpack {}",
+            zip.display()
+        )))
+    }
+}
+
+/// The system's own `tar`, by its full path, never one from the current folder or `PATH`.
+#[cfg(windows)]
+fn tar() -> Command {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut c = Command::new(Path::new(&system).join("System32").join("tar.exe"));
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+#[cfg(not(windows))]
+fn tar() -> Command {
+    Command::new("tar")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    use std::path::PathBuf;
+
+    use cay_platform::fakes;
+
+    use super::*;
+    use crate::fetch::Hosts;
+    use crate::fetch::testserver::{Serve, serve};
+    use crate::install::Installed;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = env::temp_dir().join(format!("cay-doctor-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn crypto() -> fakes::FakeCrypto {
+        fakes::platform().1.crypto
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        let hash = crypto().sha256(&mut &bytes[..]).unwrap();
+        hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn pin(port: u16, file: &str, bytes: &[u8]) -> Pinned {
+        Pinned {
+            file: file.into(),
+            url: format!("http://127.0.0.1:{port}/{file}"),
+            sha256: hex_of(bytes),
+            size: bytes.len() as u64,
+        }
+    }
+
+    fn nvidia() -> Vec<Adapter> {
+        vec![Adapter {
+            luid: 1,
+            name: "NVIDIA GeForce RTX 3060".into(),
+            vram: 6 << 30,
+            discrete: true,
+        }]
+    }
+
+    /// A zip holding a `llama-server.exe`, made with the same `tar` the doctor unpacks with.
+    #[cfg(windows)]
+    fn zip_with_server(dir: &Path, name: &str) -> Vec<u8> {
+        let src = dir.join(format!("{name}-src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("llama-server.exe"), name).unwrap();
+        let zip = dir.join(format!("{name}.zip"));
+        let ok = tar()
+            .arg("-a")
+            .arg("-cf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(&src)
+            .arg("llama-server.exe")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        fs::read(zip).unwrap()
+    }
+
+    fn listed(layout: &Layout, manifest: &Manifest, adapters: &[Adapter]) -> String {
+        let mut out = Vec::new();
+        let whole = run(&mut out, layout, manifest, adapters, &crypto(), None).unwrap();
+        assert!(!whole);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn it_lists_each_file_and_the_total_before_fetching_anything() {
+        let root = temp("list");
+        let text = listed(&Layout { root }, &Manifest::shipped(), &nvidia());
+        assert!(text.contains("Qwen3-1.7B-Q4_K_M-from-Q8_0.gguf"), "{text}");
+        assert!(text.contains("Qwen3-0.6B-Q4_K_M-from-Q8_0.gguf"), "{text}");
+        assert!(text.contains("llama.cpp build (cuda)"), "{text}");
+        assert!(text.contains("llama.cpp build (cpu)"), "{text}");
+        assert!(text.contains("from huggingface.co"), "{text}");
+        assert!(text.contains("from github.com"), "{text}");
+        assert!(text.contains("To fetch: 2.18 GB"), "{text}");
+    }
+
+    #[test]
+    fn a_pc_without_a_gpu_gets_only_the_small_router_and_the_cpu_build() {
+        let root = temp("cpuonly");
+        let text = listed(&Layout { root }, &Manifest::shipped(), &[]);
+        assert!(!text.contains("1.7B"), "{text}");
+        assert!(!text.contains("cuda"), "{text}");
+        assert!(text.contains("0.6B"), "{text}");
+    }
+
+    #[test]
+    fn it_notes_the_unmodified_router_until_the_merged_one_is_pinned() {
+        let root = temp("note");
+        let mut m = Manifest::shipped();
+        assert!(listed(&Layout { root: root.clone() }, &m, &nvidia()).contains("unmodified"));
+        m.merged_router = Some(Pinned {
+            file: "merged.gguf".into(),
+            url: "https://huggingface.co/x/merged.gguf".into(),
+            sha256: "00".into(),
+            size: 5,
+        });
+        let text = listed(&Layout { root }, &m, &nvidia());
+        assert!(!text.contains("unmodified"), "{text}");
+        assert!(text.contains("merged.gguf"), "{text}");
+        assert!(!text.contains("Qwen3-1.7B"), "{text}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_fetch_brings_the_whole_set_and_cay_can_then_route() {
+        let root = temp("fetch");
+        let zips = temp("fetch-zips");
+        let zip = zip_with_server(&zips, "cpu");
+        let small = vec![7u8; 4000];
+        // One server per file, since each answers with one body.
+        let (zip_s, small_s) = (
+            serve(zip.clone(), vec![Serve::CutAfter(100), Serve::Honest]),
+            serve(small.clone(), vec![Serve::Honest]),
+        );
+        let m = Manifest {
+            router: pin(1, "router.gguf", b"unused"),
+            small_router: pin(small_s.port, "small.gguf", &small),
+            merged_router: None,
+            cpu: vec![pin(zip_s.port, "cpu.zip", &zip)],
+            cuda: vec![],
+            vulkan: vec![],
+        };
+        let layout = Layout { root };
+        let mut out = Vec::new();
+        // No adapter, so the CPU build and the small router are the whole set.
+        let client = Client::new(Hosts::local());
+        assert!(run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
+        let text = String::from_utf8(out).unwrap();
+        // The list comes before the first download.
+        assert!(
+            text.find("To fetch").unwrap() < text.find("Fetching").unwrap(),
+            "{text}"
+        );
+        let installed = Installed::scan(&layout, &m);
+        assert!(installed.can_route());
+        assert!(!layout.download("cpu.zip").exists(), "the zip went");
+        assert!(
+            layout
+                .build_dir(Build::Cpu)
+                .join("llama-server.exe")
+                .is_file()
+        );
+        assert_eq!(fs::read(layout.model("small.gguf")).unwrap(), small);
+        // A second run finds everything and makes no request.
+        let before = zip_s.requests.lock().unwrap().len();
+        let mut out = Vec::new();
+        assert!(run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
+        assert_eq!(zip_s.requests.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn a_failed_file_is_reported_and_the_rest_still_arrive() {
+        let root = temp("partial");
+        let small = vec![7u8; 400];
+        let gone = serve(vec![0u8; 1], vec![Serve::Status(404)]);
+        let good = serve(small.clone(), vec![Serve::Honest]);
+        let m = Manifest {
+            router: pin(1, "router.gguf", b"unused"),
+            small_router: pin(good.port, "small.gguf", &small),
+            merged_router: None,
+            cpu: vec![pin(gone.port, "cpu.zip", b"x")],
+            cuda: vec![],
+            vulkan: vec![],
+        };
+        let layout = Layout { root };
+        let mut out = Vec::new();
+        let client = Client::new(Hosts::local());
+        assert!(!run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("isn't published"), "{text}");
+        assert!(text.contains("Run this again"), "{text}");
+        assert!(whole(&layout.model("small.gguf"), 400));
+    }
+}
