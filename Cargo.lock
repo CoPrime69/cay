@@ -29,6 +29,16 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cay-app"
 version = "0.0.0"
+dependencies = [
+ "cay-core",
+ "cay-platform",
+ "cay-platform-windows",
+ "cay-skill-api",
+ "cay-skills",
+ "crossbeam-channel",
+ "proptest",
+ "toml",
+]
 
 [[package]]
 name = "cay-bench"
@@ -84,6 +94,7 @@ dependencies = [
  "proptest",
  "windows",
  "windows-core",
+ "windows-numerics",
  "windows-sys",
 ]
 

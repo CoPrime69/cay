@@ -8,5 +8,6 @@ pub mod lock;
 pub mod manifest;
 pub mod notes;
 pub mod plan;
+pub mod predicates;
 pub mod skill;
 pub mod text;

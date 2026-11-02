@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use cay_platform::{
     Badge, Capabilities, ClipSnapshot, Element, Platform, PlatformError, Rect, RecycleError,
-    RecycleReceipt, Scene, Toast,
+    RecycleReceipt, Scene, Toast, View,
 };
 
 #[test]
@@ -35,9 +35,10 @@ fn debug_output_leaves_out_what_the_user_saw_or_kept() {
         format!(
             "{:?}",
             Scene {
-                pill: Some("WhatsApp Mom".into()),
-                chips: vec!["Mom".into()],
-                ..Scene::default()
+                version: 1,
+                view: View::Thinking {
+                    transcript: "WhatsApp Mom".into(),
+                },
             }
         ),
         format!(

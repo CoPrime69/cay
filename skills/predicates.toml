@@ -1,0 +1,130 @@
+# What Cay can remember as a typed statement (docs/architecture.md, "Personal memory"). A short id is stable once
+# shipped. `terms` are extra words, English and romanised Hinglish, that find the statement when a request does not use
+# its own words. `identity = true` marks a value that could name a recipient, an address or an account.
+
+[[predicate]]
+id = "travel.train_class"
+short = "tc"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+value = { kind = "enum", values = ["SL", "3A", "2A", "1A", "CC"] }
+row_field = { field = "class", op = "eq" }
+terms = ["coach", "sleeper", "ac", "seat", "dabba", "berth", "pasand", "like", "prefer"]
+
+[[predicate]]
+id = "travel.budget_train"
+short = "tb"
+domain = "travel"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "money", currency = "INR" }
+row_field = { field = "fare", op = "le" }
+terms = ["fare", "ticket", "tickets", "tikat", "kiraya", "spend", "kitna"]
+
+[[predicate]]
+id = "travel.time_of_day"
+short = "td"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+value = { kind = "enum", values = ["morning", "afternoon", "evening", "night"] }
+terms = ["departure", "depart", "leave", "timing", "subah", "dopahar", "shaam", "raat", "morning", "afternoon", "evening", "night", "time", "samay", "waqt", "train", "trains", "pasand", "like", "suits"]
+
+[[predicate]]
+id = "travel.seat"
+short = "ts"
+domain = "travel"
+cardinality = "one"
+sensitivity = "normal"
+value = { kind = "enum", values = ["window", "aisle", "lower", "middle", "upper"] }
+terms = ["berth", "khidki", "sit", "baithna"]
+
+[[predicate]]
+id = "you.home_city"
+short = "hc"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "text", identity = true }
+terms = ["live", "lives", "living", "stay", "ghar", "shehar", "sheher", "rehta", "rehti", "reside", "from", "kahan", "kahaan", "hometown"]
+
+[[predicate]]
+id = "food.diet"
+short = "fd"
+domain = "food"
+cardinality = "one"
+sensitivity = "normal"
+value = { kind = "enum", values = ["vegetarian", "vegan", "eggetarian", "jain", "non-vegetarian"] }
+terms = ["eat", "eating", "khana", "khata", "khati", "khaana", "veg", "vegetarian", "vegan", "meat", "nonveg"]
+
+[[predicate]]
+id = "comms.language"
+short = "cl"
+domain = "general"
+cardinality = "one"
+sensitivity = "normal"
+value = { kind = "enum", values = ["English", "Hindi", "Hinglish"] }
+terms = ["speak", "reply", "bhasha", "zabaan", "bolna"]
+
+[[predicate]]
+id = "money.monthly_budget"
+short = "mb"
+domain = "money"
+cardinality = "one"
+sensitivity = "sensitive"
+value = { kind = "money", currency = "INR" }
+terms = ["spending", "spend", "limit", "kharch", "kharcha", "mahine", "month", "paisa", "paise", "expenses"]
+
+[[predicate]]
+id = "health.allergy"
+short = "ha"
+domain = "health"
+cardinality = "many"
+sensitivity = "sensitive"
+value = { kind = "text" }
+terms = ["allergic", "allergies", "reaction", "dawai", "sehat"]
+
+[[predicate]]
+id = "person.relationship"
+short = "pr"
+domain = "general"
+cardinality = "many"
+sensitivity = "personal"
+value = { kind = "enum", values = ["parent", "sibling", "partner", "friend", "co-founder", "colleague", "manager", "teacher", "cousin", "neighbour"] }
+terms = ["rishta", "know", "relation", "related", "who"]
+
+[[predicate]]
+id = "person.birthday"
+short = "pb"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "date" }
+terms = ["born", "janamdin", "bday", "celebrate", "celebrating"]
+
+[[predicate]]
+id = "person.home_city"
+short = "pc"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "text", identity = true }
+terms = ["lives", "live", "ghar", "rehta", "rehti", "shehar", "kahan", "kahaan"]
+
+[[predicate]]
+id = "person.employer"
+short = "pe"
+domain = "general"
+cardinality = "one"
+sensitivity = "personal"
+value = { kind = "text" }
+terms = ["works", "work", "company", "job", "office", "kaam", "naukri"]
+
+[[predicate]]
+id = "general.instruction"
+short = "in"
+domain = "general"
+cardinality = "many"
+sensitivity = "normal"
+value = { kind = "text" }
