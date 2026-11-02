@@ -173,7 +173,7 @@ Then commit `evals/router/lora.lock.json`.
 
 ### Extra phrasings
 
-`training/templates_extra.toml` adds train-only phrasings. They are rendered with train entities into `extra.jsonl`
+`training/templates_extra.toml` and `templates_extra2.toml` add train-only phrasings, and the second adds names of several words. They are rendered with train entities into `extra.jsonl`
 beside `train.jsonl`, and any row that matches dev or test is dropped, so dev, test and the lock are unchanged. Writing
 them after reading dev's failures means dev now reads high: quote the test split as the honest number.
 

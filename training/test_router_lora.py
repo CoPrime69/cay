@@ -86,7 +86,7 @@ class Data(unittest.TestCase):
         kept = sorted(p.name for p in train.parent.iterdir())
         self.assertEqual(kept, ["commands.lock.json", "extra.jsonl", "train.jsonl"])
         rows = rl.load_train(train)
-        self.assertEqual(len(rows), 20000)
+        self.assertEqual(len(rows), 30000)
         self.assertEqual({r["split"] for r in rows}, {"train"})
 
     def test_generating_stops_when_the_data_differs_from_the_lock(self):

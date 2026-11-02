@@ -1,0 +1,99 @@
+# More train-only phrasings (docs/training.md), for what run 2 got wrong by kind: the end of a line (the draft mark, a
+# flag, a last action), a name of several words, and which trigger a sentence means. More names of several words too.
+
+[pools.folder]
+all = ["sales report tool", "family photo album", "final year project", "home budget sheet", "bus route tracker", "study group notes", "tiny web server", "open source demo", "marks calculator", "old college code", "pet shop app", "campus event app", "voice memo tool", "room booking app", "game jam entry"]
+
+[pools.app]
+all = ["Sticky Board", "Pixel Forge", "Note Garden", "Color Studio", "Sound Mixer Pro", "File Hopper", "Quick Sketch", "Time Tracker Plus"]
+
+[pools.game]
+all = ["Iron Harbor", "Sky Runners", "Moon Base Alpha", "Dragon Quarry", "Night City Racers", "Tiny Farm", "Stone Keep"]
+
+[templates."whatsapp.send"]
+en = [{ text = "whatsapp {chat:contact} something about {text:topic}", draft = true }, { text = "message {chat:contact} something about {text:topic} on whatsapp", draft = true }, { text = "send {chat:contact} something on whatsapp about {text:topic}", draft = true }, { text = "write something to {chat:contact} on whatsapp about {text:topic}", draft = true }, { text = "on whatsapp write to {chat:contact} about {text:topic}", draft = true }]
+"hi-Latn" = [{ text = "{chat:contact} ko whatsapp pe {text:topic} ke baare mein kuch bhejo", draft = true }, { text = "whatsapp pe {chat:contact} ke liye {text:topic} ke baare mein kuch likho", draft = true }, { text = "{chat:contact} ke liye whatsapp pe {text:topic} pe kuch likh do", draft = true }]
+
+[templates."instagram.send"]
+en = [{ text = "DM {thread:contact} on instagram something about {text:topic}", draft = true }, { text = "instagram {thread:contact} something about {text:topic}", draft = true }, { text = "message {thread:contact} on insta something about {text:topic}", draft = true }, { text = "send {thread:contact} a DM about {text:topic}", draft = true }, { text = "on instagram write to {thread:contact} about {text:topic}", draft = true }]
+"hi-Latn" = [{ text = "{thread:contact} ko insta pe {text:topic} ke baare mein kuch bhejo", draft = true }, { text = "instagram pe {thread:contact} ke liye {text:topic} pe kuch likho", draft = true }]
+
+[templates."gmail.send"]
+en = [{ text = "email {to:contact} something about {text:brief}", draft = true }, { text = "write {to:contact} a mail saying {text:brief}", draft = true }, { text = "send {to:contact} an email that {text:brief}", draft = true }]
+"hi-Latn" = [{ text = "{to:contact} ko mail likho ki {text:brief}", draft = true }, { text = "{to:contact} ko email bhejo ki {text:brief}", draft = true }]
+
+[templates."t16.step"]
+en = [{ text = "search this page for {query:t16_text}", acts = ["t {box:textbox} {query}", "e"] }, { text = "search this app for {query:t16_text} please", acts = ["t {box:textbox} {query}", "e"] }, { text = "look up {query:t16_text} in this app", acts = ["t {box:textbox} {query}", "e"] }, { text = "type {query:t16_text} and hit enter", acts = ["t {box:textbox} {query}", "e"] }, { text = "enter {query:t16_text} in the search box", acts = ["t {box:textbox} {query}", "e"] }, { text = "search for {query:t16_text} here", acts = ["t {box:textbox} {query}", "e"] }, { text = "type {query:t16_text} in the box", acts = ["t {box:textbox} {query}"] }, { text = "write {query:t16_text} in the box", acts = ["t {box:textbox} {query}"] }]
+"hi-Latn" = [{ text = "is page pe {query:t16_text} search karo", acts = ["t {box:textbox} {query}", "e"] }, { text = "{query:t16_text} likh ke enter dabao", acts = ["t {box:textbox} {query}", "e"] }, { text = "box mein {query:t16_text} likho", acts = ["t {box:textbox} {query}"] }]
+
+[templates."game.launch"]
+en = [{ text = "launch {game:game} on not the {account:steam_account} account and turn wifi off", set = ["wifi"] }, { text = "start {game:game} not on the {account:steam_account} account and turn off wifi", set = ["wifi"] }, { text = "play {game:game} on not the {account:steam_account} account with the wifi off", set = ["wifi"] }, { text = "launch {game:game} but not the {account:steam_account} account and switch wifi off", set = ["wifi"] }, { text = "launch {game:game} and switch off the wifi", set = ["wifi"] }, "launch {game:game} but not on {account:steam_account}", "start {game:game} on not the {account:steam_account} account"]
+"hi-Latn" = [{ text = "{game:game} chalao {account:steam_account} wale account pe nahi aur wifi band kar do", set = ["wifi"] }, { text = "{account:steam_account} account chhod ke {game:game} chalao aur wifi band karo", set = ["wifi"] }, "{account:steam_account} account chhod ke {game:game} chalao"]
+
+[templates."trigger.at"]
+en = [{ text = "switch display to {mode} at {time:clock}", plan = ["trigger.at time={time}", "display.topology mode={mode}"] }, { text = "change the display to {mode} at {time:clock}", plan = ["trigger.at time={time}", "display.topology mode={mode}"] }, { text = "switch audio to my {device:device} at {time:clock}", plan = ["trigger.at time={time}", "audio.output device={device}"] }, { text = "at {time:clock} switch audio to my {device:device}", plan = ["trigger.at time={time}", "audio.output device={device}"] }, { text = "turn bluetooth {state} at {time:clock}", plan = ["trigger.at time={time}", "net.bluetooth state={state}"] }, { text = "set the volume to {level} at {time:clock}", plan = ["trigger.at time={time}", "audio.volume level={level}"] }]
+"hi-Latn" = [{ text = "{time:clock} baje audio {device:device} pe karo", plan = ["trigger.at time={time}", "audio.output device={device}"] }, { text = "{time:clock} baje bluetooth {state} karo", plan = ["trigger.at time={time}", "net.bluetooth state={state}"] }, { text = "{time:clock} ko volume {level} karo", plan = ["trigger.at time={time}", "audio.volume level={level}"] }]
+
+[templates."trigger.after"]
+en = [{ text = "switch display to {mode} in {dur:duration}", plan = ["trigger.after dur={dur}", "display.topology mode={mode}"] }, { text = "after {dur:duration} switch display to {mode}", plan = ["trigger.after dur={dur}", "display.topology mode={mode}"] }, { text = "switch audio to my {device:device} in {dur:duration}", plan = ["trigger.after dur={dur}", "audio.output device={device}"] }, { text = "turn bluetooth {state} after {dur:duration}", plan = ["trigger.after dur={dur}", "net.bluetooth state={state}"] }]
+"hi-Latn" = [{ text = "{dur:duration} baad display {mode} karo", plan = ["trigger.after dur={dur}", "display.topology mode={mode}"] }, { text = "{dur:duration} mein bluetooth {state} karo", plan = ["trigger.after dur={dur}", "net.bluetooth state={state}"] }]
+
+[templates."trigger.on_process_start"]
+en = [{ text = "switch audio to my {device:device} when {process:game} starts", plan = ["trigger.on_process_start process={process}", "audio.output device={device}"] }, { text = "when {process:game} starts switch audio to my {device:device}", plan = ["trigger.on_process_start process={process}", "audio.output device={device}"] }, { text = "switch display to {mode} when {process:game} starts", plan = ["trigger.on_process_start process={process}", "display.topology mode={mode}"] }, { text = "once {process:game} starts set display to {mode}", plan = ["trigger.on_process_start process={process}", "display.topology mode={mode}"] }, { text = "set the volume to {level} when {process:game} starts", plan = ["trigger.on_process_start process={process}", "audio.volume level={level}"] }]
+"hi-Latn" = [{ text = "{process:game} start ho to audio {device:device} pe karo", plan = ["trigger.on_process_start process={process}", "audio.output device={device}"] }, { text = "{process:game} chalu hote hi display {mode} karo", plan = ["trigger.on_process_start process={process}", "display.topology mode={mode}"] }]
+
+[templates."trigger.on_process_exit"]
+en = [{ text = "launch {app:app} and switch display to {mode} when it closes", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "display.topology mode={mode}"] }, { text = "open {app:app} and switch audio to my {device:device} when it closes", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "audio.output device={device}"] }, { text = "run {app:app} and set the volume to {level} when I close it", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "audio.volume level={level}"] }, { text = "start {game:game} on steam and switch display to {mode} when it exits", plan = ["steam.launch game={game}", "trigger.on_process_exit process=$0", "display.topology mode={mode}"] }]
+"hi-Latn" = [{ text = "{app:app} kholo aur band hone pe audio {device:device} pe karo", plan = ["app.launch app={app}", "trigger.on_process_exit process=$0", "audio.output device={device}"] }]
+
+[templates."classroom.read"]
+en = ["open assignment {assignment:assignment} for {course:course} in classroom", "show assignment {assignment:assignment} of {course:course} on classroom", "go to assignment {assignment:assignment} of {course:course} in classroom", "open my {course:course} assignment {assignment:assignment} in classroom"]
+"hi-Latn" = ["classroom mein {course:course} ka assignment {assignment:assignment} kholo", "{course:course} ka assignment {assignment:assignment} classroom pe dikhao"]
+
+[templates."git.ff_only"]
+en = ["fast forward the {dir:folder} folder to {upstream:upstream}", "please fast forward {dir:folder} up to {upstream:upstream}", "bring {dir:folder} up to {upstream:upstream}", "move {dir:folder} forward to {upstream:upstream}"]
+"hi-Latn" = ["{dir:folder} ko {upstream:upstream} tak update karo", "{dir:folder} mein {upstream:upstream} fast forward karo"]
+
+[templates."git.switch"]
+en = ["switch the {dir:folder} repo to {branch:branch}", "change {dir:folder} to branch {branch:branch}", "check out {branch:branch} in {dir:folder}", "move the {dir:folder} repo onto {branch:branch}"]
+"hi-Latn" = ["{dir:folder} repo ko {branch:branch} pe karo", "{dir:folder} mein {branch:branch} branch lagao"]
+
+[templates."git.fetch"]
+en = ["run a fetch in {dir:folder}", "do a fetch on {dir:folder}", "git fetch {dir:folder}", "get the latest refs for {dir:folder}"]
+"hi-Latn" = ["{dir:folder} mein fetch chalao", "{dir:folder} ka fetch kar do"]
+
+[templates."git.stash"]
+en = ["stash everything in {dir:folder}", "put away the changes in {dir:folder}", "stash {dir:folder}", "save my work in {dir:folder} to a stash"]
+"hi-Latn" = ["{dir:folder} mein stash karo", "{dir:folder} ka sab stash kar do"]
+
+[templates."vscode.open"]
+en = ["edit {dir:folder} in vscode", "work on {dir:folder} in VS Code", "open up {dir:folder} with VS Code", "VS Code {dir:folder}"]
+"hi-Latn" = ["{dir:folder} VS Code pe edit karo", "VS Code pe {dir:folder} kholo"]
+
+[templates."project.open_latest"]
+en = ["open {project:folder} in VS Code and pull the latest dev", "open {project:folder} in VS Code and get latest dev", "get the latest dev for {project:folder} and open it in VS Code"]
+"hi-Latn" = ["{project:folder} VS Code pe kholo aur latest dev le aao", "{project:folder} ka latest dev le ke VS Code mein kholo"]
+
+[templates."notion.click"]
+en = ["click {target:label} in notion", "press {target:label} in notion", "in notion click {target:label}", "tap {target:label} in notion", "hit {target:label} on the notion page"]
+"hi-Latn" = ["notion mein {target:label} pe click karo", "notion pe {target:label} dabao", "{target:label} notion mein dabao"]
+
+[templates."click"]
+en = ["press {target:label}", "tap {target:label}", "hit {target:label}", "click on {target:label} please", "select {target:label}"]
+"hi-Latn" = ["{target:label} dabao", "{target:label} pe tap karo", "{target:label} select karo"]
+
+[templates."claude_web.compose"]
+en = ["ask Claude to make {text:ask}", "ask Claude to write {text:ask}", "tell Claude to make {text:ask}", "open Claude and ask it to {text:ask}", "ask Claude in the browser to {text:ask}"]
+"hi-Latn" = ["Claude se {text:ask} karwao", "Claude ko {text:ask} bolo"]
+
+[templates."youtube.play"]
+en = ["find {query:yt_query} on youtube", "find {query:yt_query} on youtube and start it", "look up {query:yt_query} on youtube and play it", "search for {query:yt_query} on youtube and play it"]
+"hi-Latn" = ["youtube pe {query:yt_query} dhundo", "youtube pe {query:yt_query} dhundh ke chalao"]
+
+[templates."web.search"]
+en = ["search the web for {query:web_query}", "search online for {query:web_query}", "look on the web for {query:web_query}", "web search {query:web_query}"]
+"hi-Latn" = ["web pe {query:web_query} dhundo", "internet pe {query:web_query} dekho"]
+
+[templates."steam.find_game"]
+en = ["do I have {game:game} on steam", "is {game:game} on my steam", "got {game:game} on steam", "check steam for {game:game}", "do we have {game:game} on steam"]
+"hi-Latn" = ["steam pe {game:game} hai ya nahi", "mere paas steam pe {game:game} hai kya"]
