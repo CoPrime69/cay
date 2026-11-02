@@ -47,7 +47,7 @@ def main():
     code = run(
         sys.executable,
         tool,
-        "all",
+        "train",
         "--profile",
         "kaggle",
         "--run",
@@ -63,9 +63,8 @@ def main():
     if code == STOPPED:
         print("stopped at the time limit: the checkpoints stay in the output; attach them and run again", flush=True)
         return
-    shutil.rmtree(RUN / "data", ignore_errors=True)
-    for checkpoint in RUN.glob("checkpoint-*"):
-        shutil.rmtree(checkpoint)
+    # Merging and converting took 2 minutes on the laptop, and run 1 died in them on Kaggle with an empty log.
+    print("trained: merge, convert and score on the laptop (docs/training.md)", flush=True)
 
 
 if __name__ == "__main__":

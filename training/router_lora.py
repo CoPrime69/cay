@@ -89,6 +89,9 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+EXTRA_TEMPLATES = Path(__file__).with_name("templates_extra.toml")
+
+
 def generate_train(out_dir, lock_path=COMMANDS_LOCK):
     """Regenerates the splits, stops if they are not what the lock records, and keeps only train.jsonl.
 
@@ -101,6 +104,10 @@ def generate_train(out_dir, lock_path=COMMANDS_LOCK):
         raise LoraError("the generator failed")
     if json.loads(fresh_lock.read_text(encoding="utf-8")) != json.loads(Path(lock_path).read_text(encoding="utf-8")):
         raise LoraError("the generated data differs from the committed lock")
+    inputs = gen_commands.load_inputs()
+    extra = tomllib.loads(EXTRA_TEMPLATES.read_text(encoding="utf-8"))
+    rows = gen_commands.generate_extra(inputs, inputs.settings.rows["train"], extra)
+    (out_dir / "extra.jsonl").write_bytes(gen_commands.serialise(rows))
     for split in ("dev", "test"):
         (out_dir / f"{split}.jsonl").unlink()
     return out_dir / "train.jsonl"
@@ -114,6 +121,9 @@ def load_train(path, lock_path=COMMANDS_LOCK):
     if actual != expected:
         raise LoraError(f"{path} is not the locked train split: {actual} against {expected}")
     rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    extra = Path(path).with_name("extra.jsonl")
+    if extra.is_file():
+        rows += [json.loads(line) for line in extra.read_text(encoding="utf-8").splitlines()]
     refuse_other_splits(rows)
     return rows
 
@@ -669,7 +679,8 @@ def main(argv=None):
     if args.step in ("gguf", "all"):
         src, binary = args.llama_src, args.llama_bin
         if src is None or binary is None:
-            src, binary = fetch_llama(config, args.run / "llama")
+            fetched = fetch_llama(config, args.run / "llama")
+            src, binary = src or fetched[0], binary or fetched[1]
         print(f"gguf: {to_gguf(args.run, src, binary)}", flush=True)
         shutil.rmtree(args.run / "merged")
     if args.step in ("record", "all"):

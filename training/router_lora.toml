@@ -29,7 +29,8 @@ targets = ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 [train]
 seed = 20261102
-epochs = 3
+# Run 1 had memorised its rows within one epoch of 10,000; run 2 has twice the rows and one pass.
+epochs = 1
 lr = 0.0002
 warmup_updates = 30
 clip = 1.0

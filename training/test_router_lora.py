@@ -84,9 +84,9 @@ class Data(unittest.TestCase):
     def test_generating_keeps_only_the_train_split_and_it_matches_the_real_lock(self):
         train = rl.generate_train(self.path / "data")
         kept = sorted(p.name for p in train.parent.iterdir())
-        self.assertEqual(kept, ["commands.lock.json", "train.jsonl"])
+        self.assertEqual(kept, ["commands.lock.json", "extra.jsonl", "train.jsonl"])
         rows = rl.load_train(train)
-        self.assertEqual(len(rows), 10000)
+        self.assertEqual(len(rows), 20000)
         self.assertEqual({r["split"] for r in rows}, {"train"})
 
     def test_generating_stops_when_the_data_differs_from_the_lock(self):

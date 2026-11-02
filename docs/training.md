@@ -171,6 +171,12 @@ python training/router_lora.py record --profile kaggle --run <run folder> --eval
 
 Then commit `evals/router/lora.lock.json`.
 
+### Extra phrasings
+
+`training/templates_extra.toml` adds train-only phrasings. They are rendered with train entities into `extra.jsonl`
+beside `train.jsonl`, and any row that matches dev or test is dropped, so dev, test and the lock are unchanged. Writing
+them after reading dev's failures means dev now reads high: quote the test split as the honest number.
+
 ## Personal evaluation sets
 
 `training/gen_personal.py` builds three more sets beside the router data, for the memory and planning layer: memory

@@ -11,6 +11,7 @@ Usage: python training/gen_commands.py [--out DIR] [--lock FILE]
 Standard library only (Python 3.12).
 """
 
+import dataclasses
 import argparse
 import hashlib
 import itertools
@@ -668,6 +669,44 @@ def generate(inputs, seed=None, rows=None):
                     else:
                         active.remove(skill)
         taken |= mine
+    return out
+
+
+def generate_extra(inputs, rows_per_language, doc):
+    """Train-only rows from a file of more templates. Dev and test are generated as ever, and no row matches them."""
+    splits = generate(inputs)
+    entities = split_entities(inputs.pools, inputs.settings.seed, inputs.settings.holdout)
+    canonical = {v: c for c, variants in inputs.lexicon.items() for v in variants}
+    taken = {normalised(row["words"], canonical) for split in ("dev", "test") for row in splits[split]}
+    mine = dataclasses.replace(inputs, carriers=doc["carriers"])
+    templates = {}
+    for skill_id, by_lang in doc["templates"].items():
+        for lang, entries in by_lang.items():
+            for i, entry in enumerate(entries):
+                tid = f"{skill_id}/{lang}/x{i:02d}"
+                spec = {"text": entry} if isinstance(entry, str) else dict(entry)
+                templates[tid] = parse_template(tid, skill_id, lang, spec, inputs.skills, inputs.pools, inputs.switches)
+    out = []
+    for lang in inputs.languages:
+        rng = random.Random(f"{inputs.settings.seed}/extra/{lang}")
+        groups = {}
+        for t in templates.values():
+            if t.lang == lang:
+                groups.setdefault(t.skill, []).append(t)
+        active, exact, made = sorted(groups), set(), 0
+        while made < rows_per_language and active:
+            for skill in list(active):
+                if made == rows_per_language:
+                    break
+                for _ in range(ATTEMPTS):
+                    row = render(rng.choice(groups[skill]), "train", mine, entities, rng)
+                    if row["utterance"] not in exact and normalised(row["words"], canonical) not in taken:
+                        exact.add(row["utterance"])
+                        out.append(row)
+                        made += 1
+                        break
+                else:
+                    active.remove(skill)
     return out
 
 

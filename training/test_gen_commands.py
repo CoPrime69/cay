@@ -524,5 +524,19 @@ class ValidationTest(unittest.TestCase):
             gen.make_inputs(INPUTS.skills, doc, self.config, INPUTS.lexicon)
 
 
+
+class ExtraTest(unittest.TestCase):
+    def test_extra_rows_are_train_only_and_match_no_dev_or_test_row(self):
+        inputs = gen.load_inputs()
+        doc = tomllib.loads((Path(gen.__file__).with_name("templates_extra.toml")).read_text(encoding="utf-8"))
+        rows = gen.generate_extra(inputs, 400, doc)
+        self.assertEqual(len(rows), 800)
+        self.assertEqual({row["split"] for row in rows}, {"train"})
+        canonical = {v: c for c, variants in inputs.lexicon.items() for v in variants}
+        splits = gen.generate(inputs)
+        held = {gen.normalised(row["words"], canonical) for name in ("dev", "test") for row in splits[name]}
+        self.assertFalse(held & {gen.normalised(row["words"], canonical) for row in rows})
+
+
 if __name__ == "__main__":
     unittest.main()
