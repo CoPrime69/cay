@@ -133,7 +133,7 @@ impl Manifest {
             merged_router: Some(pinned(
                 MODELS,
                 "cay-router-1.7b-Q4_K_M.gguf",
-                "79af934e4286fdaf2c78f0c72730512edab20cec4845373882a02a1fbd3f98db",
+                "ccfcf384c3950f4a1f8b03d787640543f25496acadf16410b2199e1a050e4a70",
                 1_107_408_704,
             )),
             speech: Some(SpeechPins {
