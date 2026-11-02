@@ -20,10 +20,12 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
-use super::act::{click, entry_for, input_error, press, put_text};
+use super::act::{Check, click, entry_for, input_error, press, put_text};
 use super::{Screens, said};
 use crate::classifier::{classify, is_navigation_role};
-use crate::perception::{ChatRead, ListElem, ListSource, ScreenRead, read_chat};
+use crate::perception::{
+    ChatRead, ListElem, ListSource, ScreenRead, filled_boxes, read_chat, same_text, shown_name,
+};
 
 /// The list an element argument names, as its provenance says.
 pub const SCREEN_LIST: &str = "screen";
@@ -32,9 +34,11 @@ const READ_BACK: Duration = Duration::from_millis(1000);
 const READ_BACK_POLL: Duration = Duration::from_millis(100);
 /// The wait before the one extra read for an element that went missing.
 const REREAD_WAIT: Duration = Duration::from_millis(100);
+/// Controls whose label a page sets apart from the text on them, so both count.
+const SHOWS_ITS_TEXT: &[&str] = &["button", "splitbutton", "link", "tab", "menuitem"];
 
 /// What one action is, from the step's arguments.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Act {
     Click,
     Type(String),
@@ -49,6 +53,8 @@ pub(super) struct Target {
     element: Option<ListElem>,
     class: ActionClass,
     chat: Option<ChatRead>,
+    /// What every filled box holds, which is what a send from this screen could carry.
+    filled: String,
     channel: String,
 }
 
@@ -93,27 +99,68 @@ fn refuse(why: &str) -> Precheck {
     }
 }
 
-/// What the classifier reads. A form is what the tree can tell of one: Enter's box from the role and
-/// name, and a password anywhere on screen, except for plain navigation.
-fn looked_at(act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
-    let (role, name) = match (act, el) {
-        (Act::Scroll(_), _) | (_, None) => ("scrollbar", "scroll"),
-        (_, Some(e)) => (e.role.as_str(), e.name.as_str()),
+/// Whether a link's target leads anywhere. `#` and `javascript:` run the page's own code, which can
+/// do anything, so such a link is a button that looks like a link. Chromium gives `href="#"` in full.
+fn goes_somewhere(href: &str) -> bool {
+    let href = href.trim().to_lowercase();
+    (href.starts_with("http://") || href.starts_with("https://")) && !href.ends_with('#')
+}
+
+/// The role and the words the classifier gets for acting on `e`, beyond what a list shows. Chromium
+/// shows links and buttons as leaves, so on a web page this finds a link's target and no inner text; a
+/// list from the extension has neither call, so it must give a link's role only with a real `href` and
+/// a name that holds both label and text.
+fn as_classified(ctx: &Ctx, e: &ListElem, read: &ScreenRead) -> (String, String) {
+    let (mut role, mut name) = (e.role.clone(), e.name.as_str().to_owned());
+    let Some(raw) = read.raw_of(e) else {
+        return (role, name);
     };
+    let a11y = &ctx.platform.a11y;
+    if SHOWS_ITS_TEXT.contains(&role.as_str()) {
+        let inner = a11y.inner_text(raw).unwrap_or_default();
+        if !inner.trim().is_empty() {
+            name = format!("{name} {inner}");
+        }
+    }
+    if role == "link" {
+        let target = a11y.refresh(raw).ok().and_then(|now| now.value);
+        if !target.is_some_and(|t| goes_somewhere(&t)) {
+            role = "button".to_owned();
+        }
+    }
+    (role, name)
+}
+
+/// What the classifier reads. A form is what the tree can tell of one: Enter's box from the role and
+/// name, and a password anywhere on screen, except for plain navigation. A button that would be asked
+/// about with a "yes", beside a box holding a draft, may be what sends it, whatever it is called or
+/// if it has no name at all, and "yes" never confirms a send: so it waits for "send it".
+fn looked_at(ctx: &Ctx, act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
+    let (role, name) = match (act, el) {
+        (Act::Scroll(_), _) | (_, None) => ("scrollbar".to_owned(), "scroll".to_owned()),
+        (Act::Click | Act::Enter, Some(e)) => as_classified(ctx, e, read),
+        (Act::Type(_), Some(e)) => (e.role.clone(), e.name.as_str().to_owned()),
+    };
+    let element = Element {
+        // A list numbers from the focus, so the id can move between reads; the re-check compares
+        // the role and the name, and the classifier reads no id.
+        id: ElemId(ShortId(0)),
+        role: role.clone(),
+        name,
+    };
+    let beside_a_draft = !matches!(act, Act::Type(_))
+        && matches!(role.as_str(), "button" | "splitbutton")
+        && classify(&element, None) == ActionClass::Unknown
+        && read_chat(&read.raw, None).is_some_and(|c| !c.compose_text.trim().is_empty());
     let enter_lands_in = match (act, el) {
         (Act::Enter, Some(e)) if e.hints.search => Some(EnterBox::Search),
         (Act::Enter, Some(e)) if e.hints.compose => Some(EnterBox::Compose),
+        _ if beside_a_draft => Some(EnterBox::Compose),
         _ => None,
     };
-    let secret_field = read.secret_on_screen() && !is_navigation_role(role);
+    let secret_field = read.secret_on_screen() && !is_navigation_role(&role);
     LookedAt {
-        element: Element {
-            // A list numbers from the focus, so the id can move between reads; the re-check compares
-            // the role and the name, and the classifier reads no id.
-            id: ElemId(ShortId(0)),
-            role: role.to_owned(),
-            name: name.to_owned(),
-        },
+        element,
         form: Some(FormInfo {
             submits: false,
             secret_field,
@@ -166,7 +213,14 @@ impl ScreenStep {
         let Some(wanted) = wanted else {
             return Ok(None);
         };
-        if let Some(found) = read.same_as(&wanted) {
+        // A read kept from before the choice may hold something the page has dropped since.
+        let live = |e: &ListElem, read: &ScreenRead| {
+            !matches!(read.source, ListSource::Uia(_))
+                || read.raw_of(e).is_none_or(|raw| {
+                    !matches!(ctx.platform.a11y.refresh(raw), Err(PlatformError::NotFound))
+                })
+        };
+        if let Some(found) = read.same_as(&wanted).filter(|e| live(e, read)) {
             return Ok(Some(found.clone()));
         }
         sleep(REREAD_WAIT);
@@ -230,9 +284,10 @@ impl Skill for ScreenStep {
                 return Ok(refuse("I never type into a password field."));
             }
         }
-        let seen = looked_at(&act, element.as_ref(), &read);
+        let seen = looked_at(ctx, &act, element.as_ref(), &read);
         let class = classify(&seen.element, seen.form.as_ref());
         let chat = read_chat(&read.raw, None);
+        let filled = filled_boxes(&read.raw);
         let channel = self.screens.channel(read.title.as_str());
         let target = self.fingerprint(ctx, class, chat.as_ref(), &channel, &seen);
         let (locks, needs_foreground) = self.locks_for(ctx, &act, &read)?;
@@ -244,6 +299,7 @@ impl Skill for ScreenStep {
                 element,
                 class,
                 chat,
+                filled,
                 channel,
             });
         });
@@ -272,8 +328,8 @@ impl Skill for ScreenStep {
         };
         let full_text = match (&t.act, &t.chat) {
             (Act::Type(text), _) => Some(UserText(text.clone())),
-            (_, Some(c)) if t.class == ActionClass::ExternalSend => {
-                Some(UserText(c.compose_text.clone()))
+            (_, Some(_)) if t.class == ActionClass::ExternalSend => {
+                Some(UserText(t.filled.clone()))
             }
             _ => None,
         };
@@ -283,7 +339,7 @@ impl Skill for ScreenStep {
             .filter(|_| t.class == ActionClass::ExternalSend)
             .map(|c| TargetDesc {
                 channel: t.channel.clone(),
-                recipient: c.header.name.trim().to_owned(),
+                recipient: shown_name(&c.header.name),
                 account: String::new(),
             });
         Ok(Preview {
@@ -316,8 +372,9 @@ impl Skill for ScreenStep {
         })
     }
 
-    /// A step that sent must leave the box empty. Any other step only reports whether the screen
-    /// changed: the loop's stuck rule reads that.
+    /// A step that sent must leave the box empty, which can take a moment after the screen first moves;
+    /// with no box left to see, or no read at all, it says to check, since it may well have gone. Any
+    /// other step only reports whether the screen changed: the loop's stuck rule reads that.
     fn verify(&self, _: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
         let (before, sent) = self.screens.with(ctx.task, |s| {
             let before = s.current.as_ref().map(|r| r.version);
@@ -328,11 +385,21 @@ impl Skill for ScreenStep {
         });
         let until = Instant::now() + READ_BACK;
         loop {
-            let read = self.screens.read(ctx)?;
+            let read = match self.screens.read(ctx) {
+                Ok(read) => read,
+                Err(_) if sent => {
+                    return Ok(Verified::Unknown(UserText(
+                        "I pressed it but can't read the screen back, so check it.".into(),
+                    )));
+                }
+                Err(e) => return Err(e),
+            };
             let changed = Some(read.version) != before;
-            if changed || Instant::now() >= until {
-                let emptied =
-                    read_chat(&read.raw, None).is_some_and(|c| c.compose_text.trim().is_empty());
+            let chat = read_chat(&read.raw, None);
+            let box_gone = chat.is_none();
+            let in_box = chat.is_some_and(|c| !c.compose_text.trim().is_empty());
+            let settled = if sent { !in_box } else { changed };
+            if settled || Instant::now() >= until {
                 self.screens.with(ctx.task, |s| {
                     s.current = Some(read);
                     s.fresh = true;
@@ -340,9 +407,12 @@ impl Skill for ScreenStep {
                     s.chosen = None;
                 });
                 return Ok(match (sent, changed) {
-                    (true, _) if !emptied => {
+                    (true, _) if in_box => {
                         Verified::No(UserText("That wasn't sent: the box still holds it.".into()))
                     }
+                    (true, _) if box_gone => Verified::Unknown(UserText(
+                        "The message box has gone, so check that it went.".into(),
+                    )),
                     (_, true) => Verified::Yes,
                     (_, false) => Verified::Unknown(UserText("Nothing changed on screen.".into())),
                 });
@@ -357,6 +427,36 @@ impl Skill for ScreenStep {
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Ok(())
     }
+}
+
+/// Everything the step was decided on still holds, right before it acts: the same element with the
+/// same words, with the cursor if Enter is to land on it, and for a send the same chat and the same text
+/// in its box. Waiting for `input` can take long enough for all of that to change.
+fn still_there(ctx: &Ctx, t: &Target, raw: &RawElement) -> Result<(), SkillError> {
+    let changed = || said("That changed on screen, so I stopped.");
+    let a11y = &ctx.platform.a11y;
+    let now = a11y.refresh(raw).map_err(|_| changed())?;
+    let same =
+        now.role == raw.role && now.name == raw.name && now.password == raw.password && now.enabled;
+    if !same || (t.act == Act::Enter && !now.focused) {
+        return Err(changed());
+    }
+    if let (ActionClass::ExternalSend, Some(chat)) = (t.class, &t.chat) {
+        let header = a11y.refresh(&chat.header).map_err(|_| changed())?;
+        if header.name != chat.header.name {
+            return Err(changed());
+        }
+        if !matches!(t.act, Act::Type(_)) {
+            let compose = a11y.refresh(&chat.compose).map_err(|_| changed())?;
+            if compose
+                .value
+                .is_some_and(|v| !same_text(&v, &chat.compose_text))
+            {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ScreenStep {
@@ -375,7 +475,7 @@ impl ScreenStep {
             let c = chat?;
             return Some(Fingerprint::Chat {
                 channel: channel.to_owned(),
-                recipient_hash: hash(c.header.name.trim())?,
+                recipient_hash: hash(&shown_name(&c.header.name))?,
                 account_hash: hash("")?,
                 // The text is shown on the card and compared itself, and a generic send's text is in
                 // the box by now, so a full box is not a stranger's draft here.
@@ -401,21 +501,22 @@ impl ScreenStep {
         match &t.act {
             Act::Click => {
                 let raw = raw.ok_or_else(|| said("I lost sight of that."))?;
-                self.invoke_or_click(ctx, raw)?;
+                self.invoke_or_click(ctx, raw, &mut || still_there(ctx, t, raw))?;
                 Ok(done("Clicked"))
             }
             Act::Type(text) => {
                 let raw = raw.ok_or_else(|| said("I lost sight of that."))?;
                 let note = self.screens.note(read.title.as_str());
                 let entry = entry_for(text, note.and_then(|n| n.entry));
-                put_text(ctx, raw, text, entry, &mut || Ok(()))?;
+                put_text(ctx, raw, text, entry, &mut || still_there(ctx, t, raw))?;
                 Ok(done("Typed into"))
             }
             Act::Enter => {
+                let raw = raw.ok_or_else(|| said("I lost sight of that."))?;
                 press(
                     ctx,
                     &mut || p.input.key(ctx.locks, Key::Enter, Mods::default()),
-                    &mut || Ok(()),
+                    &mut || still_there(ctx, t, raw),
                 )?;
                 Ok(done("Pressed Enter in"))
             }
@@ -432,13 +533,14 @@ impl ScreenStep {
 
     /// The element's own action needs no focus, so `input` is not held for it. A `Busy` from the app
     /// may have acted, so only "it has no such action" falls through to a real click.
-    fn invoke_or_click(&self, ctx: &Ctx, raw: &RawElement) -> Result<(), SkillError> {
+    fn invoke_or_click(&self, ctx: &Ctx, raw: &RawElement, check: Check) -> Result<(), SkillError> {
         if let Some(turns) = ctx.turns {
             turns.give_back();
         }
+        check()?;
         match ctx.platform.a11y.invoke(raw) {
             Ok(()) => Ok(()),
-            Err(PlatformError::Unsupported) => click(ctx, raw, &mut || Ok(())),
+            Err(PlatformError::Unsupported) => click(ctx, raw, check),
             Err(e) => Err(input_error(e)),
         }
     }

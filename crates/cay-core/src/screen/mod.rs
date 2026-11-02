@@ -115,8 +115,13 @@ impl Screens {
             Ok(i) if i > Integrity::Medium => {
                 return Err(said("That window runs as admin; I can't control it."));
             }
+            Ok(_) => {}
             Err(PlatformError::NotFound) => return Err(said("That window has gone.")),
-            _ => {}
+            Err(_) => {
+                return Err(said(
+                    "I can't tell if I may control that window, so I won't.",
+                ));
+            }
         }
         let tree = || {
             p.a11y
@@ -216,18 +221,25 @@ fn read_dom(ctx: &Ctx, window: WindowId) -> Option<ScreenRead> {
     ctx.profile.as_ref()?;
     let title = ctx.platform.windows.title(window).ok()?;
     let tabs = ext.tabs_list(None, true).ok()?;
-    let tab = tabs.iter().find(|t| {
-        t.active
-            && t.title
-                .as_ref()
-                .is_some_and(|tt| !tt.is_empty() && title.contains(tt.as_str()))
-    })?;
+    let tab = tabs
+        .iter()
+        .find(|t| t.active && t.title.as_ref().is_some_and(|tt| shows_tab(&title, tt)))?;
     let req = ReadReq {
         max_elems: MAX_ELEMS as u32,
         max_tokens: MAX_TOKENS,
     };
     let list = ext.page_read(tab.tab, &req).ok()?;
     (!list.elems.is_empty()).then(|| ScreenRead::from_dom(tab.tab, list))
+}
+
+/// Whether a browser window's title is this tab's: its whole title, then the browser's own name. Any
+/// word of a window's title would let another window's active tab, or a page choosing its title, pass.
+fn shows_tab(window: &str, tab: &str) -> bool {
+    !tab.is_empty()
+        && (window == tab
+            || window
+                .strip_prefix(tab)
+                .is_some_and(|rest| rest.starts_with(" - ")))
 }
 
 fn said(s: &str) -> SkillError {

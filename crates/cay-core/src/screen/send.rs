@@ -20,13 +20,11 @@ use cay_skill_api::text::UserText;
 
 use super::act::{entry_for, input_error, press, put_text, wait_for_text};
 use super::{Screens, said, target_window};
-use crate::perception::{ChatRead, read_chat, same_text, shown_count, text_in};
+use crate::perception::{ChatRead, read_chat, same_text, shown_count, shown_name, text_in};
 
 /// How long a read-back keeps looking, inside the executor's limit on `verify`.
 const READ_BACK: Duration = Duration::from_millis(1800);
 const READ_BACK_POLL: Duration = Duration::from_millis(100);
-/// The longest recipient a card shows.
-const RECIPIENT_CHARS: usize = 80;
 
 /// Its manifest is kept here, out of `skills/`, until the router path lands: everything in `skills/` is
 /// routed, and so needs training templates and a new data lock. A coordinator adds it with
@@ -57,19 +55,23 @@ fn refuse(why: String) -> Precheck {
     }
 }
 
-/// The chat is still the one on the card and the box holds `expect`: one quick call each, so it can
-/// run right before a press. An editor that reports no value is checked by the full read before it.
+/// The chat is still the one on the card, and the box has the cursor, so Enter lands there, and holds
+/// `expect`: one quick call each, so it can run right before a press. An editor that reports no value
+/// is checked by the full read before it; one that stopped reporting its value has changed.
 fn still_same(ctx: &Ctx, chat: &ChatRead, expect: &str) -> Result<(), SkillError> {
     let changed = || said("The chat changed, so I didn't send.");
     let a11y = &ctx.platform.a11y;
     let header = a11y.refresh(&chat.header).map_err(|_| changed())?;
     let compose = a11y.refresh(&chat.compose).map_err(|_| changed())?;
-    let holds = compose
-        .value
-        .as_deref()
-        .is_none_or(|v| same_text(v, expect));
+    let holds = match &compose.value {
+        Some(v) => same_text(v, expect),
+        None => chat.compose.value.is_none(),
+    };
     if header.name != chat.header.name || compose.password || !holds {
         return Err(changed());
+    }
+    if !compose.focused {
+        return Err(said("The cursor left the box, so I didn't send."));
     }
     Ok(())
 }
@@ -94,7 +96,7 @@ impl Skill for ScreenSend {
         if !chat.matched {
             return Ok(refuse(format!(
                 "The chat on screen is {}, not {wanted}, so I didn't send.",
-                chat.header.name
+                shown_recipient(&chat)
             )));
         }
         let hash = |s: &str| ctx.platform.crypto.sha256(&mut s.as_bytes()).ok();
@@ -161,7 +163,7 @@ impl Skill for ScreenSend {
                 read.map(|r| r.raw.clone()).unwrap_or_default(),
             )
         });
-        let chat = chat.ok_or_else(|| said("I lost sight of the chat."))?;
+        let mut chat = chat.ok_or_else(|| said("I lost sight of the chat."))?;
         let note = self.screens.note(title.as_ref().map_or("", |t| t.as_str()));
         let entry = entry_for(text, note.and_then(|n| n.entry));
         let before = shown_count(&raw, text, &chat.compose);
@@ -179,10 +181,21 @@ impl Skill for ScreenSend {
         let holds = if chat.compose.value.is_some() {
             wait_for_text(ctx, &chat.compose, text)
         } else {
-            // An editor that reports no value: only a full read shows the text inside it.
+            // An editor that reports no value: only a full read shows the text inside it. A read
+            // replaces the reader's keys, so the press after it looks at the chat this read found.
+            let wanted = args.text("chat").unwrap_or_default();
             let read = self.screens.read_uia(ctx, target_window(ctx)?)?;
-            let now = read_chat(&read.raw, None);
-            now.is_some_and(|c| same_text(&c.compose_text, text))
+            match read_chat(&read.raw, Some(wanted)) {
+                Some(now)
+                    if now.matched
+                        && now.header.name == chat.header.name
+                        && same_text(&now.compose_text, text) =>
+                {
+                    chat = now;
+                    true
+                }
+                _ => false,
+            }
         };
         if !holds {
             return Err(said(
@@ -212,7 +225,8 @@ impl Skill for ScreenSend {
         })
     }
 
-    /// The send counts when the box is empty and the text shows in the chat once more than before.
+    /// The send counts when the box is empty and the text shows once more than before, in the same
+    /// chat. Enter has gone by now, so a read that fails says to check, never that it failed.
     fn verify(&self, out: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
         let text = out.verify_hint.as_deref().unwrap_or_default();
         let window = target_window(ctx)?;
@@ -222,8 +236,12 @@ impl Skill for ScreenSend {
         let chat = chat.ok_or_else(|| said("I lost sight of the chat."))?;
         let until = Instant::now() + READ_BACK;
         loop {
-            let read = self.screens.read_uia(ctx, window)?;
-            let now = read_chat(&read.raw, None);
+            let Ok(read) = self.screens.read_uia(ctx, window) else {
+                return Ok(Verified::Unknown(UserText(
+                    "I pressed send but can't read the chat back, so check it.".into(),
+                )));
+            };
+            let now = read_chat(&read.raw, Some(&chat.header.name)).filter(|c| c.matched);
             let in_box = now
                 .as_ref()
                 .is_some_and(|c| same_text(&text_in(&read.raw, &c.compose), text));
@@ -257,10 +275,5 @@ impl Skill for ScreenSend {
 }
 
 fn shown_recipient(chat: &ChatRead) -> String {
-    chat.header
-        .name
-        .trim()
-        .chars()
-        .take(RECIPIENT_CHARS)
-        .collect()
+    shown_name(&chat.header.name)
 }

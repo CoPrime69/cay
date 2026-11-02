@@ -58,6 +58,7 @@ pub struct Ctx<'a> {
 /// `input` is held for one batch of at most 40 ms, never across a read or a wait, so a step that
 /// drives input gives it up between batches. `Ctx::locks` still names `input` after that, so a step
 /// calls [`InputTurns::ensure`] just before every `Input` call and uses it as `type_text`'s `between`.
+/// `ensure` can wait as long as the user types, so a step looks at its target after it, not before.
 pub trait InputTurns {
     /// Gives `input` back, for a read or a wait.
     fn give_back(&self);

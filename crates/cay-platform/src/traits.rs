@@ -62,8 +62,11 @@ pub trait A11y: Send + Sync {
     /// On-screen elements under `root`, nearest the root first, down to `depth`. At `budget` it stops
     /// and returns what it has.
     fn tree(&self, root: WindowId, depth: u8, budget: Duration) -> Result<Vec<Element>>;
-    /// The same element read again, in one quick call to its app; `NotFound` once it has gone.
+    /// The same element read again, in one quick call to its app; `NotFound` once it has gone or a
+    /// page has hidden it.
     fn refresh(&self, e: &Element) -> Result<Element>;
+    /// The text inside an element, which is what a person reads on it: its name can say otherwise.
+    fn inner_text(&self, e: &Element) -> Result<String>;
     /// Invokes an element's default action; `Unsupported` when it has none. A `Busy` may have acted.
     fn invoke(&self, e: &Element) -> Result<()>;
     /// Sets an element's value; `Denied` on a password field, `Unsupported` when it has no value.
@@ -87,6 +90,8 @@ pub trait Windows: Send + Sync {
     fn bring_forward(&self, w: WindowId) -> Result<()>;
     /// A window's title.
     fn title(&self, w: WindowId) -> Result<String>;
+    /// The top-level window a click at this point would reach, if any.
+    fn window_at(&self, p: Point) -> Option<WindowId>;
 }
 
 /// The island and element badges, drawn by the backend.

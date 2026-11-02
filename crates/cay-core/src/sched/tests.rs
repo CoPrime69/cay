@@ -659,3 +659,107 @@ fn a_holder_asking_for_input_still_waits_its_turn_behind_a_step_that_can_run() {
     assert!(!granted(&ev, 1));
     assert!(granted(&h.release(2, &[Lock::Input]), 1));
 }
+
+fn took_back(ev: &[SchedEvent], n: u32, lock: &Lock) -> bool {
+    ev.iter().any(|e| {
+        matches!(e, SchedEvent::Revoked { task, locks } if *task == t(n) && locks.contains(lock))
+    })
+}
+
+/// The hang the executor's audit found: A holds its window and `input`, C queues for both, A's batch
+/// runs out and A asks for `input` again. C must not stand in A's way, or nothing ever moves: A waits
+/// behind C by arrival, C waits on A's window, and no timer runs on a lock wait.
+#[test]
+fn a_batch_that_runs_out_goes_on_ahead_of_a_step_queued_for_its_window() {
+    for ask_again in [vec![Lock::Input], vec![win(1), Lock::Input]] {
+        let mut h = Harness::new();
+        h.command(1);
+        h.command(2);
+        assert!(granted(&h.need(1, &[win(1), Lock::Input]), 1));
+        assert!(!granted(&h.need(2, &[win(1), Lock::Input]), 2));
+        let ev = h.at(41).cmd(SchedCmd::Tick);
+        assert!(took_back(&ev, 1, &Lock::Input));
+        assert!(h.holds(1, &win(1)), "a batch running out takes only input");
+        assert!(granted(&h.need(1, &ask_again), 1), "{ask_again:?}");
+        assert!(!h.holds(2, &win(1)));
+        let ev = h.at(60).release(1, &[win(1), Lock::Input]);
+        assert!(granted(&ev, 2), "and the queued step goes next");
+    }
+}
+
+#[test]
+fn a_step_waiting_out_a_game_holds_nothing_a_command_spoken_in_the_game_needs() {
+    // Both orders of asking: the spoken command first, and the older step first.
+    for spoken_first in [true, false] {
+        let mut h = Harness::new();
+        h.command(1);
+        assert!(granted(&h.need(1, &[win(1)]), 1));
+        h.cmd(SchedCmd::GameStarted);
+        h.command(2);
+        let spoken = if spoken_first {
+            assert!(!granted(&h.need(2, &[win(1), Lock::Input]), 2));
+            let ev = h.need(1, &[Lock::Input]);
+            assert!(took_back(&ev, 1, &win(1)));
+            ev
+        } else {
+            let ev = h.need(1, &[Lock::Input]);
+            assert!(took_back(&ev, 1, &win(1)));
+            h.need(2, &[win(1), Lock::Input])
+        };
+        assert!(granted(&spoken, 2), "no wait for the game to end");
+        assert_eq!(h.s.state(t(1)), Some(&TaskState::WaitingGame));
+        assert!(h.s.held_by(t(1)).is_empty());
+        h.release(2, &[win(1), Lock::Input]);
+        let ev = h.cmd(SchedCmd::GameEnded);
+        assert!(granted(&ev, 1), "everything it gave up comes back at once");
+        assert!(h.holds(1, &win(1)) && h.holds(1, &Lock::Input));
+    }
+}
+
+#[test]
+fn a_step_waiting_out_the_users_typing_lets_a_background_step_have_its_window() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    assert!(granted(&h.need(1, &[win(1)]), 1));
+    assert!(!granted(&h.need(2, &[win(1)]), 2));
+    h.cmd(SchedCmd::UserInput { island: false });
+    let ev = h.need(1, &[Lock::Input]);
+    assert!(took_back(&ev, 1, &win(1)));
+    assert!(granted(&ev, 2));
+    assert_eq!(h.s.state(t(1)), Some(&TaskState::WaitingYou));
+}
+
+/// Two steps each asking for what the other holds cannot wait on each other: only `input` is waited
+/// for while holding anything, so each gives back what it has and asks for all of it at once.
+#[test]
+fn a_step_that_holds_a_lock_and_asks_for_more_than_input_gives_it_back_first() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    assert!(granted(&h.need(1, &[win(1)]), 1));
+    assert!(granted(&h.need(2, &[win(2)]), 2));
+    let ev = h.need(1, &[win(2)]);
+    assert!(took_back(&ev, 1, &win(1)));
+    let ev = h.need(2, &[win(1)]);
+    assert!(took_back(&ev, 2, &win(2)));
+    assert!(
+        granted(&ev, 1),
+        "both locks free, so the earlier asker has both"
+    );
+    assert!(h.holds(1, &win(1)) && h.holds(1, &win(2)));
+    assert!(granted(&h.release(1, &[win(1), win(2)]), 2));
+}
+
+#[test]
+fn a_step_holding_input_that_asks_for_a_window_lets_input_go() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.command(2);
+    assert!(granted(&h.need(1, &[win(1)]), 1));
+    assert!(granted(&h.need(2, &[Lock::Input]), 2));
+    let ev = h.need(2, &[win(1)]);
+    assert!(took_back(&ev, 2, &Lock::Input));
+    assert_eq!(h.s.holder(&Lock::Input), None);
+    assert!(granted(&h.need(1, &[Lock::Input]), 1));
+}

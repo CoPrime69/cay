@@ -74,7 +74,8 @@ the page: the sha256 of the recipient and of the account (a blank account is all
 and whether the compose box is empty. The executor compares it again after "send it", under the locks, and names
 the change if it moved. A declared send with no chat is refused, and the conformance test
 `a_declared_send_reports_a_live_chat` in `crates/cay-core/src/screen/tests.rs` holds `screen.send` to this. A skill
-that drives real input takes `Ctx::turns`: `ensure` before every press, `give_back` before any read or wait.
+that drives real input takes `Ctx::turns`: `give_back` before any read or wait, then `ensure` right before every
+press. `ensure` can wait as long as the user types, so a read before it that took more than 100 ms is done again.
 
 `screen.send`'s manifest sits beside its code in `crates/cay-core/src/screen/`, not in `skills/`: everything in `skills/`
 is routed, and joining it needs training templates and a new data lock, which come with the router path.

@@ -5,6 +5,7 @@
 //! gets the list, and the gate decides what a choice may do, whatever the page says.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
@@ -16,7 +17,7 @@ use cay_skill_api::text::UserText;
 use super::TaskProvenance;
 use super::composite::Step;
 use super::step::{Executor, Stop, TaskEvent, TaskRun};
-use crate::perception::ScreenRead;
+use crate::perception::{ScreenRead, clean};
 use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT, SchedCmd};
 use crate::screen::{SCREEN_LIST, Screens};
 
@@ -26,13 +27,22 @@ const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
-/// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data.
-#[derive(Debug)]
+/// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
+/// what came from the screen has had control characters and the grammar's symbols taken out.
 pub struct Seen<'a> {
     pub goal: &'a str,
     pub recent: &'a [UserText],
-    pub title: &'a str,
+    pub title: String,
     pub list: String,
+}
+
+// All of it is what the user said or the screen showed.
+impl fmt::Debug for Seen<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Seen")
+            .field("recent", &self.recent.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// One action on the list a chooser was given.
@@ -87,16 +97,19 @@ impl Executor<'_> {
         let mut looked_again = false;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
+        let spent = || {
+            start
+                .elapsed()
+                .saturating_sub(self.waited.get() - waited_before)
+        };
+        let far_enough = || End::Asked(UserText("I got this far. Keep going?".into()));
         let end = loop {
             if run.cancel.is_cancelled() {
                 break End::Quiet;
             }
             let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
-            let active = start
-                .elapsed()
-                .saturating_sub(self.waited.get() - waited_before);
-            if steps >= LOOP_STEP_LIMIT || active >= LOOP_TIME_LIMIT {
-                break End::Asked(UserText("I got this far. Keep going?".into()));
+            if over_limit(steps, spent()) {
+                break far_enough();
             }
             let read = match screens.seen(&ctx) {
                 Ok(r) => r,
@@ -109,12 +122,14 @@ impl Executor<'_> {
             let seen = Seen {
                 goal: &goal,
                 recent,
-                title: read.title.as_str(),
+                title: clean(read.title.as_str()),
                 list: read.render(),
             };
             let action = match chooser.choose(&seen) {
                 Choice::Done => break End::Done,
                 Choice::Ask(why) => break End::Asked(why),
+                // A chooser that used up the time does not get to act on what it read back then.
+                Choice::Act(_) if over_limit(steps, spent()) => break far_enough(),
                 Choice::Act(a) => a,
             };
             let Some(line) = line_for(run, &action, &read) else {
@@ -165,6 +180,11 @@ impl Executor<'_> {
     }
 }
 
+/// Whether a loop has used its steps or its own time, which leaves out waits on cards and locks.
+pub(crate) fn over_limit(steps: u32, active: Duration) -> bool {
+    steps >= LOOP_STEP_LIMIT || active >= LOOP_TIME_LIMIT
+}
+
 fn end_of(stop: Stop) -> End {
     match stop {
         Stop::Quiet => End::Quiet,
@@ -180,7 +200,10 @@ fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListE
 }
 
 fn summary(action: &Action, read: &ScreenRead) -> String {
-    let name = |id: &ElemId| read.find(*id).map_or("", |e| e.name.as_str()).to_owned();
+    let name = |id: &ElemId| {
+        read.find(*id)
+            .map_or(String::new(), |e| clean(e.name.as_str()))
+    };
     match action {
         Action::Click(id) => format!("Clicked {}", name(id)),
         Action::Type(id, _) => format!("Typed into {}", name(id)),

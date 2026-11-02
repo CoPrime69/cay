@@ -8,8 +8,9 @@ use std::ptr;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use cay_platform::{PlatformError, Receiver, Rect, Result, WindowEvent, WindowId, Windows};
+use cay_platform::{PlatformError, Point, Receiver, Rect, Result, WindowEvent, WindowId, Windows};
 use crossbeam_channel::{Sender, bounded, unbounded};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_WINDOW_HANDLE, GetLastError, HWND, RECT, SetLastError,
 };
@@ -23,11 +24,11 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GetForegroundWindow, GetMessageW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_QUIT, WM_TIMER,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindowAsync,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER, WindowFromPoint,
 };
 
 use crate::error::{INVALID, last_error};
@@ -145,6 +146,13 @@ impl Windows for WinWindows {
         // SAFETY: GetForegroundWindow only reads.
         let w = unsafe { GetForegroundWindow() };
         (!w.is_null()).then(|| id(w))
+    }
+
+    fn window_at(&self, p: Point) -> Option<WindowId> {
+        let at = POINT { x: p.x, y: p.y };
+        // SAFETY: both only read, and a null or dead handle gives null.
+        let top = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+        (!top.is_null()).then(|| id(top))
     }
 
     fn events(&self) -> Receiver<WindowEvent> {

@@ -228,3 +228,148 @@ fn a_dom_list_keeps_the_extensions_ids_and_version() {
     assert!(r.find(ElemId(ShortId(9))).is_some());
     assert!(r.render().starts_with("9 button \"Open\""));
 }
+
+fn field(name: &str, y: i32, focused: bool) -> Element {
+    let mut e = el("textbox", name, 300, y, 400, 40);
+    e.focused = focused;
+    e
+}
+
+#[test]
+fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
+    let hint = |name: &str| {
+        let r = read(vec![el("textbox", name, 0, 0, 100, 30)]);
+        (r.list[0].hints.search, r.list[0].hints.compose)
+    };
+    for name in [
+        "Search",
+        "Search or start new chat",
+        "search mail",
+        "khoj",
+        "यहां खोजें",
+    ] {
+        assert_eq!(hint(name), (true, false), "{name}");
+    }
+    for name in [
+        "Message #research-team",
+        "Message Search",
+        "Reply to Khoj",
+        "Researchers",
+        "Type a message",
+    ] {
+        assert_eq!(hint(name), (false, true), "{name}");
+    }
+}
+
+#[test]
+fn a_line_under_the_header_that_names_them_does_not_make_it_their_chat() {
+    let chat = |subtitle_role: &str, subtitle: &str| {
+        vec![
+            el("text", "Rahul", 300, 10, 200, 20),
+            el(subtitle_role, subtitle, 300, 34, 300, 18),
+            el("textbox", "Message", 300, 600, 400, 40),
+        ]
+    };
+    for subtitle in ["Manan, Asha and 3 others", "Last message from Manan"] {
+        let got = read_chat(&chat("text", subtitle), Some("Manan")).unwrap();
+        assert!(!got.matched, "{subtitle}");
+        assert_eq!(got.header.name, "Rahul", "the card names the top line");
+    }
+}
+
+#[test]
+fn a_button_beside_the_name_or_a_status_under_it_does_not_hide_it() {
+    let chat = vec![
+        el("button", "Back", 260, 5, 30, 50),
+        el("button", "Manan", 300, 10, 200, 20),
+        el("text", "online", 300, 34, 200, 18),
+        el("textbox", "Message", 300, 600, 400, 40),
+    ];
+    let got = read_chat(&chat, Some("Manan")).unwrap();
+    assert!(got.matched);
+    assert_eq!(got.header.name, "Manan");
+}
+
+#[test]
+fn a_name_held_by_someone_else_in_a_possessive_does_not_match() {
+    assert!(!names("Mom's Boss", "Mom"));
+    assert!(!names("Mom’s Boss", "Mom"));
+    assert!(names("Mom's Boss", "Mom's Boss"));
+    assert!(names("'Mom'", "Mom"));
+}
+
+#[test]
+fn a_focused_box_above_another_in_its_column_is_not_the_one_written_in() {
+    let chat = vec![
+        el("text", "Manan", 300, 10, 200, 20),
+        field("Group name", 200, true),
+        field("Message", 600, false),
+    ];
+    assert_eq!(read_chat(&chat, None).unwrap().compose.name, "Message");
+    let thread = vec![
+        el("text", "Manan", 300, 10, 200, 20),
+        field("Reply", 300, true),
+        el("textbox", "Message", 800, 600, 300, 40),
+    ];
+    let got = read_chat(&thread, None).unwrap();
+    assert_eq!(
+        got.compose.name, "Reply",
+        "another column's box is not under it"
+    );
+}
+
+#[test]
+fn a_password_field_the_list_cut_off_still_counts() {
+    let mut raw: Vec<Element> = (0..100)
+        .map(|i| el("button", "A long enough name for this", 0, i * 30, 90, 20))
+        .collect();
+    let mut secret = el("textbox", "", 0, 5000, 90, 20);
+    secret.password = true;
+    raw.push(secret);
+    let r = read(raw);
+    assert!(
+        r.list.iter().all(|e| !e.hints.password),
+        "cut from the list"
+    );
+    assert!(r.secret_on_screen());
+}
+
+#[test]
+fn a_chat_read_prints_no_text_in_debug() {
+    let chat = read_chat(
+        &[el("text", "private name", 300, 10, 200, 20), {
+            let mut b = field("Message", 600, false);
+            b.value = Some("private words".into());
+            b
+        }],
+        None,
+    )
+    .unwrap();
+    let printed = format!("{chat:?}");
+    assert!(!printed.contains("private"), "{printed}");
+}
+
+#[test]
+fn a_name_on_a_card_cannot_hide_behind_invisible_characters_or_length() {
+    assert_eq!(shown_name("  Mom\u{202e}ssoB  \n  x "), "MomssoB x");
+    assert_eq!(shown_name("a\u{200b}b"), "ab");
+    assert_eq!(shown_name(&"x".repeat(200)).chars().count(), 80);
+}
+
+#[test]
+fn every_filled_box_shows_top_to_bottom_without_search_or_password() {
+    let mut subject = field("Subject", 100, false);
+    subject.value = Some("hello".into());
+    let mut body = field("Body", 300, false);
+    body.value = Some("the body".into());
+    let mut search = field("Search", 10, false);
+    search.value = Some("query".into());
+    let mut secret = field("", 200, false);
+    secret.password = true;
+    secret.value = Some("nope".into());
+    let empty = field("Cc", 150, false);
+    assert_eq!(
+        filled_boxes(&[body, subject, search, secret, empty]),
+        "hello\nthe body"
+    );
+}

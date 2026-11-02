@@ -29,6 +29,8 @@ use crate::skills::SkillRegistry;
 
 /// How long `verify` has after `run`.
 const VERIFY_LIMIT: Duration = Duration::from_secs(2);
+/// A look older than this when `input` comes is done again before anything acts on it.
+pub(crate) const LOOK_FRESH: Duration = Duration::from_millis(100);
 
 /// What the worker tells the coordinator, in order.
 #[derive(Debug)]
@@ -444,6 +446,7 @@ impl Executor<'_> {
                 if slow.len() == again.locks.len() {
                     return Ok(Ok((locks, again)));
                 }
+                let asked = Instant::now();
                 self.send(TaskEvent::Sched(SchedCmd::NeedLocks {
                     task: run.id,
                     locks: vec![Lock::Input],
@@ -451,7 +454,16 @@ impl Executor<'_> {
                 locks = self.wait_granted()?;
                 let taken = self.taken_back()?;
                 if !taken && again.locks.iter().all(|l| locks.holds(l)) {
-                    return Ok(Ok((locks, again)));
+                    if asked.elapsed() <= LOOK_FRESH {
+                        return Ok(Ok((locks, again)));
+                    }
+                    // `input` can take as long as the user types: what it read has gone stale.
+                    self.send(TaskEvent::Sched(SchedCmd::Release {
+                        task: run.id,
+                        locks: vec![Lock::Input],
+                    }));
+                    locks = locks.only(|l| *l != Lock::Input);
+                    continue;
                 }
             }
             self.send(TaskEvent::Sched(SchedCmd::Release {

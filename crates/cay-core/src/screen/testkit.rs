@@ -42,11 +42,28 @@ type OnInvoke = Box<dyn FnMut(&mut App, u64) + Send>;
 type OnBatch = Box<dyn FnMut(&mut App) + Send>;
 /// Answers each card shown, and may change the app first.
 type OnCard = Box<dyn FnMut(&Card, &Stage) -> CardAnswer + Send>;
+type OnGrant = Box<dyn FnMut(&Stage) + Send>;
 
 /// Everything the pretend app shows and does.
 pub struct App {
     pub header: String,
     pub compose: String,
+    pub compose_name: String,
+    pub compose_rect: (i32, i32, i32, i32),
+    /// The box has left the screen, as a compose window does when it sends.
+    pub compose_gone: bool,
+    /// Each read gives new keys and the old ones stop working, as the real reader's do.
+    pub rekeys: bool,
+    pub read_gen: u64,
+    /// The text inside each element that has any, which its name need not mention.
+    pub inner: Vec<(u64, String)>,
+    /// What else happens when Enter goes in.
+    pub after_enter: Option<OnBatch>,
+    /// Every read now fails, as a hung app's does.
+    pub hung_reads: bool,
+    /// Something the user copies just after a paste goes in.
+    pub copied_during_paste: Option<String>,
+    pub integrity_fails: bool,
     pub messages: Vec<String>,
     pub focused: bool,
     /// The box reports no value, only text inside it.
@@ -96,6 +113,16 @@ impl Default for App {
         App {
             header: "Manan".into(),
             compose: String::new(),
+            compose_name: "Type a message".into(),
+            compose_rect: (260, 650, 500, 40),
+            compose_gone: false,
+            rekeys: false,
+            read_gen: 0,
+            inner: Vec::new(),
+            after_enter: None,
+            hung_reads: false,
+            copied_during_paste: None,
+            integrity_fails: false,
             messages: Vec::new(),
             focused: false,
             value_hidden: false,
@@ -143,7 +170,8 @@ pub fn element(key: u64, role: &str, name: &str, rect: (i32, i32, i32, i32)) -> 
     }
 }
 
-const COMPOSE_RECT: (i32, i32, i32, i32) = (260, 650, 500, 40);
+/// Keys of one read differ from another's by this much.
+const REKEY: u64 = 1_000_000;
 
 impl App {
     fn elements(&self) -> Vec<Element> {
@@ -156,10 +184,12 @@ impl App {
             out.push(element(K_MESSAGE + i as u64, "text", m, (260, y, 400, 20)));
             y += 24;
         }
-        let mut c = element(K_COMPOSE, "textbox", "Type a message", COMPOSE_RECT);
-        c.value = (!self.value_hidden).then(|| self.compose.clone());
-        c.focused = self.focused;
-        out.push(c);
+        if !self.compose_gone {
+            let mut c = element(K_COMPOSE, "textbox", &self.compose_name, self.compose_rect);
+            c.value = (!self.value_hidden).then(|| self.compose.clone());
+            c.focused = self.focused;
+            out.push(c);
+        }
         if self.value_hidden && !self.compose.is_empty() {
             out.push(element(98, "text", &self.compose, (270, 655, 300, 20)));
         }
@@ -170,13 +200,23 @@ impl App {
 
     fn enter(&mut self, mods: Mods) {
         self.enters.push(mods);
-        if self.enter_swallowed {
-            return;
+        if !self.enter_swallowed {
+            let text = std::mem::take(&mut self.compose);
+            if !text.is_empty() && !self.message_hidden {
+                self.messages.push(text);
+            }
         }
-        let text = std::mem::take(&mut self.compose);
-        if !text.is_empty() && !self.message_hidden {
-            self.messages.push(text);
+        if let Some(mut f) = self.after_enter.take() {
+            f(self);
         }
+    }
+
+    /// The key this read's element has underneath, if that read is still the latest.
+    fn live_key(&self, key: u64) -> Option<u64> {
+        if !self.rekeys {
+            return Some(key);
+        }
+        (key / REKEY == self.read_gen).then_some(key % REKEY)
     }
 }
 
@@ -226,6 +266,9 @@ impl A11y for Stage {
         }
         let mut a = self.app.lock().unwrap();
         a.trees += 1;
+        if a.hung_reads {
+            return Err(PlatformError::Busy);
+        }
         if a.empty {
             return Ok(Vec::new());
         }
@@ -233,28 +276,49 @@ impl A11y for Stage {
             a.asleep_reads -= 1;
             return Ok(vec![element(90, "button", "Close", (0, 0, 10, 10))]);
         }
-        Ok(a.elements())
+        let mut all = a.elements();
+        if a.rekeys {
+            a.read_gen += 1;
+            for e in &mut all {
+                e.key += a.read_gen * REKEY;
+            }
+        }
+        Ok(all)
     }
 
     fn refresh(&self, e: &Element) -> Result<Element> {
         let delay = self.with(|a| a.refresh_delay);
         std::thread::sleep(delay);
-        self.with(|a| a.elements().into_iter().find(|x| x.key == e.key))
-            .ok_or(PlatformError::NotFound)
+        self.with(|a| {
+            let key = a.live_key(e.key)?;
+            let mut found = a.elements().into_iter().find(|x| x.key == key)?;
+            found.key = e.key;
+            Some(found)
+        })
+        .ok_or(PlatformError::NotFound)
+    }
+
+    fn inner_text(&self, e: &Element) -> Result<String> {
+        self.with(|a| {
+            let key = a.live_key(e.key).ok_or(PlatformError::NotFound)?;
+            let found = a.inner.iter().find(|(k, _)| *k == key);
+            Ok(found.map_or(String::new(), |(_, t)| t.clone()))
+        })
     }
 
     fn invoke(&self, e: &Element) -> Result<()> {
         let mut a = self.app.lock().unwrap();
-        if !a.invokable.contains(&e.key) {
+        let key = a.live_key(e.key).ok_or(PlatformError::NotFound)?;
+        if !a.invokable.contains(&key) {
             return Err(PlatformError::Unsupported);
         }
-        a.invoked.push(e.key);
-        if e.key == K_SEND {
+        a.invoked.push(key);
+        if key == K_SEND {
             a.enter(Mods::default());
             a.enters.clear();
         }
         if let Some(mut f) = a.on_invoke.take() {
-            f(&mut a, e.key);
+            f(&mut a, key);
             a.on_invoke = Some(f);
         }
         Ok(())
@@ -265,6 +329,9 @@ impl A11y for Stage {
     }
 
     fn integrity(&self, _: WindowId) -> Result<Integrity> {
+        if self.with(|a| a.integrity_fails) {
+            return Err(PlatformError::Os(5));
+        }
         Ok(self.with(|a| a.integrity))
     }
 
@@ -317,6 +384,11 @@ impl Input for Stage {
                 a.pastes += 1;
                 let text = a.clipboard.as_ref().and_then(|c| c.state().text.clone());
                 a.compose.push_str(&text.unwrap_or_default());
+                if let Some(copied) = a.copied_during_paste.take()
+                    && let Some(c) = &a.clipboard
+                {
+                    c.state().text = Some(copied);
+                }
             }
             _ => {}
         }
@@ -327,7 +399,7 @@ impl Input for Stage {
         self.pressing(locks)?;
         let mut a = self.app.lock().unwrap();
         a.clicks.push(p);
-        let (x, y, w, h) = COMPOSE_RECT;
+        let (x, y, w, h) = a.compose_rect;
         a.focused = !a.refuses_focus && p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
         Ok(())
     }
@@ -384,6 +456,11 @@ pub struct Setup {
     pub foreground: WindowId,
     /// The window the command was given in.
     pub target: Option<WindowId>,
+    /// Runs before each grant of `input` reaches the worker, which then has waited this long.
+    pub on_input_grant: Option<OnGrant>,
+    pub title: String,
+    /// A window that is not the foreground one but sits over the whole screen.
+    pub over_all: Option<WindowId>,
 }
 
 impl Setup {
@@ -396,6 +473,9 @@ impl Setup {
             on_card: Box::new(|_, _| CardAnswer::Declined),
             foreground: WINDOW,
             target: Some(WINDOW),
+            on_input_grant: None,
+            title: "Chat app".into(),
+            over_all: None,
         }
     }
 
@@ -405,12 +485,12 @@ impl Setup {
     }
 }
 
-fn platform(stage: &Stage, foreground: WindowId) -> (Platform, Fakes) {
+fn platform(stage: &Stage, foreground: WindowId, title: &str) -> (Platform, Fakes) {
     let (mut p, f) = cay_platform::fakes::platform();
     p.a11y = Box::new(stage.clone());
     p.input = Box::new(stage.clone());
     f.windows.state().foreground = Some(foreground);
-    f.windows.state().titles.insert(WINDOW, "Chat app".into());
+    f.windows.state().titles.insert(WINDOW, title.into());
     stage.with(|a| a.clipboard = Some(f.clipboard.clone()));
     (p, f)
 }
@@ -423,7 +503,8 @@ fn drive(
     body: impl FnOnce(&Executor, &TaskRun, &mut TaskProvenance, &Screens),
 ) -> (Ran, Stage, Fakes) {
     let stage = setup.stage.clone();
-    let (platform, fakes) = platform(&stage, setup.foreground);
+    let (platform, fakes) = platform(&stage, setup.foreground, &setup.title);
+    fakes.windows.state().over_all = setup.over_all;
     let screens = Screens::new(std::mem::take(&mut setup.notes), setup.vision.take());
     let load =
         || ManifestSet::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills").as_ref());
@@ -447,7 +528,9 @@ fn drive(
     let target = setup.target;
     let holding = stage.holding.clone();
     let coord_stage = stage.clone();
+    let grant_stage = stage.clone();
     let mut on_card = setup.on_card;
+    let mut on_input_grant = setup.on_input_grant;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
         let mut ran = Ran::default();
@@ -457,7 +540,7 @@ fn drive(
             after: None,
         };
         let mut wake: Option<Instant> = None;
-        let deliver = |evs: Vec<SchedEvent>, ran: &mut Ran, wake: &mut Option<Instant>| {
+        let mut deliver = |evs: Vec<SchedEvent>, ran: &mut Ran, wake: &mut Option<Instant>| {
             *wake = None;
             for ev in evs {
                 match ev {
@@ -465,6 +548,11 @@ fn drive(
                         locks, reverify, ..
                     } => {
                         ran.grants += 1;
+                        if locks.holds(&Lock::Input)
+                            && let Some(f) = &mut on_input_grant
+                        {
+                            f(&grant_stage);
+                        }
                         holding.store(locks.holds(&Lock::Input), Ordering::SeqCst);
                         let _ = commands.send(WorkerCmd::Granted { locks, reverify });
                     }

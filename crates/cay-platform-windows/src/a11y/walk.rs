@@ -60,6 +60,12 @@ impl Props {
             && (!self.name.is_empty() || !matches!(self.role, "group" | "pane" | "custom"))
     }
 
+    /// What `refresh` reports as gone: an element a page has hidden keeps its name, and a chat that
+    /// hid the old header and drew a new one must not read as unchanged.
+    pub(super) fn gone(&self) -> bool {
+        self.offscreen || self.rect.w <= 0 || self.rect.h <= 0
+    }
+
     /// An offscreen node's children are offscreen too, unless it has no box of its own. What these
     /// roles hold is already in their name, and each call to the app costs a few milliseconds.
     fn descend(&self) -> bool {
@@ -118,7 +124,9 @@ pub(super) fn walk<N: Node>(
         } else {
             Vec::new()
         };
-        let next = kids.into_iter().map(|k| (k, d + 1));
+        // BFS reads at most `MAX_NODES`, so no more than that need wait.
+        let room = MAX_NODES.saturating_sub(page.len() + outside.len());
+        let next = kids.into_iter().take(room).map(|k| (k, d + 1));
         if in_page || props.role == "document" {
             page.extend(next);
         } else {
@@ -325,6 +333,26 @@ mod tests {
         let kids = vec![node("button", "x", vec![], &v); MAX_ELEMENTS + 50];
         let root = node("window", "w", kids, &v);
         assert_eq!(names(root, 9).len(), MAX_ELEMENTS);
+    }
+
+    #[test]
+    fn an_element_a_page_hid_or_shrank_to_nothing_counts_as_gone() {
+        let shown = Props {
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 10,
+            },
+            ..Props::default()
+        };
+        assert!(!shown.gone());
+        let hidden = Props {
+            offscreen: true,
+            ..shown.clone()
+        };
+        assert!(hidden.gone());
+        assert!(Props::default().gone(), "no box");
     }
 
     #[test]

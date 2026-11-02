@@ -145,7 +145,8 @@ pub struct Element {
     pub enabled: bool,
     pub password: bool,
     pub state: Option<ElemState>,
-    /// What an editable field holds. Never read from a password field.
+    /// What an editable field holds, or from `A11y::refresh` where a link goes. Never read from a
+    /// password field.
     pub value: Option<String>,
 }
 

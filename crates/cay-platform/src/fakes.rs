@@ -263,6 +263,11 @@ impl A11y for FakeA11y {
             .ok_or(PlatformError::NotFound)
     }
 
+    fn inner_text(&self, _: &Element) -> Result<String> {
+        self.log.query("inner_text")?;
+        Ok(String::new())
+    }
+
     fn invoke(&self, e: &Element) -> Result<()> {
         self.log.act("invoke", e.key.to_string())
     }
@@ -291,6 +296,8 @@ pub struct WindowsState {
     pub foreground: Option<WindowId>,
     pub titles: HashMap<WindowId, String>,
     pub events: Channel<WindowEvent>,
+    /// What sits over every point, when it is not the foreground window.
+    pub over_all: Option<WindowId>,
 }
 
 /// Fake [`Windows`]: `bring_forward` makes its window the foreground.
@@ -299,6 +306,11 @@ pub type FakeWindows = Fake<WindowsState>;
 impl Windows for FakeWindows {
     fn foreground(&self) -> Option<WindowId> {
         self.state().foreground
+    }
+
+    fn window_at(&self, _: Point) -> Option<WindowId> {
+        let s = self.state();
+        s.over_all.or(s.foreground)
     }
 
     fn events(&self) -> Receiver<WindowEvent> {

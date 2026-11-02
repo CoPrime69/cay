@@ -253,6 +253,8 @@ struct Opts {
     sent: Arc<AtomicBool>,
     /// The first grant comes back without `input`, as when `input` is taken back in the same call.
     short_grant: bool,
+    /// The first grant of `input` reaches the worker this much later.
+    slow_input: Option<std::time::Duration>,
     /// Manifests other than the shipped ones.
     manifests_in: Option<std::path::PathBuf>,
 }
@@ -265,6 +267,7 @@ impl Default for Opts {
             after_grant: AfterGrant::Nothing,
             sent: Arc::default(),
             short_grant: false,
+            slow_input: None,
             manifests_in: None,
         }
     }
@@ -308,6 +311,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         waited: Default::default(),
     };
     let (after_grant, sent, mut short_grant) = (o.after_grant, o.sent.clone(), o.short_grant);
+    let mut slow_input = o.slow_input;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
         let now = Instant::now();
@@ -348,6 +352,11 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                             } => {
                                 grants += 1;
                                 granted = true;
+                                if locks.holds(&Lock::Input)
+                                    && let Some(wait) = slow_input.take()
+                                {
+                                    std::thread::sleep(wait);
+                                }
                                 let _ = commands.send(WorkerCmd::Granted { locks, reverify });
                             }
                             SchedEvent::State(_, st) => state = st,
@@ -1568,4 +1577,28 @@ fn a_re_read_never_holds_input_and_run_does() {
         &vec![win()],
         "only input is ever asked for while something else is held"
     );
+}
+
+#[test]
+fn a_long_wait_for_input_reads_the_world_again_before_run() {
+    let run_it = |slow_input| {
+        let log = new_log();
+        let f = sender(&log);
+        let opts = Opts {
+            slow_input,
+            ..Opts::default()
+        };
+        let says = vec![Say::Answer(CardAnswer::Confirmed)];
+        drive_with(&good_plan(), vec![Arc::new(f)], says, opts);
+        logged(&log)
+            .iter()
+            .filter(|l| l.starts_with("check"))
+            .count()
+    };
+    assert!(
+        run_it(None) >= 2,
+        "the first look, and the one under the locks"
+    );
+    let slow = run_it(Some(std::time::Duration::from_millis(250)));
+    assert!(slow >= 3, "the read before the wait is out of date: {slow}");
 }

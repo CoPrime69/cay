@@ -21,11 +21,12 @@ use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantC
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationValuePattern,
-    TreeScope_Children, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_HasKeyboardFocusPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId,
-    UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    TreeScope_Children, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId,
 };
 use windows::core::{BSTR, HRESULT};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -52,6 +53,8 @@ const TRANSACTION_TIMEOUT_MS: u32 = 2000;
 const MAX_VALUES: usize = 8;
 /// Elements whose state one read asks for, each one or two calls of its own.
 const MAX_STATES: usize = 12;
+/// Descendants one `inner_text` reads: a control's label is a few words.
+const MAX_INNER_ELEMENTS: i32 = 64;
 /// The thread only makes COM calls, but they can run provider code in-process.
 const STACK: usize = 512 * 1024;
 const UIA_E_ELEMENTNOTENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
@@ -66,6 +69,7 @@ enum Call {
         budget: Duration,
     },
     Refresh(u64),
+    InnerText(u64),
     Invoke(u64),
     SetValue(u64, String),
 }
@@ -73,6 +77,7 @@ enum Call {
 enum Answer {
     One(Element),
     Many(Vec<Element>),
+    Text(String),
     Done,
 }
 
@@ -175,6 +180,13 @@ impl A11y for WinA11y {
     fn refresh(&self, e: &Element) -> Result<Element> {
         match self.ask(Call::Refresh(e.key), CALL_LIMIT)? {
             Answer::One(e) => Ok(e),
+            _ => Err(PlatformError::NotFound),
+        }
+    }
+
+    fn inner_text(&self, e: &Element) -> Result<String> {
+        match self.ask(Call::InnerText(e.key), CALL_LIMIT)? {
+            Answer::Text(t) => Ok(t),
             _ => Err(PlatformError::NotFound),
         }
     }
@@ -348,12 +360,31 @@ impl Reader {
                 let (root, el) = self.element(key)?;
                 // SAFETY: as above.
                 let fresh = unsafe { el.BuildUpdatedCache(&self.cache) }.map_err(map)?;
-                let mut e = read_props(&fresh)
-                    .ok_or(PlatformError::NotFound)?
-                    .element(key, 0);
+                let props = read_props(&fresh).ok_or(PlatformError::NotFound)?;
+                if props.gone() {
+                    return Err(PlatformError::NotFound);
+                }
+                let mut e = props.element(key, 0);
                 e.value = read_value(&fresh, &e);
                 self.elements.insert(key, (root, fresh));
                 Ok(Answer::One(e))
+            }
+            Call::InnerText(key) => {
+                let (_, el) = self.element(key)?;
+                // SAFETY: as above; `i` stays below the array's own length.
+                let names = unsafe {
+                    let found = el
+                        .FindAllBuildCache(TreeScope_Descendants, &self.view, &self.cache)
+                        .map_err(map)?;
+                    let n = found.Length().map_err(map)?.min(MAX_INNER_ELEMENTS);
+                    (0..n)
+                        .filter_map(|i| found.GetElement(i).ok())
+                        .filter_map(|x| read_props(&x))
+                        .filter(|p| !p.password && matches!(p.role, "text" | "image"))
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>()
+                };
+                Ok(Answer::Text(cut_text(names.join(" "))))
             }
             Call::Invoke(key) => {
                 let (_, el) = self.element(key)?;
@@ -404,7 +435,7 @@ impl Reader {
             else {
                 return Vec::new();
             };
-            let n = found.Length().unwrap_or(0);
+            let n = found.Length().unwrap_or(0).min(walk::MAX_NODES as i32);
             (0..n).filter_map(|i| found.GetElement(i).ok()).collect()
         }
     }
@@ -451,9 +482,10 @@ fn holds_value(e: &Element) -> bool {
     !e.password && matches!(e.role.as_str(), "textbox" | "combobox")
 }
 
-/// What an editable field holds, asked for on its own so that a password field is never asked.
+/// What an editable field holds, or where a link goes: Chromium gives a link's `href` as its value.
+/// Asked for on its own so that a password field is never asked.
 fn read_value(el: &IUIAutomationElement, e: &Element) -> Option<String> {
-    if !holds_value(e) {
+    if !holds_value(e) && (e.role != "link" || e.password) {
         return None;
     }
     // SAFETY: a COM call on a live element, whose variant `Var` clears.

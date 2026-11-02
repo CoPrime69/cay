@@ -17,8 +17,14 @@ pub const MAX_ELEMS: usize = 60;
 pub const MAX_TOKENS: u32 = 250;
 /// How long a name may be in the list.
 pub const NAME_CHARS: usize = 40;
+/// The longest name a card shows.
+const SHOWN_NAME_CHARS: usize = 80;
 /// A chat's header sits in a band this high at the top of the compose box's column, in pixels.
 const HEADER_BAND: i32 = 64;
+/// A box whose name starts with one of these is a search box: Enter there is navigation.
+const SEARCH_FIRST_WORDS: &[&str] = &["search", "khoj", "khojo", "खोज", "खोजें"];
+/// Hindi puts the verb last.
+const SEARCH_LAST_WORDS: &[&str] = &["खोज", "खोजें"];
 
 /// Text an app or a page wrote. It can be shown, or become an argument labelled as page text, which
 /// the executor never lets name a skill or a recipient. Its `Debug` hides it.
@@ -189,13 +195,44 @@ impl ScreenRead {
 
     /// Whether a password field is on screen, which UIA gives as the nearest thing to "in this form".
     pub fn secret_on_screen(&self) -> bool {
-        self.list.iter().any(|e| e.hints.password)
+        self.raw.iter().any(|e| e.password) || self.list.iter().any(|e| e.hints.password)
     }
 
     /// The list the model reads: `<id> <role> "<name>" [<state>] [@<hint>]`, one element a line.
     pub fn render(&self) -> String {
         self.list.iter().map(line_of).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// A name as a card shows it and a re-check compares it: spaces collapsed, cut to length, and without
+/// the invisible characters that would make it read as something else.
+pub fn shown_name(s: &str) -> String {
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}' | '\u{061c}' | '\u{feff}')
+    };
+    let visible: String = s
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !invisible(*c))
+        .collect();
+    let words: Vec<&str> = visible.split_whitespace().collect();
+    words.join(" ").chars().take(SHOWN_NAME_CHARS).collect()
+}
+
+/// What every filled box on screen holds, top to bottom: the tree has no forms, so this is everything a
+/// send from this screen could carry. A search box and a password field are not part of it.
+pub fn filled_boxes(raw: &[Element]) -> String {
+    let area = content_rect(raw);
+    let mut boxes: Vec<&Element> = raw.iter().filter(|e| writable_box(e, area)).collect();
+    boxes.sort_by_key(|e| e.rect.y);
+    let filled: Vec<String> = boxes
+        .into_iter()
+        .map(|e| text_in(raw, e))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    filled.join("\n")
 }
 
 /// How many tokens a text is, from its bytes. Errs high: a list that fits this fits the model.
@@ -243,7 +280,7 @@ fn line_of(e: &ListElem) -> String {
 
 /// Page text reaches the model only as a name: no line breaks, no quotes to end it and none of the
 /// grammar's own symbols, cut to the list's length.
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     let mapped: String = s
         .chars()
         .map(|c| {
@@ -294,17 +331,28 @@ fn interactive(role: &str) -> bool {
 
 fn hints(role: &str, name: &str, focused: bool, password: bool) -> Hints {
     let boxy = matches!(role, "textbox" | "combobox" | "searchbox");
-    let search = role == "searchbox"
-        || (boxy && {
-            let lower = name.to_lowercase();
-            lower.contains("search") || lower.contains("khoj") || lower.contains("खोज")
-        });
+    let search = role == "searchbox" || (boxy && names_search(name));
     Hints {
         focused,
         compose: boxy && !search && !password,
         search,
         password,
     }
+}
+
+/// Enter in a search box runs with no card, so "Message #research-team" must not read as one: only the
+/// word at the start of the name counts, and a chat app has no reason to start its message box with it.
+/// A box that lies this way is the same limit as a page that draws a false header.
+fn names_search(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .first()
+        .is_some_and(|w| SEARCH_FIRST_WORDS.contains(w))
+        || words.last().is_some_and(|w| SEARCH_LAST_WORDS.contains(w))
 }
 
 /// The page's box in a browser, whose own tabs and toolbars are not the app being worked: the largest
@@ -374,7 +422,7 @@ fn state_byte(s: Option<ElemState>) -> u8 {
 }
 
 /// A chat as the screen shows it.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChatRead {
     pub compose: Element,
     pub header: Element,
@@ -383,25 +431,44 @@ pub struct ChatRead {
     pub compose_text: String,
 }
 
-/// Finds the box to write in and who the chat is with, from the screen alone. The box is the focused
-/// text box, else the lowest one. The header is the top band of named text above it, in its column, so
-/// a list of other chats beside it and the messages below the band do not count. With `wanted`, the
-/// element in that band that names them is taken if there is one, so a button beside the name does not
-/// hide it; nothing below the band can be picked, whatever it says.
+// The box's text is what the user or a page wrote.
+impl fmt::Debug for ChatRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatRead")
+            .field("compose", &self.compose)
+            .field("header", &self.header)
+            .field("matched", &self.matched)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A box a message could be written in.
+fn writable_box(e: &Element, area: Option<Rect>) -> bool {
+    e.role == "textbox"
+        && e.enabled
+        && !e.password
+        && within(area, e.rect)
+        && has_box(e.rect)
+        && hints(&e.role, &e.name, false, false).compose
+}
+
+/// Finds the box to write in and who the chat is with, from the screen alone. The box is the lowest in
+/// the focused text box's column, so a rename field with the cursor in it is not where a message goes,
+/// else the lowest one. The header is the top band of named text above it, in its column, so a list of
+/// other chats beside it and the messages below the band do not count. With `wanted`, the element in
+/// that band that names them is taken if nothing named sits over it, so a button beside the name does
+/// not hide it and a status line under someone else's name does not pass for it; nothing below the band
+/// can be picked, whatever it says.
 pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
     let area = content_rect(raw);
-    let boxes = raw.iter().filter(|e| {
-        e.role == "textbox"
-            && e.enabled
-            && !e.password
-            && within(area, e.rect)
-            && has_box(e.rect)
-            && hints(&e.role, &e.name, false, false).compose
-    });
-    let compose = boxes
-        .clone()
-        .find(|e| e.focused)
-        .or_else(|| boxes.max_by_key(|e| e.rect.y))?;
+    let boxes = raw.iter().filter(|e| writable_box(e, area));
+    let compose = match boxes.clone().find(|e| e.focused) {
+        Some(f) => boxes
+            .filter(|e| in_column(e.rect, f.rect))
+            .max_by_key(|e| e.rect.y)
+            .unwrap_or(f),
+        None => boxes.max_by_key(|e| e.rect.y)?,
+    };
     let above: Vec<&Element> = raw
         .iter()
         .filter(|e| {
@@ -418,7 +485,10 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
         .iter()
         .filter(|e| e.rect.y < top + HEADER_BAND)
         .collect();
-    let named = wanted.and_then(|w| band.iter().find(|e| names(&e.name, w)));
+    let named = wanted.and_then(|w| {
+        band.iter()
+            .find(|e| names(&e.name, w) && !band.iter().any(|o| sits_over(o, e)))
+    });
     let header = named
         .or_else(|| band.iter().find(|e| e.role == "text"))
         .or_else(|| band.first())?;
@@ -428,6 +498,12 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
         matched: named.is_some(),
         compose_text: text_in(raw, compose),
     })
+}
+
+/// Named text directly above `e`: a line of its own, not a button beside it or an avatar.
+fn sits_over(o: &Element, e: &Element) -> bool {
+    let overlap = (o.rect.x + o.rect.w).min(e.rect.x + e.rect.w) - o.rect.x.max(e.rect.x);
+    o.role != "image" && overlap > 0 && o.rect.y + o.rect.h / 2 <= e.rect.y
 }
 
 /// At least half of `r` lies over `column`'s width.
@@ -450,11 +526,14 @@ pub fn text_in(raw: &[Element], compose: &Element) -> String {
 }
 
 /// Whether `shown` names `wanted`: their words in order, ignoring case and anything not a letter or a
-/// digit, so "Mom" names "Mom ❤" and "Asha" does not name "Ashanti".
+/// digit, so "Mom" names "Mom ❤" and "Asha" does not name "Ashanti". An apostrophe stays inside its
+/// word: "Mom's Boss" is someone else.
 pub fn names(shown: &str, wanted: &str) -> bool {
+    let apostrophe = |c: char| matches!(c, '\'' | '’');
     let words = |s: &str| -> Vec<String> {
         s.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() && !apostrophe(c))
+            .map(|w| w.trim_matches(apostrophe))
             .filter(|w| !w.is_empty())
             .map(String::from)
             .collect()
