@@ -282,6 +282,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
         own_window: Some(WindowId(99)),
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let reg = f.hotkeys.state().registered.clone();
     let id = |ch: Chord| reg.iter().find(|(_, c)| *c == ch).map(|(i, _)| *i);
@@ -455,6 +456,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let ev: Vec<UiEvent> = ui.try_iter().collect();
     assert!(ev.iter().any(|e| is_error(e, "taken")), "{ev:?}");
@@ -1428,6 +1430,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
         own_window: None,
         hotkey: HOTKEY,
         stop: STOP,
+        models: None,
     });
     let t = std::thread::spawn(move || c.run());
     let now = Instant::now();
@@ -1451,4 +1454,87 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
     cmd.send(UiCommand::Quit).unwrap();
     t.join().unwrap();
     let _ = TaskId(0);
+}
+
+/// A coordinator whose model thread is these two channels, and a line the rules miss, sent to it.
+fn routed_line(h: &mut H) -> (super::models::RouteAsk, Receiver<super::models::ToModels>) {
+    use super::models::{Link, ToModels};
+
+    let (tx, asks) = unbounded();
+    let (_to_coord, rx) = unbounded();
+    h.c.models = Some(Link {
+        tx,
+        rx,
+        thread: std::thread::spawn(|| {}),
+    });
+    h.c.on_ui(
+        UiCommand::Line {
+            text: "nothing a rule knows".into(),
+            started: h.now,
+            at: h.now,
+            to_cards: false,
+        },
+        h.now,
+    );
+    let ask = loop {
+        if let ToModels::Route(ask) = asks.try_recv().unwrap() {
+            break ask;
+        }
+    };
+    (ask, asks)
+}
+
+fn returned_plan(h: &mut H, ask: super::models::RouteAsk) {
+    use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
+
+    use super::models::{FromModels, Routed};
+
+    let plan = Plan {
+        source: PlanSource::L0,
+        lines: vec![PlanLine {
+            skill: Manifest::from_toml(WRITE).unwrap().id,
+            args: Args::default(),
+            refs: Vec::new(),
+        }],
+        transcript: ask.transcript,
+        list_version: None,
+        wants_draft: false,
+    };
+    h.c.on_models(
+        FromModels::Routed {
+            id: ask.id,
+            result: Routed::Plan(plan),
+        },
+        h.now,
+    );
+}
+
+#[test]
+fn a_routed_plan_runs_against_the_window_its_command_began_over() {
+    let mut h = start(vec![Probe::new(WRITE, ActionClass::LocalUndoable)]);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(1)), h.now);
+    let (ask, _asks) = routed_line(&mut h);
+    // Focus moves while the model thinks.
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(2)), h.now);
+    returned_plan(&mut h, ask);
+    let targets: Vec<_> = h.c.tasks.values().map(|t| t.target).collect();
+    assert_eq!(targets, [Some(WindowId(1))]);
+}
+
+#[test]
+fn a_plan_already_on_its_way_when_the_user_takes_it_back_runs_nothing() {
+    let mut h = start(vec![Probe::new(WRITE, ActionClass::LocalUndoable)]);
+    let (ask, _asks) = routed_line(&mut h);
+    h.c.on_ui(UiCommand::CancelThinking, h.now);
+    returned_plan(&mut h, ask);
+    assert!(h.c.tasks.is_empty());
+}
+
+#[test]
+fn a_plan_already_on_its_way_when_the_stop_comes_runs_nothing() {
+    let mut h = start(vec![Probe::new(WRITE, ActionClass::LocalUndoable)]);
+    let (ask, _asks) = routed_line(&mut h);
+    h.c.on_ui(UiCommand::Stop, h.now);
+    returned_plan(&mut h, ask);
+    assert!(h.c.tasks.is_empty());
 }

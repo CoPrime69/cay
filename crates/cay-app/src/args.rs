@@ -1,5 +1,5 @@
-//! `cay.exe`'s command line. Settings have no file yet, so the hotkeys and the projects folder can be
-//! set here; the defaults are the shipped ones.
+//! `cay.exe`'s command line. Settings have no file yet, so the hotkeys, the projects folder and the data
+//! folder can be set here; the defaults are the shipped ones.
 
 use std::path::PathBuf;
 
@@ -30,6 +30,15 @@ pub struct Options {
     pub hotkey: Chord,
     pub stop: Chord,
     pub projects: Option<PathBuf>,
+    /// Where models live, instead of `%LOCALAPPDATA%\Cay`.
+    pub data_dir: Option<PathBuf>,
+}
+
+/// `cay doctor [--fetch-models] [--data-dir <folder>]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DoctorOptions {
+    pub fetch: bool,
+    pub data_dir: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -38,11 +47,26 @@ impl Default for Options {
             hotkey: DEFAULT_HOTKEY,
             stop: DEFAULT_STOP,
             projects: None,
+            data_dir: None,
         }
     }
 }
 
-/// Reads `--hotkey <chord>`, `--stop <chord>` and `--projects <folder>`. `None` for anything else, so a
+/// Reads what follows `cay doctor`. `None` for anything else, so a mistyped flag fetches nothing.
+pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOptions> {
+    let mut o = DoctorOptions::default();
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--fetch-models" => o.fetch = true,
+            "--data-dir" => o.data_dir = Some(args.next()?.into()),
+            _ => return None,
+        }
+    }
+    Some(o)
+}
+
+/// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>` and `--data-dir <folder>`. `None` for anything else, so a
 /// mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
     let mut o = Options::default();
@@ -53,6 +77,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
             "--hotkey" => o.hotkey = chord(&value)?,
             "--stop" => o.stop = chord(&value)?,
             "--projects" => o.projects = Some(value.into()),
+            "--data-dir" => o.data_dir = Some(value.into()),
             _ => return None,
         }
     }
@@ -140,6 +165,18 @@ mod tests {
         assert_eq!(chord("a"), None);
         assert_eq!(chord("space"), None);
         assert!(chord("f23").is_some());
+    }
+
+    #[test]
+    fn doctor_takes_only_its_own_flags() {
+        let d = |a: &[&str]| parse_doctor(a.iter().map(|s| s.to_string()));
+        assert_eq!(d(&[]), Some(DoctorOptions::default()));
+        let o = d(&["--fetch-models", "--data-dir", "C:/d"]).unwrap();
+        assert!(o.fetch);
+        assert_eq!(o.data_dir, Some("C:/d".into()));
+        assert_eq!(d(&["--fetch"]), None);
+        assert_eq!(d(&["--data-dir"]), None);
+        assert_eq!(d(&["--hotkey", "f1"]), None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ mod ipc;
 #[cfg(all(windows, feature = "full"))]
 pub mod island;
 #[cfg(all(windows, feature = "full"))]
+mod parent_console;
+#[cfg(all(windows, feature = "full"))]
 mod pdh;
 #[cfg(all(windows, feature = "full"))]
 mod process;
@@ -64,6 +66,8 @@ pub use hotkeys::WinHotkeys;
 pub use input::WinInput;
 #[cfg(all(windows, feature = "ipc"))]
 pub use ipc::WinIpc;
+#[cfg(all(windows, feature = "full"))]
+pub use parent_console::attach_parent_console;
 #[cfg(all(windows, feature = "full"))]
 pub use process::{WinMemory, WinProcesses};
 #[cfg(all(windows, feature = "full"))]

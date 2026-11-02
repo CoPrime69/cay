@@ -631,6 +631,13 @@ fn a_parked_task_holds_no_running_slot() {
 }
 
 #[test]
+fn the_grant_for_a_stepless_request_is_the_model_lock_alone() {
+    let grant = Scheduler::new().model_grant();
+    assert!(grant.holds(&Lock::Model));
+    assert!(!grant.holds(&Lock::Input));
+}
+
+#[test]
 fn a_step_holding_its_window_takes_input_ahead_of_a_step_waiting_for_that_window() {
     let mut h = Harness::new();
     h.command(1);

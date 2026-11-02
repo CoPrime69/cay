@@ -1,0 +1,776 @@
+//! Commands the rules miss, from the text box through the coordinator, the model thread and a stand-in
+//! `llama-server` on loopback to the skills' real code, against the platform fakes. The fakes launch
+//! nothing, so each test brings up the stand-in on the port the launch line names.
+
+use std::collections::VecDeque;
+use std::env;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
+use cay_app::coord::models::ModelSetup;
+use cay_app::coord::{Coord, UiLink, Wiring};
+use cay_app::install::{Build, Layout, Manifest, Pinned, mark_build};
+use cay_app::island::{UiCommand, UiEvent};
+use cay_app::skills::{Places, builtin};
+use cay_app::strings::{self, s};
+use cay_core::model::ModelCfg;
+use cay_platform::fakes::{self, Fakes};
+use cay_platform::{Adapter, HotkeyEvent, InstalledApp, LaunchSpec, ProcInfo, VramInfo};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// How the stand-in answers one chat request.
+#[derive(Clone)]
+enum Answer {
+    Line(&'static str),
+    /// Closes the connection with no response.
+    Drop,
+    /// Sends nothing until the client goes away.
+    Hang,
+}
+
+/// A stand-in for one `llama-server`.
+#[derive(Clone)]
+struct Llama {
+    script: Arc<Mutex<VecDeque<Answer>>>,
+    /// Each chat request's body, in order.
+    bodies: Arc<Mutex<Vec<String>>>,
+    health_checks: Arc<AtomicUsize>,
+    /// While true `/health` answers 503, as a child still loading does.
+    loading: Arc<AtomicBool>,
+    hung_up: Arc<AtomicUsize>,
+    /// Prefix reads, which the script doesn't see.
+    prefix_reads: Arc<AtomicUsize>,
+    /// While true a prefix read loses its connection.
+    drop_prefix_read: Arc<AtomicBool>,
+}
+
+impl Llama {
+    fn new(script: &[Answer]) -> Llama {
+        Llama {
+            script: Arc::new(Mutex::new(script.iter().cloned().collect())),
+            bodies: Arc::default(),
+            health_checks: Arc::default(),
+            loading: Arc::default(),
+            hung_up: Arc::default(),
+            prefix_reads: Arc::default(),
+            drop_prefix_read: Arc::default(),
+        }
+    }
+
+    fn listen(&self, port: u16) {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let this = self.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let this = this.clone();
+                thread::spawn(move || this.answer(stream));
+            }
+        });
+    }
+
+    fn answer(&self, stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first = String::new();
+        if reader.read_line(&mut first).is_err() {
+            return;
+        }
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                return;
+            }
+            let l = line.trim().to_lowercase();
+            if l.is_empty() {
+                break;
+            }
+            if let Some(v) = l.strip_prefix("content-length: ") {
+                length = v.parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let mut s = stream;
+        let close = "Connection: close\r\nContent-Length: 2\r\n\r\n{}";
+        if first.contains("/health") {
+            self.health_checks.fetch_add(1, Ordering::SeqCst);
+            let status = if self.loading.load(Ordering::SeqCst) {
+                "503 Loading"
+            } else {
+                "200 OK"
+            };
+            let _ = write!(s, "HTTP/1.1 {status}\r\n{close}");
+            return;
+        }
+        let body = String::from_utf8(body).unwrap();
+        if body.contains("\"n_predict\":0") {
+            self.prefix_reads.fetch_add(1, Ordering::SeqCst);
+            if !self.drop_prefix_read.load(Ordering::SeqCst) {
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                     data: {{\"choices\":[{{\"finish_reason\":\"length\",\"index\":0,\"delta\":{{}}}}]}}\n\ndata: [DONE]\n\n"
+                );
+            }
+            return;
+        }
+        self.bodies.lock().unwrap().push(body);
+        let answer = self.script.lock().unwrap().pop_front();
+        match answer {
+            Some(Answer::Line(line)) => {
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                );
+                let text = line.replace('\n', "\\n");
+                let _ = write!(
+                    s,
+                    "data: {{\"choices\":[{{\"finish_reason\":null,\"index\":0,\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n"
+                );
+                let _ = write!(
+                    s,
+                    "data: {{\"choices\":[{{\"finish_reason\":\"stop\",\"index\":0,\"delta\":{{}}}}]}}\n\ndata: [DONE]\n\n"
+                );
+            }
+            Some(Answer::Hang) => {
+                let mut sink = [0u8; 16];
+                while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+                self.hung_up.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(Answer::Drop) | None => {}
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.bodies.lock().unwrap().clone()
+    }
+}
+
+struct App {
+    f: Arc<Fakes>,
+    ui: Receiver<UiEvent>,
+    cmd: Sender<UiCommand>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = env::temp_dir().join(format!("cay-model-path-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The hash the fakes' crypto gives these bytes.
+fn hash_of(bytes: &[u8]) -> String {
+    use cay_platform::Crypto;
+    let hash = fakes::platform().1.crypto.sha256(&mut &*bytes).unwrap();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mark(layout: &Layout, m: &Manifest, b: Build) {
+    let crypto = fakes::platform().1.crypto;
+    mark_build(&layout.build_dir(b), m, b, &crypto).unwrap();
+}
+
+fn manifest() -> Manifest {
+    let p = |file: &str, size: usize| Pinned {
+        file: file.into(),
+        url: String::new(),
+        sha256: hash_of(&vec![0u8; size]),
+        size: size as u64,
+    };
+    Manifest {
+        router: p("router.gguf", 3),
+        small_router: p("small.gguf", 2),
+        merged_router: None,
+        cpu: vec![p("cpu.zip", 1)],
+        cuda: vec![p("cuda.zip", 1)],
+        vulkan: vec![],
+    }
+}
+
+/// A data folder with every model and build the manifest names.
+fn installed(name: &str) -> Layout {
+    let layout = Layout { root: temp(name) };
+    let m = manifest();
+    fs::create_dir_all(layout.root.join("models")).unwrap();
+    fs::write(layout.model("router.gguf"), [0u8; 3]).unwrap();
+    fs::write(layout.model("small.gguf"), [0u8; 2]).unwrap();
+    for b in [Build::Cpu, Build::Cuda] {
+        fs::create_dir_all(layout.build_dir(b)).unwrap();
+        fs::write(layout.build_dir(b).join("llama-server.exe"), "x").unwrap();
+        mark(&layout, &m, b);
+    }
+    layout
+}
+
+fn app_with(layout: Layout, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App {
+    app_on(layout, manifest(), cfg, prepare)
+}
+
+fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App {
+    let (platform, f) = fakes::platform();
+    f.shell.state().apps = vec![InstalledApp {
+        name: "Notepad".into(),
+        id: "notepad-id".into(),
+        exe: None,
+    }];
+    f.processes.state().procs.push(ProcInfo {
+        pid: 9,
+        exe: "C:/x/Notepad.exe".into(),
+    });
+    // The user's last input was long ago, however long a route takes: a recent one would hold the step.
+    f.input.state().last_input_age = Duration::from_secs(60);
+    prepare(&f);
+    let (registry, rules, aliases) = builtin();
+    let (ui_tx, ui) = unbounded();
+    let (cmd, commands) = unbounded();
+    let c = Coord::new(Wiring {
+        platform: Arc::new(platform),
+        registry: Arc::new(registry),
+        rules,
+        aliases,
+        memory: Arc::new(Places { projects: None }),
+        ui: UiLink {
+            events: ui_tx,
+            wake: Box::new(|| {}),
+        },
+        commands,
+        own_window: None,
+        hotkey: DEFAULT_HOTKEY,
+        stop: DEFAULT_STOP,
+        models: Some(ModelSetup {
+            layout,
+            manifest,
+            cfg,
+            own_pid: 1,
+        }),
+    });
+    App {
+        f: Arc::new(f),
+        ui,
+        cmd,
+        thread: Some(thread::spawn(move || c.run())),
+    }
+}
+
+fn app(name: &str) -> App {
+    app_with(installed(name), ModelCfg::default(), |_| {})
+}
+
+impl App {
+    fn typed(&self, text: &str) {
+        let now = Instant::now();
+        self.cmd
+            .send(UiCommand::Line {
+                text: text.into(),
+                started: now,
+                at: now,
+                to_cards: false,
+            })
+            .unwrap();
+    }
+
+    /// The line the command ended with.
+    fn result(&self) -> Result<String, String> {
+        loop {
+            match self.ui.recv_timeout(WAIT).unwrap() {
+                UiEvent::Done { line, .. } => return Ok(line),
+                UiEvent::Error { line } => return Err(line),
+                _ => {}
+            }
+        }
+    }
+
+    fn launched(&self) -> Vec<LaunchSpec> {
+        self.f.processes.state().launched.clone()
+    }
+
+    /// Waits for launch number `n` (from 0) and returns its line.
+    fn wait_launch(&self, n: usize) -> LaunchSpec {
+        let start = Instant::now();
+        loop {
+            if let Some(l) = self.launched().get(n) {
+                return l.clone();
+            }
+            assert!(start.elapsed() < WAIT, "no launch {n}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Brings up the stand-in for launch number `n`.
+    fn serve(&self, n: usize, llama: &Llama) -> LaunchSpec {
+        let line = self.wait_launch(n);
+        let at = line.args.iter().position(|a| a == "--port").unwrap();
+        let port = line.args[at + 1].to_str().unwrap().parse().unwrap();
+        llama.listen(port);
+        line
+    }
+
+    fn apps_opened(&self) -> Vec<String> {
+        self.f.shell.log.calls()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.cmd.send(UiCommand::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < WAIT, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+const OPENED: &str = "launch_app(\"notepad-id\")";
+
+#[test]
+fn with_no_models_a_miss_says_so_and_rule_commands_still_work() {
+    let a = app_with(
+        Layout {
+            root: temp("empty"),
+        },
+        ModelCfg::default(),
+        |_| {},
+    );
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert_eq!(
+        s(strings::ERROR_MODELS_UNAVAILABLE, &[]),
+        "Models aren't available; rule commands still work"
+    );
+    a.typed("open notepad");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert!(a.launched().is_empty(), "nothing to start");
+}
+
+#[test]
+fn a_rule_command_never_reaches_the_router() {
+    let a = app("rules");
+    a.typed("open notepad");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert!(a.launched().is_empty());
+}
+
+#[test]
+fn a_miss_is_routed_with_no_grammar_and_the_line_runs_the_skill() {
+    let a = app("free");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    let reqs = llama.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(!reqs[0].contains("\"grammar\""), "{}", reqs[0]);
+    assert!(reqs[0].contains("transcript: 1:could 2:you 3:get 4:notepad 5:going"));
+    assert!(
+        reqs[0].contains("Open an app"),
+        "the prefix lists the skills"
+    );
+}
+
+#[test]
+fn a_reply_that_is_not_a_line_is_decoded_once_more_under_the_grammar() {
+    let a = app("retry");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("Sure, opening it."), Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    let reqs = llama.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(!reqs[0].contains("\"grammar\""));
+    assert!(reqs[1].contains("\"grammar\""));
+}
+
+#[test]
+fn two_replies_that_do_not_parse_run_nothing_and_never_loop() {
+    let a = app("giveup");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[
+        Answer::Line("nope"),
+        Answer::Line("o|99"),
+        Answer::Line("o|4"),
+    ]);
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Err(s(strings::MISHEARD, &[])));
+    assert!(a.apps_opened().is_empty());
+    assert_eq!(llama.requests().len(), 2);
+}
+
+#[test]
+fn no_skill_fits_is_said_without_a_retry() {
+    let a = app("noskill");
+    a.typed("what is the meaning of life");
+    let llama = Llama::new(&[Answer::Line("-")]);
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Err(s(strings::ERROR_NO_SKILL, &[])));
+    assert_eq!(llama.requests().len(), 1);
+}
+
+#[test]
+fn the_second_command_reuses_the_child() {
+    let a = app("reuse");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("-"), Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert!(a.result().is_err());
+    a.typed("could you get notepad going");
+    assert!(a.result().is_ok());
+    assert_eq!(a.launched().len(), 1);
+}
+
+#[test]
+fn a_router_reads_the_prefix_once_before_its_first_route() {
+    let a = app("prefix");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("-"), Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert!(a.result().is_err());
+    assert_eq!(llama.prefix_reads.load(Ordering::SeqCst), 1);
+    a.typed("could you get notepad going");
+    assert!(a.result().is_ok());
+    assert_eq!(llama.prefix_reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_prefix_read_that_fails_does_not_lose_the_command_or_the_child() {
+    let a = app("prefix-gone");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    llama.drop_prefix_read.store(true, Ordering::SeqCst);
+    a.typed("could you get notepad going");
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.launched().len(), 1);
+}
+
+#[test]
+fn a_child_still_loading_is_waited_for() {
+    let a = app("loading");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    llama.loading.store(true, Ordering::SeqCst);
+    a.serve(0, &llama);
+    wait_until("health checks", || {
+        llama.health_checks.load(Ordering::SeqCst) >= 2
+    });
+    assert!(llama.requests().is_empty(), "no request while it loads");
+    llama.loading.store(false, Ordering::SeqCst);
+    assert!(a.result().is_ok());
+}
+
+#[test]
+fn a_lost_connection_probes_health_and_the_child_comes_back_without_a_respawn() {
+    let a = app("gone");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Drop, Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    // Past the load check, a later health check is the driver's probe.
+    let seen = llama.health_checks.load(Ordering::SeqCst);
+    wait_until("the probe", || {
+        llama.health_checks.load(Ordering::SeqCst) >= seen.max(2)
+    });
+    thread::sleep(Duration::from_millis(100));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.launched().len(), 1, "the same child");
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+fn a_child_that_exits_is_started_again_for_the_next_command() {
+    let a = app("exit");
+    a.typed("could you get notepad going");
+    let first = Llama::new(&[Answer::Line("-")]);
+    a.serve(0, &first);
+    assert!(a.result().is_err());
+    // The fake numbers its children from 1.
+    a.f.processes.exit(1);
+    // The exit reaches the model thread, and a child gone with nothing left means Dormant.
+    thread::sleep(Duration::from_millis(100));
+    a.typed("could you get notepad going");
+    let second = Llama::new(&[Answer::Line("o|4")]);
+    a.serve(1, &second);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(second.requests().len(), 1);
+}
+
+#[test]
+fn taking_a_command_back_ends_its_request_and_nothing_runs() {
+    let a = app("cancel");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Hang]);
+    a.serve(0, &llama);
+    wait_until("the request", || !llama.requests().is_empty());
+    a.cmd.send(UiCommand::CancelThinking).unwrap();
+    wait_until("the hang-up", || llama.hung_up.load(Ordering::SeqCst) == 1);
+    thread::sleep(Duration::from_millis(100));
+    assert!(a.apps_opened().is_empty());
+    // The queue is free for the next one.
+    llama.script.lock().unwrap().push_back(Answer::Line("o|4"));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+}
+
+#[test]
+fn the_emergency_stop_ends_a_route_and_a_late_line_runs_nothing() {
+    let a = app("stop");
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Hang]);
+    a.serve(0, &llama);
+    wait_until("the request", || !llama.requests().is_empty());
+    a.cmd.send(UiCommand::Stop).unwrap();
+    wait_until("the hang-up", || llama.hung_up.load(Ordering::SeqCst) == 1);
+    thread::sleep(Duration::from_millis(100));
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn a_launch_that_fails_says_models_are_unavailable() {
+    let a = app_with(installed("nolaunch"), ModelCfg::default(), |f| {
+        f.processes
+            .log
+            .fail_next("launch", cay_platform::PlatformError::NotFound);
+    });
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn models_downloaded_while_cay_runs_count_at_the_next_command() {
+    let layout = Layout { root: temp("late") };
+    let a = app_with(layout.clone(), ModelCfg::default(), |_| {});
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    let m = manifest();
+    fs::create_dir_all(layout.root.join("models")).unwrap();
+    fs::write(layout.model("small.gguf"), [0u8; 2]).unwrap();
+    fs::create_dir_all(layout.build_dir(Build::Cpu)).unwrap();
+    fs::write(layout.build_dir(Build::Cpu).join("llama-server.exe"), "x").unwrap();
+    mark(&layout, &m, Build::Cpu);
+    a.typed("could you get notepad going");
+    a.serve(0, &Llama::new(&[Answer::Line("o|4")]));
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+}
+
+fn rtx(f: &Fakes, free_gib: u64) {
+    let mut g = f.gpu.state();
+    g.adapters = vec![Adapter {
+        luid: 7,
+        name: "NVIDIA GeForce RTX 3060".into(),
+        vram: 6 << 30,
+        discrete: true,
+    }];
+    g.budgets.insert(
+        7,
+        VramInfo {
+            budget: 6 << 30,
+            usage: (6 - free_gib) << 30,
+        },
+    );
+}
+
+#[test]
+fn a_free_gpu_runs_the_big_router_on_cuda_and_a_busy_one_the_small_router_on_the_cpu() {
+    let a = app_with(installed("gpu"), ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let line = a.serve(0, &Llama::new(&[Answer::Line("o|4")]));
+    assert!(a.result().is_ok());
+    let args: Vec<String> = line
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.iter().any(|a| a == "CUDA0"), "{args:?}");
+    assert!(args.iter().any(|a| a.ends_with("router.gguf")), "{args:?}");
+    assert!(
+        line.exe.ends_with("cuda/llama-server.exe") || line.exe.ends_with("cuda\\llama-server.exe")
+    );
+
+    let a = app_with(installed("busy"), ModelCfg::default(), |f| rtx(f, 0));
+    a.typed("could you get notepad going");
+    let line = a.serve(0, &Llama::new(&[Answer::Line("o|4")]));
+    assert!(a.result().is_ok());
+    let args: Vec<String> = line
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.iter().any(|a| a.ends_with("small.gguf")), "{args:?}");
+    assert!(!args.iter().any(|a| a == "CUDA0"), "{args:?}");
+}
+
+#[test]
+fn a_merged_router_reads_the_prefix_it_trained_on_and_a_plain_one_the_prefix_that_teaches_the_format()
+ {
+    let plain = app_with(installed("plain"), ModelCfg::default(), |f| rtx(f, 6));
+    plain.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    plain.serve(0, &llama);
+    assert!(plain.result().is_ok());
+    let reqs = llama.requests();
+    assert!(reqs[0].contains("gives o|2"), "{}", reqs[0]);
+    assert!(!reqs[0].contains("net.wifi"), "only skills that can run");
+
+    let layout = installed("trained");
+    fs::write(layout.model("merged.gguf"), [0u8; 4]).unwrap();
+    let mut m = manifest();
+    m.merged_router = Some(Pinned {
+        file: "merged.gguf".into(),
+        url: String::new(),
+        sha256: hash_of(&[0u8; 4]),
+        size: 4,
+    });
+    let a = app_on(layout, m, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    let line = a.serve(0, &llama);
+    assert!(a.result().is_ok());
+    assert!(
+        line.args
+            .iter()
+            .any(|x| x.to_string_lossy().ends_with("merged.gguf"))
+    );
+    let reqs = llama.requests();
+    assert!(
+        reqs[0].contains("w | net.wifi | Turn Wi-Fi on or off"),
+        "{}",
+        reqs[0]
+    );
+    assert!(reqs[0].contains("context: app=- window=- list=0 | transcript: 1:could"));
+}
+
+#[test]
+fn a_router_reads_the_prefix_of_the_file_it_started_on_even_if_a_better_one_arrives_while_it_loads()
+{
+    let layout = installed("arrives");
+    let mut m = manifest();
+    m.merged_router = Some(Pinned {
+        file: "merged.gguf".into(),
+        url: String::new(),
+        sha256: hash_of(&[0u8; 4]),
+        size: 4,
+    });
+    let a = app_on(layout.clone(), m, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4"), Answer::Line("o|4")]);
+    llama.loading.store(true, Ordering::SeqCst);
+    let line = a.serve(0, &llama);
+    assert!(
+        line.args
+            .iter()
+            .any(|x| x.to_string_lossy().ends_with("router.gguf"))
+    );
+    // The next command's scan finds the merged file while this child still loads the old one.
+    fs::write(layout.model("merged.gguf"), [0u8; 4]).unwrap();
+    a.typed("could you get notepad going");
+    wait_until("health checks", || {
+        llama.health_checks.load(Ordering::SeqCst) >= 4
+    });
+    llama.loading.store(false, Ordering::SeqCst);
+    assert!(a.result().is_ok());
+    let reqs = llama.requests();
+    assert!(reqs[0].contains("gives o|2"), "{}", reqs[0]);
+}
+
+#[test]
+fn a_model_that_fails_its_hash_is_never_started() {
+    let layout = installed("badmodel");
+    fs::write(layout.model("router.gguf"), [9u8; 3]).unwrap();
+    fs::write(layout.model("small.gguf"), [9u8; 2]).unwrap();
+    let a = app_with(layout, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert!(a.launched().is_empty(), "{:?}", a.launched());
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn a_swapped_server_is_never_started() {
+    let layout = installed("badexe");
+    for b in [Build::Cpu, Build::Cuda] {
+        fs::write(layout.build_dir(b).join("llama-server.exe"), "y").unwrap();
+    }
+    let a = app_with(layout, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert!(a.launched().is_empty(), "{:?}", a.launched());
+}
+
+#[test]
+fn the_hotkey_warms_the_router_before_any_command() {
+    let a = app("press");
+    let reg = a.f.hotkeys.state().registered.clone();
+    let main = reg.iter().find(|(_, c)| *c == DEFAULT_HOTKEY).unwrap().0;
+    a.f.hotkeys.state().events.send(HotkeyEvent::Down(main));
+    a.wait_launch(0);
+}
+
+#[test]
+fn with_no_models_the_hotkey_starts_nothing() {
+    let a = app_with(
+        Layout {
+            root: temp("press-empty"),
+        },
+        ModelCfg::default(),
+        |_| {},
+    );
+    let reg = a.f.hotkeys.state().registered.clone();
+    let main = reg.iter().find(|(_, c)| *c == DEFAULT_HOTKEY).unwrap().0;
+    a.f.hotkeys.state().events.send(HotkeyEvent::Down(main));
+    a.typed("open notepad");
+    assert!(a.result().is_ok());
+    assert!(a.launched().is_empty());
+}
+
+#[test]
+fn idle_children_go_after_the_dormant_time_and_come_back_on_use() {
+    let cfg = ModelCfg {
+        dormant_after: Duration::from_secs(1),
+        ..ModelCfg::default()
+    };
+    let a = app_with(installed("dormant"), cfg, |_| {});
+    a.typed("could you get notepad going");
+    a.serve(0, &Llama::new(&[Answer::Line("-")]));
+    assert!(a.result().is_err());
+    wait_until("the child to be killed", || {
+        !a.f.processes.state().killed.is_empty()
+    });
+    a.typed("could you get notepad going");
+    a.serve(1, &Llama::new(&[Answer::Line("o|4")]));
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.launched().len(), 2);
+}
+
+#[test]
+fn quitting_ends_the_children() {
+    let mut a = app("quit");
+    a.typed("could you get notepad going");
+    a.serve(0, &Llama::new(&[Answer::Line("-")]));
+    assert!(a.result().is_err());
+    a.cmd.send(UiCommand::Quit).unwrap();
+    a.thread.take().unwrap().join().unwrap();
+    assert_eq!(a.f.processes.state().killed.len(), 1);
+}

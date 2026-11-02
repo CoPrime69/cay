@@ -8,11 +8,18 @@ by `cargo about`, once crates ship. The installer carries each licence's full te
 Third-party binaries (`llama-server` and ggml, sherpa-onnx, ONNX Runtime) ship exactly as their
 upstream projects built them; Cay does not sign them.
 
+## Data inside `cay.exe`
+
+`webpki-root-certs` (CDLA-Permissive-2.0, [its text](https://cdla.dev/permissive-2-0/); source
+[rustls/webpki-roots](https://github.com/rustls/webpki-roots)) is linked into `cay.exe` through `ureq`.
+Cay never reads it: downloads use the operating system's certificate store.
+
 ## Native binaries
 
 | Component | Licence | Source | How Cay delivers it |
 | --- | --- | --- | --- |
-| llama.cpp `llama-server` and ggml | MIT; vendored nlohmann/json, MIT (`licenses/LICENSE-jsonhpp`) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU build in the installer; Vulkan build downloaded at first run when a GPU is found |
+| llama.cpp `llama-server` and ggml | MIT; vendored nlohmann/json, MIT (`licenses/LICENSE-jsonhpp`) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU build in the installer; CUDA build on NVIDIA, or Vulkan on another GPU, downloaded from its release |
+| NVIDIA CUDA runtime and cuBLAS (`cudart`, `cublas`, `cublasLt`) | NVIDIA CUDA Toolkit EULA (proprietary) | [llama.cpp's release assets](https://github.com/ggml-org/llama.cpp/releases) | Downloaded on NVIDIA PCs only, with the CUDA build; Cay never hosts them |
 | sherpa-onnx shared libraries (`no-tts` build) | Apache-2.0 | [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | In the installer |
 | ONNX Runtime (`onnxruntime.dll`, from sherpa-onnx's package) | MIT, with Microsoft's `ThirdPartyNotices.txt` | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) | In the installer |
 

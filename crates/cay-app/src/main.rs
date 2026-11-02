@@ -17,7 +17,9 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use std::sync::Arc;
 
+    use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
+    use cay_app::install::{Layout, Manifest};
     use cay_app::island::{TRAY_OPEN, TRAY_QUIT};
     use cay_app::skills::{Places, builtin};
     use cay_app::ui::UiDriver;
@@ -25,7 +27,11 @@ fn main() -> std::process::ExitCode {
     use cay_platform_windows::build_platform;
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
 
-    let Some(options) = cay_app::args::parse(std::env::args().skip(1)) else {
+    let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().is_some_and(|a| a == "doctor") {
+        return doctor(argv.skip(1));
+    }
+    let Some(options) = cay_app::args::parse(argv) else {
         return ExitCode::from(2);
     };
     // A second copy could only fail to get the hotkeys and add a second tray icon.
@@ -70,6 +76,12 @@ fn main() -> std::process::ExitCode {
         own_window,
         hotkey: options.hotkey,
         stop: options.stop,
+        models: Layout::resolve(options.data_dir).map(|layout| ModelSetup {
+            layout,
+            manifest: Manifest::shipped(),
+            cfg: Default::default(),
+            own_pid: std::process::id(),
+        }),
     });
     let Ok(thread) = std::thread::Builder::new()
         .name("coord".into())
@@ -81,6 +93,48 @@ fn main() -> std::process::ExitCode {
     // The hotkeys are freed before the process ends, so none is left behind.
     let _ = thread.join();
     ExitCode::SUCCESS
+}
+
+/// `cay doctor`: runs in the console of whatever started it, and needs no second copy's permission.
+#[cfg(windows)]
+fn doctor(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::doctor;
+    use cay_app::fetch::{Client, Hosts};
+    use cay_app::install::{Layout, Manifest};
+    use cay_platform::Gpu;
+    use cay_platform_windows::{WinCrypto, WinGpu, attach_parent_console};
+
+    attach_parent_console();
+    let Some(options) = cay_app::args::parse_doctor(args) else {
+        println!("usage: cay doctor [--fetch-models] [--data-dir <folder>]");
+        return ExitCode::from(2);
+    };
+    let Some(layout) = Layout::resolve(options.data_dir) else {
+        println!(
+            "Cay has no data folder: LOCALAPPDATA isn't set, or --data-dir isn't a full path."
+        );
+        return ExitCode::FAILURE;
+    };
+    let adapters = WinGpu::default().adapters().unwrap_or_default();
+    let client = options.fetch.then(|| Client::new(Hosts::named()));
+    let done = doctor::run(
+        &mut std::io::stdout(),
+        &layout,
+        &Manifest::shipped(),
+        &adapters,
+        &WinCrypto,
+        client.as_ref(),
+    );
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            println!("cay doctor stopped: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(not(windows))]

@@ -3,6 +3,7 @@
 //! talks to everything else through channels, and it waits only in `select!`, so with nothing to do
 //! it never wakes.
 
+pub mod models;
 mod worker;
 
 use std::collections::{HashMap, VecDeque};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use cay_core::exec::gate::{ARM_DELAY, Answer, Press, ReplyEffect, on_reply};
 use cay_core::exec::step::{CardAnswer, TaskEvent, WorkerCmd};
 use cay_core::input::{HotkeyMachine, Input, Output, Phase, SESSION_SILENCE_DEFAULT};
+use cay_core::model::Line as ModelLine;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::reply::Reply as Heard;
 use cay_core::router::l0::{Context, L0Result, Rules, route};
@@ -31,6 +33,7 @@ use cay_skill_api::skill::{CancelToken, MemoryView, PreviewLine, UndoRecord, Ver
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
+use self::models::{FromModels, Link, ModelSetup, RouteAsk, Routed, ToModels};
 use self::worker::Job;
 use crate::island::{UiCommand, UiEvent};
 use crate::strings::{self, s};
@@ -63,6 +66,8 @@ pub struct Wiring {
     pub own_window: Option<WindowId>,
     pub hotkey: Chord,
     pub stop: Chord,
+    /// The model path. Without it (no data folder), only rule commands run.
+    pub models: Option<ModelSetup>,
 }
 
 /// A task the scheduler knows about, with what its worker told us.
@@ -116,6 +121,11 @@ pub struct Coord {
     last_island_input: Option<Instant>,
     stopping: bool,
     quit: bool,
+    models: Option<Link>,
+    /// Commands the model thread is routing, each with the window it was given over; a result for any
+    /// other was taken back.
+    routing: HashMap<u64, Option<WindowId>>,
+    next_route: u64,
 }
 
 impl Coord {
@@ -141,6 +151,15 @@ impl Coord {
             .windows
             .foreground()
             .filter(|f| Some(*f) != w.own_window);
+        let sched = Scheduler::new();
+        let models = w.models.and_then(|m| {
+            models::start(
+                m,
+                w.platform.clone(),
+                w.registry.clone(),
+                sched.model_grant(),
+            )
+        });
         let mut c = Coord {
             platform: w.platform,
             registry: w.registry,
@@ -151,7 +170,7 @@ impl Coord {
             commands: w.commands,
             own_window: w.own_window,
             machine: HotkeyMachine::new(SESSION_SILENCE_DEFAULT),
-            sched: Scheduler::new(),
+            sched,
             sched_wake: None,
             main_id: None,
             stop_id: None,
@@ -171,6 +190,9 @@ impl Coord {
             last_island_input: None,
             stopping: false,
             quit: false,
+            models,
+            routing: HashMap::new(),
+            next_route: 1,
         };
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
@@ -196,6 +218,7 @@ impl Coord {
         let mut windows = self.windows.clone();
         let commands = self.commands.clone();
         let tasks = self.task_events.clone();
+        let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
             let timer = match self.next_wake() {
                 Some(at) => after(at.saturating_duration_since(Instant::now())),
@@ -223,8 +246,17 @@ impl Coord {
                         self.on_task(e, Instant::now());
                     }
                 },
+                recv(from_models) -> m => match m {
+                    Ok(m) => self.on_models(m, Instant::now()),
+                    Err(_) => from_models = never(),
+                },
                 recv(timer) -> _ => self.on_timer(Instant::now()),
             }
+        }
+        // The children end with the model thread, before the process does.
+        if let Some(link) = self.models.take() {
+            let _ = link.tx.send(ToModels::Quit);
+            let _ = link.thread.join();
         }
     }
 
@@ -342,8 +374,13 @@ impl Coord {
                 self.machine_step(input, now);
             }
             UiCommand::ListeningToTyping => self.machine_step(Input::Esc, now),
-            // Rule commands leave Thinking at once; the model path will have work to cancel here.
-            UiCommand::CancelThinking => {}
+            UiCommand::CancelThinking => {
+                for (id, _) in self.routing.drain() {
+                    if let Some(link) = &self.models {
+                        let _ = link.tx.send(ToModels::Cancel(id));
+                    }
+                }
+            }
             UiCommand::Undo(task) => self.start_undo(task, now),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
@@ -362,6 +399,37 @@ impl Coord {
                 }
                 self.quit = true;
             }
+        }
+    }
+
+    /// What the model thread says. A route the user took back, or that a stop ended, counts for nothing.
+    pub fn on_models(&mut self, m: FromModels, now: Instant) {
+        match m {
+            FromModels::Routed { id, result } => {
+                let Some(target) = self.routing.remove(&id) else {
+                    return;
+                };
+                let line = match result {
+                    // Focus may have moved while it was routed; the command meant the window it began over.
+                    Routed::Plan(plan) => return self.submit(plan, target, now),
+                    Routed::Cancelled => return,
+                    Routed::NoSkill => strings::ERROR_NO_SKILL,
+                    Routed::NotUnderstood => strings::MISHEARD,
+                    Routed::TooSlow => strings::ERROR_TIMEOUT,
+                    Routed::Unavailable => strings::ERROR_MODELS_UNAVAILABLE,
+                };
+                self.say(s(line, &[]));
+            }
+            FromModels::Show(line) => {
+                let key = match line {
+                    ModelLine::GpuBusy => strings::STATUS_GPU_TIER2,
+                    ModelLine::SlowerMode => strings::STATUS_GPU_BUSY,
+                    ModelLine::MemoryLimit => strings::STATUS_MEMORY_LIMIT,
+                    ModelLine::NotInstalled(_) => return,
+                };
+                self.tell(UiEvent::Note(s(key, &[])));
+            }
+            FromModels::State(_) => {}
         }
     }
 
@@ -453,6 +521,7 @@ impl Coord {
                         // The microphone opens with the speech path. Over a card no listening island
                         // shows: the card stays, and a tap gives it focus.
                         self.esc_refused = false;
+                        self.to_models(ToModels::Press);
                         if self.cards.is_empty() {
                             self.tell(UiEvent::Listening { session: false });
                         }
@@ -462,6 +531,7 @@ impl Coord {
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
                     Output::StartSession => {
                         self.esc_refused = false;
+                        self.to_models(ToModels::Press);
                         self.tell(UiEvent::Listening { session: true });
                     }
                     Output::Finalise(u) => {
@@ -505,6 +575,8 @@ impl Coord {
     /// Every worker is told first, since both calls after it can wait: `release_all` behind a
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
+        self.routing.clear();
+        self.to_models(ToModels::StopAll);
         self.stopping = true;
         self.sched_do(SchedCmd::StopAll, now);
         self.stopping = false;
@@ -519,12 +591,44 @@ impl Coord {
         }
     }
 
+    fn to_models(&self, m: ToModels) {
+        if let Some(link) = &self.models {
+            // The thread gone means no model path: a route then says so through `route_model`.
+            let _ = link.tx.send(m);
+        }
+    }
+
     fn say_models_unavailable(&self) {
-        let line = s(strings::ERROR_MODELS_UNAVAILABLE, &[]);
+        self.say(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
+    }
+
+    /// An outcome with nothing to run: over a card it is a note, so the card stays.
+    fn say(&self, line: String) {
         if self.cards.is_empty() {
             self.tell(UiEvent::Error { line });
         } else {
             self.tell(UiEvent::Note(line));
+        }
+    }
+
+    /// The rules missed: the router child takes the command, under the scheduler's grant for a request
+    /// with no step. The result arrives through `on_models`.
+    fn route_model(&mut self, text: &str) {
+        let Some(link) = &self.models else {
+            self.say_models_unavailable();
+            return;
+        };
+        let id = self.next_route;
+        let ask = RouteAsk {
+            id,
+            transcript: transcript(text),
+            locks: self.sched.model_grant(),
+        };
+        if link.tx.send(ToModels::Route(ask)).is_ok() {
+            self.next_route += 1;
+            self.routing.insert(id, self.target);
+        } else {
+            self.say_models_unavailable();
         }
     }
 
@@ -545,24 +649,33 @@ impl Coord {
             ..Context::default()
         };
         match route(&transcript, &self.rules, &self.aliases, &ctx) {
-            L0Result::Plan(plan) => self.submit(plan, now),
-            L0Result::Reply(reply) => self.on_reply_line(reply, started, to_cards, now),
-            L0Result::ListPick(n) => self.on_reply_line(Heard::Number(n), started, to_cards, now),
+            L0Result::Plan(plan) => self.submit(plan, self.target, now),
+            L0Result::Reply(reply) => self.on_reply_line(text, reply, started, to_cards, now),
+            L0Result::ListPick(n) => {
+                self.on_reply_line(text, Heard::Number(n), started, to_cards, now)
+            }
             L0Result::Badge(_) | L0Result::Miss => {
-                // The text box left the island thinking, and the note goes under a card.
+                // The text box left the island thinking, and what comes back goes under a card.
                 if !to_cards && !self.cards.is_empty() {
                     self.tell(UiEvent::Hide);
                 }
-                self.say_models_unavailable();
+                self.route_model(text);
             }
         }
     }
 
-    fn on_reply_line(&mut self, reply: Heard, started: Instant, to_cards: bool, now: Instant) {
+    fn on_reply_line(
+        &mut self,
+        text: &str,
+        reply: Heard,
+        started: Instant,
+        to_cards: bool,
+        now: Instant,
+    ) {
         if !to_cards {
             // From the text box, where no card shows: not a reply, whatever it says.
             if self.cards.is_empty() {
-                self.say_models_unavailable();
+                self.route_model(text);
             } else {
                 self.tell(UiEvent::Hide);
             }
@@ -695,6 +808,7 @@ impl Coord {
             .cards
             .iter()
             .any(|c| matches!(c.accepts, Reply::Number(_)));
+        self.to_models(ToModels::Cards { pending: any });
         self.machine_step(Input::CardPending(any), now);
         self.machine_step(Input::QuestionOpen(question), now);
     }
@@ -705,7 +819,7 @@ impl Coord {
         id
     }
 
-    fn submit(&mut self, plan: Plan, now: Instant) {
+    fn submit(&mut self, plan: Plan, target: Option<WindowId>, now: Instant) {
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -722,17 +836,17 @@ impl Coord {
             title: titles.first().cloned().unwrap_or_default(),
             steps: titles,
         });
-        self.add_task(task, Job::Plan(plan), now);
+        self.add_task(task, Job::Plan(plan), target, now);
     }
 
-    fn add_task(&mut self, task: TaskId, job: Job, now: Instant) {
+    fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, now: Instant) {
         self.tasks.insert(
             task,
             Running {
                 to_worker: None,
                 cancel: CancelToken::new(),
                 job: Some(job),
-                target: self.target,
+                target,
                 why: None,
                 unsure: None,
                 undo: None,
@@ -769,7 +883,7 @@ impl Coord {
             title: s(strings::UNDOING, &[]),
             steps: vec![s(strings::UNDOING, &[])],
         });
-        self.add_task(new, Job::Undo(skill, record), now);
+        self.add_task(new, Job::Undo(skill, record), self.target, now);
     }
 
     /// A display change waits to be kept. With one already waiting, the way back stays the oldest:

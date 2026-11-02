@@ -605,6 +605,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `error_not_found` | I can't find {name} on this account. |
 | `error_timeout` | That took too long, so I stopped. Nothing was changed. |
 | `status_gpu_busy` | GPU busy: slower mode |
+| `status_gpu_tier2` | GPU busy |
+| `status_memory_limit` | memory limit: slower mode |
 | `status_game` | game mode |
 | `status_not_game` | this isn't a game |
 | `status_update` | update ready |
@@ -617,6 +619,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `thinking_reread` | re-reading |
 | `warming_up` | Warming up; try again in a moment |
 | `error_models_unavailable` | Models aren't available; rule commands still work |
+| `error_no_skill` | I can't do that yet. |
 | `error_rdp_display` | Display changes aren't available over Remote Desktop. |
 | `status_low_disk` | low disk ({free} free) |
 | `status_no_mic` | no mic |

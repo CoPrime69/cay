@@ -1,0 +1,872 @@
+//! The model thread: owns the lifecycle `Driver`, the GPU queue and each stream's HTTP thread, so a
+//! launch, a VRAM reading or a slow child never holds up the coordinator (docs/architecture.md,
+//! "Coordinator"). It talks to the coordinator through two channels and waits only in `select!`, with a
+//! timer only while the queue has a deadline or the machine wants its tick, so Dormant has no wakeups.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use cay_core::gpu::{
+    self, Action, CallKind, GpuOutcome, GpuQueue, GpuRequest, PARTIAL_CADENCE, ReqId,
+};
+use cay_core::grammar::{LocalNow, Mode, Request, build};
+use cay_core::llm::{CancelToken, ChatRequest, ChildClient, StopReason};
+use cay_core::model::{
+    Child, Command, Driver, Event, Lifecycle, Line, Machine, ModelCfg, Placement, WakeReason,
+};
+use cay_core::prompt;
+use cay_core::router::l2::{self, Attempt, Verdict};
+use cay_core::skills::SkillRegistry;
+use cay_platform::{LaunchSpec, Platform};
+use cay_skill_api::lock::HeldLocks;
+use cay_skill_api::plan::{Plan, PlanSource};
+use cay_skill_api::text::Transcript;
+use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
+
+use crate::install::{Installed, Layout, Manifest, Verified};
+
+/// How long a route may take once its stream starts, on the GPU and on the CPU, where the first
+/// request also reads the whole prefix (est.).
+const ROUTE_ON_GPU: Duration = Duration::from_secs(5);
+const ROUTE_ON_CPU: Duration = Duration::from_secs(30);
+/// How long a child may take to answer its first health check (est.).
+const LOAD_LIMIT: Duration = Duration::from_secs(120);
+const HEALTH_EVERY: Duration = Duration::from_millis(100);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
+/// Health checks before a child that lost a connection or missed a deadline counts as hung.
+const PROBES: usize = 3;
+const TICK: Duration = Duration::from_secs(1);
+/// What the fine-tune trained on, byte for byte: every skill, whichever `cay.exe` can run yet. A line for
+/// one it can't is not read, and the grammar's retry then chooses among those it can.
+const TRAINED_PREFIX: &str = include_str!("../../../../evals/router/prefix.txt");
+
+/// What a command needs from the model path, and where its files are.
+pub struct ModelSetup {
+    pub layout: Layout,
+    pub manifest: Manifest,
+    pub cfg: ModelCfg,
+    /// `cay.exe`'s own pid, which the RAM cap counts.
+    pub own_pid: u32,
+}
+
+/// One command the rules missed.
+pub struct RouteAsk {
+    pub id: u64,
+    pub transcript: Transcript,
+    /// The scheduler's grant for a request with no step behind it.
+    pub locks: Arc<HeldLocks>,
+}
+
+pub enum ToModels {
+    /// The hotkey went down: warm up now, so the command that follows finds the models ready.
+    Press,
+    Route(RouteAsk),
+    /// The user took the command back.
+    Cancel(u64),
+    StopAll,
+    Cards {
+        pending: bool,
+    },
+    Quit,
+}
+
+/// How a route ended.
+#[derive(Debug, PartialEq)]
+pub enum Routed {
+    Plan(Plan),
+    /// The model says no skill fits.
+    NoSkill,
+    /// No line that parses, even under the grammar. Nothing runs.
+    NotUnderstood,
+    TooSlow,
+    /// No router is installed or none could start.
+    Unavailable,
+    Cancelled,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum FromModels {
+    Routed {
+        id: u64,
+        result: Routed,
+    },
+    /// A status line for the island.
+    Show(Line),
+    /// The lifecycle moved; nothing in the coordinator depends on it, the tests do.
+    State(Lifecycle),
+}
+
+/// The coordinator's end of the model thread.
+pub struct Link {
+    pub tx: Sender<ToModels>,
+    pub rx: Receiver<FromModels>,
+    pub thread: thread::JoinHandle<()>,
+}
+
+/// Starts the model thread. `None` only if the OS refuses a thread: rule commands still work.
+pub fn start(
+    setup: ModelSetup,
+    platform: Arc<Platform>,
+    reg: Arc<SkillRegistry>,
+    grant: Arc<HeldLocks>,
+) -> Option<Link> {
+    let (tx, asks) = unbounded();
+    let (to_coord, rx) = unbounded();
+    let thread = thread::Builder::new()
+        .name("models".into())
+        .spawn(move || run(setup, &platform, reg, grant, asks, to_coord))
+        .ok()?;
+    Some(Link { tx, rx, thread })
+}
+
+fn run(
+    setup: ModelSetup,
+    platform: &Platform,
+    reg: Arc<SkillRegistry>,
+    grant: Arc<HeldLocks>,
+    asks: Receiver<ToModels>,
+    to_coord: Sender<FromModels>,
+) {
+    let installed = Rc::new(RefCell::new(Installed::scan(
+        &setup.layout,
+        &setup.manifest,
+    )));
+    let router_merged = Rc::new(Cell::new(false));
+    let line = {
+        let installed = installed.clone();
+        let router_merged = router_merged.clone();
+        let (layout, manifest) = (setup.layout.clone(), setup.manifest.clone());
+        let seen = RefCell::new(Verified::default());
+        // An empty line counts as a failed load: never a default in its place, and never a file that
+        // failed its hash. The file a router starts on decides the prefix it reads later.
+        move |spec: &cay_core::model::ChildSpec| -> LaunchSpec {
+            let installed = installed.borrow();
+            if spec.kind == Child::Router {
+                router_merged.set(installed.merged);
+            }
+            installed
+                .verified_line(
+                    spec,
+                    &layout,
+                    &manifest,
+                    &*platform.crypto,
+                    &mut seen.borrow_mut(),
+                )
+                .unwrap_or_default()
+        }
+    };
+    let now = Instant::now();
+    let machine = Machine::new(setup.cfg, installed.borrow().components(), now);
+    let (inner_tx, inner) = unbounded();
+    let mut h = Host {
+        driver: Driver::new(machine, platform, setup.own_pid, line),
+        queue: GpuQueue::new(PARTIAL_CADENCE),
+        installed,
+        router_merged,
+        layout: setup.layout,
+        manifest: setup.manifest,
+        plain_prefix: prompt::plain::prefix(reg.manifests()).into(),
+        trained_prefix: TRAINED_PREFIX.into(),
+        prefix_of: BTreeMap::new(),
+        reg,
+        grant,
+        to_coord,
+        inner: inner_tx,
+        watched: BTreeMap::new(),
+        loaded: BTreeSet::new(),
+        pending: VecDeque::new(),
+        routes: HashMap::new(),
+        prefix_reads: HashMap::new(),
+        replies: HashMap::new(),
+        active: None,
+        next_tick: None,
+        todo: VecDeque::new(),
+    };
+    loop {
+        let timer = match h.next_wake() {
+            Some(at) => after(at.saturating_duration_since(Instant::now())),
+            None => never(),
+        };
+        select! {
+            recv(asks) -> m => match m {
+                Ok(ToModels::Quit) | Err(_) => break,
+                Ok(m) => h.on_ask(m, Instant::now()),
+            },
+            recv(inner) -> e => {
+                if let Ok(e) = e {
+                    h.on_inner(e, Instant::now());
+                }
+            },
+            recv(timer) -> _ => h.on_timer(Instant::now()),
+        }
+    }
+    // Dropping the driver ends every child; a stream open on one ends with it.
+    if let Some((_, cancel)) = h.active.take() {
+        cancel.cancel();
+    }
+    for (_, stop) in h.watched.values() {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What a request sends. Owned, so its stream can run on a thread of its own.
+enum Body {
+    /// Reads the prefix into the child's cache, so every route finds it there.
+    Prefix(Arc<str>),
+    Route {
+        prefix: Arc<str>,
+        suffix: String,
+        grammar: Option<String>,
+    },
+}
+
+impl Body {
+    fn chat(&self) -> ChatRequest<'_> {
+        match self {
+            Body::Prefix(prefix) => ChatRequest::slot_build(prefix),
+            Body::Route {
+                prefix,
+                suffix,
+                grammar: Some(g),
+            } => ChatRequest::route(prefix, suffix, g),
+            Body::Route {
+                prefix,
+                suffix,
+                grammar: None,
+            } => ChatRequest::route_free(prefix, suffix),
+        }
+    }
+}
+
+/// A route in the queue.
+struct Route {
+    ask: RouteAsk,
+    attempt: Attempt,
+    child: Child,
+    /// Set when the user took it back while it ran, so what it returns counts for nothing.
+    cancelled: bool,
+}
+
+/// What a stream brought back before it ended.
+struct Reply {
+    text: String,
+    margin: f32,
+}
+
+enum Inner {
+    Stream {
+        id: ReqId,
+        outcome: GpuOutcome,
+        reply: Reply,
+    },
+    /// A child answered its first health check.
+    Loaded {
+        child: Child,
+        pid: u32,
+    },
+    LoadTimedOut {
+        child: Child,
+        pid: u32,
+    },
+    Exited(u32),
+    /// A health probe's answer after a lost connection or a missed deadline.
+    Probed {
+        child: Child,
+        pid: u32,
+        up: bool,
+    },
+}
+
+struct Host<'p> {
+    driver: Driver<'p>,
+    queue: GpuQueue<Arc<Body>>,
+    installed: Rc<RefCell<Installed>>,
+    /// The running router's file has the fine-tune merged in. A scan since it started doesn't change it.
+    router_merged: Rc<Cell<bool>>,
+    layout: Layout,
+    manifest: Manifest,
+    reg: Arc<SkillRegistry>,
+    /// What a router that was not fine-tuned reads, and what one that was.
+    plain_prefix: Arc<str>,
+    trained_prefix: Arc<str>,
+    /// The prefix each running router was given when it loaded.
+    prefix_of: BTreeMap<Child, Arc<str>>,
+    /// The scheduler's grant for requests with no step behind them.
+    grant: Arc<HeldLocks>,
+    to_coord: Sender<FromModels>,
+    inner: Sender<Inner>,
+    /// Each running child's pid, with the flag that stops its load watcher.
+    watched: BTreeMap<Child, (u32, Arc<AtomicBool>)>,
+    /// Children ready for a route: they answer their health check and hold the prefix.
+    loaded: BTreeSet<Child>,
+    /// Routes waiting for a router to load.
+    pending: VecDeque<RouteAsk>,
+    routes: HashMap<ReqId, Route>,
+    /// Requests reading the prefix into a child that just loaded.
+    prefix_reads: HashMap<ReqId, Child>,
+    replies: HashMap<ReqId, Reply>,
+    active: Option<(ReqId, CancelToken)>,
+    next_tick: Option<Instant>,
+    /// What the queue said to do, drained one at a time so a step can add more.
+    todo: VecDeque<Action>,
+}
+
+impl Host<'_> {
+    fn next_wake(&mut self) -> Option<Instant> {
+        if !self.driver.machine().needs_tick() {
+            self.next_tick = None;
+        } else if self.next_tick.is_none() {
+            self.next_tick = Some(Instant::now() + TICK);
+        }
+        [self.queue.next_wake(), self.next_tick]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn on_timer(&mut self, now: Instant) {
+        self.todo.extend(self.queue.tick(now));
+        if self.next_tick.is_some_and(|t| now >= t) {
+            self.next_tick = Some(now + TICK);
+            self.feed(now, Event::Tick);
+        }
+        self.settle(now);
+    }
+
+    fn on_ask(&mut self, m: ToModels, now: Instant) {
+        match m {
+            ToModels::Press => {
+                if self.rescan(now) {
+                    self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+                    self.feed(now, Event::CommandDone);
+                }
+            }
+            ToModels::Route(ask) => {
+                if self.rescan(now) {
+                    self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+                    self.pending.push_back(ask);
+                } else {
+                    self.reply(ask.id, Routed::Unavailable);
+                }
+            }
+            ToModels::Cancel(id) => self.cancel(id, now),
+            ToModels::StopAll => {
+                let ids: Vec<u64> = self.pending.iter().map(|a| a.id).collect();
+                for id in ids {
+                    self.cancel(id, now);
+                }
+                for r in self.routes.values_mut() {
+                    r.cancelled = true;
+                }
+                self.todo.extend(self.queue.abort_all());
+            }
+            ToModels::Cards { pending } => self.feed(now, Event::Cards { pending }),
+            ToModels::Quit => {}
+        }
+        self.settle(now);
+    }
+
+    fn on_inner(&mut self, e: Inner, now: Instant) {
+        match e {
+            Inner::Stream { id, outcome, reply } => {
+                let child = self
+                    .routes
+                    .get(&id)
+                    .map(|r| r.child)
+                    .or_else(|| self.prefix_reads.get(&id).copied());
+                if outcome == GpuOutcome::ChildGone
+                    && let Some(child) = child
+                {
+                    self.probe(child);
+                }
+                if self.routes.contains_key(&id) {
+                    self.replies.insert(id, reply);
+                }
+                self.active = self.active.take().filter(|(a, _)| *a != id);
+                self.todo.extend(self.queue.on_finished(id, outcome, now));
+            }
+            Inner::Loaded { child, pid } => {
+                if self.is_current(child, pid) {
+                    self.queue.child_up(child);
+                    // `--fit off -ngl all` loads every layer on the GPU or fails to load, so a child
+                    // that answers is whole. Reading its offload line needs output capture.
+                    self.feed(
+                        now,
+                        Event::LoadFinished {
+                            child,
+                            full_offload: true,
+                        },
+                    );
+                    if self.is_current(child, pid) {
+                        self.read_prefix(child, now);
+                    }
+                }
+            }
+            Inner::LoadTimedOut { child, pid } => {
+                if self.is_current(child, pid) {
+                    self.feed(now, Event::LoadFailed(child));
+                }
+            }
+            Inner::Exited(pid) => {
+                let notices = self.driver.process_exited(now, pid);
+                self.after_machine(notices, now);
+            }
+            Inner::Probed { child, pid, up } => {
+                if self.is_current(child, pid) {
+                    if up {
+                        self.queue.child_up(child);
+                        // If this was its prefix read, the first route reads the prefix instead.
+                        self.loaded.insert(child);
+                    } else {
+                        self.feed(now, Event::ChildHung(child));
+                    }
+                }
+            }
+        }
+        self.settle(now);
+    }
+
+    fn is_current(&self, child: Child, pid: u32) -> bool {
+        self.watched.get(&child).is_some_and(|(p, _)| *p == pid)
+    }
+
+    /// Reads the data folder again, so a download finished while Cay runs counts at the next command,
+    /// and tells the machine what changed. Returns whether any router can run.
+    fn rescan(&mut self, now: Instant) -> bool {
+        let fresh = Installed::scan(&self.layout, &self.manifest);
+        let (old, new) = (self.installed.borrow().components(), fresh.components());
+        let can = fresh.can_route();
+        *self.installed.borrow_mut() = fresh;
+        for c in new.difference(&old) {
+            self.feed(
+                now,
+                Event::Installed {
+                    component: *c,
+                    installed: true,
+                },
+            );
+        }
+        for c in old.difference(&new) {
+            self.feed(
+                now,
+                Event::Installed {
+                    component: *c,
+                    installed: false,
+                },
+            );
+        }
+        can
+    }
+
+    fn feed(&mut self, now: Instant, ev: Event) {
+        let notices = self.driver.handle(now, ev);
+        self.after_machine(notices, now);
+    }
+
+    fn after_machine(&mut self, notices: Vec<Command>, now: Instant) {
+        for n in notices {
+            match n {
+                // Only rule commands work without a router, and a route says so when it asks. The
+                // speech models have no path to run on yet.
+                Command::Show(Line::NotInstalled(_)) => {}
+                Command::Show(line) => self.tell(FromModels::Show(line)),
+                Command::Changed { to, .. } => self.tell(FromModels::State(to)),
+                _ => {}
+            }
+        }
+        self.sync_children(now);
+    }
+
+    /// Notices children that came and went. A new one gets an exit watcher and a load watcher; one
+    /// that went takes its requests with it, and nothing is sent to its name until a new one answers.
+    fn sync_children(&mut self, now: Instant) {
+        let gone: Vec<Child> = self
+            .watched
+            .iter()
+            .filter(|(c, (pid, _))| self.driver.pid(**c) != Some(*pid))
+            .map(|(c, _)| *c)
+            .collect();
+        for c in gone {
+            if let Some((_, stop)) = self.watched.remove(&c) {
+                stop.store(true, Ordering::Relaxed);
+            }
+            self.loaded.remove(&c);
+            self.todo.extend(self.queue.child_gone(c, now));
+        }
+        let signals = self.driver.exit_signals();
+        let specs: Vec<Child> = self.driver.machine().children().map(|s| s.kind).collect();
+        for child in specs {
+            let Some(pid) = self.driver.pid(child) else {
+                continue;
+            };
+            if self.watched.contains_key(&child) {
+                continue;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            self.watched.insert(child, (pid, stop.clone()));
+            if let Some((_, rx)) = signals.iter().find(|(p, _)| *p == pid).cloned() {
+                let tx = self.inner.clone();
+                let _ = thread::Builder::new()
+                    .name("child-exit".into())
+                    .spawn(move || {
+                        if rx.recv().is_ok() {
+                            let _ = tx.send(Inner::Exited(pid));
+                        }
+                    });
+            }
+            if let Some(client) = self.driver.client(child).cloned() {
+                let tx = self.inner.clone();
+                let _ = thread::Builder::new()
+                    .name("child-load".into())
+                    .spawn(move || watch_load(&client, child, pid, &stop, &tx));
+            }
+        }
+    }
+
+    /// After anything changed: carries out what the queue said, then gives waiting routes a router.
+    fn settle(&mut self, now: Instant) {
+        loop {
+            while let Some(a) = self.todo.pop_front() {
+                self.act(a, now);
+            }
+            self.flush(now);
+            if self.todo.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// The router of the current state; the bool says whether it has loaded.
+    fn router(&self) -> Option<(Child, bool)> {
+        let child = self
+            .driver
+            .machine()
+            .children()
+            .map(|s| s.kind)
+            .find(|c| matches!(c, Child::Router | Child::SmallRouter))?;
+        Some((child, self.loaded.contains(&child)))
+    }
+
+    fn flush(&mut self, now: Instant) {
+        if self.pending.is_empty() {
+            return;
+        }
+        match self.router() {
+            Some((child, true)) => {
+                while let Some(ask) = self.pending.pop_front() {
+                    self.submit(ask, Attempt::Free, child, now);
+                }
+            }
+            Some((_, false)) => {}
+            // Warming found nothing it could run, or every launch failed.
+            None => {
+                while let Some(ask) = self.pending.pop_front() {
+                    self.finish(ask.id, Routed::Unavailable, now);
+                }
+            }
+        }
+    }
+
+    /// A router that just loaded reads the prefix before any route, so the first command is as fast
+    /// as the rest and reads the same cached state: a greedy reply can differ between a prefix read
+    /// with the command and one read before it. Routes wait for this, however it ends.
+    fn read_prefix(&mut self, child: Child, now: Instant) {
+        if !matches!(child, Child::Router | Child::SmallRouter) {
+            self.loaded.insert(child);
+            return;
+        }
+        // The small router has no fine-tune yet, and a file on disk may be newer than the running child,
+        // so what counts is the file it started on.
+        let trained = child == Child::Router && self.router_merged.get();
+        let prefix = if trained {
+            self.trained_prefix.clone()
+        } else {
+            self.plain_prefix.clone()
+        };
+        self.prefix_of.insert(child, prefix.clone());
+        let req = GpuRequest::new(
+            CallKind::SlotBuild,
+            false,
+            None,
+            Arc::new(Body::Prefix(prefix)),
+            self.deadline(child),
+            child,
+            self.grant.clone(),
+        );
+        let (id, actions) = self.queue.submit(req, now);
+        self.prefix_reads.insert(id, child);
+        self.todo.extend(actions);
+    }
+
+    fn deadline(&self, child: Child) -> Duration {
+        if self.placement(child) == Placement::Gpu {
+            ROUTE_ON_GPU
+        } else {
+            ROUTE_ON_CPU
+        }
+    }
+
+    fn request<'a>(ask: &'a RouteAsk) -> Request<'a> {
+        Request {
+            transcript: &ask.transcript,
+            list: None,
+            mode: Mode::Route {
+                chain: true,
+                triggers: false,
+            },
+            bridge: false,
+            // No shipped skill takes a clock time yet, so the local offset isn't read.
+            now: LocalNow {
+                utc: SystemTime::now(),
+                offset_s: 0,
+            },
+        }
+    }
+
+    fn submit(&mut self, ask: RouteAsk, attempt: Attempt, child: Child, now: Instant) {
+        let grammar = (attempt == Attempt::Grammar)
+            .then(|| build(self.reg.manifests(), &Self::request(&ask)));
+        let body = Arc::new(Body::Route {
+            prefix: self
+                .prefix_of
+                .get(&child)
+                .unwrap_or(&self.plain_prefix)
+                .clone(),
+            suffix: prompt::suffix(&ask.transcript, None),
+            grammar,
+        });
+        let deadline = self.deadline(child);
+        let locks = ask.locks.clone();
+        let req = GpuRequest::new(CallKind::Route, true, None, body, deadline, child, locks);
+        let (id, actions) = self.queue.submit(req, now);
+        self.routes.insert(
+            id,
+            Route {
+                ask,
+                attempt,
+                child,
+                cancelled: false,
+            },
+        );
+        self.todo.extend(actions);
+    }
+
+    fn placement(&self, child: Child) -> Placement {
+        self.driver
+            .machine()
+            .children()
+            .find(|s| s.kind == child)
+            .map_or(Placement::Cpu, |s| s.on)
+    }
+
+    fn act(&mut self, a: Action, now: Instant) {
+        match a {
+            Action::Start { id, child, .. } => self.start_stream(id, child, now),
+            Action::Cancel { id } => {
+                if let Some((_, cancel)) = self.active.as_ref().filter(|(a, _)| *a == id) {
+                    cancel.cancel();
+                }
+            }
+            Action::Finished { id, outcome } => self.on_finished(id, outcome, now),
+            // Its stream ends at the same deadline; whether the child is still there is the probe's.
+            Action::DeadlineMissed { child, .. } => self.probe(child),
+        }
+    }
+
+    fn start_stream(&mut self, id: ReqId, child: Child, now: Instant) {
+        let body = self.queue.active_body(id).cloned();
+        let deadline = self.queue.active_deadline(id);
+        let client = self.driver.client(child).cloned();
+        let (Some(body), Some(deadline), Some(client)) = (body, deadline, client) else {
+            self.todo
+                .extend(self.queue.on_finished(id, GpuOutcome::ChildGone, now));
+            return;
+        };
+        let cancel = CancelToken::new();
+        self.active = Some((id, cancel.clone()));
+        let tx = self.inner.clone();
+        let spawned = thread::Builder::new()
+            .name("http-router".into())
+            .spawn(move || {
+                let mut reply = Reply {
+                    text: String::new(),
+                    margin: 0.0,
+                };
+                let mut first = true;
+                let req = body.chat();
+                let outcome = gpu::run(&client, &req, deadline, &cancel, &mut |c| {
+                    if first {
+                        if let Some(p) = c.probs.first() {
+                            reply.margin = l2::margin(Some(p));
+                        }
+                        first = c.text.0.is_empty();
+                    }
+                    reply.text.push_str(&c.text.0);
+                });
+                let _ = tx.send(Inner::Stream { id, outcome, reply });
+            });
+        if spawned.is_err() {
+            self.todo
+                .extend(self.queue.on_finished(id, GpuOutcome::ChildGone, now));
+        }
+    }
+
+    /// The driver's rule: a lost connection doesn't prove the child died, so ask `/health`. An answer
+    /// brings it back into the queue; silence counts as hung, which respawns it on the next use.
+    fn probe(&self, child: Child) {
+        let (Some(client), Some((pid, _))) =
+            (self.driver.client(child).cloned(), self.watched.get(&child))
+        else {
+            return;
+        };
+        let pid = *pid;
+        let tx = self.inner.clone();
+        let _ = thread::Builder::new()
+            .name("child-probe".into())
+            .spawn(move || {
+                let mut up = false;
+                for _ in 0..PROBES {
+                    up = client.health(HEALTH_TIMEOUT).is_ok();
+                    if up {
+                        break;
+                    }
+                    thread::sleep(HEALTH_TIMEOUT);
+                }
+                let _ = tx.send(Inner::Probed { child, pid, up });
+            });
+    }
+
+    fn on_finished(&mut self, id: ReqId, outcome: GpuOutcome, now: Instant) {
+        // Ended here while its stream still runs (its child went): drop the connection.
+        if let Some((_, cancel)) = self.active.as_ref().filter(|(a, _)| *a == id) {
+            cancel.cancel();
+        }
+        self.active = self.active.take().filter(|(a, _)| *a != id);
+        let reply = self.replies.remove(&id);
+        if let Some(child) = self.prefix_reads.remove(&id) {
+            // A child that went keeps nothing here; `sync_children` and the probe decide about it.
+            if outcome != GpuOutcome::ChildGone && self.watched.contains_key(&child) {
+                self.loaded.insert(child);
+            }
+            return;
+        }
+        let Some(route) = self.routes.remove(&id) else {
+            return;
+        };
+        let Route {
+            ask,
+            attempt,
+            child,
+            cancelled,
+        } = route;
+        if cancelled {
+            self.finish(ask.id, Routed::Cancelled, now);
+            return;
+        }
+        let result = match outcome {
+            GpuOutcome::Done(done) => {
+                let reply = reply.unwrap_or(Reply {
+                    text: String::new(),
+                    margin: 0.0,
+                });
+                match self.read(&ask, &reply, done.stop, child, attempt) {
+                    Verdict::Plan(plan) => Routed::Plan(plan),
+                    Verdict::NoSkill => Routed::NoSkill,
+                    Verdict::GiveUp => Routed::NotUnderstood,
+                    Verdict::Retry => {
+                        self.submit(ask, Attempt::Grammar, child, now);
+                        return;
+                    }
+                }
+            }
+            GpuOutcome::Aborted { .. } => Routed::Cancelled,
+            GpuOutcome::Timeout => Routed::TooSlow,
+            GpuOutcome::ChildGone | GpuOutcome::NoLock | GpuOutcome::Dropped => Routed::Unavailable,
+            // The child refused this request, and the same request may yet pass under the grammar.
+            GpuOutcome::Failed(_) if attempt == Attempt::Free => {
+                self.submit(ask, Attempt::Grammar, child, now);
+                return;
+            }
+            GpuOutcome::Failed(_) => Routed::NotUnderstood,
+        };
+        self.finish(ask.id, result, now);
+    }
+
+    fn read(
+        &self,
+        ask: &RouteAsk,
+        reply: &Reply,
+        stop: StopReason,
+        child: Child,
+        attempt: Attempt,
+    ) -> Verdict {
+        let backend = self.installed.borrow().backend(self.placement(child));
+        let source = PlanSource::L2 {
+            margin: reply.margin,
+            backend,
+        };
+        l2::read(
+            &reply.text,
+            stop,
+            self.reg.manifests(),
+            &Self::request(ask),
+            source,
+            attempt,
+        )
+    }
+
+    fn cancel(&mut self, id: u64, now: Instant) {
+        if let Some(at) = self.pending.iter().position(|a| a.id == id) {
+            self.pending.remove(at);
+            self.finish(id, Routed::Cancelled, now);
+            return;
+        }
+        let running = self
+            .routes
+            .iter_mut()
+            .find(|(_, r)| r.ask.id == id)
+            .map(|(req, r)| {
+                r.cancelled = true;
+                *req
+            });
+        if let Some(req) = running {
+            self.todo.extend(self.queue.abort(req));
+        }
+    }
+
+    /// A route that reached the machine is over: its `Wake` is balanced here.
+    fn finish(&mut self, id: u64, result: Routed, now: Instant) {
+        self.reply(id, result);
+        self.feed(now, Event::CommandDone);
+    }
+
+    fn reply(&self, id: u64, result: Routed) {
+        self.tell(FromModels::Routed { id, result });
+    }
+
+    fn tell(&self, m: FromModels) {
+        // The coordinator gone means the app is ending.
+        let _ = self.to_coord.send(m);
+    }
+}
+
+/// Asks `/health` until the child answers or the limit passes. A loading child answers 503.
+fn watch_load(client: &ChildClient, child: Child, pid: u32, stop: &AtomicBool, tx: &Sender<Inner>) {
+    let start = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if client.health(HEALTH_TIMEOUT).is_ok() {
+            let _ = tx.send(Inner::Loaded { child, pid });
+            return;
+        }
+        if start.elapsed() >= LOAD_LIMIT {
+            let _ = tx.send(Inner::LoadTimedOut { child, pid });
+            return;
+        }
+        thread::sleep(HEALTH_EVERY);
+    }
+}

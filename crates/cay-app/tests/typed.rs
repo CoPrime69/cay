@@ -42,6 +42,7 @@ fn app(prepare: impl FnOnce(&Fakes)) -> App {
         own_window: None,
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
+        models: None,
     });
     App {
         f,

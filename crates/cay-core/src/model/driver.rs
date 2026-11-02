@@ -116,6 +116,10 @@ impl<'p> Driver<'p> {
             priority: spec.priority,
             ..(self.launch_line)(spec)
         };
+        // No line: this PC can't start it, or its files failed their hash. A failed load, never a launch.
+        if line.exe.as_os_str().is_empty() {
+            return false;
+        }
         let client = if spec.kind == Child::Stt {
             None
         } else {
