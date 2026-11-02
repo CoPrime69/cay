@@ -194,6 +194,7 @@ fn manifest() -> Manifest {
         router: p("router.gguf", 3),
         small_router: p("small.gguf", 2),
         merged_router: None,
+        speech: None,
         cpu: vec![p("cpu.zip", 1)],
         cuda: vec![p("cuda.zip", 1)],
         vulkan: vec![],
