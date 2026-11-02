@@ -2,6 +2,8 @@
 //! call adds (docs/training.md, "The router's prompt"). The fine-tune trains on exactly these bytes.
 //! `evals/router/prefix.txt` holds the current prefix for the Python tools, and a test keeps it equal.
 
+pub mod plain;
+
 use std::fmt::Write as _;
 
 use cay_skill_api::manifest::{ArgKind, ArgSpec, Manifest, ManifestSet};

@@ -182,7 +182,12 @@ fn what_the_router_says_with_and_without_the_grammar() {
     eprintln!("loaded {:?} in {:?}", spec.kind, start.elapsed());
     let (registry, _, _) = builtin();
     let set = registry.manifests();
-    let prefix = prompt::prefix(set);
+    // The trained prefix on request, for trying a fine-tuned router or comparing an unmodified one.
+    let prefix = if std::env::var_os("CAY_TRAINED_PREFIX").is_some() {
+        include_str!("../../../evals/router/prefix.txt").to_string()
+    } else {
+        prompt::plain::prefix(set)
+    };
     let ask = |req: &ChatRequest| {
         let t = Instant::now();
         let mut text = String::new();
@@ -200,7 +205,7 @@ fn what_the_router_says_with_and_without_the_grammar() {
     eprintln!("prefix read: {:?}", read.1);
     for command in COMMANDS {
         let t = transcript(command);
-        let suffix = l2::suffix(&t);
+        let suffix = prompt::suffix(&t, None);
         let req = Request {
             transcript: &t,
             list: None,

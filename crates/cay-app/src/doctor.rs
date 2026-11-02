@@ -15,6 +15,9 @@ const NO_MERGED: &str = "Note: the fine-tuned router isn't ready yet, so Cay use
 router. Commands the rules don't know may route less well, and a later run fetches the fine-tuned \
 one.";
 
+const CUDA_NOTICE: &str = "The CUDA build includes NVIDIA software (the CUDA runtime and cuBLAS) under \
+NVIDIA's CUDA EULA, fetched from llama.cpp's own release.";
+
 /// One thing to bring in.
 enum Item<'m> {
     Model(&'m Pinned),
@@ -102,6 +105,12 @@ fn list(
     }
     if manifest.merged_router.is_none() {
         writeln!(out, "{NO_MERGED}")?;
+    }
+    if items
+        .iter()
+        .any(|i| matches!(i, Item::Build(Build::Cuda, _)))
+    {
+        writeln!(out, "{CUDA_NOTICE}")?;
     }
     if missing > 0 {
         writeln!(out, "To fetch: {}", gib(missing))?;
@@ -333,6 +342,7 @@ mod tests {
         assert!(text.contains("from huggingface.co"), "{text}");
         assert!(text.contains("from github.com"), "{text}");
         assert!(text.contains("To fetch: 2.18 GB"), "{text}");
+        assert!(text.contains("NVIDIA's CUDA EULA"), "{text}");
     }
 
     #[test]
@@ -341,6 +351,7 @@ mod tests {
         let text = listed(&Layout { root }, &Manifest::shipped(), &[]);
         assert!(!text.contains("1.7B"), "{text}");
         assert!(!text.contains("cuda"), "{text}");
+        assert!(!text.contains("EULA"), "{text}");
         assert!(text.contains("0.6B"), "{text}");
     }
 

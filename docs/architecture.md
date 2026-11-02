@@ -888,9 +888,12 @@ grammar lets the model emit only lines the parser reads.
   request's local clock shows it.
 - **The one gap.** The grammar cannot order a span's two ends, so `5-3` passes it; the parser
   refuses it, and the reply counts as no plan.
-- **The model's reply.** `cay-core::prompt` builds the prefix from the manifests: the instructions, each
-  skill's id, summary and arguments, and its examples with their lines, read through its patterns (one
-  no pattern fits is left out). `router::l2` numbers the words for the suffix and reads the reply. A line
+- **The model's prompt.** A fine-tuned router reads the prefix it trained on, `evals/router/prefix.txt`
+  (docs/training.md, "The router's prompt"). An unmodified one, which writes no route line under that
+  prefix (measured on the 1.7B: 0 of 15 commands), reads `prompt::plain`: only the skills `cay.exe` can run, each with its
+  examples' lines, read through its patterns (an example no pattern fits is left out). A router gets its
+  prefix once, when it loads.
+- **The model's reply.** `router::l2` reads the reply. A line
   is decoded first with no grammar and parsed; one that does not parse, or that its token cap cut off, is
   decoded once more under the grammar; a second failure says "I didn't get that." and nothing runs from an
   unparsed line. `-` is an answer and is not retried. This is the slow-grammar rule's chosen path, on from

@@ -1,10 +1,9 @@
-//! The model router's reading of a reply (docs/architecture.md, "Route lines"): the suffix it is sent,
-//! the margin it had, and what a returned line means. A line is decoded first with no grammar; one that
+//! The model router's reading of a reply (docs/architecture.md, "Route lines"): the margin it had and
+//! what a returned line means. A line is decoded first with no grammar; one that
 //! does not parse is decoded once more under the grammar, and nothing is acted on from an unparsed line.
 
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
-use cay_skill_api::text::Transcript;
 
 use crate::grammar::{ParseError, Request, parse_plan};
 use crate::llm::{StopReason, TokenProbs};
@@ -28,17 +27,6 @@ pub enum Verdict {
     Retry,
     /// The grammar's decode did not parse either: say so, never loop.
     GiveUp,
-}
-
-/// The command with each word numbered from 1, as the line's spans count them.
-pub fn suffix(t: &Transcript) -> String {
-    let words: Vec<String> = t
-        .words
-        .iter()
-        .enumerate()
-        .map(|(n, w)| format!("{}:{}", n + 1, w.w))
-        .collect();
-    format!("transcript: {}", words.join(" "))
 }
 
 /// How far the first token's choice stood above the next best, as a probability difference. 1.0 when
@@ -86,7 +74,7 @@ mod tests {
 
     use cay_skill_api::manifest::Manifest;
     use cay_skill_api::plan::Backend;
-    use cay_skill_api::text::Word;
+    use cay_skill_api::text::{Transcript, Word};
 
     use super::*;
     use crate::grammar::{LocalNow, Mode};
@@ -182,14 +170,6 @@ mod tests {
         assert_eq!(
             verdict("o|3", StopReason::Length, Attempt::Grammar),
             Verdict::GiveUp
-        );
-    }
-
-    #[test]
-    fn the_suffix_numbers_words_from_one() {
-        assert_eq!(
-            suffix(&transcript("open note pad")),
-            "transcript: 1:open 2:note 3:pad"
         );
     }
 

@@ -12,7 +12,8 @@ upstream projects built them; Cay does not sign them.
 
 | Component | Licence | Source | How Cay delivers it |
 | --- | --- | --- | --- |
-| llama.cpp `llama-server` and ggml | MIT; vendored nlohmann/json, MIT (`licenses/LICENSE-jsonhpp`) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU build in the installer; Vulkan build downloaded at first run when a GPU is found |
+| llama.cpp `llama-server` and ggml | MIT; vendored nlohmann/json, MIT (`licenses/LICENSE-jsonhpp`) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU build in the installer; CUDA build on NVIDIA, or Vulkan on another GPU, downloaded from its release |
+| NVIDIA CUDA runtime and cuBLAS (`cudart`, `cublas`, `cublasLt`) | NVIDIA CUDA Toolkit EULA (proprietary) | [llama.cpp's release assets](https://github.com/ggml-org/llama.cpp/releases) | Downloaded on NVIDIA PCs only, with the CUDA build; Cay never hosts them |
 | sherpa-onnx shared libraries (`no-tts` build) | Apache-2.0 | [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | In the installer |
 | ONNX Runtime (`onnxruntime.dll`, from sherpa-onnx's package) | MIT, with Microsoft's `ThirdPartyNotices.txt` | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) | In the installer |
 

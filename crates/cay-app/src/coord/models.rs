@@ -41,6 +41,9 @@ const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// Health checks before a child that lost a connection or missed a deadline counts as hung.
 const PROBES: usize = 3;
 const TICK: Duration = Duration::from_secs(1);
+/// What the fine-tune trained on, byte for byte: every skill, whichever `cay.exe` can run yet. A line for
+/// one it can't is not read, and the grammar's retry then chooses among those it can.
+const TRAINED_PREFIX: &str = include_str!("../../../../evals/router/prefix.txt");
 
 /// What a command needs from the model path, and where its files are.
 pub struct ModelSetup {
@@ -149,7 +152,9 @@ fn run(
         installed,
         layout: setup.layout,
         manifest: setup.manifest,
-        prefix: prompt::prefix(reg.manifests()).into(),
+        plain_prefix: prompt::plain::prefix(reg.manifests()).into(),
+        trained_prefix: TRAINED_PREFIX.into(),
+        prefix_of: BTreeMap::new(),
         reg,
         grant,
         to_coord,
@@ -266,7 +271,11 @@ struct Host<'p> {
     layout: Layout,
     manifest: Manifest,
     reg: Arc<SkillRegistry>,
-    prefix: Arc<str>,
+    /// What a router that was not fine-tuned reads, and what one that was.
+    plain_prefix: Arc<str>,
+    trained_prefix: Arc<str>,
+    /// The prefix each running router was given when it loaded.
+    prefix_of: BTreeMap<Child, Arc<str>>,
     /// The scheduler's grant for requests with no step behind them.
     grant: Arc<HeldLocks>,
     to_coord: Sender<FromModels>,
@@ -551,11 +560,20 @@ impl Host<'_> {
             self.loaded.insert(child);
             return;
         }
+        // The small router has no fine-tune yet, and a file on disk may be newer than the running child,
+        // so this is decided once, when the child loads.
+        let trained = child == Child::Router && self.installed.borrow().merged;
+        let prefix = if trained {
+            self.trained_prefix.clone()
+        } else {
+            self.plain_prefix.clone()
+        };
+        self.prefix_of.insert(child, prefix.clone());
         let req = GpuRequest::new(
             CallKind::SlotBuild,
             false,
             None,
-            Arc::new(Body::Prefix(self.prefix.clone())),
+            Arc::new(Body::Prefix(prefix)),
             self.deadline(child),
             child,
             self.grant.clone(),
@@ -594,8 +612,12 @@ impl Host<'_> {
         let grammar = (attempt == Attempt::Grammar)
             .then(|| build(self.reg.manifests(), &Self::request(&ask)));
         let body = Arc::new(Body::Route {
-            prefix: self.prefix.clone(),
-            suffix: l2::suffix(&ask.transcript),
+            prefix: self
+                .prefix_of
+                .get(&child)
+                .unwrap_or(&self.plain_prefix)
+                .clone(),
+            suffix: prompt::suffix(&ask.transcript, None),
             grammar,
         });
         let deadline = self.deadline(child);

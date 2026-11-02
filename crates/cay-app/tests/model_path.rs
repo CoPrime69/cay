@@ -204,6 +204,10 @@ fn installed(name: &str) -> Layout {
 }
 
 fn app_with(layout: Layout, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App {
+    app_on(layout, manifest(), cfg, prepare)
+}
+
+fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App {
     let (platform, f) = fakes::platform();
     f.shell.state().apps = vec![InstalledApp {
         name: "Notepad".into(),
@@ -236,7 +240,7 @@ fn app_with(layout: Layout, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App 
         stop: DEFAULT_STOP,
         models: Some(ModelSetup {
             layout,
-            manifest: manifest(),
+            manifest,
             cfg,
             own_pid: 1,
         }),
@@ -604,6 +608,46 @@ fn a_free_gpu_runs_the_big_router_on_cuda_and_a_busy_one_the_small_router_on_the
         .collect();
     assert!(args.iter().any(|a| a.ends_with("small.gguf")), "{args:?}");
     assert!(!args.iter().any(|a| a == "CUDA0"), "{args:?}");
+}
+
+#[test]
+fn a_merged_router_reads_the_prefix_it_trained_on_and_a_plain_one_the_prefix_that_teaches_the_format()
+ {
+    let plain = app_with(installed("plain"), ModelCfg::default(), |f| rtx(f, 6));
+    plain.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    plain.serve(0, &llama);
+    assert!(plain.result().is_ok());
+    let reqs = llama.requests();
+    assert!(reqs[0].contains("gives o|2"), "{}", reqs[0]);
+    assert!(!reqs[0].contains("net.wifi"), "only skills that can run");
+
+    let layout = installed("trained");
+    fs::write(layout.model("merged.gguf"), [0u8; 4]).unwrap();
+    let mut m = manifest();
+    m.merged_router = Some(Pinned {
+        file: "merged.gguf".into(),
+        url: String::new(),
+        sha256: "h".into(),
+        size: 4,
+    });
+    let a = app_on(layout, m, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    let line = a.serve(0, &llama);
+    assert!(a.result().is_ok());
+    assert!(
+        line.args
+            .iter()
+            .any(|x| x.to_string_lossy().ends_with("merged.gguf"))
+    );
+    let reqs = llama.requests();
+    assert!(
+        reqs[0].contains("w | net.wifi | Turn Wi-Fi on or off"),
+        "{}",
+        reqs[0]
+    );
+    assert!(reqs[0].contains("context: app=- window=- list=0 | transcript: 1:could"));
 }
 
 #[test]
