@@ -47,6 +47,10 @@ The scripts are Python 3.12, standard library only. Run them locally from the re
 `python -m unittest discover -s tools/ci -p "test_*.py"`, then each script as in the table (set
 `FORBIDDEN_WORDS`, `PR_TITLE` and `PR_BODY` in the environment to check those).
 
+## Website-only changes
+
+The `changes` job looks at the changed files. When all of them are under `website/`, `lint-linux`, `test-portable`, `clippy-windows`, `test-windows` and the Cargo steps of `gates` are skipped. The rest of `gates` still runs. A skipped job counts as passing for a required check, so website PRs don't get stuck.
+
 ## Required checks
 
 The `main` ruleset matches checks by name, so these five job ids are the required checks:

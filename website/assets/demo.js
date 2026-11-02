@@ -303,10 +303,21 @@
   var userPaused = reduce;
   var visible = false;
   if ('IntersectionObserver' in window) {
+    // Start only once the whole laptop, down to its base, is on screen.
+    // Keep playing while most of the screen stays in view; pause when it leaves.
+    var base = root.querySelector('.d-base') || stage;
     new IntersectionObserver(function (es) {
-      visible = es[0].isIntersecting;
-      if (!userPaused) setPlaying(visible && !document.hidden);
-    }, { threshold: 0.5 }).observe(stage);
+      if (es[0].isIntersecting && !visible) {
+        visible = true;
+        if (!userPaused) setPlaying(!document.hidden);
+      }
+    }, { threshold: 1 }).observe(base);
+    new IntersectionObserver(function (es) {
+      if (!es[0].isIntersecting && visible) {
+        visible = false;
+        if (!userPaused) setPlaying(false);
+      }
+    }, { threshold: 0.3 }).observe(stage);
   }
   document.addEventListener('visibilitychange', function () {
     if (!userPaused) setPlaying(visible && !document.hidden);
