@@ -106,6 +106,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
             manifest: Manifest::shipped(),
             cfg: Default::default(),
             own_pid: std::process::id(),
+            stt_exe: PathBuf::new(),
         }),
     });
     let thread = std::thread::spawn(move || c.run());

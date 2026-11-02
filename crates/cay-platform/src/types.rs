@@ -358,7 +358,7 @@ pub enum ProcPriority {
     AboveNormal,
 }
 
-/// The readable end of a pipe handed to a child as stdin; an opaque backend value.
+/// One end of a pipe handed to a child as stdin or stdout; an opaque backend value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PipeHandle(pub u64);
 
@@ -378,6 +378,7 @@ pub struct LaunchSpec {
     /// Start outside Cay's console.
     pub detached: bool,
     pub stdin: Option<PipeHandle>,
+    pub stdout: Option<PipeHandle>,
 }
 
 impl fmt::Debug for LaunchSpec {
@@ -392,6 +393,7 @@ impl fmt::Debug for LaunchSpec {
             .field("priority", &self.priority)
             .field("detached", &self.detached)
             .field("stdin", &self.stdin)
+            .field("stdout", &self.stdout)
             .finish()
     }
 }

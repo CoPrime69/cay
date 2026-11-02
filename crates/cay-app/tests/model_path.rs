@@ -256,6 +256,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
             manifest,
             cfg,
             own_pid: 1,
+            stt_exe: "cay-stt.exe".into(),
         }),
     });
     App {

@@ -3,6 +3,56 @@
 
 pub mod proto;
 
+/// What Srota is told. The names help it spell them; these are the apps and folders it was measured
+/// on, with no person's name, since no contact reaches it yet.
+pub const SROTA_SYSTEM: &str = "Transcribe the command exactly as spoken, in Hinglish or English. \
+    Names that may occur: Notion, Discord, Steam, Chrome, VS Code, WhatsApp, Instagram, Gmail, \
+    Spotify, Claude Code, Windows Terminal, Downloads, Documents, Desktop, Pictures, OneDrive, GitHub.";
+
+/// Samples per second in everything Cay captures.
+pub const SAMPLE_RATE: usize = 16_000;
+
+/// A 20 ms frame this loud (RMS) counts as sound: about -40 dBFS, over a quiet room's noise floor and
+/// under quiet speech (est.; no VAD runs yet, so this is all that stands before Srota).
+const SOUND_RMS: f64 = 330.0;
+
+/// Whether a capture holds nothing worth decoding: no frame in it rises over the noise floor.
+pub fn is_silent(samples: &[i16]) -> bool {
+    !samples.chunks(SAMPLE_RATE / 50).any(|frame| {
+        let sum: f64 = frame.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+        (sum / frame.len() as f64).sqrt() >= SOUND_RMS
+    })
+}
+
+/// Whether the text holds any Devanagari, which the speech worker writes in Latin letters.
+pub fn has_devanagari(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{0900}'..='\u{097f}' | '\u{a8e0}'..='\u{a8ff}'))
+}
+
+/// A WAV file of 16 kHz mono 16-bit samples, which is what the `input_audio` part carries.
+pub fn wav(samples: &[i16]) -> Vec<u8> {
+    let data = (samples.len() * 2) as u32;
+    let rate = SAMPLE_RATE as u32;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
 /// The audio samples in one 10 ms mel frame of Srota's preprocessor.
 const FRAME_SAMPLES: usize = 160;
 /// Mel frames in one of its chunks.
@@ -25,7 +75,7 @@ pub fn trim_window(samples: &[i16]) -> &[i16] {
 
 #[cfg(test)]
 mod tests {
-    use super::trim_window;
+    use super::{has_devanagari, is_silent, trim_window, wav};
 
     #[test]
     fn whole_seconds_lose_one_mel_frame_and_other_lengths_nothing() {
@@ -68,5 +118,30 @@ mod tests {
     fn the_cut_comes_off_the_end() {
         let window: Vec<i16> = (0..16_000u16).map(|i| i as i16).collect();
         assert_eq!(trim_window(&window), &window[..15_840]);
+    }
+
+    #[test]
+    fn a_capture_is_silent_until_one_frame_rises_over_the_floor() {
+        assert!(is_silent(&[]));
+        assert!(is_silent(&[100; 16_000]));
+        let mut samples = vec![100; 16_000];
+        samples[8_000..8_320].fill(2_000);
+        assert!(!is_silent(&samples));
+    }
+
+    #[test]
+    fn a_wav_holds_its_samples_after_a_44_byte_header() {
+        let w = wav(&[1, -1]);
+        assert_eq!(&w[..4], b"RIFF");
+        assert_eq!(&w[8..16], b"WAVEfmt ");
+        assert_eq!(u32::from_le_bytes([w[24], w[25], w[26], w[27]]), 16_000);
+        assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 4);
+        assert_eq!(&w[44..], [1, 0, 255, 255]);
+    }
+
+    #[test]
+    fn devanagari_is_found_and_latin_is_not() {
+        assert!(has_devanagari("Chrome \u{0916}\u{094b}\u{0932}\u{094b}"));
+        assert!(!has_devanagari("open notepad 5."));
     }
 }

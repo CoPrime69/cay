@@ -177,6 +177,15 @@ impl<'a> ChatRequest<'a> {
         }
     }
 
+    /// A whole utterance's transcript, in one window of up to 30 s, which holds far more words than
+    /// a partial's tail. The stream carries only the text.
+    pub fn final_transcript(system: &'a str, wav: &'a [u8]) -> Self {
+        Self {
+            n_predict: 256,
+            ..Self::transcript(system, wav, "")
+        }
+    }
+
     /// Reads the prefix into the child's KV cache, to be saved as a slot file afterwards.
     pub fn slot_build(prefix: &'a str) -> Self {
         Self {

@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::io::{PipeReader, PipeWriter};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,15 +19,18 @@ use cay_core::gpu::{
 use cay_core::grammar::{LocalNow, Mode, Request, build};
 use cay_core::llm::{CancelToken, ChatRequest, ChildClient, StopReason};
 use cay_core::model::{
-    Child, Command, Driver, Event, Lifecycle, Line, Machine, ModelCfg, Placement, WakeReason,
+    Child, Command, Component, Driver, Event, Lifecycle, Line, Machine, ModelCfg, Placement,
+    WakeReason,
 };
 use cay_core::prompt;
 use cay_core::router::l2::{self, Attempt, Verdict};
 use cay_core::skills::SkillRegistry;
-use cay_platform::{LaunchSpec, Platform};
+use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
+use cay_core::speech::{SROTA_SYSTEM, has_devanagari, trim_window, wav};
+use cay_platform::{LaunchSpec, PipeHandle, Platform};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::plan::{Plan, PlanSource};
-use cay_skill_api::text::Transcript;
+use cay_skill_api::text::{Transcript, UserText};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use crate::install::{Installed, Layout, Manifest, Verified};
@@ -34,6 +39,11 @@ use crate::install::{Installed, Layout, Manifest, Verified};
 /// request also reads the whole prefix (est.).
 const ROUTE_ON_GPU: Duration = Duration::from_secs(5);
 const ROUTE_ON_CPU: Duration = Duration::from_secs(30);
+/// How long one window of up to 30 s may take to decode, on the GPU and on the CPU (est.).
+const HEAR_ON_GPU: Duration = Duration::from_secs(10);
+const HEAR_ON_CPU: Duration = Duration::from_secs(60);
+/// How long the speech worker may take to romanise one transcript: about 45 ms a word, measured, and it may still be loading.
+const XLIT_LIMIT: Duration = Duration::from_secs(10);
 /// How long a child may take to answer its first health check (est.).
 const LOAD_LIMIT: Duration = Duration::from_secs(120);
 const HEALTH_EVERY: Duration = Duration::from_millis(100);
@@ -52,6 +62,8 @@ pub struct ModelSetup {
     pub cfg: ModelCfg,
     /// `cay.exe`'s own pid, which the RAM cap counts.
     pub own_pid: u32,
+    /// The speech worker's program, beside `cay.exe`.
+    pub stt_exe: PathBuf,
 }
 
 /// One command the rules missed.
@@ -62,11 +74,18 @@ pub struct RouteAsk {
     pub locks: Arc<HeldLocks>,
 }
 
+/// One press's audio, to decode and romanise. Only in memory, and never in a log.
+pub struct SpeechAsk {
+    pub id: u64,
+    pub samples: Vec<i16>,
+}
+
 pub enum ToModels {
     /// The hotkey went down: warm up now, so the command that follows finds the models ready.
     Press,
     Route(RouteAsk),
-    /// The user took the command back.
+    Hear(SpeechAsk),
+    /// The user took the command back, or the words before it became one.
     Cancel(u64),
     StopAll,
     Cards {
@@ -89,11 +108,27 @@ pub enum Routed {
     Cancelled,
 }
 
+/// How a decode ended.
+#[derive(Debug, PartialEq)]
+pub enum Decoded {
+    /// In Latin letters; empty when nothing was said.
+    Text(UserText),
+    /// Srota is not on this PC.
+    NotInstalled,
+    TooSlow,
+    Unavailable,
+    Cancelled,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum FromModels {
     Routed {
         id: u64,
         result: Routed,
+    },
+    Heard {
+        id: u64,
+        result: Decoded,
     },
     /// A status line for the island.
     Show(Line),
@@ -137,14 +172,34 @@ fn run(
         &setup.manifest,
     )));
     let router_merged = Rc::new(Cell::new(false));
+    let stt_pipes = Rc::new(RefCell::new(None));
     let line = {
         let installed = installed.clone();
         let router_merged = router_merged.clone();
         let (layout, manifest) = (setup.layout.clone(), setup.manifest.clone());
         let seen = RefCell::new(Verified::default());
+        let (stt_pipes, stt_exe) = (stt_pipes.clone(), setup.stt_exe);
         // An empty line counts as a failed load: never a default in its place, and never a file that
         // failed its hash. The file a router starts on decides the prefix it reads later.
         move |spec: &cay_core::model::ChildSpec| -> LaunchSpec {
+            if spec.kind == Child::Stt {
+                let line = Installed::stt_line(
+                    &layout,
+                    &manifest,
+                    &*platform.crypto,
+                    &mut seen.borrow_mut(),
+                    &stt_exe,
+                );
+                return line
+                    .zip(SttPipes::new().ok())
+                    .map(|(mut line, pipes)| {
+                        line.stdin = Some(pipe_handle(&pipes.child_in));
+                        line.stdout = Some(pipe_handle(&pipes.child_out));
+                        *stt_pipes.borrow_mut() = Some(pipes);
+                        line
+                    })
+                    .unwrap_or_default();
+            }
             let installed = installed.borrow();
             if spec.kind == Child::Router {
                 router_merged.set(installed.merged);
@@ -168,6 +223,11 @@ fn run(
         queue: GpuQueue::new(PARTIAL_CADENCE),
         installed,
         router_merged,
+        stt_pipes,
+        stt: None,
+        hears_waiting: VecDeque::new(),
+        hears: HashMap::new(),
+        xlits: HashMap::new(),
         layout: setup.layout,
         manifest: setup.manifest,
         plain_prefix: prompt::plain::prefix(reg.manifests()).into(),
@@ -218,6 +278,8 @@ fn run(
 enum Body {
     /// Reads the prefix into the child's cache, so every route finds it there.
     Prefix(Arc<str>),
+    /// One press's audio as a WAV file.
+    Transcript(Vec<u8>),
     Route {
         prefix: Arc<str>,
         suffix: String,
@@ -229,6 +291,7 @@ impl Body {
     fn chat(&self) -> ChatRequest<'_> {
         match self {
             Body::Prefix(prefix) => ChatRequest::slot_build(prefix),
+            Body::Transcript(wav) => ChatRequest::final_transcript(SROTA_SYSTEM, wav),
             Body::Route {
                 prefix,
                 suffix,
@@ -250,6 +313,52 @@ struct Route {
     child: Child,
     /// Set when the user took it back while it ran, so what it returns counts for nothing.
     cancelled: bool,
+}
+
+/// A decode in the queue.
+struct Hear {
+    id: u64,
+    child: Child,
+    /// Set when it was taken back while it ran.
+    cancelled: bool,
+}
+
+/// The two pipes of a speech worker about to start; `cay.exe` keeps its ends once it has.
+struct SttPipes {
+    child_in: PipeReader,
+    to_child: PipeWriter,
+    from_child: PipeReader,
+    child_out: PipeWriter,
+}
+
+impl SttPipes {
+    fn new() -> std::io::Result<SttPipes> {
+        let (child_in, to_child) = std::io::pipe()?;
+        let (from_child, child_out) = std::io::pipe()?;
+        Ok(SttPipes {
+            child_in,
+            to_child,
+            from_child,
+            child_out,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn pipe_handle(p: &impl std::os::windows::io::AsRawHandle) -> PipeHandle {
+    PipeHandle(p.as_raw_handle() as u64)
+}
+
+#[cfg(not(windows))]
+fn pipe_handle(p: &impl std::os::fd::AsRawFd) -> PipeHandle {
+    PipeHandle(p.as_raw_fd() as u64)
+}
+
+/// The speech worker's frames go through this writer thread, so a stuck worker never holds up this one.
+struct SttLink {
+    tx: Sender<Frame>,
+    /// When its `hello` must have come back; `None` once it has.
+    hello_by: Option<Instant>,
 }
 
 /// What a stream brought back before it ended.
@@ -280,6 +389,11 @@ enum Inner {
         pid: u32,
         up: bool,
     },
+    /// A frame from the speech worker.
+    Stt {
+        pid: u32,
+        frame: Frame,
+    },
 }
 
 struct Host<'p> {
@@ -288,6 +402,14 @@ struct Host<'p> {
     installed: Rc<RefCell<Installed>>,
     /// The running router's file has the fine-tune merged in. A scan since it started doesn't change it.
     router_merged: Rc<Cell<bool>>,
+    /// The pipes the launch line named, until the worker they belong to has started.
+    stt_pipes: Rc<RefCell<Option<SttPipes>>>,
+    stt: Option<SttLink>,
+    /// Audio waiting for Srota to load.
+    hears_waiting: VecDeque<SpeechAsk>,
+    hears: HashMap<ReqId, Hear>,
+    /// Transcripts at the speech worker, with when they must be back.
+    xlits: HashMap<u64, Instant>,
     layout: Layout,
     manifest: Manifest,
     reg: Arc<SkillRegistry>,
@@ -323,9 +445,11 @@ impl Host<'_> {
         } else if self.next_tick.is_none() {
             self.next_tick = Some(Instant::now() + TICK);
         }
-        [self.queue.next_wake(), self.next_tick]
+        let hello = self.stt.as_ref().and_then(|s| s.hello_by);
+        [self.queue.next_wake(), self.next_tick, hello]
             .into_iter()
             .flatten()
+            .chain(self.xlits.values().copied())
             .min()
     }
 
@@ -334,6 +458,22 @@ impl Host<'_> {
         if self.next_tick.is_some_and(|t| now >= t) {
             self.next_tick = Some(now + TICK);
             self.feed(now, Event::Tick);
+        }
+        if let Some(link) = &mut self.stt
+            && link.hello_by.is_some_and(|by| now >= by)
+        {
+            link.hello_by = None;
+            self.feed(now, Event::LoadFailed(Child::Stt));
+        }
+        let late: Vec<u64> = self
+            .xlits
+            .iter()
+            .filter(|(_, by)| now >= **by)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            self.xlits.remove(&id);
+            self.finish_hear(id, Decoded::TooSlow, now);
         }
         self.settle(now);
     }
@@ -354,14 +494,34 @@ impl Host<'_> {
                     self.reply(ask.id, Routed::Unavailable);
                 }
             }
+            ToModels::Hear(ask) => {
+                let can_route = self.rescan(now);
+                let installed = self.installed.borrow().components();
+                if !installed.contains(&Component::Srota) {
+                    self.heard(ask.id, Decoded::NotInstalled);
+                } else if !can_route {
+                    self.heard(ask.id, Decoded::Unavailable);
+                } else {
+                    self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+                    self.hears_waiting.push_back(ask);
+                }
+            }
             ToModels::Cancel(id) => self.cancel(id, now),
             ToModels::StopAll => {
                 let ids: Vec<u64> = self.pending.iter().map(|a| a.id).collect();
                 for id in ids {
                     self.cancel(id, now);
                 }
+                let ids: Vec<u64> = self.hears_waiting.iter().map(|a| a.id).collect();
+                let at_worker: Vec<u64> = self.xlits.keys().copied().collect();
+                for id in ids.into_iter().chain(at_worker) {
+                    self.cancel(id, now);
+                }
                 for r in self.routes.values_mut() {
                     r.cancelled = true;
+                }
+                for h in self.hears.values_mut() {
+                    h.cancelled = true;
                 }
                 self.todo.extend(self.queue.abort_all());
             }
@@ -378,13 +538,14 @@ impl Host<'_> {
                     .routes
                     .get(&id)
                     .map(|r| r.child)
+                    .or_else(|| self.hears.get(&id).map(|h| h.child))
                     .or_else(|| self.prefix_reads.get(&id).copied());
                 if outcome == GpuOutcome::ChildGone
                     && let Some(child) = child
                 {
                     self.probe(child);
                 }
-                if self.routes.contains_key(&id) {
+                if self.routes.contains_key(&id) || self.hears.contains_key(&id) {
                     self.replies.insert(id, reply);
                 }
                 self.active = self.active.take().filter(|(a, _)| *a != id);
@@ -425,6 +586,11 @@ impl Host<'_> {
                     } else {
                         self.feed(now, Event::ChildHung(child));
                     }
+                }
+            }
+            Inner::Stt { pid, frame } => {
+                if self.is_current(Child::Stt, pid) {
+                    self.on_stt(frame, now);
                 }
             }
         }
@@ -471,8 +637,7 @@ impl Host<'_> {
     fn after_machine(&mut self, notices: Vec<Command>, now: Instant) {
         for n in notices {
             match n {
-                // Only rule commands work without a router, and a route says so when it asks. The
-                // speech models have no path to run on yet.
+                // Only rule commands work without a router, and a route or a press says so when it asks.
                 Command::Show(Line::NotInstalled(_)) => {}
                 Command::Show(line) => self.tell(FromModels::Show(line)),
                 Command::Changed { to, .. } => self.tell(FromModels::State(to)),
@@ -496,6 +661,9 @@ impl Host<'_> {
                 stop.store(true, Ordering::Relaxed);
             }
             self.loaded.remove(&c);
+            if c == Child::Stt {
+                self.stt = None;
+            }
             self.todo.extend(self.queue.child_gone(c, now));
         }
         let signals = self.driver.exit_signals();
@@ -509,6 +677,9 @@ impl Host<'_> {
             }
             let stop = Arc::new(AtomicBool::new(false));
             self.watched.insert(child, (pid, stop.clone()));
+            if child == Child::Stt {
+                self.connect_stt(pid, now);
+            }
             if let Some((_, rx)) = signals.iter().find(|(p, _)| *p == pid).cloned() {
                 let tx = self.inner.clone();
                 let _ = thread::Builder::new()
@@ -525,6 +696,99 @@ impl Host<'_> {
                     .name("child-load".into())
                     .spawn(move || watch_load(&client, child, pid, &stop, &tx));
             }
+        }
+    }
+
+    /// A worker has started on the pipes its line named: closes its ends here, so its exit reads as an
+    /// end of file, and starts the threads that talk to it.
+    fn connect_stt(&mut self, pid: u32, now: Instant) {
+        let Some(pipes) = self.stt_pipes.borrow_mut().take() else {
+            return;
+        };
+        let SttPipes {
+            mut to_child,
+            mut from_child,
+            ..
+        } = pipes;
+        let (tx, frames) = unbounded();
+        let writer = thread::Builder::new()
+            .name("stt-writer".into())
+            .spawn(move || {
+                for frame in frames {
+                    if proto::write_frame(&mut to_child, &frame).is_err() {
+                        break;
+                    }
+                }
+            });
+        let inner = self.inner.clone();
+        let reader = thread::Builder::new()
+            .name("stt-reader".into())
+            .spawn(move || {
+                while let Ok(Some(raw)) = proto::read_raw(&mut from_child) {
+                    // A frame this build can't read is one nothing here waits for.
+                    if let Ok(frame) = Frame::decode(&raw)
+                        && inner.send(Inner::Stt { pid, frame }).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        if writer.is_err() || reader.is_err() {
+            self.feed(now, Event::LoadFailed(Child::Stt));
+            return;
+        }
+        let hello = Frame::Hello(Hello {
+            v: proto::VERSION,
+            engine: Engine::Relay,
+            threads: Threads {
+                vad: 1,
+                turn: 1,
+                xlit: 1,
+                engine: 1,
+            },
+            aec: false,
+            hotwords: Vec::new(),
+        });
+        let _ = tx.send(hello);
+        self.stt = Some(SttLink {
+            tx,
+            hello_by: Some(now + LOAD_LIMIT),
+        });
+    }
+
+    fn on_stt(&mut self, frame: Frame, now: Instant) {
+        match frame {
+            Frame::HelloReply(reply) => {
+                if let Some(link) = &mut self.stt {
+                    link.hello_by = None;
+                }
+                if reply.ready {
+                    self.loaded.insert(Child::Stt);
+                    self.feed(
+                        now,
+                        Event::LoadFinished {
+                            child: Child::Stt,
+                            full_offload: true,
+                        },
+                    );
+                } else {
+                    self.feed(now, Event::LoadFailed(Child::Stt));
+                }
+            }
+            Frame::XlitResult(r) => {
+                if self.xlits.remove(&r.id).is_some() {
+                    let text = UserText(r.text.as_str().to_owned());
+                    self.finish_hear(r.id, Decoded::Text(text), now);
+                }
+            }
+            Frame::Error(e) => {
+                if let Some(id) = e.id
+                    && self.xlits.remove(&id).is_some()
+                {
+                    self.finish_hear(id, Decoded::Unavailable, now);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -552,7 +816,104 @@ impl Host<'_> {
         Some((child, self.loaded.contains(&child)))
     }
 
+    /// Srota in the current state; the bool says whether it has loaded.
+    fn srota(&self) -> Option<bool> {
+        self.driver
+            .machine()
+            .children()
+            .any(|s| s.kind == Child::Srota)
+            .then(|| self.loaded.contains(&Child::Srota))
+    }
+
+    fn flush_speech(&mut self, now: Instant) {
+        if self.stt.is_none() && !self.xlits.is_empty() {
+            let ids: Vec<u64> = self.xlits.drain().map(|(id, _)| id).collect();
+            for id in ids {
+                self.finish_hear(id, Decoded::Unavailable, now);
+            }
+        }
+        if self.hears_waiting.is_empty() {
+            return;
+        }
+        match self.srota() {
+            Some(true) => {
+                while let Some(ask) = self.hears_waiting.pop_front() {
+                    self.submit_hear(ask, now);
+                }
+            }
+            Some(false) => {}
+            None => {
+                while let Some(ask) = self.hears_waiting.pop_front() {
+                    self.finish_hear(ask.id, Decoded::Unavailable, now);
+                }
+            }
+        }
+    }
+
+    fn submit_hear(&mut self, ask: SpeechAsk, now: Instant) {
+        let body = Arc::new(Body::Transcript(wav(trim_window(&ask.samples))));
+        let deadline = if self.placement(Child::Srota) == Placement::Gpu {
+            HEAR_ON_GPU
+        } else {
+            HEAR_ON_CPU
+        };
+        let req = GpuRequest::new(
+            CallKind::FinalTranscript,
+            true,
+            None,
+            body,
+            deadline,
+            Child::Srota,
+            self.grant.clone(),
+        );
+        let (req_id, actions) = self.queue.submit(req, now);
+        let hear = Hear {
+            id: ask.id,
+            child: Child::Srota,
+            cancelled: false,
+        };
+        self.hears.insert(req_id, hear);
+        self.todo.extend(actions);
+    }
+
+    /// Srota is done: text with Devanagari goes to the speech worker, and the rest is already in Latin.
+    fn hear_done(&mut self, hear: Hear, outcome: GpuOutcome, reply: Option<Reply>, now: Instant) {
+        let id = hear.id;
+        if hear.cancelled {
+            return self.finish_hear(id, Decoded::Cancelled, now);
+        }
+        let result = match outcome {
+            GpuOutcome::Done(_) => {
+                let text = reply.map_or_else(String::new, |r| r.text.trim().to_owned());
+                if !has_devanagari(&text) {
+                    Decoded::Text(UserText(text))
+                } else if self.send_xlit(id, text) {
+                    self.xlits.insert(id, now + XLIT_LIMIT);
+                    return;
+                } else {
+                    Decoded::Unavailable
+                }
+            }
+            GpuOutcome::Aborted { .. } => Decoded::Cancelled,
+            GpuOutcome::Timeout => Decoded::TooSlow,
+            GpuOutcome::ChildGone
+            | GpuOutcome::NoLock
+            | GpuOutcome::Dropped
+            | GpuOutcome::Failed(_) => Decoded::Unavailable,
+        };
+        self.finish_hear(id, result, now);
+    }
+
+    fn send_xlit(&self, id: u64, text: String) -> bool {
+        let frame = Frame::Xlit(Xlit {
+            id,
+            text: Text::new(text),
+        });
+        self.stt.as_ref().is_some_and(|s| s.tx.send(frame).is_ok())
+    }
+
     fn flush(&mut self, now: Instant) {
+        self.flush_speech(now);
         if self.pending.is_empty() {
             return;
         }
@@ -748,6 +1109,9 @@ impl Host<'_> {
         }
         self.active = self.active.take().filter(|(a, _)| *a != id);
         let reply = self.replies.remove(&id);
+        if let Some(hear) = self.hears.remove(&id) {
+            return self.hear_done(hear, outcome, reply, now);
+        }
         if let Some(child) = self.prefix_reads.remove(&id) {
             // A child that went keeps nothing here; `sync_children` and the probe decide about it.
             if outcome != GpuOutcome::ChildGone && self.watched.contains_key(&child) {
@@ -826,6 +1190,27 @@ impl Host<'_> {
             self.finish(id, Routed::Cancelled, now);
             return;
         }
+        if let Some(at) = self.hears_waiting.iter().position(|a| a.id == id) {
+            self.hears_waiting.remove(at);
+            self.finish_hear(id, Decoded::Cancelled, now);
+            return;
+        }
+        if self.xlits.remove(&id).is_some() {
+            self.finish_hear(id, Decoded::Cancelled, now);
+            return;
+        }
+        let hearing = self
+            .hears
+            .iter_mut()
+            .find(|(_, h)| h.id == id)
+            .map(|(req, h)| {
+                h.cancelled = true;
+                *req
+            });
+        if let Some(req) = hearing {
+            self.todo.extend(self.queue.abort(req));
+            return;
+        }
         let running = self
             .routes
             .iter_mut()
@@ -843,6 +1228,16 @@ impl Host<'_> {
     fn finish(&mut self, id: u64, result: Routed, now: Instant) {
         self.reply(id, result);
         self.feed(now, Event::CommandDone);
+    }
+
+    /// A decode that reached the machine is over: its `Wake` is balanced here.
+    fn finish_hear(&mut self, id: u64, result: Decoded, now: Instant) {
+        self.heard(id, result);
+        self.feed(now, Event::CommandDone);
+    }
+
+    fn heard(&self, id: u64, result: Decoded) {
+        self.tell(FromModels::Heard { id, result });
     }
 
     fn reply(&self, id: u64, result: Routed) {
