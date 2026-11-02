@@ -1,0 +1,57 @@
+# Merges a PR by itself once CI has passed, if it only touches website/ (docs/ci.md).
+# It runs from main and never checks out or runs PR code. Anything it isn't sure of is logged and left for a person.
+name: website-automerge
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  merge:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Merge if the PR qualifies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          skip() { echo "not merging: $1"; exit 0; }
+
+          n=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open")] | .[0].number // empty')
+          [ -n "$n" ] || skip "no open PR for $SHA"
+          echo "PR #$n at $SHA"
+
+          pr=$(gh api "repos/$REPO/pulls/$n")
+          [ "$(jq -r .draft <<< "$pr")" = false ] || skip "draft"
+          [ "$(jq -r .head.repo.full_name <<< "$pr")" = "$REPO" ] || skip "from a fork"
+          [ "$(jq -r .user.login <<< "$pr")" = CoPrime69 ] || skip "author is not CoPrime69"
+          [ "$(jq -r .head.sha <<< "$pr")" = "$SHA" ] || skip "new commits since this CI run"
+
+          # A rename counts both ways, so a file moved from outside website/ doesn't qualify.
+          paths=$(gh api --paginate "repos/$REPO/pulls/$n/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          [ -n "$paths" ] || skip "no changed files"
+          outside=$(grep -v '^website/' <<< "$paths" || true)
+          [ -z "$outside" ] || skip "touches files outside website/: $(tr '\n' ' ' <<< "$outside")"
+
+          # Only the newest run of each check counts: editing a PR's text leaves cancelled runs behind.
+          bad=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs" --jq '.check_runs | group_by(.name) | map(max_by(.started_at)) | .[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | .name')
+          [ -z "$bad" ] || skip "checks not passing: $(tr '\n' ' ' <<< "$bad")"
+          bad=$(gh api "repos/$REPO/commits/$SHA/status" --jq '.statuses[] | select(.state != "success") | .context')
+          [ -z "$bad" ] || skip "statuses not passing: $(tr '\n' ' ' <<< "$bad")"
+
+          gh pr merge "$n" --repo "$REPO" --squash --delete-branch --match-head-commit "$SHA" --body ""
+          echo "merged #$n"

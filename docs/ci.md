@@ -51,6 +51,8 @@ The scripts are Python 3.12, standard library only. Run them locally from the re
 
 The `changes` job looks at the changed files. When all of them are under `website/`, `lint-linux`, `test-portable`, `clippy-windows`, `test-windows` and the Cargo steps of `gates` are skipped. The rest of `gates` still runs. A skipped job counts as passing for a required check, so website PRs don't get stuck.
 
+PRs that qualify then merge by themselves: `website-automerge` runs after `ci` passes and squash-merges an open, non-draft PR from this repo by `CoPrime69` if every changed file is under `website/`, no commits landed since that CI run, and every other check on the commit passed. Otherwise it logs why and leaves the PR alone. A merge made with `GITHUB_TOKEN` doesn't start workflows on `main`, so `ci` doesn't run for that commit. Vercel still deploys it through its GitHub app.
+
 ## Required checks
 
 The `main` ruleset matches checks by name, so these five job ids are the required checks:
