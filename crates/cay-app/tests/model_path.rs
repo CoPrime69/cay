@@ -171,12 +171,24 @@ fn temp(name: &str) -> PathBuf {
     d
 }
 
+/// The hash the fakes' crypto gives these bytes.
+fn hash_of(bytes: &[u8]) -> String {
+    use cay_platform::Crypto;
+    let hash = fakes::platform().1.crypto.sha256(&mut &*bytes).unwrap();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mark(layout: &Layout, m: &Manifest, b: Build) {
+    let crypto = fakes::platform().1.crypto;
+    mark_build(&layout.build_dir(b), m, b, &crypto).unwrap();
+}
+
 fn manifest() -> Manifest {
-    let p = |file: &str, size| Pinned {
+    let p = |file: &str, size: usize| Pinned {
         file: file.into(),
         url: String::new(),
-        sha256: format!("hash-of-{file}"),
-        size,
+        sha256: hash_of(&vec![0u8; size]),
+        size: size as u64,
     };
     Manifest {
         router: p("router.gguf", 3),
@@ -198,7 +210,7 @@ fn installed(name: &str) -> Layout {
     for b in [Build::Cpu, Build::Cuda] {
         fs::create_dir_all(layout.build_dir(b)).unwrap();
         fs::write(layout.build_dir(b).join("llama-server.exe"), "x").unwrap();
-        mark_build(&layout, &m, b).unwrap();
+        mark(&layout, &m, b);
     }
     layout
 }
@@ -557,7 +569,7 @@ fn models_downloaded_while_cay_runs_count_at_the_next_command() {
     fs::write(layout.model("small.gguf"), [0u8; 2]).unwrap();
     fs::create_dir_all(layout.build_dir(Build::Cpu)).unwrap();
     fs::write(layout.build_dir(Build::Cpu).join("llama-server.exe"), "x").unwrap();
-    mark_build(&layout, &m, Build::Cpu).unwrap();
+    mark(&layout, &m, Build::Cpu);
     a.typed("could you get notepad going");
     a.serve(0, &Llama::new(&[Answer::Line("o|4")]));
     assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
@@ -628,7 +640,7 @@ fn a_merged_router_reads_the_prefix_it_trained_on_and_a_plain_one_the_prefix_tha
     m.merged_router = Some(Pinned {
         file: "merged.gguf".into(),
         url: String::new(),
-        sha256: "h".into(),
+        sha256: hash_of(&[0u8; 4]),
         size: 4,
     });
     let a = app_on(layout, m, ModelCfg::default(), |f| rtx(f, 6));
@@ -648,6 +660,63 @@ fn a_merged_router_reads_the_prefix_it_trained_on_and_a_plain_one_the_prefix_tha
         reqs[0]
     );
     assert!(reqs[0].contains("context: app=- window=- list=0 | transcript: 1:could"));
+}
+
+#[test]
+fn a_router_reads_the_prefix_of_the_file_it_started_on_even_if_a_better_one_arrives_while_it_loads()
+{
+    let layout = installed("arrives");
+    let mut m = manifest();
+    m.merged_router = Some(Pinned {
+        file: "merged.gguf".into(),
+        url: String::new(),
+        sha256: hash_of(&[0u8; 4]),
+        size: 4,
+    });
+    let a = app_on(layout.clone(), m, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4"), Answer::Line("o|4")]);
+    llama.loading.store(true, Ordering::SeqCst);
+    let line = a.serve(0, &llama);
+    assert!(
+        line.args
+            .iter()
+            .any(|x| x.to_string_lossy().ends_with("router.gguf"))
+    );
+    // The next command's scan finds the merged file while this child still loads the old one.
+    fs::write(layout.model("merged.gguf"), [0u8; 4]).unwrap();
+    a.typed("could you get notepad going");
+    wait_until("health checks", || {
+        llama.health_checks.load(Ordering::SeqCst) >= 4
+    });
+    llama.loading.store(false, Ordering::SeqCst);
+    assert!(a.result().is_ok());
+    let reqs = llama.requests();
+    assert!(reqs[0].contains("gives o|2"), "{}", reqs[0]);
+}
+
+#[test]
+fn a_model_that_fails_its_hash_is_never_started() {
+    let layout = installed("badmodel");
+    fs::write(layout.model("router.gguf"), [9u8; 3]).unwrap();
+    fs::write(layout.model("small.gguf"), [9u8; 2]).unwrap();
+    let a = app_with(layout, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert!(a.launched().is_empty(), "{:?}", a.launched());
+    assert!(a.apps_opened().is_empty());
+}
+
+#[test]
+fn a_swapped_server_is_never_started() {
+    let layout = installed("badexe");
+    for b in [Build::Cpu, Build::Cuda] {
+        fs::write(layout.build_dir(b).join("llama-server.exe"), "y").unwrap();
+    }
+    let a = app_with(layout, ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Err(s(strings::ERROR_MODELS_UNAVAILABLE, &[])));
+    assert!(a.launched().is_empty(), "{:?}", a.launched());
 }
 
 #[test]

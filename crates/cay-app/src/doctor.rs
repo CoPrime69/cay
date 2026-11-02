@@ -9,7 +9,9 @@ use std::process::Command;
 use cay_platform::{Adapter, Crypto};
 
 use crate::fetch::{self, Client, FetchError};
-use crate::install::{Build, Layout, Manifest, Pinned, build_ready, builds_for, mark_build, whole};
+use crate::install::{
+    Build, Layout, Manifest, Pinned, Verified, build_intact, builds_for, mark_build,
+};
 
 const NO_MERGED: &str = "Note: the fine-tuned router isn't ready yet, so Cay uses the unmodified \
 router. Commands the rules don't know may route less well, and a later run fetches the fine-tuned \
@@ -39,10 +41,17 @@ impl Item<'_> {
         }
     }
 
-    fn present(&self, layout: &Layout, manifest: &Manifest) -> bool {
+    /// Whether it is here and passes its hashes, so "installed" means what a child's start will find.
+    fn present(
+        &self,
+        layout: &Layout,
+        manifest: &Manifest,
+        crypto: &dyn Crypto,
+        seen: &mut Verified,
+    ) -> bool {
         match self {
-            Item::Model(p) => whole(&layout.model(&p.file), p.size),
-            Item::Build(b, _) => build_ready(layout, manifest, *b),
+            Item::Model(p) => seen.file(crypto, &layout.model(&p.file), &p.sha256),
+            Item::Build(b, _) => build_intact(layout, manifest, *b, crypto, seen),
         }
     }
 
@@ -85,11 +94,13 @@ fn list(
     layout: &Layout,
     manifest: &Manifest,
     items: &[Item],
+    crypto: &dyn Crypto,
+    seen: &mut Verified,
 ) -> io::Result<bool> {
     writeln!(out, "Cay's data folder: {}", layout.root.display())?;
     let mut missing = 0;
     for item in items {
-        let present = item.present(layout, manifest);
+        let present = item.present(layout, manifest, crypto, seen);
         let state = if present { "installed" } else { "missing" };
         writeln!(
             out,
@@ -129,7 +140,8 @@ pub fn run(
     fetch: Option<&Client>,
 ) -> io::Result<bool> {
     let items = wanted(manifest, adapters);
-    let missing = list(out, layout, manifest, &items)?;
+    let mut seen = Verified::default();
+    let missing = list(out, layout, manifest, &items, crypto, &mut seen)?;
     if !missing {
         writeln!(out, "Everything the model path needs is here.")?;
         return Ok(true);
@@ -140,7 +152,7 @@ pub fn run(
     };
     let mut whole_set = true;
     for item in &items {
-        if item.present(layout, manifest) {
+        if item.present(layout, manifest, crypto, &mut seen) {
             continue;
         }
         writeln!(out, "Fetching {}", item.name())?;
@@ -188,8 +200,9 @@ fn get(
 
 const REPORT_EVERY: u64 = 100_000_000;
 
-/// Downloads a build's zips, unpacks them beside each other in a temporary folder and only then gives
-/// it the build's name, so a build is either whole or absent. The zips go once it is whole.
+/// Downloads a build's zips, unpacks them beside each other in a temporary folder, records its files
+/// and only then gives it the build's name, so a build is either whole or absent. The zips go once it
+/// is whole.
 fn get_build(
     out: &mut dyn Write,
     client: &Client,
@@ -216,11 +229,14 @@ fn get_build(
     for zip in &paths {
         unzip(zip, unpacking)?;
     }
+    if !unpacking.join("llama-server.exe").is_file() {
+        return Err(io::Error::other("the build has no llama-server.exe").into());
+    }
+    mark_build(unpacking, manifest, build, crypto)?;
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
     fs::rename(unpacking, &dir)?;
-    mark_build(layout, manifest, build)?;
     for zip in &paths {
         fs::remove_file(zip)?;
     }
@@ -268,7 +284,7 @@ mod tests {
     use super::*;
     use crate::fetch::Hosts;
     use crate::fetch::testserver::{Serve, serve};
-    use crate::install::Installed;
+    use crate::install::{Installed, whole};
 
     fn temp(name: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("cay-doctor-{name}-{}", std::process::id()));
@@ -418,6 +434,76 @@ mod tests {
         let mut out = Vec::new();
         assert!(run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
         assert_eq!(zip_s.requests.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn a_model_of_the_right_size_with_the_wrong_bytes_is_missing_and_a_fetch_replaces_it() {
+        let root = temp("corrupt");
+        let small = vec![7u8; 400];
+        let s = serve(small.clone(), vec![Serve::Honest]);
+        let m = Manifest {
+            router: pin(1, "router.gguf", b"unused"),
+            small_router: pin(s.port, "small.gguf", &small),
+            merged_router: None,
+            cpu: vec![],
+            vulkan: vec![],
+            cuda: vec![],
+        };
+        let layout = Layout { root };
+        fs::create_dir_all(layout.root.join("models")).unwrap();
+        fs::write(layout.model("small.gguf"), vec![8u8; 400]).unwrap();
+        let mut out = Vec::new();
+        let client = Client::new(Hosts::local());
+        // The CPU build, with no zips, can't be whole here, so this is about the model alone.
+        let _ = run(&mut out, &layout, &m, &[], &crypto(), Some(&client));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("missing   small.gguf"), "{text}");
+        assert_eq!(fs::read(layout.model("small.gguf")).unwrap(), small);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_build_with_no_server_is_not_done_and_leaves_the_old_one() {
+        let root = temp("noserver");
+        let zips = temp("noserver-zips");
+        let src = zips.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("readme.txt"), "no server here").unwrap();
+        let zip = zips.join("x.zip");
+        let ok = tar()
+            .arg("-a")
+            .arg("-cf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(&src)
+            .arg("readme.txt")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let bytes = fs::read(zip).unwrap();
+        let small = vec![7u8; 40];
+        let (zip_s, small_s) = (
+            serve(bytes.clone(), vec![Serve::Honest]),
+            serve(small.clone(), vec![Serve::Honest]),
+        );
+        let m = Manifest {
+            router: pin(1, "router.gguf", b"unused"),
+            small_router: pin(small_s.port, "small.gguf", &small),
+            merged_router: None,
+            cpu: vec![pin(zip_s.port, "cpu.zip", &bytes)],
+            cuda: vec![],
+            vulkan: vec![],
+        };
+        let layout = Layout { root };
+        fs::create_dir_all(layout.build_dir(Build::Cpu)).unwrap();
+        fs::write(layout.build_dir(Build::Cpu).join("old.txt"), "old").unwrap();
+        let mut out = Vec::new();
+        let client = Client::new(Hosts::local());
+        assert!(!run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("no llama-server.exe"), "{text}");
+        assert!(!text.contains("Done."), "{text}");
+        assert!(layout.build_dir(Build::Cpu).join("old.txt").is_file());
     }
 
     #[test]

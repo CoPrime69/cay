@@ -29,11 +29,11 @@ pub enum Verdict {
     GiveUp,
 }
 
-/// How far the first token's choice stood above the next best, as a probability difference. 1.0 when
-/// the server sent no alternatives, which only a request without `n_probs` gets.
+/// How far the first token's choice stood above the next best, as a probability difference. 0 when
+/// the server sent no alternatives, so a reply nobody can measure never reads as a sure one.
 pub fn margin(first: Option<&TokenProbs>) -> f32 {
     let Some(p) = first else {
-        return 1.0;
+        return 0.0;
     };
     let chosen = p.token.logprob.exp();
     let next = p
@@ -188,6 +188,6 @@ mod tests {
             top: vec![prob(1, 0.75), prob(2, 0.25), prob(3, 0.1)],
         };
         assert!((margin(Some(&p)) - 0.5).abs() < 1e-5);
-        assert_eq!(margin(None), 1.0);
+        assert_eq!(margin(None), 0.0);
     }
 }

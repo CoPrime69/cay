@@ -3,7 +3,7 @@
 //! "Coordinator"). It talks to the coordinator through two channels and waits only in `select!`, with a
 //! timer only while the queue has a deadline or the machine wants its tick, so Dormant has no wakeups.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::Transcript;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
-use crate::install::{Installed, Layout, Manifest};
+use crate::install::{Installed, Layout, Manifest, Verified};
 
 /// How long a route may take once its stream starts, on the GPU and on the CPU, where the first
 /// request also reads the whole prefix (est.).
@@ -136,11 +136,28 @@ fn run(
         &setup.layout,
         &setup.manifest,
     )));
+    let router_merged = Rc::new(Cell::new(false));
     let line = {
         let installed = installed.clone();
-        // An empty line fails to launch, which counts as a failed load: never a default in its place.
+        let router_merged = router_merged.clone();
+        let (layout, manifest) = (setup.layout.clone(), setup.manifest.clone());
+        let seen = RefCell::new(Verified::default());
+        // An empty line counts as a failed load: never a default in its place, and never a file that
+        // failed its hash. The file a router starts on decides the prefix it reads later.
         move |spec: &cay_core::model::ChildSpec| -> LaunchSpec {
-            installed.borrow().line(spec).unwrap_or_default()
+            let installed = installed.borrow();
+            if spec.kind == Child::Router {
+                router_merged.set(installed.merged);
+            }
+            installed
+                .verified_line(
+                    spec,
+                    &layout,
+                    &manifest,
+                    &*platform.crypto,
+                    &mut seen.borrow_mut(),
+                )
+                .unwrap_or_default()
         }
     };
     let now = Instant::now();
@@ -150,6 +167,7 @@ fn run(
         driver: Driver::new(machine, platform, setup.own_pid, line),
         queue: GpuQueue::new(PARTIAL_CADENCE),
         installed,
+        router_merged,
         layout: setup.layout,
         manifest: setup.manifest,
         plain_prefix: prompt::plain::prefix(reg.manifests()).into(),
@@ -268,6 +286,8 @@ struct Host<'p> {
     driver: Driver<'p>,
     queue: GpuQueue<Arc<Body>>,
     installed: Rc<RefCell<Installed>>,
+    /// The running router's file has the fine-tune merged in. A scan since it started doesn't change it.
+    router_merged: Rc<Cell<bool>>,
     layout: Layout,
     manifest: Manifest,
     reg: Arc<SkillRegistry>,
@@ -561,8 +581,8 @@ impl Host<'_> {
             return;
         }
         // The small router has no fine-tune yet, and a file on disk may be newer than the running child,
-        // so this is decided once, when the child loads.
-        let trained = child == Child::Router && self.installed.borrow().merged;
+        // so what counts is the file it started on.
+        let trained = child == Child::Router && self.router_merged.get();
         let prefix = if trained {
             self.trained_prefix.clone()
         } else {
@@ -675,7 +695,7 @@ impl Host<'_> {
             .spawn(move || {
                 let mut reply = Reply {
                     text: String::new(),
-                    margin: 1.0,
+                    margin: 0.0,
                 };
                 let mut first = true;
                 let req = body.chat();

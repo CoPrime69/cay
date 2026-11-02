@@ -26,7 +26,7 @@ use cay_core::prompt;
 use cay_core::router::l2;
 use cay_platform::fakes;
 use cay_platform::{InstalledApp, ProcPriority};
-use cay_platform_windows::{WinGpu, WinMemory, WinProcesses};
+use cay_platform_windows::{WinCrypto, WinGpu, WinMemory, WinProcesses};
 use cay_skill_api::text::{Transcript, Word};
 use crossbeam_channel::unbounded;
 
@@ -77,6 +77,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
     platform.processes = Box::new(WinProcesses);
     platform.gpu = Box::new(WinGpu::default());
     platform.memory = Box::new(WinMemory);
+    platform.crypto = Box::new(WinCrypto);
     f.shell.state().apps = vec![InstalledApp {
         name: "Notepad".into(),
         id: "notepad-id".into(),

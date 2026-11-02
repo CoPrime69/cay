@@ -8,6 +8,12 @@ by `cargo about`, once crates ship. The installer carries each licence's full te
 Third-party binaries (`llama-server` and ggml, sherpa-onnx, ONNX Runtime) ship exactly as their
 upstream projects built them; Cay does not sign them.
 
+## Data inside `cay.exe`
+
+`webpki-root-certs` (CDLA-Permissive-2.0, [its text](https://cdla.dev/permissive-2-0/); source
+[rustls/webpki-roots](https://github.com/rustls/webpki-roots)) is linked into `cay.exe` through `ureq`.
+Cay never reads it: downloads use the operating system's certificate store.
+
 ## Native binaries
 
 | Component | Licence | Source | How Cay delivers it |

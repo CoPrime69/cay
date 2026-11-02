@@ -112,7 +112,9 @@ fn doctor(args: impl Iterator<Item = String>) -> std::process::ExitCode {
         return ExitCode::from(2);
     };
     let Some(layout) = Layout::resolve(options.data_dir) else {
-        println!("LOCALAPPDATA isn't set, so Cay has no data folder. Name one with --data-dir.");
+        println!(
+            "Cay has no data folder: LOCALAPPDATA isn't set, or --data-dir isn't a full path."
+        );
         return ExitCode::FAILURE;
     };
     let adapters = WinGpu::default().adapters().unwrap_or_default();

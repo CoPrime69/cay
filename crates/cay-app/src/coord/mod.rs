@@ -6,7 +6,7 @@
 pub mod models;
 mod worker;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -122,8 +122,9 @@ pub struct Coord {
     stopping: bool,
     quit: bool,
     models: Option<Link>,
-    /// Commands the model thread is routing; a result for any other was taken back.
-    routing: HashSet<u64>,
+    /// Commands the model thread is routing, each with the window it was given over; a result for any
+    /// other was taken back.
+    routing: HashMap<u64, Option<WindowId>>,
     next_route: u64,
 }
 
@@ -190,7 +191,7 @@ impl Coord {
             stopping: false,
             quit: false,
             models,
-            routing: HashSet::new(),
+            routing: HashMap::new(),
             next_route: 1,
         };
         c.main_id = c.register(w.hotkey);
@@ -374,7 +375,7 @@ impl Coord {
             }
             UiCommand::ListeningToTyping => self.machine_step(Input::Esc, now),
             UiCommand::CancelThinking => {
-                for id in self.routing.drain() {
+                for (id, _) in self.routing.drain() {
                     if let Some(link) = &self.models {
                         let _ = link.tx.send(ToModels::Cancel(id));
                     }
@@ -405,11 +406,12 @@ impl Coord {
     pub fn on_models(&mut self, m: FromModels, now: Instant) {
         match m {
             FromModels::Routed { id, result } => {
-                if !self.routing.remove(&id) {
+                let Some(target) = self.routing.remove(&id) else {
                     return;
-                }
+                };
                 let line = match result {
-                    Routed::Plan(plan) => return self.submit(plan, now),
+                    // Focus may have moved while it was routed; the command meant the window it began over.
+                    Routed::Plan(plan) => return self.submit(plan, target, now),
                     Routed::Cancelled => return,
                     Routed::NoSkill => strings::ERROR_NO_SKILL,
                     Routed::NotUnderstood => strings::MISHEARD,
@@ -624,7 +626,7 @@ impl Coord {
         };
         if link.tx.send(ToModels::Route(ask)).is_ok() {
             self.next_route += 1;
-            self.routing.insert(id);
+            self.routing.insert(id, self.target);
         } else {
             self.say_models_unavailable();
         }
@@ -647,7 +649,7 @@ impl Coord {
             ..Context::default()
         };
         match route(&transcript, &self.rules, &self.aliases, &ctx) {
-            L0Result::Plan(plan) => self.submit(plan, now),
+            L0Result::Plan(plan) => self.submit(plan, self.target, now),
             L0Result::Reply(reply) => self.on_reply_line(text, reply, started, to_cards, now),
             L0Result::ListPick(n) => {
                 self.on_reply_line(text, Heard::Number(n), started, to_cards, now)
@@ -817,7 +819,7 @@ impl Coord {
         id
     }
 
-    fn submit(&mut self, plan: Plan, now: Instant) {
+    fn submit(&mut self, plan: Plan, target: Option<WindowId>, now: Instant) {
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -834,17 +836,17 @@ impl Coord {
             title: titles.first().cloned().unwrap_or_default(),
             steps: titles,
         });
-        self.add_task(task, Job::Plan(plan), now);
+        self.add_task(task, Job::Plan(plan), target, now);
     }
 
-    fn add_task(&mut self, task: TaskId, job: Job, now: Instant) {
+    fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, now: Instant) {
         self.tasks.insert(
             task,
             Running {
                 to_worker: None,
                 cancel: CancelToken::new(),
                 job: Some(job),
-                target: self.target,
+                target,
                 why: None,
                 unsure: None,
                 undo: None,
@@ -881,7 +883,7 @@ impl Coord {
             title: s(strings::UNDOING, &[]),
             steps: vec![s(strings::UNDOING, &[])],
         });
-        self.add_task(new, Job::Undo(skill, record), now);
+        self.add_task(new, Job::Undo(skill, record), self.target, now);
     }
 
     /// A display change waits to be kept. With one already waiting, the way back stays the oldest:

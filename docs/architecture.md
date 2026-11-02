@@ -766,12 +766,21 @@ the offload line, spill detection and game detection are not here: they arrive a
 ### Model files
 
 `cay-app::install` holds the pinned list and the layout of `%LOCALAPPDATA%\Cay` (`--data-dir` names
-another folder): `models\<file>`, `llama\<cpu|cuda|vulkan>\llama-server.exe` and `slots\`. A model is
-installed when its file has the pinned size, and a build when its `.pinned` marker holds its zips'
-hashes; a file reaches its final name only after its hash passed. The folder is read again at each press
-and each command the rules miss, so a download finished while Cay runs counts at the next command. A
-component counts only with a build to run it on: the big router needs a GPU build, and the small one any
-build. The speech models are left out until the speech path uses them.
+another folder, by its full path): `models\<file>`, `llama\<cpu|cuda|vulkan>\llama-server.exe` and
+`slots\`. A model counts as there when its file has the pinned size, and a build when its `.pinned` marker
+holds its zips' hashes; a file reaches its final name only after its hash passed. The folder is stat'ed
+again at each press and each command the rules miss, so a download finished while Cay runs counts at the
+next command. A component counts only with a build to run it on: the big router needs a GPU build, and
+the small one any build. The speech models are left out until the speech path uses them.
+
+**Cay never runs an unverified file.** A child starts only if its model passes its pinned hash and its
+build's folder holds exactly what the marker recorded when the zips' hashes had just passed: no file
+changed, none gone, none added. Otherwise the start counts as a failed load, the next tier is tried, the
+island says models aren't available, and `cay doctor` lists the file as missing and fetches it again.
+Each file is read once a run, and again when its size or time changes, since the router and the CUDA build
+are 2.3 GB, about 3 s (est.; `Crypto::sha256` measured 0.78 GB/s on the laptop, and a `cay doctor` over all
+2.8 GB took 4.1 s). Only a child's first start of a run pays that. The marker lives beside the files, so it stops
+corruption and a careless swap, not software running as you that rewrites both (threat B, section 17).
 
 `cay doctor` lists what this PC needs, with each size and host, and `cay doctor --fetch-models` lists it
 and then downloads what is missing (`cay-app::fetch`): always the CPU build and the small router, plus,
@@ -779,15 +788,19 @@ with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulk
 
 - **Hosts.** A download starts only over HTTPS on the default port at `github.com` or `huggingface.co`.
   Those two hand downloads to their own file servers, so a redirect, and only a redirect, may also reach
-  `release-assets.githubusercontent.com`, `objects.githubusercontent.com` or a host under `.hf.co`. Each hop
-  is checked before it is requested, the environment's proxy is ignored, and no flag widens the list.
+  the starting host's own: `release-assets.githubusercontent.com` from GitHub, a host under `.hf.co` from
+  Hugging Face, whose names change by region and storage. Each hop is checked before it is requested, the
+  environment's proxy is ignored, and no flag widens the list.
 - **Trust.** Every file has a compiled-in SHA-256 and size, checked with `Crypto::sha256`. More bytes than
   the pin stop the download; a mismatch deletes the part file. TLS is the operating system's, through
-  `ureq`'s `native-tls` on Windows.
+  `ureq`'s `native-tls` on Windows. An answer that ends short counts as a try, so a host that sends nothing
+  ends the run, and a disk that refuses the file stops it at once with the part file kept.
 - **Resume.** Bytes collect in `<file>.part`, a run resumes it with `Range`, and a server that answers
   200 starts the file over. The whole file is hashed at the end, so a tampered part file fails too.
-- **Builds.** A build's zips unpack through the system's `tar` into a temporary folder that takes the
-  build's name only when whole. The zips are deleted then.
+- **Builds.** A build's zips unpack through the system's `tar` into a temporary folder, which must hold
+  `llama-server.exe`; its files are recorded in its marker, and only then does it take the build's name.
+  The zips are deleted then. `tar` refuses a `..` entry, strips a drive letter and, without the privilege,
+  a link (checked on Windows 11's bsdtar 3.8.9), and its failure stops the swap.
 - **The merged router.** `Manifest::merged_router` is `None` until the fine-tuned file is built and
   published. While it is, the unmodified router is fetched and `cay doctor` says so; once pinned, it is
   fetched instead, and a PC that has it uses it.
@@ -891,8 +904,8 @@ grammar lets the model emit only lines the parser reads.
 - **The model's prompt.** A fine-tuned router reads the prefix it trained on, `evals/router/prefix.txt`
   (docs/training.md, "The router's prompt"). An unmodified one, which writes no route line under that
   prefix (measured on the 1.7B: 0 of 15 commands), reads `prompt::plain`: only the skills `cay.exe` can run, each with its
-  examples' lines, read through its patterns (an example no pattern fits is left out). A router gets its
-  prefix once, when it loads.
+  examples' lines, read through its patterns (an example no pattern fits is left out). The file a router
+  started on decides its prefix, however the folder changed since.
 - **The model's reply.** `router::l2` reads the reply. A line
   is decoded first with no grammar and parsed; one that does not parse, or that its token cap cut off, is
   decoded once more under the grammar; a second failure says "I didn't get that." and nothing runs from an
@@ -1251,7 +1264,8 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   them, and it waits only in `select!`, with a timer only while a request has a deadline or the machine
   wants its tick, so Dormant has no wakeups. A press warms the models; each command the rules miss waits
   for a router, then goes through the queue, and its plan comes back into the same path as a rule's. A
-  route the user took back or a stop ended counts for nothing when it returns.
+  route the user took back or a stop ended counts for nothing when it returns, and a plan that does return
+  runs against the window its command began over, however focus moved meanwhile.
   - *Loading.* A new child gets a thread that asks `/health` until it answers (120 s at most, est., then a
     failed load) and one that waits for its exit. A router that answers reads the prefix first, and routes
     wait for that, so the first command reads the same cached state as the rest; a greedy reply can differ

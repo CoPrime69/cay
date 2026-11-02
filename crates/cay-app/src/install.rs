@@ -1,15 +1,25 @@
 //! What Cay's model path needs on disk: the pinned download list, where each file goes and what is
 //! there now (docs/architecture.md, "Model files"). A file reaches its final name only after its hash
-//! passed, so at run time its size is enough to tell a whole file from a truncated one.
+//! passed, so a scan at each command only stats files; a child starts only once its files pass their
+//! hashes again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::env;
-use std::fs;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use cay_core::model::{Child, ChildSpec, Component, Placement, ServerFiles, server_line};
-use cay_platform::{Adapter, LaunchSpec};
+use cay_platform::{Adapter, Crypto, LaunchSpec};
 use cay_skill_api::plan::Backend;
+
+use crate::fetch::hex;
+
+/// A build's marker file, inside its folder: its zips' hashes, a blank line, then one line per unpacked
+/// file, `<sha256> <path from the folder>`.
+const MARKER: &str = ".pinned";
 
 /// One pinned file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,14 +182,15 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// `%LOCALAPPDATA%\Cay`, or the folder the command line named.
+    /// `%LOCALAPPDATA%\Cay`, or the folder the command line named. Only a full path counts: a child's
+    /// program lives under it, and the current folder must never decide which one starts.
     pub fn resolve(data_dir: Option<PathBuf>) -> Option<Layout> {
         let root = data_dir.or_else(|| {
             env::var_os("LOCALAPPDATA")
                 .filter(|v| !v.is_empty())
                 .map(|v| PathBuf::from(v).join("Cay"))
         })?;
-        Some(Layout { root })
+        root.is_absolute().then_some(Layout { root })
     }
 
     pub fn model(&self, file: &str) -> PathBuf {
@@ -188,10 +199,6 @@ impl Layout {
 
     pub fn build_dir(&self, build: Build) -> PathBuf {
         self.root.join("llama").join(build.folder())
-    }
-
-    pub fn build_marker(&self, build: Build) -> PathBuf {
-        self.build_dir(build).join(".pinned")
     }
 
     pub fn download(&self, file: &str) -> PathBuf {
@@ -207,16 +214,129 @@ pub fn whole(path: &Path, size: u64) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
-/// Whether a build is unpacked and its pins still match.
+/// The file lines of a build's marker, if it was made from these pins.
+fn recorded(layout: &Layout, manifest: &Manifest, build: Build) -> Option<String> {
+    let marker = fs::read_to_string(layout.build_dir(build).join(MARKER)).ok()?;
+    let (zips, files) = marker.split_once("\n\n")?;
+    (zips == manifest.build_marker(build)).then(|| files.to_string())
+}
+
+/// Whether a build is unpacked and its pins still match. Stats only: [`build_intact`] reads the files.
 pub fn build_ready(layout: &Layout, manifest: &Manifest, build: Build) -> bool {
-    let marker = fs::read_to_string(layout.build_marker(build)).unwrap_or_default();
-    marker == manifest.build_marker(build)
+    recorded(layout, manifest, build).is_some()
         && layout.build_dir(build).join("llama-server.exe").is_file()
 }
 
-/// Writes the marker that says a build is whole.
-pub fn mark_build(layout: &Layout, manifest: &Manifest, build: Build) -> std::io::Result<()> {
-    fs::write(layout.build_marker(build), manifest.build_marker(build))
+/// Writes the marker into a folder just unpacked from zips whose hashes passed, recording every file.
+pub fn mark_build(
+    dir: &Path,
+    manifest: &Manifest,
+    build: Build,
+    crypto: &dyn Crypto,
+) -> io::Result<()> {
+    let mut text = manifest.build_marker(build);
+    text.push_str("\n\n");
+    for file in files_under(dir)? {
+        let hash = crypto
+            .sha256(&mut File::open(dir.join(&file))?)
+            .map_err(io::Error::other)?;
+        let _ = writeln!(text, "{} {file}", hex(&hash));
+    }
+    fs::write(dir.join(MARKER), text)
+}
+
+/// Every file under a folder but its marker, as sorted paths from it with `/`. A link fails: no build
+/// holds one, and a hash through it would say nothing about what runs.
+fn files_under(dir: &Path) -> io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(folder) = todo.pop() {
+        for entry in fs::read_dir(dir.join(&folder))? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = if folder.is_empty() {
+                name
+            } else {
+                format!("{folder}/{name}")
+            };
+            if kind.is_dir() {
+                todo.push(path);
+            } else if kind.is_file() {
+                out.push(path);
+            } else {
+                return Err(io::Error::other("a link in a build"));
+            }
+        }
+    }
+    out.retain(|p| p != MARKER);
+    out.sort();
+    Ok(out)
+}
+
+/// The hashes taken so far this run. Reading a child's files takes seconds (docs/architecture.md, "Model
+/// files"), so a file is read once, and again only when its size or time changes; every later start of a
+/// child still looks.
+#[derive(Default)]
+pub struct Verified(HashMap<PathBuf, ((u64, Option<SystemTime>), String)>);
+
+impl Verified {
+    /// Whether a plain file has this hash.
+    pub fn file(&mut self, crypto: &dyn Crypto, path: &Path, sha256: &str) -> bool {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let stamp = (meta.len(), meta.modified().ok());
+        if let Some((seen, hash)) = self.0.get(path)
+            && *seen == stamp
+        {
+            return hash == sha256;
+        }
+        let Some(hash) = File::open(path)
+            .ok()
+            .and_then(|mut f| crypto.sha256(&mut f).ok())
+        else {
+            return false;
+        };
+        let hash = hex(&hash);
+        let same = hash == sha256;
+        self.0.insert(path.to_path_buf(), (stamp, hash));
+        same
+    }
+}
+
+/// Whether a build's folder holds what its marker recorded: no file changed, none gone, none added,
+/// since a DLL dropped beside `llama-server.exe` would load into it.
+pub fn build_intact(
+    layout: &Layout,
+    manifest: &Manifest,
+    build: Build,
+    crypto: &dyn Crypto,
+    seen: &mut Verified,
+) -> bool {
+    let dir = layout.build_dir(build);
+    let (Some(files), Ok(on_disk)) = (recorded(layout, manifest, build), files_under(&dir)) else {
+        return false;
+    };
+    let Some(lines) = files
+        .lines()
+        .map(|l| l.split_once(' '))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let exe = "llama-server.exe";
+    on_disk.iter().any(|f| f == exe)
+        && on_disk
+            .iter()
+            .map(String::as_str)
+            .eq(lines.iter().map(|l| l.1))
+        && lines
+            .iter()
+            .all(|(hash, file)| seen.file(crypto, &dir.join(file), hash))
 }
 
 /// What is on this PC now.
@@ -283,7 +403,33 @@ impl Installed {
         }
     }
 
-    /// The launch line of a child; `None` when this PC cannot start it, which counts as a failed load.
+    /// The launch line of a child once its model and its build pass their hashes: Cay never runs an
+    /// unverified file. `None`, a failed load, otherwise; `cay doctor` then lists it as missing.
+    pub fn verified_line(
+        &self,
+        spec: &ChildSpec,
+        layout: &Layout,
+        manifest: &Manifest,
+        crypto: &dyn Crypto,
+        seen: &mut Verified,
+    ) -> Option<LaunchSpec> {
+        let pin = match spec.kind {
+            Child::Router if self.merged => manifest.merged_router.as_ref()?,
+            Child::Router => &manifest.router,
+            Child::SmallRouter => &manifest.small_router,
+            Child::Srota | Child::Vision | Child::Stt => return None,
+        };
+        let build = match spec.on {
+            Placement::Gpu => self.gpu_exe.as_ref()?.0,
+            Placement::Cpu => Build::Cpu,
+        };
+        let intact = seen.file(crypto, &layout.model(&pin.file), &pin.sha256)
+            && build_intact(layout, manifest, build, crypto, seen);
+        if intact { self.line(spec) } else { None }
+    }
+
+    /// The launch line of a child, or `None` when this PC cannot start it. It reads no file: Cay starts
+    /// a child through [`Self::verified_line`].
     pub fn line(&self, spec: &ChildSpec) -> Option<LaunchSpec> {
         let model = match spec.kind {
             Child::Router => self.router.clone()?,
@@ -316,7 +462,7 @@ impl Installed {
 
 #[cfg(test)]
 mod tests {
-    use cay_platform::ProcPriority;
+    use cay_platform::{ProcPriority, fakes};
 
     use super::*;
 
@@ -344,10 +490,18 @@ mod tests {
         }
     }
 
+    fn crypto() -> fakes::FakeCrypto {
+        fakes::platform().1.crypto
+    }
+
+    fn hash_of(bytes: &[u8]) -> String {
+        hex(&crypto().sha256(&mut &bytes[..]).unwrap())
+    }
+
     fn put_build(l: &Layout, m: &Manifest, b: Build) {
         fs::create_dir_all(l.build_dir(b)).unwrap();
         fs::write(l.build_dir(b).join("llama-server.exe"), "x").unwrap();
-        mark_build(l, m, b).unwrap();
+        mark_build(&l.build_dir(b), m, b, &crypto()).unwrap();
     }
 
     fn put_model(l: &Layout, file: &str, size: usize) {
@@ -372,6 +526,98 @@ mod tests {
         let i = Installed::scan(&l, &manifest());
         assert!(!i.can_route());
         assert_eq!(i.line(&spec(Child::SmallRouter, Placement::Cpu)), None);
+    }
+
+    /// A data folder whose small router and CPU build pass their hashes.
+    fn intact(name: &str) -> (Layout, Manifest) {
+        let l = Layout { root: temp(name) };
+        let mut m = manifest();
+        m.small_router.sha256 = hash_of(&[0, 0]);
+        put_build(&l, &m, Build::Cpu);
+        put_model(&l, "small.gguf", 2);
+        (l, m)
+    }
+
+    fn line_of(l: &Layout, m: &Manifest, seen: &mut Verified) -> Option<LaunchSpec> {
+        Installed::scan(l, m).verified_line(
+            &spec(Child::SmallRouter, Placement::Cpu),
+            l,
+            m,
+            &crypto(),
+            seen,
+        )
+    }
+
+    #[test]
+    fn a_child_starts_only_when_its_files_pass_their_hashes() {
+        let (l, m) = intact("hash-ok");
+        assert!(line_of(&l, &m, &mut Verified::default()).is_some());
+    }
+
+    #[test]
+    fn a_model_of_the_right_size_with_the_wrong_bytes_does_not_start() {
+        let (l, m) = intact("hash-model");
+        fs::write(l.model("small.gguf"), [9u8, 9]).unwrap();
+        assert!(Installed::scan(&l, &m).can_route(), "a scan only stats");
+        assert_eq!(line_of(&l, &m, &mut Verified::default()), None);
+    }
+
+    #[test]
+    fn a_swapped_or_missing_build_file_does_not_start() {
+        let (l, m) = intact("hash-exe");
+        let dir = l.build_dir(Build::Cpu);
+        fs::write(dir.join("llama-server.exe"), "y").unwrap();
+        assert!(build_ready(&l, &m, Build::Cpu), "a stat sees nothing wrong");
+        assert_eq!(line_of(&l, &m, &mut Verified::default()), None);
+
+        let (l, m) = intact("hash-gone");
+        fs::write(l.build_dir(Build::Cpu).join("ggml.dll"), "z").unwrap();
+        mark_build(&l.build_dir(Build::Cpu), &m, Build::Cpu, &crypto()).unwrap();
+        assert!(line_of(&l, &m, &mut Verified::default()).is_some());
+        fs::remove_file(l.build_dir(Build::Cpu).join("ggml.dll")).unwrap();
+        assert_eq!(line_of(&l, &m, &mut Verified::default()), None);
+    }
+
+    #[test]
+    fn a_library_dropped_beside_the_program_does_not_start() {
+        let (l, m) = intact("hash-extra");
+        fs::write(l.build_dir(Build::Cpu).join("version.dll"), "evil").unwrap();
+        assert_eq!(line_of(&l, &m, &mut Verified::default()), None);
+    }
+
+    #[test]
+    fn a_marker_that_names_a_file_outside_the_build_does_not_start() {
+        let (l, m) = intact("hash-climb");
+        let marker = l.build_dir(Build::Cpu).join(MARKER);
+        let text = fs::read_to_string(&marker).unwrap();
+        fs::write(&marker, format!("{text}00 ../outside.dll\n")).unwrap();
+        assert_eq!(line_of(&l, &m, &mut Verified::default()), None);
+    }
+
+    #[test]
+    fn a_file_is_read_once_until_its_size_changes() {
+        let (l, m) = intact("hash-once");
+        let c = crypto();
+        let path = l.model("small.gguf");
+        let hash = m.small_router.sha256.clone();
+        let mut seen = Verified::default();
+        assert!(seen.file(&c, &path, &hash));
+        c.log
+            .fail_next("sha256", cay_platform::PlatformError::NotFound);
+        assert!(seen.file(&c, &path, &hash), "the first answer stands");
+        fs::write(&path, [0u8, 0, 0]).unwrap();
+        assert!(!seen.file(&c, &path, &hash), "a changed file is read again");
+    }
+
+    #[test]
+    fn only_a_full_path_can_be_the_data_folder() {
+        assert_eq!(Layout::resolve(Some("relative".into())), None);
+        assert_eq!(Layout::resolve(Some("".into())), None);
+        let full = env::temp_dir();
+        assert_eq!(
+            Layout::resolve(Some(full.clone())),
+            Some(Layout { root: full })
+        );
     }
 
     #[test]

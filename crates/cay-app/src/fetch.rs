@@ -16,13 +16,10 @@ use crate::install::Pinned;
 
 /// Where a download may start: GitHub's releases and Hugging Face.
 const ORIGINS: &[&str] = &["github.com", "huggingface.co"];
-/// Where those two send a download on to: their own file hosts, and nowhere else.
-const FILE_HOSTS: &[&str] = &[
-    "release-assets.githubusercontent.com",
-    "objects.githubusercontent.com",
-];
-/// Hugging Face's file hosts all sit under its own short domain.
-const FILE_HOST_SUFFIX: &str = ".hf.co";
+/// Where GitHub sends a release's asset on to.
+const GITHUB_FILES: &str = "release-assets.githubusercontent.com";
+/// Hugging Face's file hosts change by region and storage, and all sit under its own short domain.
+const HF_FILES_SUFFIX: &str = ".hf.co";
 
 const MAX_REDIRECTS: usize = 5;
 /// Tries for one file; a try that made progress does not count.
@@ -105,9 +102,9 @@ impl Hosts {
         Hosts { loopback: true }
     }
 
-    /// Refuses anything but HTTPS on the default port to a named host. A redirect may also reach
-    /// that host's own file servers.
-    fn check(&self, url: &str, redirected: bool) -> Result<Uri, FetchError> {
+    /// Refuses anything but HTTPS on the default port to a named host. A redirect stays with the host
+    /// the download started at (`started_at`): that host again, or its own file servers.
+    fn check(&self, url: &str, started_at: Option<&str>) -> Result<Uri, FetchError> {
         let refused = |host: &str| FetchError::Refused { host: host.into() };
         let uri: Uri = url.parse().map_err(|_| refused(url))?;
         let host = uri.host().unwrap_or_default().to_lowercase();
@@ -120,14 +117,23 @@ impl Hosts {
             return if ok { Ok(uri) } else { Err(refused(&host)) };
         }
         let https = uri.scheme_str() == Some("https") && uri.port_u16().is_none();
-        let named = ORIGINS.contains(&host.as_str());
-        let file_host = FILE_HOSTS.contains(&host.as_str())
-            || (host.ends_with(FILE_HOST_SUFFIX) && host.len() > FILE_HOST_SUFFIX.len());
-        if https && (named || (redirected && file_host)) {
+        let allowed = match started_at {
+            None => ORIGINS.contains(&host.as_str()),
+            Some(origin) => host == origin || serves_files_for(origin, &host),
+        };
+        if https && allowed {
             Ok(uri)
         } else {
             Err(refused(&host))
         }
+    }
+}
+
+fn serves_files_for(origin: &str, host: &str) -> bool {
+    match origin {
+        "github.com" => host == GITHUB_FILES,
+        "huggingface.co" => host.len() > HF_FILES_SUFFIX.len() && host.ends_with(HF_FILES_SUFFIX),
+        _ => false,
     }
 }
 
@@ -164,9 +170,9 @@ impl Client {
     /// `from` bytes on, following checked redirects.
     fn open(&self, url: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>, FetchError> {
         let mut at = url.to_string();
-        let mut redirected = false;
+        let mut origin: Option<String> = None;
         for _ in 0..=MAX_REDIRECTS {
-            let uri = self.hosts.check(&at, redirected)?;
+            let uri = self.hosts.check(&at, origin.as_deref())?;
             let mut req = self.agent.get(&at);
             if from > 0 {
                 req = req.header("Range", format!("bytes={from}-"));
@@ -182,16 +188,18 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .ok_or(FetchError::Redirects)?;
             at = join(&uri, next);
-            redirected = true;
+            origin.get_or_insert_with(|| uri.host().unwrap_or_default().to_lowercase());
         }
         Err(FetchError::Redirects)
     }
 }
 
-/// A `Location` may be relative to the host that sent it.
+/// A `Location` may be relative to the host that sent it, or name another host with no scheme.
 fn join(base: &Uri, location: &str) -> String {
-    if location.starts_with('/') {
-        let scheme = base.scheme_str().unwrap_or("https");
+    let scheme = base.scheme_str().unwrap_or("https");
+    if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
         let authority = base.authority().map_or("", |a| a.as_str());
         format!("{scheme}://{authority}{location}")
     } else {
@@ -216,7 +224,7 @@ pub fn matches(crypto: &dyn Crypto, path: &Path, pin: &Pinned) -> io::Result<boo
     Ok(hex(&hash) == pin.sha256)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -259,20 +267,24 @@ pub fn fetch(
         if before == pin.size {
             break;
         }
-        match pull(client, pin, &part, before, progress) {
-            Ok(()) => {}
+        let failure = match pull(client, pin, &part, before, progress) {
+            Ok(()) if have(dest) == pin.size => break,
+            // An answer that ended well but short is a try like any other, or it could go on for ever.
+            Ok(()) => FetchError::Net("the server ended the file early".into()),
             Err(e @ FetchError::TooLong) => {
                 fs::remove_file(&part)?;
                 return Err(e);
             }
-            // The server's answer won't change, and the part file stays for the next run.
-            Err(e @ (FetchError::Refused { .. } | FetchError::Status { .. })) => return Err(e),
-            Err(e) => {
-                tries = if have(dest) > before { 1 } else { tries + 1 };
-                if tries >= MAX_TRIES {
-                    return Err(e);
-                }
-            }
+            // Neither the server's answer nor a full disk changes by asking again, and the part file
+            // stays for the next run.
+            Err(
+                e @ (FetchError::Refused { .. } | FetchError::Status { .. } | FetchError::Disk(_)),
+            ) => return Err(e),
+            Err(e) => e,
+        };
+        tries = if have(dest) > before { 1 } else { tries + 1 };
+        if tries >= MAX_TRIES {
+            return Err(failure);
         }
     }
     if !matches(crypto, &part, pin)? {
@@ -455,6 +467,7 @@ pub(crate) mod testserver {
 #[cfg(test)]
 mod tests {
     use std::env;
+    use std::time::Duration;
 
     use cay_platform::fakes;
 
@@ -646,14 +659,69 @@ mod tests {
         ));
     }
 
-    fn named(url: &str, redirected: bool) -> bool {
-        Hosts::named().check(url, redirected).is_ok()
+    #[test]
+    fn an_answer_that_ends_early_every_time_stops_after_its_tries() {
+        let b = blob();
+        // A 200 with an empty body, which reads as a clean end of the file.
+        let s = serve(b.clone(), vec![Serve::Status(200)]);
+        let dest = temp("empty").join("m.gguf");
+        let p = pin(s.port, &b);
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(get(0, &p, &dest).map_err(|e| e.to_string()));
+        });
+        let result = ended
+            .recv_timeout(Duration::from_secs(20))
+            .expect("it ended");
+        assert!(result.unwrap_err().contains("early"));
+        assert_eq!(s.requests.lock().unwrap().len(), MAX_TRIES);
+    }
+
+    #[test]
+    fn a_disk_that_refuses_the_file_is_not_asked_of_the_server_again() {
+        let b = blob();
+        let s = serve(b.clone(), vec![Serve::Honest]);
+        let dest = temp("disk").join("m.gguf");
+        // A folder where the part file goes: every write fails, as on a full disk.
+        fs::create_dir_all(part_of(&dest)).unwrap();
+        assert!(matches!(
+            get(s.port, &pin(s.port, &b), &dest),
+            Err(FetchError::Disk(_))
+        ));
+        assert_eq!(s.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_redirect_with_no_scheme_is_checked_as_the_host_it_names() {
+        let b = blob();
+        let s = serve(
+            b.clone(),
+            vec![Serve::RedirectTo("//127.0.0.2:9/evil".into())],
+        );
+        let dest = temp("noscheme").join("m.gguf");
+        assert!(matches!(
+            get(s.port, &pin(s.port, &b), &dest),
+            Err(FetchError::Refused { .. })
+        ));
+        assert_eq!(s.requests.lock().unwrap().len(), 1);
+    }
+
+    fn started(url: &str) -> bool {
+        Hosts::named().check(url, None).is_ok()
+    }
+
+    fn from_github(url: &str) -> bool {
+        Hosts::named().check(url, Some("github.com")).is_ok()
+    }
+
+    fn from_hf(url: &str) -> bool {
+        Hosts::named().check(url, Some("huggingface.co")).is_ok()
     }
 
     #[test]
     fn only_https_to_a_named_host_may_start_a_download() {
-        assert!(named("https://github.com/ggml-org/llama.cpp/x.zip", false));
-        assert!(named("https://huggingface.co/cay-ai/models/x", false));
+        assert!(started("https://github.com/ggml-org/llama.cpp/x.zip"));
+        assert!(started("https://huggingface.co/cay-ai/models/x"));
         for bad in [
             "http://github.com/x",
             "https://github.com:8443/x",
@@ -666,28 +734,48 @@ mod tests {
             "https://release-assets.githubusercontent.com/x",
             "https://us.aws.cdn.hf.co/x",
         ] {
-            assert!(!named(bad, false), "{bad}");
+            assert!(!started(bad), "{bad}");
         }
     }
 
     #[test]
-    fn a_redirect_may_reach_only_the_named_hosts_own_file_servers() {
-        assert!(named(
-            "https://release-assets.githubusercontent.com/x",
-            true
+    fn a_redirect_may_reach_only_the_starting_hosts_own_file_servers() {
+        assert!(from_github(
+            "https://release-assets.githubusercontent.com/x"
         ));
-        assert!(named("https://objects.githubusercontent.com/x", true));
-        assert!(named("https://us.aws.cdn.hf.co/xet-bridge-us/x", true));
-        assert!(named("https://cas-bridge.xethub.hf.co/x", true));
+        assert!(from_github("https://github.com/other/path"));
+        assert!(from_hf("https://huggingface.co/api/resolve-cache/x"));
+        assert!(from_hf("https://us.aws.cdn.hf.co/xet-bridge-us/x"));
+        assert!(from_hf("https://cas-bridge.xethub.hf.co/x"));
         for bad in [
             "https://evil.example/x",
+            "https://hf.co/x",
             "https://hf.co.evil.example/x",
+            "https://evil-hf.co/x",
             "https://evilhf.co/x",
             "https://.hf.co/x",
+            "https://evil.example#.hf.co/x",
+            "https://evil.example?.hf.co/x",
+            "https://evil.example%2f.hf.co/x",
+            "https://evil.example\\.hf.co/x",
+            "https://a.hf.co@evil.example/x",
+            "https://evil.example@a.hf.co/x",
+            "https://a.hf.co:8443/x",
             "http://us.aws.cdn.hf.co/x",
-            "https://raw.githubusercontent.com/x",
+            "https://github.com/x",
+            "https://release-assets.githubusercontent.com/x",
         ] {
-            assert!(!named(bad, true), "{bad}");
+            assert!(!from_hf(bad), "{bad}");
+        }
+        for bad in [
+            "https://raw.githubusercontent.com/x",
+            "https://objects.githubusercontent.com/x",
+            "https://github.com.evil.example/x",
+            "https://us.aws.cdn.hf.co/x",
+            "https://huggingface.co/x",
+            "http://release-assets.githubusercontent.com/x",
+        ] {
+            assert!(!from_github(bad), "{bad}");
         }
     }
 }

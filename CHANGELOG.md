@@ -14,6 +14,7 @@ release may change behaviour when its entry says so.
 - Repository scaffold: workspace, crate skeletons, contributor files.
 - A command the rules don't know goes to the router model, which loads on the hotkey and unloads when idle. With no models installed the island says so, and rule commands keep working.
 - `cay doctor` lists what the models need, and `cay doctor --fetch-models` downloads it: resumable, hash-checked, from named hosts only.
+- Cay starts a model or `llama-server` only if its files still pass their hashes, and `cay doctor` lists one that doesn't as missing and fetches it again.
 - A script that builds the portable test-release zip with notes on what to try.
 - The island: a plain window at the top of the screen with a tray icon, text input and question, confirm, progress, done and error views.
 - Typed commands run end to end: "open notepad", "make a folder called X", display and audio switching, with the emergency stop hotkey. A display change goes back by itself after 15 seconds unless you keep it.

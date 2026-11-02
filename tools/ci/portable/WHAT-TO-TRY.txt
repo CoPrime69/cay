@@ -21,8 +21,9 @@ TRY THESE (rules: instant, no models needed)
 TRY THESE (the model: anything the rules don't know)
   launch notepad
   put the display on extend
-The first one after a while takes a few seconds while the model loads. After five idle
-minutes the model unloads, and the next command loads it again.
+The first one after a while takes a few seconds while the model loads, and the first after
+starting Cay a few more while it checks the downloaded files. After five idle minutes the
+model unloads, and the next command loads it again.
 
 WHAT WILL GO WRONG
 - The router isn't fine-tuned yet. It often picks the right action but the wrong words:
