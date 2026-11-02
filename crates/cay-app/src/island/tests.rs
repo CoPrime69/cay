@@ -14,6 +14,7 @@ const ARM: Duration = cay_core::exec::gate::ARM_DELAY;
 struct T {
     i: Island,
     now: Instant,
+    no_frames: bool,
 }
 
 impl T {
@@ -21,6 +22,7 @@ impl T {
         T {
             i: Island::new(),
             now: Instant::now(),
+            no_frames: false,
         }
     }
 
@@ -28,12 +30,32 @@ impl T {
         self.now += d;
     }
 
+    /// The window presents each frame asked for at once, unless a test holds it back.
+    fn present(&mut self, out: &[Effect]) {
+        if self.no_frames {
+            return;
+        }
+        if let Some(version) = shown(out).map(|s| s.version) {
+            self.i.on_input(
+                IslandInput::Viewed {
+                    version,
+                    at_end: false,
+                },
+                self.now,
+            );
+        }
+    }
+
     fn ev(&mut self, e: UiEvent) -> Vec<Effect> {
-        self.i.on_event(e, self.now)
+        let out = self.i.on_event(e, self.now);
+        self.present(&out);
+        out
     }
 
     fn input(&mut self, x: IslandInput) -> Vec<Effect> {
-        self.i.on_input(x, self.now)
+        let out = self.i.on_input(x, self.now);
+        self.present(&out);
+        out
     }
 
     fn focus(&mut self) -> Vec<Effect> {
@@ -78,7 +100,9 @@ impl T {
     }
 
     fn fired(&mut self) -> Vec<Effect> {
-        self.i.on_wake(self.now)
+        let out = self.i.on_wake(self.now);
+        self.present(&out);
+        out
     }
 }
 
@@ -136,6 +160,200 @@ fn delete(id: u32, armed_at: Instant) -> Box<Card> {
 
 fn send(id: u32, armed_at: Instant) -> Box<Card> {
     card(id, CardKind::Send, Reply::SendIt, armed_at)
+}
+
+#[test]
+fn what_the_user_typed_never_reaches_debug_text() {
+    let line = UiCommand::Line {
+        text: "secret words".into(),
+        started: Instant::now(),
+        at: Instant::now(),
+        to_cards: false,
+    };
+    assert!(!format!("{line:?}").contains("secret"));
+    let shown = UiEvent::Thinking {
+        transcript: "secret words".into(),
+    };
+    assert!(!format!("{shown:?}").contains("secret"));
+}
+
+// A reply counts only for what was on screen.
+
+#[test]
+fn nothing_counts_until_the_cards_first_frame_is_presented() {
+    let mut t = T::new();
+    t.no_frames = true;
+    let now = t.now;
+    let out = t.ev(UiEvent::Card(delete(1, now)));
+    let version = shown(&out).unwrap().version;
+    t.input(IslandInput::Focus {
+        focused: true,
+        held: Vec::new(),
+    });
+    // A slow first frame: the arm delay has gone by, and the card has not been seen.
+    t.tick(ARM * 2);
+    assert!(commands(&t.key(Key::Enter)).is_empty());
+    assert!(commands(&t.input(IslandInput::Control(ControlId(16)))).is_empty());
+    t.input(IslandInput::Viewed {
+        version,
+        at_end: false,
+    });
+    t.tick(ARM - Duration::from_millis(1));
+    assert!(commands(&t.key(Key::Enter)).is_empty());
+    t.tick(Duration::from_millis(1));
+    assert!(matches!(
+        commands(&t.key(Key::Enter))[..],
+        [UiCommand::Press { .. }]
+    ));
+}
+
+#[test]
+fn a_card_shown_again_with_the_same_text_is_drawn_again() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(send(1, now)));
+    let out = t.ev(UiEvent::Card(send(1, now)));
+    assert!(shown(&out).is_some(), "no frame, so it would never arm");
+}
+
+#[test]
+fn a_frame_of_something_else_says_nothing_about_a_card_behind_it() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(send(1, now)));
+    t.tick(ARM);
+    let out = t.ev(UiEvent::Listening { session: true });
+    t.input(IslandInput::Viewed {
+        version: shown(&out).unwrap().version,
+        at_end: true,
+    });
+    t.tick(ARM);
+    let out = t.ev(UiEvent::ListeningEnded);
+    assert!(shown(&out).is_some());
+    t.tick(ARM);
+    let pressed = t.input(IslandInput::Control(ControlId(16)));
+    assert!(
+        matches!(
+            commands(&pressed)[..],
+            [UiCommand::Press {
+                full_text_shown: false,
+                ..
+            }]
+        ),
+        "the frame at its end was the listening island's"
+    );
+}
+
+#[test]
+fn a_card_behind_the_listening_island_arms_again_when_it_comes_back() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(delete(1, now)));
+    t.tick(ARM);
+    t.ev(UiEvent::Listening { session: true });
+    t.tick(ARM);
+    t.ev(UiEvent::ListeningEnded);
+    assert!(commands(&t.input(IslandInput::Control(ControlId(16)))).is_empty());
+    t.tick(ARM);
+    assert!(!commands(&t.input(IslandInput::Control(ControlId(16)))).is_empty());
+}
+
+#[test]
+fn a_card_that_moves_up_when_another_goes_arms_again() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(delete(1, now)));
+    t.ev(UiEvent::Card(delete(2, now)));
+    t.tick(ARM);
+    t.ev(UiEvent::CardGone(CardId(1)));
+    // The click meant for the first card lands where the second just moved to.
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(commands(&press).is_empty());
+    t.tick(ARM);
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(matches!(
+        commands(&press)[..],
+        [UiCommand::Press {
+            card: CardId(2),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_repeating_letter_types_no_reply() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(send(1, now)));
+    t.focus();
+    t.tick(ARM);
+    t.input(IslandInput::Char {
+        c: 's',
+        repeat: true,
+    });
+    assert!(matches!(
+        t.view(),
+        View::Cards {
+            reply_line: None,
+            ..
+        }
+    ));
+    t.input(IslandInput::Char {
+        c: 's',
+        repeat: false,
+    });
+    t.input(IslandInput::Char {
+        c: 's',
+        repeat: true,
+    });
+    assert!(matches!(
+        t.view(),
+        View::Cards { reply_line: Some(ref l), .. } if l == "s"
+    ));
+}
+
+#[test]
+fn a_key_that_came_up_while_focus_was_elsewhere_is_no_longer_held() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(delete(1, now)));
+    t.input(IslandInput::Focus {
+        focused: true,
+        held: vec![Key::Enter],
+    });
+    t.input(IslandInput::Focus {
+        focused: false,
+        held: Vec::new(),
+    });
+    t.focus();
+    t.tick(ARM);
+    assert!(!commands(&t.key(Key::Enter)).is_empty());
+}
+
+#[test]
+fn a_digit_down_when_focus_arrived_picks_nothing_until_it_comes_up() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    t.input(IslandInput::Focus {
+        focused: true,
+        held: vec![Key::Char('1')],
+    });
+    t.tick(ARM);
+    let held = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert!(commands(&held).is_empty());
+    t.input(IslandInput::KeyUp(Key::Char('1')));
+    let picked = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert!(matches!(
+        commands(&picked)[..],
+        [UiCommand::Pick { n: 1, .. }]
+    ));
 }
 
 // Hidden and opening.

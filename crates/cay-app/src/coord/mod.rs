@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use cay_core::exec::gate::{Answer, Press, ReplyEffect, on_reply};
+use cay_core::exec::gate::{ARM_DELAY, Answer, Press, ReplyEffect, on_reply};
 use cay_core::exec::step::{CardAnswer, TaskEvent, WorkerCmd};
 use cay_core::input::{HotkeyMachine, Input, Output, Phase, SESSION_SILENCE_DEFAULT};
 use cay_core::model::Line as ModelLine;
@@ -25,11 +25,11 @@ use cay_core::skills::SkillRegistry;
 use cay_platform::{
     Anchor, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId,
 };
-use cay_skill_api::card::{Card, CardKind, Reply};
+use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
 use cay_skill_api::plan::Plan;
-use cay_skill_api::skill::{CancelToken, MemoryView, UndoRecord, Verified};
+use cay_skill_api::skill::{CancelToken, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
@@ -41,6 +41,10 @@ use crate::strings::{self, s};
 /// Input this soon after the island's own or the hotkey's is the same gesture, such as Enter coming
 /// up, not the user typing elsewhere (est.).
 const ISLAND_GESTURE: Duration = Duration::from_millis(300);
+
+/// How long a display change waits for "keep it" before it goes back by itself, since the change may
+/// have left the user with no screen to answer on.
+const KEEP_DISPLAY: Duration = Duration::from_secs(15);
 
 /// How the coordinator reaches the UI thread.
 pub struct UiLink {
@@ -71,6 +75,8 @@ struct Running {
     to_worker: Option<mpsc::Sender<WorkerCmd>>,
     cancel: CancelToken,
     job: Option<Job>,
+    /// The window its command was given in, whenever it gets to start.
+    target: Option<WindowId>,
     /// The sentence for a failed step.
     why: Option<UserText>,
     /// The line for a verify that could not confirm.
@@ -104,8 +110,13 @@ pub struct Coord {
     tasks: HashMap<TaskId, Running>,
     /// The finished task the island may still offer Undo for.
     undoable: Option<(TaskId, SkillId, UndoRecord)>,
+    /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
+    /// record, since a later task replaces `undoable`.
+    keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
+    /// When a card's number last changed: a reply begun before that may mean another card.
+    numbers_changed: Option<Instant>,
     target: Option<WindowId>,
     last_island_input: Option<Instant>,
     stopping: bool,
@@ -170,8 +181,10 @@ impl Coord {
             task_events,
             tasks: HashMap::new(),
             undoable: None,
+            keep: None,
             next_task: 1,
             cards: Vec::new(),
+            numbers_changed: None,
             target,
             last_island_input: None,
             stopping: false,
@@ -263,7 +276,7 @@ impl Coord {
             .map(|c| c.id)
             .collect();
         for id in expired {
-            self.answer_card(id, CardAnswer::Declined);
+            self.answer_card(id, CardAnswer::Declined, now);
         }
         self.machine_step(Input::Tick, now);
         if self.input_waiting() {
@@ -557,17 +570,23 @@ impl Coord {
         }
     }
 
+    /// Every worker is told first, since both calls after it can wait: `release_all` behind a
+    /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
-        self.platform.input.release_all();
-        self.platform.audio.play_cue(Cue::Stop);
         self.routing.clear();
         self.to_models(ToModels::StopAll);
         self.stopping = true;
         self.sched_do(SchedCmd::StopAll, now);
         self.stopping = false;
+        self.platform.input.release_all();
+        self.platform.audio.play_cue(Cue::Stop);
         self.cards.clear();
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
+        // A stop may be all a user with a blank screen can still do.
+        if let Some((_, skill, record)) = self.keep.take() {
+            self.run_undo(skill, record, now);
+        }
     }
 
     fn to_models(&self, m: ToModels) {
@@ -633,7 +652,13 @@ impl Coord {
             L0Result::ListPick(n) => {
                 self.on_reply_line(text, Heard::Number(n), started, to_cards, now)
             }
-            L0Result::Badge(_) | L0Result::Miss => self.route_model(text),
+            L0Result::Badge(_) | L0Result::Miss => {
+                // The text box left the island thinking, and what comes back goes under a card.
+                if !to_cards && !self.cards.is_empty() {
+                    self.tell(UiEvent::Hide);
+                }
+                self.route_model(text);
+            }
         }
     }
 
@@ -665,6 +690,13 @@ impl Coord {
     /// armed never counts however late it arrives; a card that has expired by `now` is gone first,
     /// since `on_reply` reads both times from its one argument.
     fn answer(&mut self, answer: Answer, at: Instant, now: Instant) {
+        if matches!(answer, Answer::Said { .. })
+            && self
+                .numbers_changed
+                .is_some_and(|changed| at < changed + ARM_DELAY)
+        {
+            return;
+        }
         let live: Vec<Card> = self
             .cards
             .iter()
@@ -672,15 +704,15 @@ impl Coord {
             .cloned()
             .collect();
         match on_reply(answer, &live, at) {
-            ReplyEffect::Confirm(id) => self.answer_card(id, CardAnswer::Confirmed),
-            ReplyEffect::Cancel(id) => self.answer_card(id, CardAnswer::Declined),
+            ReplyEffect::Confirm(id) => self.answer_card(id, CardAnswer::Confirmed, now),
+            ReplyEffect::Cancel(id) => self.answer_card(id, CardAnswer::Declined, now),
             ReplyEffect::CancelAll => {
                 let ids: Vec<CardId> = self.cards.iter().map(|c| c.id).collect();
                 for id in ids {
-                    self.answer_card(id, CardAnswer::Declined);
+                    self.answer_card(id, CardAnswer::Declined, now);
                 }
             }
-            ReplyEffect::AskNumber => self.number_cards(),
+            ReplyEffect::AskNumber => self.number_cards(now),
             ReplyEffect::NeedsReply(id) => {
                 let needed = self
                     .cards
@@ -706,12 +738,20 @@ impl Coord {
         self.sync_card_state(now);
     }
 
-    fn answer_card(&mut self, id: CardId, answer: CardAnswer) {
+    fn answer_card(&mut self, id: CardId, answer: CardAnswer, now: Instant) {
         let Some(i) = self.cards.iter().position(|c| c.id == id) else {
             return;
         };
         let card = self.cards.remove(i);
         self.tell(UiEvent::CardGone(id));
+        if self.keep.as_ref().is_some_and(|k| k.0 == id) {
+            if let Some((_, skill, record)) = self.keep.take()
+                && answer == CardAnswer::Declined
+            {
+                self.run_undo(skill, record, now);
+            }
+            return;
+        }
         let Some(t) = self.tasks.get_mut(&card.task) else {
             return;
         };
@@ -737,7 +777,7 @@ impl Coord {
             None => self.cards.push(card.clone()),
         }
         if self.cards.len() >= 2 {
-            self.number_cards();
+            self.number_cards(now);
         } else {
             self.tell(UiEvent::Card(Box::new(card)));
         }
@@ -745,9 +785,14 @@ impl Coord {
     }
 
     /// With two or more waiting, each gets its number and is shown again with it.
-    fn number_cards(&mut self) {
+    fn number_cards(&mut self, now: Instant) {
         for (i, c) in self.cards.iter_mut().enumerate() {
-            c.number = Some(i as u8 + 1);
+            let number = Some(i as u8 + 1);
+            // Taking a first number moves no reply onto another card; a changed one can.
+            if c.number.is_some_and(|old| Some(old) != number) {
+                self.numbers_changed = Some(now);
+            }
+            c.number = number;
         }
         let shown: Vec<Card> = self.cards.clone();
         for c in shown {
@@ -799,6 +844,7 @@ impl Coord {
                 to_worker: None,
                 cancel: CancelToken::new(),
                 job: Some(job),
+                target: self.target,
                 why: None,
                 unsure: None,
                 undo: None,
@@ -825,6 +871,10 @@ impl Coord {
         if id != task {
             return;
         }
+        self.run_undo(skill, record, now);
+    }
+
+    fn run_undo(&mut self, skill: SkillId, record: UndoRecord, now: Instant) {
         let new = self.new_task();
         self.tell(UiEvent::Progress {
             task: new,
@@ -832,6 +882,41 @@ impl Coord {
             steps: vec![s(strings::UNDOING, &[])],
         });
         self.add_task(new, Job::Undo(skill, record), now);
+    }
+
+    /// A display change waits to be kept. With one already waiting, the way back stays the oldest:
+    /// the screen before that change is the last one known to work.
+    fn ask_to_keep(&mut self, task: TaskId, skill: SkillId, record: UndoRecord, now: Instant) {
+        let (skill, record) = match self.keep.take() {
+            Some((id, skill, record)) => {
+                self.cards.retain(|c| c.id != id);
+                self.tell(UiEvent::CardGone(id));
+                (skill, record)
+            }
+            None => (skill, record),
+        };
+        let id = CardId(task.0.wrapping_mul(256).wrapping_add(255));
+        let seconds = KEEP_DISPLAY.as_secs().to_string();
+        let card = Card {
+            id,
+            task,
+            kind: CardKind::Unknown,
+            title: UserText(s(strings::KEEP_DISPLAY_TITLE, &[])),
+            body: CardBody::Preview(vec![PreviewLine::Warning(s(
+                strings::KEEP_DISPLAY_BODY,
+                &[("seconds", &seconds)],
+            ))]),
+            accepts: Reply::Yes {
+                verb: "keep it".into(),
+                verb_hi: "rakho".into(),
+            },
+            number: None,
+            armed_at: now,
+            target_fingerprint: Fingerprint::None,
+            expires: Some(now + KEEP_DISPLAY),
+        };
+        self.keep = Some((id, skill, record));
+        self.show_card(card, now);
     }
 
     /// Passes a command to the scheduler and carries out what follows, in order. A command about a
@@ -917,6 +1002,9 @@ impl Coord {
                     line,
                     undo: undo.is_some(),
                 });
+                if let Some((skill, record @ UndoRecord::Topology(_))) = &undo {
+                    self.ask_to_keep(task, skill.clone(), record.clone(), now);
+                }
                 self.undoable = undo.map(|(skill, record)| (task, skill, record));
             }
             TaskState::Failed { why } => {
@@ -958,7 +1046,7 @@ impl Coord {
             platform: self.platform.clone(),
             registry: self.registry.clone(),
             memory: self.memory.clone(),
-            target: self.target,
+            target: t.target,
             cancel: t.cancel.clone(),
             to_coord: self.to_coord.clone(),
             from_coord,

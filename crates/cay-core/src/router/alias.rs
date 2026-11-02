@@ -6,6 +6,8 @@ use std::fmt;
 use cay_skill_api::ids::AliasId;
 
 use super::normalise::{Lexicon, normalise};
+use crate::memory::seal::wipe_string;
+use crate::memory::{DbError, Memory, Sealer};
 
 /// The similarity, 0 to 1, at or above which an alias is a candidate. To be calibrated on the dev
 /// split (est.).
@@ -80,6 +82,12 @@ impl fmt::Debug for Aliases {
     }
 }
 
+impl Drop for Aliases {
+    fn drop(&mut self) {
+        self.zero();
+    }
+}
+
 /// The outcome of snapping one name.
 #[derive(Clone, PartialEq)]
 pub enum Snap {
@@ -130,6 +138,32 @@ impl Aliases {
             if let Some(row) = self.rows.iter_mut().find(|r| r.alias.id == u.id) {
                 row.uses = u.uses;
                 row.last_used = u.last_used;
+            }
+        }
+    }
+
+    /// The table as the store holds it, with its use counts.
+    pub fn from_store(
+        mem: &Memory,
+        sealer: &Sealer,
+        lexicon: &Lexicon,
+    ) -> Result<Aliases, DbError> {
+        let mut table = Aliases::new(mem.alias_table(sealer)?, lexicon);
+        table.set_usage(&mem.alias_usage()?);
+        Ok(table)
+    }
+
+    /// Dormant: overwrites the decrypted names and empties the table.
+    pub fn zero(&mut self) {
+        for mut row in self.rows.drain(..) {
+            wipe_string(row.alias.spoken);
+            wipe_string(row.alias.display);
+            wipe_string(row.norm);
+            row.whole.fill('\0');
+            std::hint::black_box(&row.whole);
+            for word in &mut row.folded {
+                word.fill('\0');
+                std::hint::black_box(&word);
             }
         }
     }

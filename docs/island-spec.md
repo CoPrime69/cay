@@ -255,8 +255,8 @@ returns it on close.
 
 ### First frame
 
-Within `first_frame` of key-down. The Direct2D device stays alive on AC (on the integrated GPU on a
-hybrid laptop, so the discrete GPU never wakes for it) and is released after `device_release` on
+Within `first_frame` of key-down. The Direct2D device stays alive on AC (on Windows' software
+rasterizer, so the discrete GPU of a hybrid laptop never wakes for it) and is released after `device_release` on
 battery; re-creating it takes `device_recreate`. While Dormant the device is released and the first
 frame may take up to `first_frame_dormant`.
 
@@ -680,6 +680,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `card_needs` | This card needs "{reply}". |
 | `no_card` | no card {n} |
 | `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
+| `keep_display_title` | Keep this display? |
+| `keep_display_body` | It goes back by itself in {seconds} seconds. |
 
 ### Strings still to be given a key
 

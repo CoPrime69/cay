@@ -98,6 +98,20 @@ impl<'a> ChatRequest<'a> {
         }
     }
 
+    /// Routing with its cap given and the grammar optional: a line asked for unconstrained and
+    /// checked by the parser, or a plan of several lines, which needs more than one line's cap.
+    pub fn route_capped(
+        prefix: &'a str,
+        suffix: &'a str,
+        grammar: Option<&'a str>,
+        n_predict: u16,
+    ) -> Self {
+        Self {
+            grammar,
+            ..Self::decision(prefix, suffix, "", n_predict)
+        }
+    }
+
     /// A click by element id: the suffix holds the element list and the transcript.
     pub fn click(prefix: &'a str, suffix: &'a str, grammar: &'a str) -> Self {
         Self::decision(prefix, suffix, grammar, 8)
@@ -239,6 +253,18 @@ mod tests {
 
     fn body(req: &ChatRequest) -> Value {
         serde_json::from_slice(&req.to_json()).expect("the body is JSON")
+    }
+
+    #[test]
+    fn a_capped_route_is_greedy_with_the_cap_and_only_the_grammar_it_was_given() {
+        let free = body(&ChatRequest::route_capped("p", "s", None, 40));
+        assert_eq!(free["n_predict"], 40);
+        assert_eq!(free["temperature"], 0);
+        assert_eq!(free["n_probs"], 50);
+        assert!(free.get("grammar").is_none());
+        let held = body(&ChatRequest::route_capped("p", "s", Some("g"), 24));
+        assert_eq!(held["grammar"], "g");
+        assert_eq!(held["n_predict"], 24);
     }
 
     #[test]

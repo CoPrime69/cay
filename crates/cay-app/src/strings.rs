@@ -39,6 +39,8 @@ keys! {
     NO_CARD = "no_card",
     HOTKEY_BUSY = "hotkey_busy",
     UNDOING = "undoing",
+    KEEP_DISPLAY_TITLE = "keep_display_title",
+    KEEP_DISPLAY_BODY = "keep_display_body",
 }
 
 fn table() -> &'static Table {

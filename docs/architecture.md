@@ -31,7 +31,7 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`),
-`cay-skill-api` and `cay-platform`; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
+`cay-skill-api`, `cay-platform` and, on Windows, `cay-platform-windows` for the real seal; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
 depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
 sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
 the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
@@ -153,9 +153,9 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
   `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
-  `memory_audit` and `aliases.entity_id`, with no code reading or writing them yet. `goal_steps` has no `uid`, so the associated data that seals its
+  `memory_audit` and `aliases.entity_id`. `goal_steps` has no `uid`, so the associated data that seals its
   `result_enc` binds to the goal's `uid` followed by `n` as 8 little-endian bytes. A column ending in `_enc` is a BLOB for
-  values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; the backend exists, no column is written through it yet); every other column holds ids,
+  values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; `memory::seal`); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
   user's logon. Statuses and modes are stored as text (`'typed'`, `'done'`), never as integers.
   Times are Unix milliseconds.
@@ -176,19 +176,66 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
   (a use, for the counts alias snapping orders by) work on those columns. Both open paths set
   `secure_delete`, and a delete is followed by a write-ahead log truncate. `alias_delete` also takes
   the id out of `episodes`, because SQLite can give a later alias the same id.
-  `forget_everything` empties those tables, the personal tables (memories before the entities they
-  point at, all in one transaction), `episodes`, saved tasks (they hold the user's plans and
-  cards) and the latency and undo logs, vacuums, and truncates the write-ahead log; update state, the
-  schema version and the state history stay, and hold no user text. It fails with
-  `DbError::LogInUse` while another connection holds the log, and may be called again. The first
-  change that writes a sealed value makes it delete both key credentials first (ADR-0025), and the action log joins it
-  when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
+  `forget_everything` writes a mark, deletes both key credentials, then empties those tables, the
+  personal tables, `episodes`, saved tasks (they hold the user's plans and cards) and the latency and
+  undo logs, makes new keys, vacuums, removes any `cay.db.nokey-*` file, and truncates the write-ahead log; update state, the schema
+  version and the state history stay, and hold no user text. A crash after the mark leaves nothing
+  readable, and `open_sealed` finishes the job. If the first delete fails nothing changes. It fails with
+  `DbError::LogInUse` while another connection holds the log, and may be called again. The action log
+  joins it when that is built. `LearnMode::learning` is the learning rule for facts and aliases: what the user
   set is saved, and the setting (learn, ask first, off) decides the rest; `places` are written in
   every mode.
-- **Sealed values are refused for now.** A fact's value and an alias's spoken form and target belong
-  in `_enc` columns, and nothing writes one until envelope encryption is wired (ADR-0025). Until
-  then `fact_set` and `alias_learn` fail with `DbError::NeedsSealing` and write nothing, so the
-  store holds no facts or aliases, and `known` shows no values and L0 gets no aliases from it.
+- **Sealing.** `memory::seal::Sealer` holds the data key and the lookup key, each 32 random bytes,
+  wrapped for the user and kept as the credentials `Cay/data_key` and `Cay/lookup_key`, never in
+  `cay.db`. A value's associated data is table, column and row (uid, `rowid` or fact key), so a blob
+  moved elsewhere does not open; a row keyed by `rowid` is inserted empty and sealed in the same
+  transaction. `Sealer::open` counts what does not open, and the panel shows it as unreadable.
+  Lookup hashes are HMAC-SHA256 under the lookup key, built on `Crypto::sha256`, over the normalised
+  name. `lock` overwrites the keys for Dormant; `with_one_use_key` unwraps them for one use there.
+- **Opening with keys.** `Memory::open_sealed` makes the keys on first start. A credential that is
+  gone, beside sealed rows, renames the file and its log to `cay.db.nokey-<ms>` (never over an older
+  one, and all or nothing), starts a new store, makes the missing key and keeps one that still opens,
+  and returns where the file went so the island says `MEMORY_KEY_MISSING` once. A key that is there
+  and does not open (DPAPI also says so in states Windows recovers from, such as after a password
+  reset) or a credential store error stops the open and moves nothing: the island says
+  `MEMORY_KEY_DENIED`, the session runs in memory, and the next start tries again.
+  `Memory::start_fresh` is the user's way out of a key that stays dead. A store in memory writes no
+  credential: with no keys it seals under a session key. While another program writes a credential,
+  Credential Manager can answer "not found" for one that is there and can lose a write it reported as
+  done (measured about once in a thousand tries with two writers). So a key that reads as gone beside
+  sealed rows is read five more times over half a second before anything moves, a new key is read back
+  and written again if it did not stay, and a forget writes new keys over whatever a delete left.
+- **Values in the panel.** `fact_set`, `fact_value`, `alias_learn`, `alias_edit` and `alias_value` seal
+  and open. `Aliases::from_store` fills the snapper from `alias_table` and the use counts;
+  `Aliases::zero` overwrites it for Dormant. Learning the same name and target counts a use; a
+  "not this one" flips that row.
+- **Personal memory.** `cay-core::know` writes `entities`, `memories` and `outcome_notes`, each change
+  with a `memory_audit` row that holds no content. `Writer::propose` takes a `Candidate` through the
+  secret filter (`looks_secret`: passwords, PIN and OTP phrasing, CVV, Luhn-valid card numbers, Aadhaar
+  and PAN forms; refused with `MEMORY_SECRET_REFUSED`), the taint rule (a tainted instruction,
+  relationship, note, recipient, address or account is dropped, by its predicate as well as its kind),
+  the note rule (no predicate and no explicit "remember that" asks), the code rule (`looks_like_code`:
+  a word kept as said that has the shape of a code asks first, nothing is written until `keep_code`),
+  the duplicate check and the conflict rules, then stores it active or pending.
+  A typed statement's text is made from its predicate and value, so no sentence can be stored as one;
+  only an explicit note keeps the user's words. Tainted and learned rows stay pending in every
+  learning mode; `confirm` makes a tainted one `confirmed` with a sealed `from_untrusted` bit. Two told
+  values that disagree within 30 days ask (`resolve_conflict` applies the answer); an older one is
+  superseded and kept 30 days for `undo`; a learned value never replaces a told one. The setting
+  "don't learn" drops what was not explicit. Notes come from a template over verified fields; a page or
+  email field must have passed its card and match its pattern, and taints the note. `prune` applies
+  retention; `to_review` lists what has gone unused for a year. The vocabulary is `skills/predicates.toml` (`cay_skill_api::predicates`), which the skill
+  loader and the command generator skip. The model call stays behind `know::extract::Extractor`;
+  `parse_mem_line` reads its line. No `Debug` here prints what a row says.
+- **Retrieval.** `know::MemIndex` is built from the opened active memories, notes, open agenda items
+  and entity names, and overwrites them on drop, as a build that gives up does; a deadline makes the
+  build give up, and that command goes on with facts and aliases only. The owner drops the index when
+  a row is deleted, so a deleted row leaves it at once. A request first looks for named entities (the alias snapper's
+  matching), then the given domain's about-you rows and active instructions, then BM25 over normalised
+  words plus each predicate's label, domain and `terms`. Rows are scored 3 for a structural match, 1 for
+  normalised BM25, 0.5 for recency and 0.5 for log uses, and cut to 40 tokens on the fast path or 600 for
+  planning. Tainted and expired rows never enter a prompt, and `for_card` can still find a tainted note.
+  A sensitive row needs its own domain; with none given, the request's best lexical hit decides.
 - **Action history.** `episodes` keeps one row per finished task: the skill id, alias ids, a fixed
   outcome name, counts and timings, so no field can hold what the user said. A skill id that is not
   dotted identifiers is refused. `episodes_prune` keeps the newest 500 rows of the last 30 days. The
@@ -1124,8 +1171,8 @@ pure: the caller passes the time, acts on the returned `Action`s (`Start`, `Canc
   `/health` and calls `child_up` once it answers.
 - **Driving it.** The model thread ("Coordinator") owns the queue and runs each stream on an HTTP thread of
   its own. A request with no step behind it carries `Scheduler::model_grant`, the `model` lock alone.
-- **Not here yet.** The display skill's keep-or-revert prompt, which needs triggers and cards. Srota behind the
-  speech worker's pipe, where a running partial cannot be aborted, comes with the code that needs it.
+- **Not here yet.** Srota behind the speech worker's pipe, where a running partial cannot be aborted, comes
+  with the code that needs it.
 
 ## 17. Island
 
@@ -1144,18 +1191,29 @@ The island is built in three layers, so its look can change without touching wha
   procedure only records what arrived and the loop acts on it afterwards, so a call into Windows that
   sends a message back cannot re-enter anything. `WinOverlay` and `WinTray` only queue a command and
   post a message, so they work from any thread.
+- **Drawing device.** Windows' software rasterizer (WARP), on every PC. A hardware device on the
+  integrated adapter still made the swap chain load the discrete GPU's driver and run on that GPU. On
+  the baseline laptop, cold, in a release build: the device's private memory is 4 MB against 64 MB, its
+  first frame 62 ms against 489 ms, and the discrete GPU does no work. A later frame takes under 1 ms
+  of CPU, and the swap chain reaches the screen the same way (read back through Desktop Duplication).
 - **Keys never leak into a card.** A key reaches the state machine only while the island has focus,
   and a card appearing never takes focus: only a hotkey tap, a click or the tray does. A card that
-  arrives while the text box or the listening island is open waits behind it, and is armed from when
-  it first shows. Enter in the text box routes the line and is never a reply. The arm delay runs from
-  the later of the card's own time and when it first showed. A key down when the card appeared, or
-  when focus arrived, or repeating, counts for nothing until it comes up. Letters typed on a focused
-  card form a reply line, which Enter sends with the time of its first key.
+  arrives while the text box or the listening island is open waits behind it, and starts again when it
+  comes back. Enter in the text box routes the line and is never a reply. A key down when the card
+  appeared, or when focus arrived, or repeating, counts for nothing until it comes up. Letters typed on
+  a focused card form a reply line, which Enter sends with the time of its first key.
+- **The arm delay runs from what was on screen.** It starts at the later of the card's own time and
+  when the frame holding the card was presented, and nothing counts before that frame. A key or click
+  is judged at the time Windows gives it, not when the loop reads it, so one that waited behind a slow
+  frame came before that frame. The window goes up only after its frame, so it never takes a click on
+  nothing. Cards that move up when one above them goes arm again, so a click on its way cannot land on
+  the wrong one.
 - **Focus goes back on key-up.** While the island has focus and a key is down, neither focus nor the
   window moves, so a held Enter or Esc cannot repeat into the other app.
 - **The send gate's "full text shown".** The backend reports each drawn frame by its version and
-  whether all of its body has been in view. Only a report for the frame on screen counts, and the
-  state machine keeps it until the card changes.
+  whether all of its body has been in view. Only a report for a frame of the cards themselves counts,
+  and the state machine keeps it until the card changes or goes behind something. A card with new text
+  starts scrolled to its top.
 - **Size.** One width. The window's height follows the content up to the maximum, and past that the
   body scrolls by wheel or the arrow and page keys while the buttons stay put. A live transcript and
   the text field keep their end in view.
@@ -1165,7 +1223,9 @@ The island is built in three layers, so its look can change without touching wha
   compares it for every state. The provider serves that tree: the island is a `Pane` named "Cay",
   and buttons and options have `Invoke`, the text field `Value`. A change of state raises one
   live-region event. A provider only reads the tree and posts what a client asked for to the UI
-  thread, since UI Automation may call it on any thread.
+  thread, since UI Automation may call it on any thread. Its three main interfaces are declared by
+  hand, because a provider must answer "none" with `S_OK` and a null out-pointer and the bindings'
+  traits cannot write one. The window tells UI Automation when it is destroyed.
 - **Not here yet.** Motion (show and hide springs, shimmer, a live waveform), sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
@@ -1198,16 +1258,22 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   - *No models.* With no router installed a press starts nothing, and a miss says "Models aren't available;
     rule commands still work".
 - **Answers.** Each carries the time of its input, and a typed reply the time of its first key, so
-  what began before a card armed never counts however late it arrives. Expired cards are taken out at the
-  real time first. `on_reply` decides; a card's expiry ends its task as "not done".
+  what began before a card armed never counts however late it arrives, and a reply begun before a
+  card's number changed never counts either. Expired cards are taken out at the real time first.
+  `on_reply` decides; a card's expiry ends its task as "not done".
 - **Typing rule without a hook.** While a step waits for `input`, the coordinator reads the age of
   the user's last input. Input within 300 ms (est.) of the island's own gesture is that gesture.
-- **Stop.** The stop hotkey or button lets go of held keys, plays the cue, stops every task in one
-  scheduler call and cancels each worker.
+- **Stop.** The stop hotkey or button stops every task in one scheduler call and cancels each worker
+  first, since what follows can wait: it then lets go of held keys and plays the cue. It never waits
+  for a worker or the UI thread.
+- **Keeping a display change.** A change of topology waits 15 s for "keep it", then goes back by
+  itself, as does a Cancel or a stop, since the change may have left no screen to answer on. A second
+  change in that time keeps the first way back, the last screen known to work.
 - **Undo** is a task of its own, so a stop ends it like any other.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
-  not written, so nothing resumes after a restart. Memory and aliases are empty; a card's `Pick`,
+  not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
+  what was running, including a step that may have acted. Memory and aliases are empty; a card's `Pick`,
   "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
   (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,
   and most of `Platform` beyond the backends listed in "Windows backend", which refuse with `Unsupported`.

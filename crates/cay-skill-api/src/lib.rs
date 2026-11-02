@@ -7,5 +7,6 @@ pub mod ids;
 pub mod lock;
 pub mod manifest;
 pub mod plan;
+pub mod predicates;
 pub mod skill;
 pub mod text;

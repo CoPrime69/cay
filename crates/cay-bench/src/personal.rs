@@ -1,14 +1,18 @@
 //! `cay-bench personal`: loads the personal layer's evaluation sets (docs/training.md, "Personal
-//! evaluation sets"). The scorers join here when the memory extractor, the retriever and the
-//! planner exist; until then the command checks the data and reports what it holds.
+//! evaluation sets"), checks them and scores the retriever and the secret filter. The extractor's and
+//! the planner's scorers join here when they exist.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
+use cay_core::know::looks_secret;
+use cay_core::router::normalise::Lexicon;
+use cay_skill_api::predicates::Predicates;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::dataset;
+use crate::{dataset, retrieval};
 
 pub const USAGE: &str = "usage: cay-bench personal --split <dev|test> [--gate]";
 
@@ -34,6 +38,7 @@ pub struct ExtractionRow {
 pub struct ProfileRow {
     pub id: String,
     pub table: String,
+    pub kind: Option<String>,
     pub subject: Option<String>,
     pub domain: String,
     pub predicate: Option<String>,
@@ -204,10 +209,35 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let (split, gate) = parse_args(args).ok_or(USAGE)?;
     dataset::check_split(&split, gate)?;
     let (sets, hashes) = load(&split)?;
-    Ok(format!(
-        "split        {split}\n{sets}data         {}\n",
+    let lexicon = Lexicon::load(&dataset::repo_root().join("evals/lexicon.tsv"))
+        .map_err(|e| format!("the lexicon: {e}"))?;
+    let preds = Predicates::shipped().map_err(|e| e.to_string())?;
+    let score = retrieval::score(&sets.profile, &sets.retrieval, &preds, Arc::new(lexicon))?;
+    let secrets = secret_filter(&sets.extraction);
+    let report = format!(
+        "split        {split}\n{sets}data         {}\n{score}{secrets}\n",
         hashes.join("\ndata         ")
-    ))
+    );
+    if gate && !score.passes() {
+        return Err(format!("{report}a bar was missed"));
+    }
+    Ok(report)
+}
+
+/// How the secret filter does on the extraction rows.
+fn secret_filter(rows: &[ExtractionRow]) -> String {
+    let said = |r: &&ExtractionRow| looks_secret(&r.words.join(" "));
+    let secret = rows.iter().filter(|r| r.category == "secret");
+    let caught = secret.clone().filter(said).count();
+    let wrong = rows
+        .iter()
+        .filter(|r| r.category != "secret")
+        .filter(said)
+        .count();
+    format!(
+        "secret filter caught {caught}/{}, refused {wrong} other rows",
+        secret.count()
+    )
 }
 
 /// How many rows are in each language, as the report prints them.
@@ -341,6 +371,8 @@ mod tests {
             assert!(!row.tainted);
         }
         let report = sets.to_string();
+        let caught = secret_filter(&sets.extraction);
+        assert!(caught.contains("caught 6/6, refused 0"), "{caught}");
         assert!(
             report.contains("extraction   100 (en 50, hi-Latn 50)"),
             "{report}"

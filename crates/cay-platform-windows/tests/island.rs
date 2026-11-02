@@ -11,10 +11,11 @@ use cay_platform::{
 };
 use cay_platform_windows::island::layout::{HEIGHT_MAX, WIDTH};
 use cay_platform_windows::island::{UiLoop, UiOptions, UiWaker, WinOverlay};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationValuePattern,
     TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
@@ -22,9 +23,10 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    PostMessageW, WM_MOUSEWHEEL, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, w};
 
 const OFF_SCREEN: (i32, i32) = (-20_000, -20_000);
 const LIMIT: Duration = Duration::from_secs(20);
@@ -233,6 +235,75 @@ fn a_long_card_reports_its_end_as_not_yet_seen() {
         Box::new(|inputs| viewed(inputs, 1).is_some())
     });
     assert_eq!(viewed(&inputs, 1), Some(false));
+}
+
+fn long_card(version: u64, word: &str) -> Scene {
+    Scene {
+        version,
+        view: View::Cards {
+            header: None,
+            cards: vec![CardView {
+                title: "WhatsApp → Mom".into(),
+                body: word.repeat(5000),
+                ..CardView::default()
+            }],
+            note: None,
+            reply_line: None,
+        },
+    }
+}
+
+/// What was scrolled through was the last card's text, so the next card starts at its top.
+#[test]
+fn another_long_card_starts_at_the_top_after_the_last_was_scrolled_to_its_end() {
+    let inputs = run(|overlay, hwnd, _| {
+        overlay
+            .show(Anchor::Primary, long_card(1, "word "))
+            .unwrap();
+        let overlay = overlay.clone();
+        let mut stage = 0;
+        Box::new(move |inputs| {
+            match stage {
+                0 if viewed(inputs, 1).is_some() => {
+                    // A wheel turn down, far past the end. Posted to this test's own window.
+                    let down = (-32_000i16 as u16 as usize) << 16;
+                    // SAFETY: posting takes no pointers.
+                    unsafe { PostMessageW(Some(hwnd), WM_MOUSEWHEEL, WPARAM(down), LPARAM(0)) }
+                        .unwrap();
+                    stage = 1;
+                }
+                1 if viewed(inputs, 1) == Some(true) => {
+                    overlay.show(Anchor::Primary, long_card(2, "hi ")).unwrap();
+                    stage = 2;
+                }
+                2 if viewed(inputs, 2).is_some() => return true,
+                _ => {}
+            }
+            false
+        })
+    });
+    assert_eq!(viewed(&inputs, 1), Some(true), "the wheel reached the end");
+    assert_eq!(viewed(&inputs, 2), Some(false));
+}
+
+/// A frame loads no vendor's GPU driver, which on a hybrid laptop would wake the discrete GPU.
+#[test]
+fn no_gpu_driver_is_loaded_for_a_frame() {
+    run(|overlay, _, _| {
+        overlay.show(Anchor::Primary, typing(1, "a")).unwrap();
+        Box::new(|inputs| viewed(inputs, 1).is_some())
+    });
+    for driver in [
+        w!("nvldumdx.dll"),
+        w!("nvwgf2umx.dll"),
+        w!("aticfx64.dll"),
+        w!("atidxx64.dll"),
+        w!("igd10iumd64.dll"),
+    ] {
+        // SAFETY: the name is static; this only looks for a module already loaded.
+        let loaded = unsafe { GetModuleHandleW(driver) };
+        assert!(loaded.is_err(), "a GPU driver is loaded");
+    }
 }
 
 #[test]
