@@ -1,6 +1,7 @@
 """Tests for the Srota fine-tune's tools, standard library only. The steps that need torch run in the smoke kernel."""
 
 import json
+import random
 import tarfile
 import tempfile
 import tomllib
@@ -205,6 +206,52 @@ class Bars(unittest.TestCase):
         self.assertEqual(sf.judge({}), {})
 
 
+class Commands(unittest.TestCase):
+    def test_no_test_voice_or_wording_is_in_training(self):
+        for lang, voices in sd.VOICES.items():
+            self.assertFalse(set(voices["train"]) & set(voices["test"]))
+            rng = random.Random(1)
+            train = {sd.describe_voice(lang, split, rng) for split in ("train", "dev") for _ in range(400)}
+            test = {sd.describe_voice(lang, "test", rng) for _ in range(400)}
+            self.assertFalse(train & test)
+            for name in voices["test"]:
+                self.assertFalse(any(text.startswith(name) for text in train))
+
+    def test_the_share_lands_inside_its_limits_and_a_long_list_is_cut(self):
+        mix = {"hiacc_repeat": 1, "short_seconds": 0, "short_repeat": 1}
+        others = [{"source": "openslr", "seconds": 5.0} for _ in range(800)]
+        spoken = lambda n: [{"source": sd.COMMAND_SOURCE, "seconds": 2.0} for _ in range(n)]
+        for count in (100, 200, 400, 2000):
+            rows, share = sd.share_spoken_commands(others + spoken(count), mix, 0.2, 0.3)
+            seen = sum(sd.repeats_of(row, mix) for row in rows if row["source"] == sd.COMMAND_SOURCE)
+            self.assertAlmostEqual(share, seen / (seen + 800))
+            self.assertGreaterEqual(share, 0.1)
+            self.assertLessEqual(share, 0.3 + 1e-9)
+
+    def test_nothing_spoken_changes_nothing(self):
+        rows = [{"source": "hiacc", "seconds": 5.0}]
+        self.assertEqual(sd.share_spoken_commands(rows, {"hiacc_repeat": 1, "short_seconds": 0, "short_repeat": 1}, 0.2, 0.3), (rows, 0.0))
+
+    def test_only_the_hindi_words_change_in_the_mixed_form_and_a_target_is_canonical(self):
+        table = {"kholo": "\u0916\u094b\u0932\u094b", "notion": "\u0928\u094b\u0936\u0928", "do": "\u0926\u094b"}
+        words = ["Notion", "kholo", "do"]
+        mixed = "Notion \u0916\u094b\u0932\u094b \u0926\u094b"
+        self.assertEqual(sd.spoken_text_of(words, "hi-Latn", "mixed", table, {"notion"}), mixed)
+        self.assertEqual(sd.spoken_text_of(words, "hi-Latn", "devanagari", table, {"notion"}), mixed.replace("Notion", table["notion"]))
+        self.assertEqual(sd.spoken_text_of(words, "hi-Latn", "latin", table, {"notion"}), "Notion kholo do")
+        self.assertEqual(sd.spoken_text_of(words, "en", "mixed", table, {"notion"}), "Notion kholo do")
+        self.assertEqual(sd.canonical_words(["Notion", "kro"], {"kro": "karo"}), ["Notion", "karo"])
+
+    def test_digits_and_long_commands_are_not_picked(self):
+        row = lambda text, lang: {"utterance": text, "words": text.split(), "lang": lang}
+        rows = [row("volume 15", "en"), row("a b c d", "en"), row("x y", "hi-Latn"), row("p q r", "hi-Latn")]
+        self.assertEqual(sorted(r["utterance"] for r in sd.pick_commands(rows, 4, 0.5, 3, "s")), ["p q r", "x y"])
+
+    def test_a_row_with_its_own_repeat_keeps_it(self):
+        mix = {"short_seconds": 4, "short_repeat": 2, "hiacc_repeat": 1}
+        self.assertEqual(sd.repeats_of({"repeat": 3, "source": "tts", "seconds": 1.0}, mix), 3)
+
+
 class Sources(unittest.TestCase):
     def test_hiacc_transcripts_keep_commas_in_the_text(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -226,7 +273,9 @@ class Sources(unittest.TestCase):
     def test_settings_use_cleared_sources_only(self):
         with sf.CONFIG.open("rb") as f:
             config = tomllib.load(f)
-        self.assertEqual(sorted(config["sources"]), ["hiacc", "indicxlit", "kathbath", "openslr"])
+        self.assertEqual(
+            sorted(config["sources"]), ["hiacc", "indicxlit", "indicxlit_en", "kathbath", "mann_ki_baat", "openslr", "parler", "svarah"]
+        )
         self.assertEqual(config["base"]["repo"], "moorlee/qwen3-asr-0.6b-hinglish")
         text = sf.CONFIG.read_text(encoding="utf-8")
         for dropped in ("agarwalayushi", "ujs/", "kaggle.com"):
@@ -234,6 +283,19 @@ class Sources(unittest.TestCase):
 
 
 class Package(unittest.TestCase):
+    def test_the_token_stays_out_of_the_archive_and_the_kernels(self):
+        with tempfile.TemporaryDirectory() as folder:
+            token = Path(folder) / "t"
+            token.write_text("secret-value", encoding="utf-8")
+            sf.package(Path(folder) / "out", "me", "slug", token_file=token)
+            dataset = Path(folder) / "out" / "dataset"
+            self.assertEqual((dataset / "hf_token").read_text(encoding="utf-8"), "secret-value")
+            with tarfile.open(dataset / "cay-training.tgz") as tar:
+                self.assertFalse([name for name in tar.getnames() if "token" in name])
+                self.assertIn("skills", " ".join(tar.getnames()))
+            for kernel in ("kernel-smoke", "kernel-run"):
+                self.assertNotIn("secret-value", (Path(folder) / "out" / kernel / sf.KERNEL_SCRIPT.name).read_text(encoding="utf-8"))
+
     def test_kernels_are_private_on_the_free_t4(self):
         metadata = sf.kernel_metadata("me", "slug", "run", False)
         self.assertTrue(metadata["is_private"])
@@ -260,8 +322,9 @@ class Package(unittest.TestCase):
 
     def test_the_kernel_script_holds_no_key(self):
         text = sf.KERNEL_SCRIPT.read_text(encoding="utf-8").lower()
-        for word in ("token", "secret", "password", "kaggle.json"):
+        for word in ("secret", "password", "kaggle.json"):
             self.assertNotIn(word, text)
+        self.assertNotRegex(text, "hf_[a-z0-9]{20,}")  # the token is read from the private dataset, never written here
 
 
 if __name__ == "__main__":
