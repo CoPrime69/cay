@@ -873,6 +873,13 @@ impl ManifestSet {
         Self::new(manifests)
     }
 
+    /// The set with one more skill, under the same checks as `new`.
+    pub fn with(self, m: Manifest) -> Result<Self, ManifestError> {
+        let mut all: Vec<Manifest> = self.by_id.into_values().collect();
+        all.push(m);
+        Self::new(all)
+    }
+
     pub fn get(&self, id: &str) -> Option<&Manifest> {
         self.by_id.get(id)
     }

@@ -435,10 +435,13 @@ fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 }
             };
             let newest_input = Some(*g) == w.newest && wanted.contains(&Lock::Input);
+            // The one wait a step may do holding locks goes ahead of steps that need what it holds.
+            let held_before = &pre_held.iter().find(|(id, _)| id == g).expect("known").1;
+            let adds_input = wanted == [Lock::Input] && !held_before.is_empty();
             for (wt, wl) in &pre_waiting[..pos] {
                 let waits = still.iter().any(|(id, _)| id == wt)
                     && matches!(s.state(*wt), Some(TaskState::WaitingLocks { .. }));
-                if !waits || newest_input {
+                if !waits || newest_input || adds_input {
                     continue;
                 }
                 let shared = wanted.iter().any(|l| l.exclusive() && wl.contains(l));
@@ -465,5 +468,242 @@ proptest! {
     #[test]
     fn random_interleavings_keep_every_rule(ops in prop::collection::vec(op(), 1..120)) {
         check(ops)?;
+    }
+}
+
+/// Where a worker following the executor's protocol is in its one step.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Phase {
+    Queued,
+    Started,
+    WantsSlow,
+    WantsInput,
+    HasInput,
+    Done,
+}
+
+/// A worker as the executor runs one: its target's locks, a read under them, then `input` for each
+/// batch, given up and asked for again between batches.
+struct Worker {
+    id: TaskId,
+    slow: Vec<Lock>,
+    batches: u32,
+    phase: Phase,
+    granted: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Env {
+    Advance(usize),
+    Submit(usize),
+    Clock(u64),
+    Typing,
+    Speaking(bool),
+    Game(bool),
+}
+
+fn env() -> impl Strategy<Value = Env> {
+    prop_oneof![
+        12 => (0..WORKERS).prop_map(Env::Advance),
+        2 => (0..WORKERS).prop_map(Env::Submit),
+        4 => (0..200u64).prop_map(Env::Clock),
+        1 => Just(Env::Typing),
+        1 => any::<bool>().prop_map(Env::Speaking),
+        1 => any::<bool>().prop_map(Env::Game),
+    ]
+}
+
+const WORKERS: usize = 5;
+
+fn feed(
+    s: &mut Scheduler,
+    now: Instant,
+    cmd: SchedCmd,
+    workers: &mut [Worker],
+) -> Result<(), TestCaseError> {
+    let mut out = Vec::new();
+    prop_assert!(
+        s.handle(cmd.clone(), now, &mut out).is_ok(),
+        "{cmd:?} refused"
+    );
+    let mut keep_going = Vec::new();
+    for e in out {
+        match e {
+            SchedEvent::Start { task, .. } => {
+                if let Some(w) = workers.iter_mut().find(|w| w.id == task) {
+                    w.phase = Phase::Started;
+                }
+            }
+            SchedEvent::Granted { task, .. } => {
+                if let Some(w) = workers.iter_mut().find(|w| w.id == task) {
+                    w.granted = true;
+                }
+            }
+            SchedEvent::Forget(task) => {
+                if let Some(w) = workers.iter_mut().find(|w| w.id == task) {
+                    w.phase = Phase::Done;
+                }
+            }
+            SchedEvent::AskKeepGoing(task) => keep_going.push(task),
+            _ => {}
+        }
+    }
+    for task in keep_going {
+        feed(s, now, SchedCmd::KeepGoing(task), workers)?;
+    }
+    Ok(())
+}
+
+fn advance(
+    s: &mut Scheduler,
+    now: Instant,
+    i: usize,
+    workers: &mut [Worker],
+) -> Result<(), TestCaseError> {
+    let (id, slow) = (workers[i].id, workers[i].slow.clone());
+    let task = id;
+    let all: Vec<Lock> = slow.iter().cloned().chain([Lock::Input]).collect();
+    match workers[i].phase {
+        Phase::Queued | Phase::Done => {}
+        Phase::Started => {
+            workers[i].phase = Phase::WantsSlow;
+            let timeout = Duration::from_secs(36_000);
+            feed(
+                s,
+                now,
+                SchedCmd::StepStarted {
+                    task,
+                    timeout,
+                    side_effect: true,
+                },
+                workers,
+            )?;
+            feed(s, now, SchedCmd::NeedLocks { task, locks: slow }, workers)?;
+        }
+        Phase::WantsSlow if workers[i].granted => {
+            workers[i].granted = false;
+            workers[i].phase = Phase::WantsInput;
+            let locks = vec![Lock::Input];
+            feed(s, now, SchedCmd::NeedLocks { task, locks }, workers)?;
+        }
+        Phase::WantsInput if workers[i].granted => {
+            workers[i].granted = false;
+            workers[i].phase = Phase::HasInput;
+        }
+        Phase::HasInput if workers[i].batches > 0 => {
+            workers[i].batches -= 1;
+            workers[i].phase = Phase::WantsInput;
+            let locks = vec![Lock::Input];
+            feed(s, now, SchedCmd::Release { task, locks }, workers)?;
+            feed(s, now, SchedCmd::NeedLocks { task, locks: all }, workers)?;
+        }
+        Phase::HasInput => {
+            feed(s, now, SchedCmd::StepEnded { task }, workers)?;
+            feed(s, now, SchedCmd::TaskDone { task }, workers)?;
+        }
+        Phase::WantsSlow | Phase::WantsInput => {}
+    }
+    Ok(())
+}
+
+/// Workers that keep to the protocol, in any order, with the batch timer running and the user typing,
+/// speaking and gaming: only `input` is ever waited for while holding a lock, nothing holding `input`
+/// waits, and once the user is quiet every task ends, with step timers far too long to rescue a hang.
+fn check_liveness(plans: Vec<(usize, u32)>, ops: Vec<Env>) -> Result<(), TestCaseError> {
+    let t0 = Instant::now();
+    let mut now = t0;
+    let mut s = Scheduler::new();
+    let locks = [vec![], vec![win(1)], vec![win(2)], vec![win(1), win(2)]];
+    let mut workers: Vec<Worker> = plans
+        .into_iter()
+        .enumerate()
+        .map(|(i, (slow, batches))| Worker {
+            id: t(i as u32 + 1),
+            slow: locks[slow].clone(),
+            batches,
+            phase: Phase::Queued,
+            granted: false,
+        })
+        .collect();
+    let mut submitted = [false; WORKERS];
+    let submit = |s: &mut Scheduler, now, i: usize, workers: &mut Vec<Worker>| {
+        let spec = TaskSpec {
+            origin: Origin::Command,
+            kind: TaskKind::Plain,
+            after: None,
+        };
+        let task = workers[i].id;
+        feed(s, now, SchedCmd::Submit { task, spec }, workers)
+    };
+    let holds_and_waits_only_for_input = |s: &Scheduler| -> Result<(), TestCaseError> {
+        for (id, wanted) in s.waiting() {
+            let held = s.held_by(id);
+            prop_assert!(
+                held.is_empty() || wanted == [Lock::Input],
+                "{id:?} holds {held:?} and waits for {wanted:?}"
+            );
+            prop_assert!(!held.contains(&Lock::Input), "{id:?} waits holding input");
+        }
+        Ok(())
+    };
+    for op in ops {
+        match op {
+            Env::Advance(i) => advance(&mut s, now, i, &mut workers)?,
+            Env::Submit(i) => {
+                if !std::mem::replace(&mut submitted[i], true) {
+                    submit(&mut s, now, i, &mut workers)?;
+                }
+            }
+            Env::Clock(ms) => {
+                now += Duration::from_millis(ms);
+                feed(&mut s, now, SchedCmd::Tick, &mut workers)?;
+            }
+            Env::Typing => feed(
+                &mut s,
+                now,
+                SchedCmd::UserInput { island: false },
+                &mut workers,
+            )?,
+            Env::Speaking(on) => feed(&mut s, now, SchedCmd::UserSpeaking(on), &mut workers)?,
+            Env::Game(true) => feed(&mut s, now, SchedCmd::GameStarted, &mut workers)?,
+            Env::Game(false) => feed(&mut s, now, SchedCmd::GameEnded, &mut workers)?,
+        }
+        holds_and_waits_only_for_input(&s)?;
+    }
+    for (i, done) in submitted.iter().enumerate() {
+        if !done {
+            submit(&mut s, now, i, &mut workers)?;
+        }
+    }
+    feed(&mut s, now, SchedCmd::UserSpeaking(false), &mut workers)?;
+    feed(&mut s, now, SchedCmd::GameEnded, &mut workers)?;
+    now += Duration::from_secs(2);
+    for _ in 0..2_000 {
+        if workers.iter().all(|w| w.phase == Phase::Done) {
+            return Ok(());
+        }
+        for i in 0..WORKERS {
+            advance(&mut s, now, i, &mut workers)?;
+            holds_and_waits_only_for_input(&s)?;
+        }
+        now += Duration::from_millis(50);
+        feed(&mut s, now, SchedCmd::Tick, &mut workers)?;
+    }
+    let stuck: Vec<_> = workers.iter().map(|w| (w.id, w.phase)).collect();
+    let waiting: Vec<_> = s.waiting().collect();
+    Err(TestCaseError::fail(format!(
+        "hung: {stuck:?}, waiting {waiting:?}"
+    )))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn workers_keeping_the_protocol_always_finish(
+        plans in prop::collection::vec((0..4usize, 0..4u32), WORKERS),
+        ops in prop::collection::vec(env(), 1..200),
+    ) {
+        check_liveness(plans, ops)?;
     }
 }

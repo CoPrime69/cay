@@ -544,7 +544,7 @@ impl Scheduler {
                 if self.active(task)?.open.is_none() {
                     return Err(SchedError::WrongState);
                 }
-                self.request(task, locks, false, now)?;
+                self.request(task, locks, false, now, out)?;
             }
             SchedCmd::Release { task, locks } => {
                 self.task(task).ok_or(SchedError::UnknownTask)?;
@@ -590,7 +590,7 @@ impl Scheduler {
                 if !matches!(t.state, TaskState::WaitingCard { .. }) {
                     return Err(SchedError::WrongState);
                 }
-                self.request(task, locks, true, now)?;
+                self.request(task, locks, true, now, out)?;
                 let step = self.task_mut(task)?.step();
                 self.set_state(task, TaskState::Running { step }, now, out);
             }
@@ -723,6 +723,7 @@ impl Scheduler {
         locks: Vec<Lock>,
         reverify: bool,
         now: Instant,
+        out: &mut Vec<SchedEvent>,
     ) -> Result<(), SchedError> {
         if self.waiting.iter().any(|r| r.task == task) {
             return Err(SchedError::BadRequest);
@@ -739,6 +740,13 @@ impl Scheduler {
             if !holds.contains(&l) && !want.contains(&l) {
                 want.push(l);
             }
+        }
+        // Only `input` may be waited for while holding anything (see `try_grant`): for anything
+        // else the step gives back what it holds and asks for all of it at once.
+        if !holds.is_empty() && !want.is_empty() && want != [Lock::Input] {
+            self.release(task, |_| true);
+            want.extend(holds.iter().cloned());
+            out.push(SchedEvent::Revoked { task, locks: holds });
         }
         self.waiting.push(Request {
             task,
@@ -907,14 +915,41 @@ impl Scheduler {
             .is_some_and(|u| now.saturating_duration_since(u) < TYPING_QUIET)
     }
 
+    /// A step that holds its other locks asking only for `input`, the one lock a step may wait for
+    /// while it holds others. It goes ahead of earlier requests: whatever waits behind it for a lock
+    /// it holds could not run yet anyway.
+    fn adds_input(&self, r: &Request) -> bool {
+        r.locks == [Lock::Input] && self.held.iter().any(|(_, t)| *t == r.task)
+    }
+
     fn free_for(&self, r: &Request) -> bool {
         r.locks
             .iter()
             .all(|l| !l.exclusive() || self.holder(l).is_none_or(|h| h == r.task))
     }
 
+    /// A step kept from `input` by the user or a game may wait a long time, so it waits holding
+    /// nothing, and everything it gave up comes back with `input`. A game could otherwise hold a
+    /// window from a command spoken during it, for as long as the game lasts.
+    fn withheld_hold_nothing(&mut self, now: Instant, out: &mut Vec<SchedEvent>) {
+        for i in 0..self.waiting.len() {
+            let task = self.waiting[i].task;
+            let held = self.held_by(task);
+            if !held.is_empty() && self.withheld(&self.waiting[i], now).is_some() {
+                self.release(task, |_| true);
+                self.waiting[i].locks.extend(held.iter().cloned());
+                out.push(SchedEvent::Revoked { task, locks: held });
+            }
+        }
+    }
+
+    /// No two steps can wait on each other, and no timer runs on a lock wait, so this is what keeps
+    /// the queue moving. A step holding anything waits only for `input`, whose holder waits for
+    /// nothing and has it for one batch. Any other waiting step holds nothing, so only later
+    /// requests wait on it. So the waits always end at a step that is running, under its timeout.
     fn try_grant(&mut self, now: Instant, out: &mut Vec<SchedEvent>) {
         self.start_queued(now, out);
+        self.withheld_hold_nothing(now, out);
 
         // The newest command's step takes `input` first whenever `input` is free.
         if self.holder(&Lock::Input).is_none()
@@ -937,7 +972,9 @@ impl Scheduler {
             if let Some(state) = self.withheld(r, now) {
                 self.set_state(task, state, now, out);
                 i += 1;
-            } else if self.free_for(r) && !r.locks.iter().any(|l| blocked.contains(l)) {
+            } else if self.free_for(r)
+                && (self.adds_input(r) || !r.locks.iter().any(|l| blocked.contains(l)))
+            {
                 self.grant(i, now, out);
             } else {
                 let (since, on) = (r.asked, r.locks.clone());

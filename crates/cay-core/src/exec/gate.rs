@@ -96,7 +96,11 @@ pub fn gate_for(s: &StepContext, target: Fingerprint, id: CardId, now: Instant) 
                 "I can't show what this would send, so I won't send it.".into(),
             ));
         };
-        let title = format!("{} → {} ({})", to.channel, to.recipient, to.account);
+        let title = if to.account.trim().is_empty() {
+            format!("{} → {}", to.channel, to.recipient)
+        } else {
+            format!("{} → {} ({})", to.channel, to.recipient, to.account)
+        };
         (UserText(title), CardBody::FullText(full.clone()))
     } else {
         if s.preview.lines.is_empty() {

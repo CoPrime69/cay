@@ -2,58 +2,26 @@
 //! that refuses with `Unsupported`, so a skill that reached one would get a plain error.
 
 use std::path::Path;
-use std::time::Duration;
 
 use cay_platform::{
-    A11y, Capabilities, ClipSnapshot, Clipboard, Console, Crash, CrashHistory, Element, Integrity,
-    Overlay, Platform, PlatformError, Power, PowerEvent, Receiver, RelaunchPolicy, Result, Session,
-    SessionEvent, Settings, Tray, WindowId,
+    Capabilities, Console, Crash, CrashHistory, Overlay, Platform, PlatformError, Power,
+    PowerEvent, Receiver, RelaunchPolicy, Result, Session, SessionEvent, Settings, Tray,
 };
 use crossbeam_channel::never;
 
 use crate::audio::WinAudio;
 use crate::files::WinFiles;
 use crate::{
-    WinCrypto, WinDisplay, WinGpu, WinHotkeys, WinInput, WinIpc, WinMemory, WinProcesses,
-    WinRadios, WinSecrets, WinShell, WinWindows,
+    WinA11y, WinClipboard, WinCrypto, WinDisplay, WinGpu, WinHotkeys, WinInput, WinIpc, WinMemory,
+    WinProcesses, WinRadios, WinSecrets, WinShell, WinWindows,
 };
 
 struct Unbuilt;
 
 const NO: PlatformError = PlatformError::Unsupported;
 
-impl A11y for Unbuilt {
-    fn focused(&self) -> Result<Element> {
-        Err(NO)
-    }
-    fn tree(&self, _: WindowId, _: u8, _: Duration) -> Result<Vec<Element>> {
-        Err(NO)
-    }
-    fn invoke(&self, _: &Element) -> Result<()> {
-        Err(NO)
-    }
-    fn set_value(&self, _: &Element, _: &str) -> Result<()> {
-        Err(NO)
-    }
-    fn integrity(&self, _: WindowId) -> Result<Integrity> {
-        Err(NO)
-    }
-}
-
 impl Console for Unbuilt {
     fn write_input(&self, _: u32, _: &str) -> Result<()> {
-        Err(NO)
-    }
-}
-
-impl Clipboard for Unbuilt {
-    fn save(&self) -> Result<ClipSnapshot> {
-        Err(NO)
-    }
-    fn set_text(&self, _: &str, _: bool) -> Result<()> {
-        Err(NO)
-    }
-    fn restore(&self, _: ClipSnapshot) -> Result<()> {
         Err(NO)
     }
 }
@@ -94,7 +62,7 @@ pub fn build_platform(overlay: Box<dyn Overlay>, tray: Box<dyn Tray>) -> Result<
     Ok(Platform {
         hotkeys: Box::new(WinHotkeys::new()?),
         input: Box::new(WinInput::default()),
-        a11y: Box::new(Unbuilt),
+        a11y: Box::new(WinA11y::new()),
         windows: Box::new(WinWindows::focus_only()?),
         overlay,
         audio: Box::new(WinAudio::default()),
@@ -104,7 +72,7 @@ pub fn build_platform(overlay: Box<dyn Overlay>, tray: Box<dyn Tray>) -> Result<
         console: Box::new(Unbuilt),
         memory: Box::new(WinMemory),
         files: Box::new(WinFiles),
-        clipboard: Box::new(Unbuilt),
+        clipboard: Box::new(WinClipboard::new()),
         tray,
         power: Box::new(Unbuilt),
         radios: Box::new(WinRadios),

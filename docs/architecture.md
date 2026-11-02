@@ -315,6 +315,20 @@ code maps like the code), the rest are `Os(code)`.
   foreground check is the executor's, before each call and in `between` for typing, since the first
   batch goes out before `between` first runs. Nothing typed reaches
   a log or `Debug`: a pending unit prints as `..`.
+- **`A11y`** (`WinA11y`) is UI Automation on one MTA thread, which owns the client and every element.
+  Workers wait on a channel up to the call's budget and 250 ms more, so an app that hangs costs them `Busy`;
+  one more call may wait behind a stuck one, and any other is `Busy` at once. A request that waited past
+  its caller is dropped, while a `Busy` from an `invoke` already under way may still have acted. The client
+  opens on first use and closes on `release`. A read is breadth first with one call per parent, anything under a
+  document ahead of what is outside it, with the clock read between calls. Children are asked for with a
+  condition that leaves out offscreen ones, because UIA asks an app for the condition's property first and
+  the rest only on a match: this took 300 rows below the fold from about 410 ms to about 190 ms. So a
+  visible child of an offscreen parent is missed. Roles whose text is already their name (`button`, `link`,
+  `text`) are not descended into. A password field keeps no name and its value is never asked for, each
+  editable field's value is a call of its own and so is a state, both capped per read. A key lives until
+  the next read of that window.
+- **`Clipboard`** (`WinClipboard`) saves and restores text and a bitmap only, so a copied file does not
+  come back from a paste. What Cay writes carries the format that keeps it out of clipboard history.
 - **Windows** (`windows`, `WinWindows`). One thread owns the `SetWinEventHook` hooks and runs
   `bring_forward`, so task workers never touch a window; they wait on a channel for the answer.
   A hook callback only posts a message to that thread, with no data, and the thread reads the OS's
@@ -1148,11 +1162,73 @@ decides nothing here.
   page can label a link "Projects", or use a language the tables lack, and have it send. The first
   skill that reports `looked_at` must pass the untrimmed accessible name, or padding pushes a verb
   out of it.
-- **Not here yet.** The action log, the file-based
-  registry loader, model calls inside a step, releasing `input` between batches during `run` with
-  the foreground check before each, waiting out a held modifier's `Busy` (until then a `Busy` from
-  `run` fails the line, and nothing retries it), and ending or folding a card when it expires
+- **`input`.** A look reads the world, which can outlast a batch, so a step's re-read holds its other
+  locks and not `input`; it asks for `input` last, and only `run` holds it. `input` is the one lock a
+  step may wait for while it holds others: nothing holding `input` ever waits, so no cycle can form. A step
+  asking for anything else gives back what it holds and asks for all of it at once, and one kept from
+  `input` by the user or a game waits holding nothing. A read of the target older than 100 ms when `input`
+  comes is done again.
+  During `run`, `Ctx::turns` gives `input` up and gets it back: a step calls `ensure` just before
+  each press, which waits for `input` if it was given or taken back and checks that the target
+  window is still in front (`Denied` if not), and uses both as `type_text`'s `between`. A `Busy` before
+  anything went out gives `input` back, waits for the modifier to go up, looks at the target again and
+  presses; a `Busy` partway through a text fails the step, since part of it went out.
+- **Not here yet.** The action log, the file-based registry loader, model calls inside a step, and
+  ending or folding a card when it expires
   (`on_reply` only stops counting it).
+
+## 15a. Screen path
+
+Cay works an app with no adapter by reading its screen and using its UI. `cay-core::perception` is pure:
+elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send` skills, and
+`exec::screen` the loop.
+
+- **Reading.** `Screens::read` goes down the ladder: the page's DOM when the extension is connected and
+  its active tab is the one this window shows, then the accessibility tree, then `VisionSeam`, which
+  nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
+  page tree until it is first queried, so a first read with no document looks once more after 150 ms.
+- **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
+  numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
+  reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
+  the document is listed, so its own tabs and toolbar are not the app being worked. Names are at most 40
+  characters, with control characters, quotes and the grammar's symbols removed, and a password field is
+  `<redacted>` whatever built the element. Read text travels as `PageText`, whose `Debug` hides it and
+  whose only argument form is labelled `Page`, which the executor never lets name a skill or a recipient.
+- **A step** acts on one element by id. Its class comes from the classifier reading the element as it is
+  now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" (or its Hindi); a box that lies this way is the header's limit below. A password anywhere on screen hands
+  back everything but plain navigation, since the tree has no forms. An element's action (`Invoke`) needs no
+  focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, the same box for a real click, and no other window on top at that point. It is then read back, and the
+  next step is chosen from that read. A send reads back until its box empties; with no box or no read it says to check, never that it failed.
+- **The loop** stops and asks after 15 steps or 60 s of its own time (not waits on cards or locks), after
+  two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
+  the chooser asks. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
+  scheduler's own limit on a loop task stays as the backstop. `TaskEvent::Asked` carries why and the steps
+  so far; the answer is a new command until the coordinator lands.
+- **A send** (`screen.send`) reads who from the screen: the box is the lowest in the focused text box's
+  column, or the lowest one, and the header is the top band of named text above it, in its column, so the
+  chat list beside it and the messages below the band do not count. It must name the recipient the user
+  gave, by whole words, on the band's top line, or there is no card, so a status line naming them under
+  someone else's name does not pass. The card shows what the screen says, without invisible characters.
+  Nothing is touched before "send it". Then: the header and the cursor are re-read before every press and
+  batch, with `input` asked for after that read and the read done again if `input` took over 100 ms. The text
+  goes in by typing or by paste (a line break, or over 400 characters; the clipboard is saved and put back
+  unless the user copied something meanwhile, and the user is told if it can't be), the box must hold
+  exactly what the card showed, and one press of Enter sends. It counts as verified when the box is empty
+  and the text shows once more than before, in the same chat; text left in the box says "wasn't sent", and
+  it is never tried again. Real keys go to the foreground window, which is checked just before each send
+  and between batches. What is left is under 40 ms of one batch of plain text if a window takes the front
+  during it; text has no Enter in it, and the press has its own check. The residual risk: a page can draw any
+  header it likes, so the header is only as true as the app.
+- **App notes** (`skills/app_notes.txt`) are optional data, picked by the window's title: a channel name, a
+  send key, a way to enter text. A page can pick one by its title, so no field may change who a send goes
+  to or what the card asks for.
+- **Reader lifetime.** An open reader keeps other apps' trees on, so `A11y::release` closes it. A loop
+  releases it at its end when no other task is reading; the coordinator does so when the island closes, and
+  ends a `screen.send`'s reads (`Screens::end`), which keep what the screen showed until then.
+
+Measured on Chrome 156 with no accessibility flag (`cay-bench s28 local`, debug build): the first read has
+no page and the next, 100 ms later, has it; warm p95 145 ms with no rows, about 225 ms with 300 rows below
+the fold, 484 ms with 2,000.
 
 ## 16. GPU queue
 

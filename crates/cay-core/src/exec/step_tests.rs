@@ -72,7 +72,7 @@ struct Fake {
     world: Arc<Mutex<String>>,
     /// The element a `runtime` skill reports.
     looked_at: Option<LookedAt>,
-    /// What the element has become by the time `check` looks again, holding a lock.
+    /// What the element has become by the time `check` looks again.
     swaps_to: Option<LookedAt>,
     swapped: AtomicBool,
     /// The text arguments `run` was given, as "name=value".
@@ -160,7 +160,11 @@ impl Skill for Fake {
             Some(l) if holding => l.clone(),
             _ => self.locks.clone(),
         };
-        if holding && self.swaps_to.is_some() {
+        let looks = logged(&self.log)
+            .iter()
+            .filter(|l| l.starts_with("check"))
+            .count();
+        if looks > 1 && self.swaps_to.is_some() {
             self.swapped.store(true, Ordering::Release);
         }
         let looked_at = if self.swapped.load(Ordering::Acquire) {
@@ -236,8 +240,8 @@ enum Say {
 #[derive(Copy, Clone)]
 enum AfterGrant {
     Nothing,
-    /// The scheduler's batch time runs out.
-    TakeInputBack,
+    /// A lock is taken back during the re-read, as a park or a game does.
+    TakeBack,
     Stop,
 }
 
@@ -249,6 +253,8 @@ struct Opts {
     sent: Arc<AtomicBool>,
     /// The first grant comes back without `input`, as when `input` is taken back in the same call.
     short_grant: bool,
+    /// The first grant of `input` reaches the worker this much later.
+    slow_input: Option<std::time::Duration>,
     /// Manifests other than the shipped ones.
     manifests_in: Option<std::path::PathBuf>,
 }
@@ -261,6 +267,7 @@ impl Default for Opts {
             after_grant: AfterGrant::Nothing,
             sent: Arc::default(),
             short_grant: false,
+            slow_input: None,
             manifests_in: None,
         }
     }
@@ -301,8 +308,10 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         ext: None,
         to_coord,
         from_coord,
+        waited: Default::default(),
     };
     let (after_grant, sent, mut short_grant) = (o.after_grant, o.sent.clone(), o.short_grant);
+    let mut slow_input = o.slow_input;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
         let now = Instant::now();
@@ -327,7 +336,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                 TaskEvent::Sched(mut cmd) => {
                     if let SchedCmd::NeedLocks { task, locks } = &mut cmd {
                         held_when_asked.push(sched.held_by(*task));
-                        if std::mem::take(&mut short_grant) {
+                        if locks.contains(&Lock::Input) && std::mem::take(&mut short_grant) {
                             locks.retain(|l| *l != Lock::Input);
                         }
                     }
@@ -343,6 +352,11 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                             } => {
                                 grants += 1;
                                 granted = true;
+                                if locks.holds(&Lock::Input)
+                                    && let Some(wait) = slow_input.take()
+                                {
+                                    std::thread::sleep(wait);
+                                }
                                 let _ = commands.send(WorkerCmd::Granted { locks, reverify });
                             }
                             SchedEvent::State(_, st) => state = st,
@@ -360,15 +374,8 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                             AfterGrant::Stop => {
                                 let _ = commands.send(WorkerCmd::Cancel);
                             }
-                            AfterGrant::TakeInputBack => {
-                                let mut out = Vec::new();
-                                let later = now + crate::sched::INPUT_BATCH;
-                                sched.handle(SchedCmd::Tick, later, &mut out).unwrap();
-                                for ev in out {
-                                    if let SchedEvent::Revoked { locks, .. } = ev {
-                                        let _ = commands.send(WorkerCmd::Revoked(locks));
-                                    }
-                                }
+                            AfterGrant::TakeBack => {
+                                let _ = commands.send(WorkerCmd::Revoked(vec![win()]));
                             }
                         }
                         sent.store(true, Ordering::Release);
@@ -410,6 +417,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),
                 TaskEvent::Failed { why, .. } => log.push(format!("failed: {}", why.0)),
                 TaskEvent::Changed { why, .. } => log.push(format!("changed: {}", why.0)),
+                TaskEvent::Asked { why, .. } => log.push(format!("asked: {}", why.0)),
             }
         }
         Ran {
@@ -494,8 +502,8 @@ fn a_send_runs_only_after_its_card_under_its_locks_and_re_verifies() {
         [
             "check",
             "preview",
-            "check input window",
-            "preview input window",
+            "check window",
+            "preview window",
             "run input window",
             "verify window",
         ],
@@ -829,11 +837,11 @@ fn a_grant_short_of_a_lock_is_asked_for_again() {
         ..Opts::default()
     };
     let r = drive_with(&switch_plan(), vec![Arc::new(f)], vec![], o);
-    assert_eq!(r.grants, 2);
+    assert_eq!(r.grants, 4, "its window, no input, its window again, input");
     assert_eq!(
         r.held_when_asked,
-        [vec![], vec![]],
-        "it holds nothing when it asks"
+        [vec![], vec![win()], vec![], vec![win()]],
+        "it holds nothing when it asks, except when it adds input"
     );
     assert!(logged(&log).contains(&"run input window".to_string()));
     assert_eq!(runs(&log), 1);
@@ -849,7 +857,7 @@ fn a_step_that_changed_holds_no_lock_while_it_asks_again() {
     bigger.lines = vec![PreviewLine::Path("C:/notes".into(), 43)];
     *f.previews.lock().unwrap() = VecDeque::from([plain_preview(C::LocalUndoable), bigger]);
     let r = drive(&switch_plan(), vec![Arc::new(f)], vec![]);
-    assert_eq!(r.held_when_asked, [vec![], vec![]]);
+    assert_eq!(r.held_when_asked, [vec![], vec![], vec![win()]]);
     assert_eq!(runs(&log), 1);
     assert_eq!(r.state, TaskState::Done);
 }
@@ -880,10 +888,14 @@ fn after_grant(what: AfterGrant) -> (Arc<Mutex<Vec<String>>>, Ran) {
 }
 
 #[test]
-fn input_taken_back_before_run_is_asked_for_again() {
-    let (log, r) = after_grant(AfterGrant::TakeInputBack);
-    assert_eq!(r.grants, 2);
-    assert_eq!(r.held_when_asked, [vec![]], "the window went back with it");
+fn a_lock_taken_back_during_the_re_read_is_asked_for_again() {
+    let (log, r) = after_grant(AfterGrant::TakeBack);
+    assert_eq!(r.grants, 3);
+    assert_eq!(
+        r.held_when_asked,
+        [vec![], vec![win()]],
+        "the window went back and came back, then input"
+    );
     assert!(logged(&log).contains(&"run input window".to_string()));
     assert_eq!(runs(&log), 1);
     assert_eq!(r.state, TaskState::Done);
@@ -1544,4 +1556,49 @@ fn a_chain_that_cannot_be_expanded_fails_the_task_before_anything_runs() {
     let ran = drive(&p, vec![Arc::new(find)], Vec::new());
     assert!(matches!(ran.state, TaskState::Failed { .. }));
     assert!(logged(&log).is_empty());
+}
+
+#[test]
+fn a_re_read_never_holds_input_and_run_does() {
+    let log = new_log();
+    let says = vec![Say::Answer(CardAnswer::Confirmed)];
+    let r = drive(&good_plan(), vec![Arc::new(sender(&log))], says);
+    assert_eq!(r.state, TaskState::Done);
+    let log = logged(&log);
+    let reads: Vec<&String> = log
+        .iter()
+        .filter(|l| l.starts_with("check") || l.starts_with("preview"))
+        .collect();
+    assert!(reads.iter().all(|l| !l.contains("input")), "{log:?}");
+    assert!(reads.iter().any(|l| l.contains("window")), "{log:?}");
+    assert!(log.contains(&"run input window".to_string()), "{log:?}");
+    assert_eq!(
+        r.held_when_asked.last().unwrap(),
+        &vec![win()],
+        "only input is ever asked for while something else is held"
+    );
+}
+
+#[test]
+fn a_long_wait_for_input_reads_the_world_again_before_run() {
+    let run_it = |slow_input| {
+        let log = new_log();
+        let f = sender(&log);
+        let opts = Opts {
+            slow_input,
+            ..Opts::default()
+        };
+        let says = vec![Say::Answer(CardAnswer::Confirmed)];
+        drive_with(&good_plan(), vec![Arc::new(f)], says, opts);
+        logged(&log)
+            .iter()
+            .filter(|l| l.starts_with("check"))
+            .count()
+    };
+    assert!(
+        run_it(None) >= 2,
+        "the first look, and the one under the locks"
+    );
+    let slow = run_it(Some(std::time::Duration::from_millis(250)));
+    assert!(slow >= 3, "the read before the wait is out of date: {slow}");
 }

@@ -60,6 +60,7 @@ impl World {
             bench: false,
             profile: None,
             target: None,
+            turns: None,
         }
     }
 }
