@@ -1,0 +1,50 @@
+# More train-only phrasings (docs/training.md), mostly Hinglish: the skills run 3 scored lowest on, by skill name only.
+
+[templates."gcp.billing_report"]
+en = ["how much did {project:gcp} cost in the last {range:days}", "GCP bill of {project:gcp} for the last {range:days}", "what is the cloud bill for {project:gcp} over the last {range:days}"]
+"hi-Latn" = ["{project:gcp} ka GCP bill batao pichhle {range:days} ka", "pichhle {range:days} mein {project:gcp} ka kitna kharcha hua", "{project:gcp} ka cloud bill dikhao pichhle {range:days} ka", "GCP pe {project:gcp} ka bill batao last {range:days} ka", "pichhle {range:days} ka bill dikhao {project:gcp} ka", "{project:gcp} project ka kharcha batao pichhle {range:days} ka", "last {range:days} ka {project:gcp} ka bill kitna hai"]
+
+[templates."git.switch"]
+"hi-Latn" = ["{dir:folder} ko {branch:branch} pe switch karo", "{dir:folder} ki branch {branch:branch} kar do", "{branch:branch} branch pe {dir:folder} ko le aao", "{dir:folder} mein {branch:branch} pe jao", "{dir:folder} repo {branch:branch} pe switch kar do", "{branch:branch} pe switch karo {dir:folder} mein"]
+
+[templates."git.ff_only"]
+"hi-Latn" = ["{upstream:upstream} se {dir:folder} update karo", "{dir:folder} ko {upstream:upstream} se fast forward karo", "{upstream:upstream} ko {dir:folder} mein pull karo", "{dir:folder} mein {upstream:upstream} se pull karo", "{dir:folder} repo {upstream:upstream} tak le aao", "{upstream:upstream} se {dir:folder} ko aage badhao"]
+
+[templates."git.status"]
+"hi-Latn" = ["{dir:folder} ka status dikhao", "{dir:folder} mein kya badla hai", "{dir:folder} ka git status batao", "{dir:folder} mein koi changes hain kya"]
+
+[templates."git.fetch"]
+"hi-Latn" = ["{dir:folder} ko fetch kar do", "{dir:folder} ka latest fetch karo"]
+
+[templates."git.stash"]
+"hi-Latn" = ["{dir:folder} ke changes stash kar do", "{dir:folder} ka kaam stash mein daal do"]
+
+[templates."notion.click"]
+en = ["click the {target:label} button in notion", "in notion press {target:label}", "open {target:label} toggle in notion", "click {target:label} on my notion page"]
+"hi-Latn" = ["{target:label} pe notion mein click karo", "notion page pe {target:label} dabao", "notion mein {target:label} button dabao", "{target:label} toggle notion mein kholo", "notion ke {target:label} pe click kar do", "notion par {target:label} pe tap karo", "{target:label} wala button notion mein dabao"]
+
+[templates."claude_web.compose"]
+en = ["have Claude write {text:ask}", "ask Claude for {text:ask}", "ask Claude about {text:ask}", "send Claude this {text:ask}", "go ask Claude {text:ask}", "in Claude ask {text:ask}"]
+"hi-Latn" = ["Claude se pooch ke batao {text:ask}", "Claude ko likho {text:ask}", "Claude se likhwao {text:ask}", "Claude se poocho {text:ask}", "Claude pe likho {text:ask}", "Claude ko bhejo {text:ask}", "Claude se ye karwao {text:ask}", "Claude ko ye bolo {text:ask}"]
+
+[templates."py.find_venvs"]
+"hi-Latn" = ["{dir:folder} ke venvs dhundo", "{dir:folder} mein kitne venv hain", "{dir:folder} mein virtual env dhundo", "{dir:folder} ke venv dikhao", "{dir:folder} ke andar venv kahan hain"]
+
+[templates."claude_code.start"]
+"hi-Latn" = ["wahan Claude Code khol ke bolo {text:prompt}", "Claude Code start karke likho {text:prompt}", "wahan Claude Code chalao aur bhejo {text:prompt}", "Claude Code chalu karke bolo {text:prompt}", "us folder mein Claude Code chalao aur bolo {text:prompt}"]
+
+[templates."audio.output"]
+"hi-Latn" = ["audio {device:device} pe switch karo", "{device:device} pe awaaz lao", "sound {device:device} pe kar do", "{device:device} mein audio chalao", "audio ko {device:device} pe daal do", "{device:device} se awaaz aani chahiye"]
+
+[templates."fs.find_project"]
+"hi-Latn" = ["{project:folder} wala project kahan hai", "project {project:folder} kahan rakha hai", "{project:folder} project dhundh do"]
+
+[templates."project.clean_zip"]
+en = ["make a clean zip of {project:folder}", "zip {project:folder} and leave out the venv", "remove the venv from {project:folder} and zip it"]
+"hi-Latn" = ["{project:folder} ka venv delete karke zip banao", "{project:folder} ko bina venv ke zip karo", "venv hata ke {project:folder} zip kar do"]
+
+[templates."reel_to_whatsapp"]
+"hi-Latn" = ["DM ki latest reel {to:contact} ko whatsapp pe bhejo", "meri latest reel {to:contact} ko forward karo", "insta wali reel {to:contact} ko bhej do", "latest reel {to:contact} ko whatsapp kar do"]
+
+[templates."whatsapp.send"]
+"hi-Latn" = ["whatsapp pe {chat:contact} ko bhejo {text:message}", "{chat:contact} ko whatsapp pe likh do {text:message}"]

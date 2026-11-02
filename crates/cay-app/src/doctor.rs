@@ -351,8 +351,8 @@ mod tests {
     fn it_lists_each_file_and_the_total_before_fetching_anything() {
         let root = temp("list");
         let text = listed(&Layout { root }, &Manifest::shipped(), &nvidia());
-        assert!(text.contains("Qwen3-1.7B-Q4_K_M-from-Q8_0.gguf"), "{text}");
-        assert!(text.contains("Qwen3-0.6B-Q4_K_M-from-Q8_0.gguf"), "{text}");
+        assert!(text.contains("cay-router-1.7b-Q4_K_M.gguf"), "{text}");
+        assert!(text.contains("cay-router-0.6b-Q4_K_M.gguf"), "{text}");
         assert!(text.contains("llama.cpp build (cuda)"), "{text}");
         assert!(text.contains("llama.cpp build (cpu)"), "{text}");
         assert!(text.contains("from huggingface.co"), "{text}");
@@ -365,16 +365,17 @@ mod tests {
     fn a_pc_without_a_gpu_gets_only_the_small_router_and_the_cpu_build() {
         let root = temp("cpuonly");
         let text = listed(&Layout { root }, &Manifest::shipped(), &[]);
-        assert!(!text.contains("1.7B"), "{text}");
+        assert!(!text.contains("1.7b"), "{text}");
         assert!(!text.contains("cuda"), "{text}");
         assert!(!text.contains("EULA"), "{text}");
-        assert!(text.contains("0.6B"), "{text}");
+        assert!(text.contains("0.6b"), "{text}");
     }
 
     #[test]
     fn it_notes_the_unmodified_router_until_the_merged_one_is_pinned() {
         let root = temp("note");
         let mut m = Manifest::shipped();
+        m.merged_router = None;
         assert!(listed(&Layout { root: root.clone() }, &m, &nvidia()).contains("unmodified"));
         m.merged_router = Some(Pinned {
             file: "merged.gguf".into(),

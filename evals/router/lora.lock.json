@@ -1,0 +1,123 @@
+{
+  "base": {
+    "repo": "Qwen/Qwen3-1.7B",
+    "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
+  },
+  "llama_cpp": "b11714",
+  "data": {
+    "commands_lock_sha256": "1b261acf522185862b366f4a1c0cbf0bbf5fb37e3993c991fffc6b7b605fd79e",
+    "train_sha256": "de4302bd1f971e576e3d997fadcaaee63e0c4f0f84417b3898046b8349eacac2",
+    "prefix_sha256": "bd06f5829e714db4f4dd900f2f8790b070d84d981d6ed55bb2dc09ba1ef84b16"
+  },
+  "settings": {
+    "lora": {
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "targets": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj"
+      ]
+    },
+    "train": {
+      "seed": 20261102,
+      "epochs": 1,
+      "lr": 0.0002,
+      "warmup_updates": 30,
+      "clip": 1.0,
+      "refresh_every": 50
+    },
+    "profile": {
+      "device": "cuda",
+      "batch": 4,
+      "accumulate": 2,
+      "log_every": 25,
+      "checkpoint_every": 250
+    }
+  },
+  "metrics": {
+    "steps": 7500,
+    "last_loss": 7.596632995046093e-06,
+    "seconds_per_step": 1.8425,
+    "peak_vram_mib": 12098,
+    "cache_gap": 0.0
+  },
+  "adapter_sha256": "d9dcbda1b7517cc1117c7657df9421ba8ab6bec364c429f5a1f36ae4ca9a6080",
+  "gguf": {
+    "file": "Q4_K_M",
+    "sha256": "79af934e4286fdaf2c78f0c72730512edab20cec4845373882a02a1fbd3f98db",
+    "bytes": 1107408704
+  },
+  "eval_report": [
+    "split              test",
+    "data               generated test.jsonl, sha256 0444a8efbb71246b8a6c203f559bec0a3b4fd17b8b391036c4c407b586305f83 (matches the lock)",
+    "model              D:\\cay-batch12\\models\\router-lora-run3\\run\\router-Q4_K_M.gguf",
+    "first call         unconstrained, retried under the route grammar",
+    "offload            0.01.061.646 I load_tensors: offloaded 29/29 layers to GPU",
+    "rows               2000",
+    "exact_match        0.8705 (1741/2000)",
+    "precision          0.8714 (1741/1998)",
+    "declined           0.0000 (0/2000)",
+    "first_unparsed     0.0640 (128/2000)",
+    "parse_failed       0.0010 (2/2000)",
+    "en exact_match 0.9150 (915/1000) pass (bar 0.90)",
+    "en precision 0.9168 (915/998)",
+    "en parse_failed 2",
+    "hi-Latn exact_match 0.8260 (826/1000) FAIL (bar 0.85)",
+    "hi-Latn precision 0.8260 (826/1000)",
+    "hi-Latn parse_failed 0",
+    "routing p50 0.105 s p95 0.318 s over (bar 0.28 s on the GPU; reported)",
+    "prefix_reuse 0.9842 pass (bar 0.95)",
+    "wrong audio.output/en/01 3",
+    "wrong audio.output/hi-Latn/02 9",
+    "wrong claude_code.open/en/00 4",
+    "wrong claude_code.open/hi-Latn/00 2",
+    "wrong claude_code.start/en/03 3",
+    "wrong claude_code.start/hi-Latn/04 9",
+    "wrong claude_web.compose/en/02 16",
+    "wrong claude_web.compose/hi-Latn/04 21",
+    "wrong fs.find_project/en/00 2",
+    "wrong fs.find_project/hi-Latn/01 4",
+    "wrong fs.recycle/en/00 4",
+    "wrong fs.recycle/hi-Latn/03 3",
+    "wrong fs.zip/en/04 2",
+    "wrong fs.zip/hi-Latn/03 3",
+    "wrong gcp.billing_report/hi-Latn/01 21",
+    "wrong git.fetch/en/01 3",
+    "wrong git.fetch/hi-Latn/01 1",
+    "wrong git.ff_only/en/03 2",
+    "wrong git.ff_only/hi-Latn/01 19",
+    "wrong git.status/en/00 1",
+    "wrong git.status/hi-Latn/01 2",
+    "wrong git.switch/hi-Latn/02 20",
+    "wrong gmail.send/en/00 2",
+    "wrong gmail.send/hi-Latn/02 3",
+    "wrong instagram.open_thread/en/02 3",
+    "wrong instagram.open_thread/hi-Latn/04 2",
+    "wrong instagram.send/en/02 2",
+    "wrong instagram.send/en/05 1",
+    "wrong instagram.send/hi-Latn/00 1",
+    "wrong instagram.send/hi-Latn/05 3",
+    "wrong notion.click/en/00 22",
+    "wrong notion.click/hi-Latn/00 20",
+    "wrong project.clean_zip/en/00 4",
+    "wrong project.clean_zip/hi-Latn/01 2",
+    "wrong project.open_latest/en/04 1",
+    "wrong project.open_latest/hi-Latn/04 3",
+    "wrong py.find_venvs/en/02 1",
+    "wrong py.find_venvs/hi-Latn/04 9",
+    "wrong reel_to_whatsapp/hi-Latn/00 4",
+    "wrong steam.find_game/hi-Latn/03 1",
+    "wrong t16.step/hi-Latn/05 2",
+    "wrong trigger.on_process_exit/en/02 2",
+    "wrong trigger.on_process_start/hi-Latn/04 3",
+    "wrong vscode.open/en/01 3",
+    "wrong vscode.open/hi-Latn/00 1",
+    "wrong web.search/en/02 4",
+    "wrong whatsapp.send/hi-Latn/01 2",
+    "wrong whatsapp.send/hi-Latn/06 4",
+    "verdict FAIL"
+  ]
+}
