@@ -449,7 +449,7 @@ def prepare(config, profile, run_dir, work, device, lexicon_path, overrides_path
 
     hiacc = hiacc_clips(config, work)
     openslr_test = openslr_clips(config, work, "test")
-    openslr_train = openslr_clips(config, work, "train")
+    openslr_train = openslr_clips(config, work, "train") if cfg.get("openslr_train", True) else []
     resuming = (run_dir / "train.jsonl").is_file()
     wanted = None
     if resuming:

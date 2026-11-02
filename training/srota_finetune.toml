@@ -86,21 +86,22 @@ dev_rows = 400
 kathbath_clips = 6000
 kathbath_minutes = 40
 
-# The whole pipeline on all sources, on a few rows, on the GPU.
+# The training and scoring on a few rows on the GPU, to prove them and read the step rate. Skips the large sources.
 [profile.smoke]
 device = "cuda"
 batch = 4
 accumulate = 2
 score_batch = 8
-rows = 64
-max_steps = 12
-log_every = 2
-checkpoint_every = 4
-dev_every = 6
+rows = 160
+max_steps = 40
+log_every = 4
+checkpoint_every = 10
+dev_every = 20
+openslr_train = false
 dev_rows = 16
 score_rows = 32
-kathbath_clips = 100
-kathbath_minutes = 15
+kathbath_clips = 0
+kathbath_minutes = 0
 
 # A few steps on the CPU with clips already in place.
 [profile.local]

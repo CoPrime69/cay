@@ -65,6 +65,8 @@ def main():
     pip = (sys.executable, "-m", "pip", "install", "-q")
     run(*pip, "-r", source / "training" / "requirements-srota.txt")
     run(*pip, "--no-deps", "qwen-asr==0.0.6")
+    # The image's old torchao stops peft on a model that isn't quantised, and nothing here uses it.
+    run(sys.executable, "-m", "pip", "uninstall", "-q", "-y", "torchao")
     tool = source / "training" / "srota_finetune.py"
     step = (sys.executable, tool)
     place = ("--profile", PROFILE, "--run", RUN, "--work", AUDIO, "--base", BASE)
