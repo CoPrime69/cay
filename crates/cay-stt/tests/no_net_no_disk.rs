@@ -1,5 +1,6 @@
 //! The worker never touches the network and never writes audio to disk: its source names no
-//! networking, file or process-spawning API at all, and its one FFI declaration stays in rss.rs.
+//! networking, file or process-spawning API, but for xlit.rs reading its model files, and its one FFI
+//! declaration stays in rss.rs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,9 @@ const FORBIDDEN: &[&str] = &[
 
 /// The only file that may hold `unsafe` code or an `extern` block (docs/architecture.md, "Crates").
 const FFI_FILE: &str = "rss.rs";
+
+/// The only file that may read a file, and all it may call there is `std::fs::read`.
+const READ_FILE: &str = "xlit.rs";
 
 fn identifiers(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -47,9 +51,18 @@ fn source_has_no_networking_or_file_writing() {
     for file in files {
         let text = fs::read_to_string(&file).expect("read source");
         let ffi_ok = file.file_name().is_some_and(|n| n == FFI_FILE);
+        let read_ok = file.file_name().is_some_and(|n| n == READ_FILE);
+        if read_ok {
+            assert_eq!(
+                text.matches("fs::").count(),
+                text.matches("std::fs::read(").count(),
+                "{} calls more of `fs` than `read`",
+                file.display()
+            );
+        }
         for word in identifiers(&text) {
             assert!(
-                !FORBIDDEN.contains(&word),
+                !FORBIDDEN.contains(&word) || (read_ok && word == "fs"),
                 "{} names {word}",
                 file.display()
             );
@@ -75,5 +88,5 @@ fn manifest_has_only_the_protocol_dependencies() {
         .lines()
         .filter_map(|l| l.split_once('=').map(|(k, _)| k.trim()))
         .collect();
-    assert_eq!(names, ["serde", "serde_json", "thiserror"]);
+    assert_eq!(names, ["serde", "serde_json", "thiserror", "tract-onnx"]);
 }

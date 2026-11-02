@@ -5,3 +5,4 @@
 
 pub mod proto;
 pub mod rss;
+pub mod xlit;

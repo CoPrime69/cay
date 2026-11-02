@@ -1,9 +1,10 @@
 //! The speech worker: PCM pipe, VAD, end of turn, the commit stage and IndicXlit. Never touches the network.
 //!
-//! This build speaks the protocol only (docs/protocol-stt.md): it answers `hello`, sends
-//! heartbeats, accepts audio and drops it unread, and answers every request that needs a speech
-//! engine with an `error` saying none is loaded. Frames come on stdin and go out on stdout; the
-//! main thread is the only stdout writer. Logs go to stderr and never hold content.
+//! This build romanises `xlit` frames with the IndicXlit files in the folder `--xlit` names, and
+//! otherwise speaks the protocol only (docs/protocol-stt.md): it answers `hello`, sends heartbeats,
+//! accepts audio and drops it unread, and answers every request that needs a speech engine with an
+//! `error` saying none is loaded. Frames come on stdin and go out on stdout; the main thread is the
+//! only stdout writer. Logs go to stderr and never hold content.
 //!
 //! Exit codes: 0 on `shutdown` or when stdin closes, 1 when stdout fails, 2 on a protocol error
 //! the stream cannot recover from, 3 on a protocol version mismatch.
@@ -11,21 +12,25 @@
 #![deny(unsafe_code)]
 
 use std::io::{self, BufWriter, Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cay_stt::proto::{
-    self, ErrorCode, ErrorFrame, Frame, Heartbeat, HelloReply, Mode, ProtoError, RawFrame,
+    self, ErrorCode, ErrorFrame, Frame, Heartbeat, HelloReply, Mode, ProtoError, RawFrame, Text,
+    Xlit,
 };
 use cay_stt::rss::private_commit_kb;
+use cay_stt::xlit::Romaniser;
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
 /// Frames the reader may hold ahead of the main loop: at most about 1 MiB.
 const QUEUE: usize = 16;
 const NO_ENGINE: &str = "no speech engine is loaded";
 const NO_XLIT: &str = "no transliteration model is loaded";
+const XLIT_FAILED: &str = "the transliteration model failed";
 
 enum Exit {
     Clean,
@@ -42,7 +47,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = BufWriter::new(io::stdout().lock());
-    match run(&rx, &mut out) {
+    match run(&rx, &mut out, xlit_folder()) {
         Ok(Exit::Clean) => ExitCode::SUCCESS,
         Ok(Exit::Protocol) => ExitCode::from(2),
         Ok(Exit::Version) => ExitCode::from(3),
@@ -51,6 +56,17 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The folder after `--xlit`, if the command line names one.
+fn xlit_folder() -> Option<PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--xlit" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
 }
 
 /// Reads frames on their own thread, so the main loop can wait on frames and the heartbeat timer
@@ -74,8 +90,13 @@ fn spawn_reader(mut input: impl Read + Send + 'static) -> io::Result<mpsc::Recei
 
 type Incoming = Result<Option<RawFrame>, ProtoError>;
 
-fn run(rx: &mpsc::Receiver<Incoming>, out: &mut impl Write) -> Result<Exit, ProtoError> {
+fn run(
+    rx: &mpsc::Receiver<Incoming>,
+    out: &mut impl Write,
+    xlit_folder: Option<PathBuf>,
+) -> Result<Exit, ProtoError> {
     let mut hello_done = false;
+    let mut romaniser = None;
     // Set while a session-mode utterance is open: when the next heartbeat is due.
     let mut next_beat: Option<Instant> = None;
     loop {
@@ -135,12 +156,18 @@ fn run(rx: &mpsc::Receiver<Incoming>, out: &mut impl Write) -> Result<Exit, Prot
                 error(out, ErrorCode::Frame, "the first frame must be hello")?;
                 return Ok(Exit::Protocol);
             };
+            // Loaded here, so `ready` says whether it worked and an idle worker holds no model.
+            romaniser = xlit_folder.as_deref().and_then(|dir| {
+                Romaniser::load(dir)
+                    .inspect_err(|e| log(&format!("no romanising: {e}")))
+                    .ok()
+            });
             proto::write_frame(
                 out,
                 &Frame::HelloReply(HelloReply {
                     v: proto::VERSION,
                     engine: hello.engine,
-                    ready: false,
+                    ready: romaniser.is_some(),
                     rss_kb: private_commit_kb().unwrap_or(0),
                 }),
             )?;
@@ -162,7 +189,7 @@ fn run(rx: &mpsc::Receiver<Incoming>, out: &mut impl Write) -> Result<Exit, Prot
             Frame::RawText(r) => {
                 error_about(out, ErrorCode::EngineLoad, NO_ENGINE, None, Some(r.utt))?;
             }
-            Frame::Xlit(x) => error_about(out, ErrorCode::Xlit, NO_XLIT, Some(x.id), None)?,
+            Frame::Xlit(x) => answer_xlit(out, romaniser.as_ref(), &x)?,
             Frame::Ping => proto::write_frame(out, &heartbeat())?,
             Frame::Shutdown => return Ok(Exit::Clean),
             Frame::HelloReply(_)
@@ -185,6 +212,26 @@ fn run(rx: &mpsc::Receiver<Incoming>, out: &mut impl Write) -> Result<Exit, Prot
                 )?;
             }
         }
+    }
+}
+
+fn answer_xlit(
+    out: &mut impl Write,
+    romaniser: Option<&Romaniser>,
+    x: &Xlit,
+) -> Result<(), ProtoError> {
+    let Some(romaniser) = romaniser else {
+        return error_about(out, ErrorCode::Xlit, NO_XLIT, Some(x.id), None);
+    };
+    match romaniser.text(x.text.as_str()) {
+        Ok(text) => proto::write_frame(
+            out,
+            &Frame::XlitResult(Xlit {
+                id: x.id,
+                text: Text::new(text),
+            }),
+        ),
+        Err(_) => error_about(out, ErrorCode::Xlit, XLIT_FAILED, Some(x.id), None),
     }
 }
 
