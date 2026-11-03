@@ -28,6 +28,22 @@ DEVANAGARI_DIGITS = {ord("\u0966") + d: str(d) for d in range(10)}
 DANDA = {ord("\u0964"): ".", ord("\u0965"): ".", ord("\u0970"): "."}
 PROMPT_HEAD = "Transcribe the command exactly as spoken, in Hinglish or English. Names that may occur: "
 RARE_MAX = 20  # a word seen at most this often in the targets can stand in for a name
+COMMAND_SOURCE = "tts"
+COMMAND_REPEAT_MAX = 4
+# Parler-TTS voices. No voice or wording of a test description occurs in training (plan, S23). None is no named voice.
+VOICES = {
+    "hi-Latn": {"train": ("Rohit", "Divya", None), "test": ("Aman", "Rani")},
+    "en": {
+        "train": ("Thoma", "Mary", "Dinesh", "Meera", "Jatin", "Sneha", "Kabir", "Tisha", "Tarun", "Gauri", "Vikas", "Riya", None),
+        "test": ("Aakash", "Nisha", "Raghav", "Kavya"),
+    },
+}
+TONES = ("monotone", "slightly expressive", "expressive", "calm and steady")
+PACES = ("slow", "moderate in speed", "slightly fast", "fast")
+ROOMS = ("with a very close recording and almost no background noise", "in a clear, close recording",
+         "recorded a little distant in a quiet room", "with slight background noise")
+# Latin spellings that are Hindi in a Hinglish command although they are English words too.
+HOMOGRAPHS = {"do", "main", "par", "hi", "he", "us", "ye", "le", "se", "ho", "band", "din", "kal", "aa", "to", "the", "hai", "bhi", "na"}
 
 
 class DataError(Exception):
@@ -187,8 +203,25 @@ def add_prompts(clips, share, seed):
     return clips
 
 
+def share_spoken_commands(train, mix, goal, ceiling):
+    """Sets how often the spoken commands repeat so they make about `goal` of what an epoch sees, and drops those over
+    `ceiling`. Returns the train rows and the share."""
+    spoken = [clip for clip in train if clip["source"] == COMMAND_SOURCE]
+    others = [clip for clip in train if clip["source"] != COMMAND_SOURCE]
+    seen = sum(repeats_of(clip, mix) for clip in others)
+    if not spoken:
+        return train, 0.0
+    spoken = spoken[: max(1, int(ceiling / (1 - ceiling) * seen))]
+    repeat = max(1, min(COMMAND_REPEAT_MAX, round(goal / (1 - goal) * seen / len(spoken))))
+    for clip in spoken:
+        clip["repeat"] = repeat
+    return others + spoken, repeat * len(spoken) / (seen + repeat * len(spoken))
+
+
 def repeats_of(clip, mix):
     """How many times a clip is seen per epoch: the small code-switched set and short clips come more often."""
+    if "repeat" in clip:
+        return clip["repeat"]
     times = mix["hiacc_repeat"] if clip["source"] == "hiacc" else 1
     return times * (mix["short_repeat"] if clip["seconds"] <= mix["short_seconds"] else 1)
 
@@ -411,6 +444,192 @@ def decode_kathbath(names, texts, raw, work):
     return clips
 
 
+def hub_rows(repo, revision, filename, work, columns):
+    """The row count and rows of one Parquet file of a Hugging Face dataset. The hub library reads HF_TOKEN itself."""
+    from huggingface_hub import hf_hub_download
+    from pyarrow.parquet import ParquetFile
+
+    path = hf_hub_download(repo, filename, repo_type="dataset", revision=revision, cache_dir=work / "hub")
+    parquet = ParquetFile(path)
+    return parquet.metadata.num_rows, (row for part in parquet.iter_batches(64, columns=columns) for row in part.to_pylist())
+
+
+def clip_of_audio(audio, clip_id, source, text, speaker, work):
+    """A row's encoded audio as a clip of ours."""
+    import io
+
+    import soundfile
+
+    samples, rate = soundfile.read(io.BytesIO(audio["bytes"]), dtype="float32")
+    relative = f"clips/{source}/{clip_id}.wav"
+    written = write_clip(samples, rate, work / relative)
+    return make_clip(clip_id, source, relative, text, speaker, written) if written else None
+
+
+def mann_ki_baat_clips(config, work, count, mix):
+    """About `count` Hindi clips spread evenly over Mann Ki Baat (the same each run), within the length limits."""
+    source = config["sources"]["mann_ki_baat"]
+    total, rows = hub_rows(source["repo"], source["revision"], source["file"], work, ["chunked_audio_filepath", "text", "duration"])
+    stride, clips = max(1, total // count), []
+    for index, row in enumerate(rows):
+        fits = mix["min_seconds"] <= row["duration"] <= mix["max_seconds"] and (row["text"] or "").strip()
+        if index % stride == 0 and fits and len(clips) < count:
+            clip = clip_of_audio(row["chunked_audio_filepath"], f"mkb-{index}", "mann_ki_baat", row["text"].strip(), "mann-ki-baat", work)
+            if clip:
+                clips.append(clip)
+    shutil.rmtree(work / "hub", ignore_errors=True)
+    return clips
+
+
+def svarah_clips(config, work, count):
+    """Svarah's first `count` clips. Test only: its speakers are new to Srota and to this fine-tune."""
+    source = config["sources"]["svarah"]
+    clips = []
+    for filename in source["files"]:
+        _, rows = hub_rows(source["repo"], source["revision"], filename, work, ["audio_filepath", "text", "primary_language"])
+        for row in rows:
+            if len(clips) < count and (row["text"] or "").strip():
+                clip_id = f"svarah-{len(clips)}"
+                clip = clip_of_audio(row["audio_filepath"], clip_id, "svarah", row["text"].strip(), row["primary_language"], work)
+                if clip:
+                    clip["held_out"] = True
+                    clips.append(clip)
+        shutil.rmtree(work / "hub", ignore_errors=True)
+        if len(clips) >= count:
+            break
+    return clips
+
+
+# --- Spoken commands -------------------------------------------------------------------------------------------
+
+
+def describe_voice(lang, split, rng):
+    """A Parler-TTS description. The test split has its own voices and its own wording."""
+    tone, pace, room = rng.choice(TONES), rng.choice(PACES), rng.choice(ROOMS)
+    if split == "test":
+        name = rng.choice(VOICES[lang]["test"])
+        return f"{name} speaks at a pace that is {pace}, in a {tone} manner, {room}."
+    name = rng.choice(VOICES[lang]["train"])
+    if name is None:
+        return f"A {rng.choice(('male', 'female'))} speaker delivers {tone} speech that is {pace}, {room}."
+    return f"{name}'s voice is {tone} and {pace}, {room}."
+
+
+def pick_commands(rows, count, hindi_share, max_words, seed, lexicon=None):
+    """Short commands with no digits, whose spoken form the TTS can't be trusted with, in both languages. Two spellings
+    of one command count once."""
+    usable = [r for r in rows if len(r["words"]) <= max_words and not any(c.isdigit() for c in r["utterance"])]
+    random.Random(seed).shuffle(usable)
+    usable = list({" ".join(canonical_words(r["words"], lexicon or {})).lower(): r for r in usable}.values())
+    hindi = [r for r in usable if r["lang"] != "en"]
+    english = [r for r in usable if r["lang"] == "en"]
+    wanted = round(count * hindi_share)
+    chosen = hindi[:wanted] + english[: count - wanted]
+    random.Random(f"{seed}/mix").shuffle(chosen)
+    return chosen
+
+
+def canonical_words(words, lexicon):
+    """A target spells a word one way, so it does not teach the generator's spelling noise (kro, jldi)."""
+    return [lexicon.get(word.lower(), word) for word in words]
+
+
+def spoken_text_of(words, lang, form, devanagari, english):
+    """What the TTS reads. `latin` is the words as they are; `mixed` puts the Hindi words in Devanagari; `devanagari` all."""
+    if lang == "en" or form == "latin":
+        return " ".join(words)
+    out = []
+    for word in words:
+        low = word.lower()
+        keep = low not in devanagari or (form == "mixed" and low in english)
+        out.append(word if keep else devanagari[low])
+    return " ".join(out)
+
+
+def devanagari_table(words, english, overrides, transliterator):
+    """Devanagari for each Latin word: the reverse of the hand-set table for Hindi words, else the model's."""
+    words = {word for word in words if word.isascii() and word.isalpha()}
+    reverse = {latin.lower(): word for word, latin in reversed(list(overrides.items()))}
+    table = {word: reverse[word] for word in words if word in reverse and word not in english}
+    table.update(transliterator.romanise(sorted(words - table.keys())))
+    return table
+
+
+def fetch_transliterator(config, work, device):
+    """IndicXlit's Latin-to-Devanagari model, for what the TTS reads."""
+    from router_lora import fetch
+
+    source = config["sources"]["indicxlit_en"]
+    archive = fetch(source["url"], work / "downloads" / "indicxlit-en.zip", source["sha256"])
+    indicxlit_torch.unpack(archive, work / "indicxlit-en")
+    return indicxlit_torch.Romaniser(work / "indicxlit-en", device=device, to_devanagari=True)
+
+
+def make_requests(config, profile, run_dir, work, device, lexicon_path, overrides_path):
+    """Writes what the TTS should say. Train rows come from gen_commands' train split and extra phrasings, the test rows
+    from its test split, whose templates and entities are new, the dev rows from its dev split."""
+    import tempfile
+
+    import gen_commands
+    import router_lora
+
+    settings, cfg = config["commands"], config["profile"][profile]
+    seed = config["train"]["seed"]
+    lexicon, overrides = read_table(lexicon_path), read_table(overrides_path)
+    with tempfile.TemporaryDirectory() as folder:
+        train_rows = router_lora.load_train(router_lora.generate_train(folder))
+    splits = gen_commands.generate(gen_commands.load_inputs())
+    chosen = {
+        "test": pick_commands(splits["test"], cfg["commands_test"], 0.5, settings["max_words"], f"{seed}/test", lexicon),
+        "dev": pick_commands(splits["dev"], cfg["commands_dev"], 0.5, settings["max_words"], f"{seed}/dev", lexicon),
+        "train": pick_commands(train_rows, cfg["commands_train"], settings["hindi_share"], settings["max_words"], f"{seed}/train", lexicon),
+    }
+    english = {word.lower() for row in train_rows if row["lang"] == "en" for word in row["words"]} - HOMOGRAPHS
+    forms = cfg.get("commands_forms", [settings["form"]])
+    all_words = {
+        word.lower()
+        for rows in chosen.values()
+        for row in rows
+        if row["lang"] != "en"
+        for word in canonical_words(row["words"], lexicon)
+    }
+    table = devanagari_table(all_words, english, overrides, fetch_transliterator(config, work, device))
+    requests = []
+    for split, rows in chosen.items():
+        for index, row in enumerate(rows):
+            words = canonical_words(row["words"], lexicon)
+            rng = random.Random(f"{seed}/{split}/{index}")
+            # Only the test rows go through every form, so a smoke run can compare them on the same commands.
+            for form in forms if split == "test" and row["lang"] != "en" else forms[:1]:
+                requests.append({
+                    "id": f"cmd-{split}-{index}-{form}",
+                    "split": split,
+                    "lang": row["lang"],
+                    "form": form if row["lang"] != "en" else "latin",
+                    "speak": spoken_text_of(words, row["lang"], form, table, english),
+                    "text": " ".join(words),
+                    "description": describe_voice(row["lang"], split, rng),
+                })
+    write_jsonl(Path(run_dir) / "tts_requests.jsonl", requests)
+    return requests
+
+
+def spoken_clips(run_dir, minutes):
+    """The clips the TTS finished, by split. Waits for it first: it runs beside the slow downloads, to save GPU hours."""
+    done = Path(run_dir) / "tts_done"
+    deadline = time.monotonic() + (minutes + 30) * 60
+    while not done.is_file():
+        if time.monotonic() > deadline:
+            raise DataError("the spoken commands did not finish")
+        time.sleep(10)
+    if done.read_text(encoding="utf-8").strip() != "0":
+        raise DataError("the spoken commands failed: see the log")
+    by_split = {"train": [], "dev": [], "test": []}
+    for clip in read_jsonl(Path(run_dir) / "tts_clips.jsonl"):
+        by_split[clip["split"]].append(clip)
+    return by_split
+
+
 # --- The whole data step ---------------------------------------------------------------------------------------
 
 
@@ -462,13 +681,18 @@ def prepare(config, profile, run_dir, work, device, lexicon_path, overrides_path
             if wanted:
                 raise
             print(f"kathbath is left out of this run: {error}", flush=True)
+    mann_ki_baat = mann_ki_baat_clips(config, work, cfg["mann_ki_baat_clips"], mix) if cfg.get("mann_ki_baat_clips") else []
+    svarah = svarah_clips(config, work, cfg["svarah_rows"]) if cfg.get("svarah_rows") else []
+    # Waited for last: the slow downloads above overlap the TTS.
+    spoken = spoken_clips(run_dir, cfg["tts_minutes"]) if cfg.get("commands_test") else {"train": [], "dev": [], "test": []}
     if resuming:
         missing = {row["audio"] for row in read_jsonl(run_dir / "train.jsonl") if not (work / row["audio"]).is_file()}
         if missing:
             raise DataError(f"{len(missing)} clips of this run could not be made again")
         return json.loads((run_dir / "data_report.json").read_text(encoding="utf-8"))
 
-    everything = hiacc["train"] + hiacc["val"] + hiacc["test"] + openslr_train + openslr_test + kathbath
+    everything = hiacc["train"] + hiacc["val"] + hiacc["test"] + openslr_train + openslr_test + kathbath + mann_ki_baat + svarah
+    everything += spoken["train"] + spoken["dev"] + spoken["test"]
     romaniser = fetch_romaniser(config, work, device)
     table = romanise_all([clip["text"] for clip in everything], romaniser, overrides)
     (run_dir / "romanised_words.json").write_text(json.dumps(table, ensure_ascii=False, sort_keys=True), encoding="utf-8")
@@ -483,26 +707,39 @@ def prepare(config, profile, run_dir, work, device, lexicon_path, overrides_path
     openslr_speakers = {clip["speaker"] for clip in openslr_test}
     for clip in openslr_test:
         clip["held_out"] = True
-    tests = hiacc["test"] + openslr_test
-    dev = in_length([clip for clip in hiacc["val"] if clip["speaker"] not in held_out], mix)
-    train_input = hiacc["train"] + openslr_train + kathbath
-    train, dropped = filter_train(train_input, tests + hiacc["val"], held_out | openslr_speakers, lexicon)
+    # A few more are asked for than are scored, as the TTS may reject one.
+    spoken["test"] = spoken["test"][: cfg.get("commands_test_scored", len(spoken["test"]))]
+    for clip in spoken["test"]:
+        clip["held_out"] = True
+    tests = hiacc["test"] + openslr_test + svarah + spoken["test"]
+    # The spoken dev commands come first, because training reads the head of this list: the best adapter must be good at them.
+    dev = spoken["dev"] + in_length([clip for clip in hiacc["val"] if clip["speaker"] not in held_out], mix)
+    train_input = hiacc["train"] + openslr_train + kathbath + mann_ki_baat + spoken["train"]
+    train, dropped = filter_train(train_input, tests + hiacc["val"] + spoken["dev"], held_out | openslr_speakers, lexicon)
     before = len(train)
     train = in_length(train, mix)
     add_prompts(train, mix["prompted_share"], config["train"]["seed"])
+    commands = config["commands"]
+    train, command_share = share_spoken_commands(train, mix, commands["share_goal"], commands["share_ceiling"])
 
     write_jsonl(run_dir / "train.jsonl", train)
     write_jsonl(run_dir / "dev.jsonl", dev)
     write_jsonl(run_dir / "test_hiacc.jsonl", hiacc["test"])
     write_jsonl(run_dir / "test_openslr.jsonl", openslr_test)
+    if svarah:
+        write_jsonl(run_dir / "test_svarah.jsonl", svarah)
+    if spoken["test"]:
+        write_jsonl(run_dir / "test_commands.jsonl", spoken["test"])
+    names = ("hiacc", "openslr", "kathbath", "mann_ki_baat", COMMAND_SOURCE)
     report = {
-        "input": {name: sum(c["source"] == name for c in train_input) for name in ("hiacc", "openslr", "kathbath")},
+        "input": {name: sum(c["source"] == name for c in train_input) for name in names},
         "dropped": {**dropped, "length": before - len(train)},
-        "train": {name: sum(c["source"] == name for c in train) for name in ("hiacc", "openslr", "kathbath")},
+        "train": {name: sum(c["source"] == name for c in train) for name in names},
+        "spoken_command_share_of_an_epoch": round(command_share, 3),
         "train_hours": round(sum(c["seconds"] for c in train) / 3600, 1),
         "prompted": sum(bool(c["prompt"]) for c in train),
         "dev": len(dev),
-        "test": {"hiacc": len(hiacc["test"]), "openslr": len(openslr_test)},
+        "test": {"hiacc": len(hiacc["test"]), "openslr": len(openslr_test), "svarah": len(svarah), "commands": len(spoken["test"])},
         "held_out_hiacc_speakers": sorted(held_out),
         "openslr_train_speakers_also_in_test": len(openslr_speakers & {c["speaker"] for c in openslr_train}),
         "romanised_words": len(table),

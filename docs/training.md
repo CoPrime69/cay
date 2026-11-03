@@ -265,12 +265,30 @@ Srota ships as published with the runtime step.
 | [HiACC](https://zenodo.org/records/15551669) | CC BY 4.0 | `train_split` in training, `val_split` as dev, `test_split` for scoring only |
 | [OpenSLR-104](https://openslr.org/104/) Hindi-English | CC BY-SA 4.0 | the train archive in training, the test archive for scoring only |
 | [Kathbath](https://github.com/AI4Bharat/IndicSUPERB) | CC BY 4.0 | the first Hindi clips of the clean train archive, read as a stream |
-| [IndicXlit](https://github.com/AI4Bharat/IndicXlit) | MIT | the romaniser of the targets and of both sides when scoring |
+| [Mann Ki Baat](https://huggingface.co/datasets/ai4bharat/Mann-ki-Baat) | CC BY 4.0 | 6,000 Hindi clips spread over the `Indic-En/hin` file, in training |
+| [Svarah](https://huggingface.co/datasets/ai4bharat/Svarah) | CC BY 4.0 | scoring only |
+| [Indic Parler-TTS](https://huggingface.co/ai4bharat/indic-parler-tts) and [parler-tts](https://github.com/huggingface/parler-tts) | Apache-2.0 | speaks the synthetic commands in the kernel |
+| [IndicXlit](https://github.com/AI4Bharat/IndicXlit) | MIT | the romaniser of the targets and of both sides when scoring; its Latin-to-Devanagari model writes what the TTS reads |
 
 Left out, with the reason in [ADR-0014](adr/0014-licences.md) where it is a licence: `agarwalayushi/hinglish` and its
-sources without a licence. Mann Ki Baat and Indic Parler-TTS are cleared, but their only source asks for a Hugging Face
-sign-in that the kernel does not have, so this pipeline has no synthetic commands yet. Copies of these sets uploaded to
-Kaggle by other people are not used: where their files came from cannot be checked.
+sources without a licence. Copies of these sets uploaded to Kaggle by other people are not used: where their files came
+from cannot be checked. Mann Ki Baat, Svarah and Indic Parler-TTS ask for a Hugging Face sign-in: `package` copies a
+read-only token into the private dataset as `hf_token`, and the kernel reads it into `HF_TOKEN`, never into its output.
+
+### Synthetic commands
+
+`srota_tts.py` speaks commands from `gen_commands`' train split and extra phrasings, two Hinglish to one English, with no
+digits and at most 10 words, in the kernel's GPU beside the slow downloads, until `tts_minutes` run out; what finished is
+kept in `tts_clips.tar`. Targets are the romanised commands in the lexicon's canonical spelling. They repeat so that they
+make about 20% of what an epoch sees (never over 30%; `data_report.json` has the share).
+
+The 200 test commands come from the test split, half in each language, with Parler voices and wording that training never
+uses (`VOICES` in `srota_data.py`). 100 dev commands from the dev split lead the dev list, so that the best adapter is
+also good at them. parler-tts pins an older transformers, so it runs in its own environment.
+
+A Hinglish command is read in `mixed` form: its Hindi words in Devanagari, from IndicXlit's Latin-to-Devanagari model, and
+its English words and names in Latin. On the same 20 commands in the smoke run, published Srota's WER was 25% on that, 27%
+with every word in Devanagari, and 42% with every word in Latin. The speech rate is about 2.3 clips a second at batch 16.
 
 Targets are the transcripts with their Devanagari spans romanised. `training/romanise_overrides.tsv` sets the spelling
 of common short words, because IndicXlit's greedy output for them is often an English look-alike (`key` for के, `caro` for
@@ -292,24 +310,24 @@ clips, so that name biasing keeps working. HiACC comes three times per epoch and
 python training/srota_finetune.py package --out <folder> --owner <kaggle user>
 cd <folder>
 kaggle datasets create -p dataset          # later runs: kaggle datasets version -p dataset -m "<what changed>"
-kaggle kernels push -p kernel-smoke        # every source, 12 steps with a stop and a resume, scoring on a few clips
+kaggle kernels push -p kernel-smoke        # a little of every source, a few spoken clips, a stop and a resume, scoring on a few clips
 kaggle kernels status <kaggle user>/cay-srota-finetune-smoke
 kaggle kernels push -p kernel-run          # only after the smoke kernel has passed
 kaggle kernels output <kaggle user>/cay-srota-finetune-run -p <run folder>
 ```
 
-The run uses batch 4 with 4 accumulated steps, and it first takes one step on the longest clips, so a run that cannot fit
-stops at once. A batch that runs out of memory later is skipped and counted. A session stops itself after 8.5 hours with
-its checkpoints in the output. To go on, write the package again with `--resume`, which attaches the kernel's own last
+The run uses batch 4 with 4 accumulated steps, for 28,000 steps at most, and it first takes one step on the longest clips, so a run that cannot fit
+stops at once. A batch that runs out of memory later is skipped and counted. Training stops itself with its checkpoints in
+the output 90 minutes before the session's 6 hours, and scoring leaves its last sets out if it runs over. To go on, write the package again with `--resume`, which attaches the kernel's own last
 output, and push `kernel-run`.
 
 ### Scoring
 
-`score` decodes HiACC's and OpenSLR-104's test clips with Srota as published and with the adapter that had the best dev
-loss, then writes `scores.json` and the hypotheses. WER and CER are `crates/cay-bench`'s definitions with both sides
-romanised; the Latin share is read from what the model wrote, before any romanising. The kernel judges two bars: WER at
-most 14% on HiACC's held-out speakers, and at least 98% of words in Latin script. The bars it cannot measure are listed
-as open in `scores.json`: synthetic commands, Svarah, name recall, and the final-transcript time on the target machine.
+`score` decodes HiACC's test clips, the 200 test commands, Svarah and 1,000 of OpenSLR-104's test clips, in that order, with
+Srota as published and with the adapter that had the best dev loss, then writes `scores.json` and the hypotheses. WER and CER are `crates/cay-bench`'s definitions with both sides
+romanised; the Latin share is read from what the model wrote, before any romanising. The kernel judges WER at most 14% on HiACC's held-out speakers, at least 98% of words in Latin script on HiACC and on the
+test commands, WER at most 10% on the test commands, and Svarah WER no more than 0.5 points over Srota as published. The
+bars it cannot measure are listed as open in `scores.json`: name recall and the final-transcript time on the target machine.
 
 Weights that descend from OpenSLR-104 or Srota are published under CC BY-SA 4.0 and credit Qwen3-ASR, Srota and every
 dataset above (ADR-0014).

@@ -32,6 +32,30 @@ transcripts_member = "/hindi/train/transcription_n2w.txt"
 audio_url = "https://objectstore.e2enetworks.net/indic-superb/kathbath/clean/train_audio.tar"
 audio_folder = "/hindi/train/audio/"
 
+# CC BY 4.0, Hindi speech of the Indic-En config. A Hub sign-in is needed.
+[sources.mann_ki_baat]
+repo = "ai4bharat/Mann-ki-Baat"
+revision = "2d0f165935b95b69e227586958d90a1e5e07da4d"
+file = "Indic-En/hin/train-00000-of-00001.parquet"
+
+# CC BY 4.0. Scoring only.
+[sources.svarah]
+repo = "ai4bharat/Svarah"
+revision = "ebbf7777fe771490696a3f7b007097606fa8c924"
+files = ["data/test-00000-of-00003.parquet", "data/test-00001-of-00003.parquet", "data/test-00002-of-00003.parquet"]
+
+# Apache-2.0, the voice of the synthetic commands. parler-tts (Apache-2.0) pins an older transformers, so it has its own
+# environment in the kernel.
+[sources.parler]
+repo = "ai4bharat/indic-parler-tts"
+revision = "660bc53c64ae83150613264111708a0465211237"
+code = "parler_tts @ git+https://github.com/huggingface/parler-tts.git@d108732cd57788ec86bc857d99a6cabd66663d68"
+
+# MIT. Latin to Devanagari, only for what the TTS reads; targets stay romanised.
+[sources.indicxlit_en]
+url = "https://github.com/AI4Bharat/IndicXlit/releases/download/v1.0/indicxlit-en-indic-v1.0.zip"
+sha256 = "31dabc448c14dfac03015763d35cc4c895d8ee2b831fe23c64a5c5aea4f169ca"
+
 # MIT. The romaniser of the targets.
 [sources.indicxlit]
 url = "https://github.com/AI4Bharat/IndicXlit/releases/download/v1.0/indicxlit-indic-en-v1.0.zip"
@@ -53,9 +77,16 @@ min_seconds = 0.3
 max_seconds = 25.0
 held_out_share = 0.2
 
+[commands]
+max_words = 10
+hindi_share = 0.67
+form = "mixed"       # what the TTS reads for a Hinglish command; see docs/training.md
+share_goal = 0.2     # of what an epoch sees
+share_ceiling = 0.3
+
 [train]
 seed = 20261102
-# One epoch fits one Kaggle session at the measured 0.4-1.8 s a step, so the learning rate decays fully.
+# [profile.kaggle] caps the steps, so the learning rate decays fully inside one session at about 0.32 s a step.
 epochs = 1
 lr = 0.0001
 warmup_updates = 100
@@ -66,6 +97,7 @@ max_new_tokens = 256
 device = "cuda"
 batch = 4
 accumulate = 4
+max_steps = 18000
 score_batch = 8
 log_every = 100
 checkpoint_every = 1500
@@ -73,6 +105,15 @@ dev_every = 3000
 dev_rows = 400
 kathbath_clips = 6000
 kathbath_minutes = 40
+mann_ki_baat_clips = 6000
+svarah_rows = 100000
+openslr_score_rows = 1000
+commands_test = 212
+commands_test_scored = 200
+commands_dev = 100
+commands_train = 14000
+tts_minutes = 65
+tts_batch = 32
 
 # Carries on from a Kaggle checkpoint on a 6 GB card. Same rows per update and same clips as [profile.kaggle].
 [profile.laptop]
@@ -103,6 +144,14 @@ dev_rows = 16
 score_rows = 32
 kathbath_clips = 0
 kathbath_minutes = 0
+mann_ki_baat_clips = 30
+svarah_rows = 32
+commands_test = 40
+commands_dev = 6
+commands_train = 24
+commands_forms = ["mixed", "latin", "devanagari"]
+tts_minutes = 8
+tts_batch = 16
 
 # A few steps on the CPU with clips already in place.
 [profile.local]
