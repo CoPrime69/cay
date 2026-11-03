@@ -127,7 +127,7 @@ impl Manifest {
             small_router: pinned(
                 MODELS,
                 "cay-router-0.6b-Q4_K_M.gguf",
-                "231f172a3cb845d08d8fe67306845b288b7bed14137066af9a17c2b6eaa94061",
+                "c3f4ac0c7ef5211be0c28d87e74defa6ad47169dee9522469983070df7b4e7b1",
                 396_704_576,
             ),
             merged_router: Some(pinned(
