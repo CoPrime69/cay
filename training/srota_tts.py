@@ -83,7 +83,8 @@ def speak(torch, model, tokenizers, requests, args, manifest, started):
                 continue
             for row, audio in zip(part, audios):
                 relative = f"clips/tts/{row['id']}.wav"
-                written = sd.write_clip(audio, rate, args.work / relative)
+                # The model can give back a single value for a row; that row is no clip.
+                written = sd.write_clip(audio, rate, args.work / relative) if getattr(audio, "ndim", 1) == 1 and len(audio) else None
                 if not written or not fits(written[1], len(row["text"].split())):
                     (args.work / relative).unlink(missing_ok=True)
                     rejected += 1

@@ -26,8 +26,8 @@ BASE = Path("/tmp/srota-base")
 AUDIO = Path("/tmp/srota-audio")
 STOPPED = 3  # srota_finetune.py stopped early and can resume
 TTS_ENV = Path("/tmp/srota-tts-env")
-SESSION_MINUTES = 360  # the week's GPU quota; only a kernel that ends by itself is sure to keep its output
-SCORE_MINUTES = 90  # kept back for decoding the test sets
+SESSION_MINUTES = 225  # the week's GPU quota; only a kernel that ends by itself is sure to keep its output
+SCORE_MINUTES = 45  # kept back for decoding the test sets
 STARTED = time.monotonic()
 
 
