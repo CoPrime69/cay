@@ -11,6 +11,7 @@ mod memory;
 pub mod models;
 mod routines;
 mod settings;
+mod setup;
 mod worker;
 
 use std::cell::Cell;
@@ -56,11 +57,12 @@ use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
 use crate::cloud::{self, Refused};
 use crate::donate::{ClipId, Donations};
+use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::prefs;
 use crate::routines::parse as routine_said;
-use crate::settings::chord_name;
+use crate::settings::{Download, chord_name};
 use crate::strings::{self, s};
 use crate::timings::{self, Row, ms};
 
@@ -103,8 +105,10 @@ pub struct Wiring {
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
     pub switches: Switches,
-    /// Cay's data folder, for the routines and the timing log.
+    /// Cay's data folder, for the settings, the routines and the timing log.
     pub data: Option<PathBuf>,
+    /// The first run isn't finished: only the setup window and the tray icon are there.
+    pub locked: bool,
 }
 
 /// Who a task is for. It can hold the user's text, so it has no `Debug`.
@@ -184,6 +188,12 @@ pub struct Coord {
     files: Option<(Layout, Manifest)>,
     /// The Settings window is open, so it hears of every change.
     settings_open: bool,
+    /// See [`Wiring::locked`].
+    locked: bool,
+    download: Download,
+    hosts: Hosts,
+    fetched_tx: Sender<Download>,
+    fetched: Receiver<Download>,
     main_id: Option<HotkeyId>,
     stop_id: Option<HotkeyId>,
     mic: Option<String>,
@@ -282,6 +292,9 @@ impl Coord {
         let sched = Scheduler::new();
         let (captured_tx, captured) = unbounded();
         let (asked_tx, asked) = unbounded();
+        let (fetched_tx, fetched) = unbounded();
+        // Without a data folder there is nothing to download into.
+        let locked = w.locked && w.models.is_some();
         let files = w
             .models
             .as_ref()
@@ -312,6 +325,11 @@ impl Coord {
             data: w.data.clone(),
             files,
             settings_open: false,
+            locked,
+            download: Download::None,
+            hosts: Hosts::named(),
+            fetched_tx,
+            fetched,
             machine: HotkeyMachine::default(),
             sched,
             sched_wake: None,
@@ -374,6 +392,11 @@ impl Coord {
         if let Some(d) = &c.donations {
             let _ = d.tidy(SystemTime::now());
         }
+        if locked {
+            c.show_switches();
+            c.open_settings();
+            return c;
+        }
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
         if w.switches.agents {
@@ -406,6 +429,7 @@ impl Coord {
         let tasks = self.task_events.clone();
         let captured = self.captured.clone();
         let asked = self.asked.clone();
+        let fetched = self.fetched.clone();
         let signals = self.chains.signals.clone();
         let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
@@ -447,6 +471,11 @@ impl Coord {
                 recv(asked) -> a => {
                     if let Ok(a) = a {
                         self.on_asked(a, Instant::now());
+                    }
+                },
+                recv(fetched) -> d => {
+                    if let Ok(d) = d {
+                        self.on_fetched(d);
                     }
                 },
                 recv(signals) -> e => {
@@ -543,6 +572,9 @@ impl Coord {
     }
 
     pub fn on_ui(&mut self, c: UiCommand, now: Instant) {
+        if self.locked && matches!(c, UiCommand::Line { .. } | UiCommand::ToggleAgents) {
+            return;
+        }
         match c {
             UiCommand::Line {
                 text,
@@ -637,6 +669,8 @@ impl Coord {
             UiCommand::SaveKey(key) => self.save_key(key),
             UiCommand::ForgetKey => self.forget_key(),
             UiCommand::Open(link) => self.open_link(link),
+            UiCommand::Download(picks) => self.start_download(picks),
+            UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {

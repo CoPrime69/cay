@@ -284,6 +284,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
             wake: Box::new(|| {}),
         },
         commands: cmd_rx,
+        locked: false,
         own_windows: vec![WindowId(99)],
         hotkey: HOTKEY,
         stop: STOP,
@@ -482,6 +483,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
             wake: Box::new(|| {}),
         },
         commands: cmd_rx,
+        locked: false,
         own_windows: Vec::new(),
         hotkey: HOTKEY,
         stop: STOP,
@@ -1469,6 +1471,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
             }),
         },
         commands: cmd_rx,
+        locked: false,
         own_windows: Vec::new(),
         hotkey: HOTKEY,
         stop: STOP,
@@ -1686,4 +1689,78 @@ fn a_choice_is_kept_for_the_next_start() {
         std::fs::read_to_string(prefs::file(&data)).unwrap(),
         "broken = "
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn cay_is_only_its_setup_until_the_models_arrive_and_the_user_finishes() {
+    use crate::doctor::tests::{pin, temp, zip_with_server};
+    use crate::fetch::testserver::{Serve, serve};
+    use crate::settings::Download;
+
+    let (root, zips) = (temp("first-run"), temp("first-run-zips"));
+    let (zip, small) = (zip_with_server(&zips, "cpu"), vec![7u8; 400]);
+    let zip_s = serve(zip.clone(), vec![Serve::Status(404), Serve::Honest]);
+    let small_s = serve(small.clone(), vec![Serve::Honest]);
+    let manifest = crate::install::Manifest {
+        router: pin(1, "router.gguf", b"unused"),
+        small_router: pin(small_s.port, "small.gguf", &small),
+        merged_router: None,
+        speech: None,
+        cpu: vec![pin(zip_s.port, "cpu.zip", &zip)],
+        cuda: vec![],
+        vulkan: vec![],
+    };
+    let mut h = start(Vec::new());
+    for id in [h.c.main_id.take(), h.c.stop_id.take()]
+        .into_iter()
+        .flatten()
+    {
+        h.c.platform.hotkeys.unregister(id);
+    }
+    h.c.locked = true;
+    h.c.hosts = Hosts::local();
+    h.c.files = Some((
+        crate::install::Layout { root: root.clone() },
+        manifest.clone(),
+    ));
+    h.c.data = Some(root.clone());
+    let wait = |h: &mut H| loop {
+        let d = h.c.fetched.recv_timeout(WAIT).unwrap();
+        h.c.on_fetched(d.clone());
+        h.collect();
+        if !matches!(d, Download::Running { .. }) {
+            return d;
+        }
+    };
+    let saved = || {
+        let mut o = crate::args::Options::default();
+        prefs::apply(&prefs::file(&root), &mut o);
+        o.setup_done
+    };
+
+    h.ui(UiCommand::OpenSettings);
+    let state = h.settings().unwrap();
+    assert!(state.setup.as_ref().unwrap().needed > 0);
+    // The shortcuts are free to have, and not yet had.
+    assert_eq!(state.hotkey, Some(HOTKEY));
+    assert!(h.f.hotkeys.state().registered.is_empty());
+    h.line("open x");
+    assert!(h.c.tasks.is_empty());
+    h.ui(UiCommand::FinishSetup { autostart: true });
+    assert!(h.settings().unwrap().setup.is_some(), "nothing can run yet");
+
+    h.ui(UiCommand::Download(None));
+    assert!(matches!(wait(&mut h), Download::Failed(_)));
+    assert_eq!(saved(), Some(false));
+    h.ui(UiCommand::Download(None));
+    assert_eq!(wait(&mut h), Download::Done);
+    assert_eq!(h.settings().unwrap().setup.as_ref().unwrap().needed, 0);
+
+    h.ui(UiCommand::FinishSetup { autostart: true });
+    let state = h.settings().unwrap();
+    assert!(state.setup.is_none());
+    assert_eq!(state.autostart, Some(true));
+    assert_eq!(h.f.hotkeys.state().registered.len(), 2);
+    assert_eq!(saved(), Some(true));
 }

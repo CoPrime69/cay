@@ -219,13 +219,17 @@ impl Manifest {
     }
 }
 
+/// The adapter Cay would run its models on.
+pub fn best_gpu(adapters: &[Adapter]) -> Option<&Adapter> {
+    let discrete = adapters.iter().filter(|a| a.discrete);
+    discrete.max_by_key(|a| a.vram)
+}
+
 /// The builds for this PC's adapters: always the CPU one, plus CUDA on NVIDIA or Vulkan on another
 /// discrete GPU.
 pub fn builds_for(adapters: &[Adapter]) -> Vec<Build> {
-    let discrete: Vec<&Adapter> = adapters.iter().filter(|a| a.discrete).collect();
-    let best = discrete.iter().max_by_key(|a| a.vram);
     let mut builds = vec![Build::Cpu];
-    match best {
+    match best_gpu(adapters) {
         Some(a) if a.name.to_lowercase().contains("nvidia") => builds.push(Build::Cuda),
         Some(_) => builds.push(Build::Vulkan),
         None => {}

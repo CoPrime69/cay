@@ -51,6 +51,7 @@ fn start() -> H {
             wake: Box::new(|| {}),
         },
         commands,
+        locked: false,
         own_windows: vec![WindowId(99)],
         hotkey: cay_platform::Chord { mods, key },
         stop: cay_platform::Chord {

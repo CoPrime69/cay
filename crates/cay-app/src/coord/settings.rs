@@ -3,13 +3,13 @@
 use std::sync::atomic::Ordering;
 
 use cay_core::speech::Spoken;
-use cay_platform::{Chord, Secret, wipe};
+use cay_platform::{Chord, HotkeyId, Secret, wipe};
 
 use super::Coord;
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
 use crate::cloud;
 use crate::install::{Build, Installed, Layout, Manifest, builds_for};
-use crate::island::{Switches, UiEvent, tray_menu};
+use crate::island::{Switches, UiEvent, setup_menu, tray_menu};
 use crate::prefs;
 use crate::settings::{Link, Part, SOURCE, State, Which, chord_name};
 use crate::strings::{self, s};
@@ -27,7 +27,11 @@ impl Coord {
 
     /// Something a switch shows has changed: in the tray, and in Settings if it is open.
     pub(super) fn show_switches(&self) {
-        self.platform.tray.menu(&tray_menu(self.switches()));
+        self.platform.tray.menu(&if self.locked {
+            setup_menu()
+        } else {
+            tray_menu(self.switches())
+        });
         self.show_settings(None);
     }
 
@@ -47,8 +51,8 @@ impl Coord {
         State {
             switches: self.switches(),
             autostart: self.platform.settings.autostarts().ok(),
-            hotkey: self.main_id.map(|_| self.hotkey),
-            stop: self.stop_id.map(|_| self.stop),
+            hotkey: self.works(self.main_id, self.hotkey),
+            stop: self.works(self.stop_id, self.stop),
             mic: self.mic.clone(),
             mics: mics
                 .into_iter()
@@ -57,8 +61,17 @@ impl Coord {
                 .collect(),
             key_saved: cloud::key(&*self.platform.secrets).is_some(),
             parts: self.parts(),
+            download: self.download.clone(),
+            setup: self.setup(),
             trouble,
         }
+    }
+
+    /// The shortcut, if it is Cay's or, before the first run is over, could be.
+    fn works(&self, id: Option<HotkeyId>, chord: Chord) -> Option<Chord> {
+        let hotkeys = &self.platform.hotkeys;
+        let free = || hotkeys.register(chord).map(|id| hotkeys.unregister(id));
+        (id.is_some() || self.locked && free().is_ok()).then_some(chord)
     }
 
     fn parts(&self) -> Vec<Part> {
@@ -138,7 +151,13 @@ impl Coord {
             let line = s(strings::SET_KEY_BUSY, &[("chord", &chord_name(new))]);
             return self.show_settings(Some(line));
         };
-        if let Some(old) = id.replace(got) {
+        // Before the first run is over this only shows that it could be had.
+        let old = if self.locked {
+            Some(got)
+        } else {
+            id.replace(got)
+        };
+        if let Some(old) = old {
             hotkeys.unregister(old);
         }
         *now = new;

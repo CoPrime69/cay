@@ -6,13 +6,15 @@ use std::time::Instant;
 use cay_platform::{IslandHandler, IslandInput, Overlay, PageInput};
 use crossbeam_channel::{Receiver, Sender};
 
-use crate::island::{Effect, Island, UiCommand, UiEvent};
+use crate::island::{Effect, Island, TRAY_QUIT, UiCommand, UiEvent};
 use crate::settings::{Act, Window};
 
 pub struct UiDriver {
     island: Island,
     /// The Settings window, while it is open.
     settings: Option<Window>,
+    /// The first run isn't over: the tray leads to its window, and the island stays away.
+    locked: bool,
     overlay: Box<dyn Overlay>,
     events: Receiver<UiEvent>,
     commands: Sender<UiCommand>,
@@ -28,6 +30,7 @@ impl UiDriver {
         UiDriver {
             island: Island::new(),
             settings: None,
+            locked: false,
             overlay,
             events,
             commands,
@@ -65,12 +68,19 @@ impl UiDriver {
                 // A press that ended a question, such as which shortcut, shows now.
                 self.show_settings(false);
             }
-            Act::Close => {
-                self.settings = None;
-                let _ = self.overlay.page(None, false);
-                self.send(UiCommand::SettingsClosed);
+            Act::Close => self.close_settings(),
+            Act::Finish(c) => {
+                self.close_settings();
+                self.locked = false;
+                self.send(c);
             }
         }
+    }
+
+    fn close_settings(&mut self) {
+        self.settings = None;
+        let _ = self.overlay.page(None, false);
+        self.send(UiCommand::SettingsClosed);
     }
 
     fn show_settings(&self, raise: bool) {
@@ -83,12 +93,19 @@ impl UiDriver {
     fn on_event(&mut self, e: UiEvent, now: Instant) {
         match e {
             UiEvent::OpenSettings(state) => {
+                self.locked = state.setup.is_some();
                 self.settings.get_or_insert_default().set(*state);
                 self.show_settings(true);
             }
             UiEvent::Settings(state) => {
                 if let Some(w) = &mut self.settings {
                     w.set(*state);
+                    self.show_settings(false);
+                }
+            }
+            UiEvent::Download(d) => {
+                if let Some(w) = &mut self.settings {
+                    w.set_download(d);
                     self.show_settings(false);
                 }
             }
@@ -104,6 +121,12 @@ impl IslandHandler for UiDriver {
     fn on_input(&mut self, input: IslandInput, now: Instant) {
         if let IslandInput::Page(p) = input {
             return self.on_page(p);
+        }
+        if self.locked && input != IslandInput::Tray(TRAY_QUIT) {
+            if matches!(input, IslandInput::Tray(_)) {
+                self.send(UiCommand::OpenSettings);
+            }
+            return;
         }
         let effects = self.island.on_input(input, now);
         self.apply(effects);
@@ -133,7 +156,7 @@ mod tests {
     use crossbeam_channel::unbounded;
 
     use super::*;
-    use crate::island::{DONE_HIDE, TRAY_OPEN, TRAY_QUIT};
+    use crate::island::{DONE_HIDE, TRAY_OPEN};
     use cay_skill_api::ids::TaskId;
 
     fn driver() -> (UiDriver, FakeOverlay, Sender<UiEvent>, Receiver<UiCommand>) {
@@ -183,6 +206,29 @@ mod tests {
         d.on_input(IslandInput::Page(PageInput::Closed), Instant::now());
         assert!(overlay.state().page.is_none());
         assert_eq!(cmd.try_recv().unwrap(), UiCommand::SettingsClosed);
+    }
+
+    #[test]
+    fn until_setup_is_over_the_tray_leads_only_to_it() {
+        let (mut d, overlay, ev, cmd) = driver();
+        let state = crate::settings::State {
+            setup: Some(crate::settings::Setup {
+                gpu: None,
+                cuda: false,
+                recommended: Default::default(),
+                needed: 1,
+                graphics: 0,
+                speech: 0,
+            }),
+            ..Default::default()
+        };
+        ev.send(UiEvent::OpenSettings(Box::new(state))).unwrap();
+        d.on_wake(Instant::now());
+        d.on_input(IslandInput::Tray(TRAY_OPEN), Instant::now());
+        assert_eq!(cmd.try_recv().unwrap(), UiCommand::OpenSettings);
+        assert!(overlay.state().shown.is_none(), "no island");
+        d.on_input(IslandInput::Tray(TRAY_QUIT), Instant::now());
+        assert!(d.done());
     }
 
     #[test]

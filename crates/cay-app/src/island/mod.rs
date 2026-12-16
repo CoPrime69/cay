@@ -18,7 +18,8 @@ use cay_skill_api::ids::{CardId, TaskId};
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
-use crate::settings::{Link, State, Which};
+use crate::doctor::Picks;
+use crate::settings::{Download, Link, State, Which};
 use crate::strings::{self, s};
 
 /// Done hides after this with no pointer over it.
@@ -73,6 +74,19 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_CLOUD, strings::TRAY_CLOUD, on.cloud),
         item(TRAY_SETTINGS, strings::TRAY_SETTINGS, false),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
+    ]
+}
+
+/// The menu before the first run is finished.
+pub fn setup_menu() -> Vec<MenuItem> {
+    let item = |id, key| MenuItem {
+        id,
+        label: s(key, &[]),
+        checked: false,
+    };
+    vec![
+        item(TRAY_SETTINGS, strings::TRAY_SETUP),
+        item(TRAY_QUIT, strings::TRAY_QUIT),
     ]
 }
 
@@ -131,6 +145,8 @@ pub enum UiEvent {
     OpenSettings(Box<State>),
     /// What Settings shows has changed.
     Settings(Box<State>),
+    /// How far a download is, for the Settings window.
+    Download(Download),
 }
 
 // Lines and transcripts hold what the user said or typed, so `Debug` shows only the kind.
@@ -154,6 +170,7 @@ impl fmt::Debug for UiEvent {
             Self::Hide => "Hide",
             Self::OpenSettings(_) => "OpenSettings",
             Self::Settings(_) => "Settings",
+            Self::Download(_) => "Download",
         })
     }
 }
@@ -215,6 +232,12 @@ pub enum UiCommand {
     SaveKey(Secret),
     ForgetKey,
     Open(Link),
+    /// Fetch what is missing: for these picks, or what suits this PC.
+    Download(Option<Picks>),
+    /// The first run is over.
+    FinishSetup {
+        autostart: bool,
+    },
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -246,6 +269,8 @@ impl fmt::Debug for UiCommand {
             Self::SaveKey(_) => "SaveKey",
             Self::ForgetKey => "ForgetKey",
             Self::Open(_) => "Open",
+            Self::Download(_) => "Download",
+            Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -505,7 +530,7 @@ impl Island {
                 self.open = Open::None;
                 self.base = Base::Hidden;
             }
-            UiEvent::OpenSettings(_) | UiEvent::Settings(_) => {}
+            UiEvent::OpenSettings(_) | UiEvent::Settings(_) | UiEvent::Download(_) => {}
         }
         self.settle(now, &mut out);
         out
