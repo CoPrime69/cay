@@ -1035,8 +1035,15 @@ mod tests {
     fn someone_who_agreed_to_other_words_can_still_delete_everything() {
         let mut w = window();
         go(&mut w, Group::Donation);
-        assert_eq!(press(&mut w, WITHDRAW), Act::Nothing);
+        let offered = |w: &Window| {
+            let page = w.page();
+            rows(&page)
+                .iter()
+                .any(|r| matches!(&r.end, End::Button(c) if c.id == WITHDRAW))
+        };
+        assert!(!offered(&w));
         w.state.donation.agreed_before = true;
+        assert!(offered(&w));
         assert_eq!(press(&mut w, WITHDRAW), Act::Redraw);
         assert_eq!(
             press(&mut w, WITHDRAW_SURE),
