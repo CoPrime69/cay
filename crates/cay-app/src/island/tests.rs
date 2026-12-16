@@ -8,6 +8,8 @@ use proptest::prelude::*;
 
 use super::*;
 
+mod ring;
+
 const ARM: Duration = cay_core::exec::gate::ARM_DELAY;
 
 /// An island and a clock.
@@ -1475,7 +1477,8 @@ fn key_of(i: u8) -> Key {
         Key::Up,
         Key::Delete,
         Key::Space,
-    ][usize::from(i) % 7]
+        Key::Tab,
+    ][usize::from(i) % 8]
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -1727,7 +1730,7 @@ fn what_ended_behind_a_game_shows_one_after_the_other() {
     };
     let line = |t: &T| match t.view() {
         View::Done { line, undo, .. } => (line, undo.is_some()),
-        View::Error { line } => (line, false),
+        View::Error { line, .. } => (line, false),
         other => panic!("{other:?}"),
     };
     t.ev(UiEvent::Withhold(true));

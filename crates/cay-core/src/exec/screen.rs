@@ -171,7 +171,7 @@ impl Executor<'_> {
                             on_the_web = no_app;
                         }
                         // A planner may know another way, or another name.
-                        Err(Stop::Failed(why)) if wide && missed < MISSES => {
+                        Err(Stop::Failed(why, _)) if wide && missed < MISSES => {
                             missed += 1;
                             self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                             steps += 1;
@@ -353,9 +353,8 @@ impl Executor<'_> {
                 && let Some(ArgValue::Text(name)) = line.args.0.get("app").map(Arg::value)
                 && !said(run.plan, name)
             {
-                return Err(Stop::Failed(UserText(
-                    "no app has that name. Use the name in the goal, or a website's address".into(),
-                )));
+                let why = "no app has that name. Use the name in the goal, or a website's address";
+                return Err(Stop::Failed(UserText(why.into()), "precondition".into()));
             }
             if no_app && let Some(name) = line.args.0.remove("app") {
                 line.args.0.insert("site".into(), name);
@@ -422,7 +421,7 @@ pub(crate) fn over_limit(steps: u32, active: Duration) -> bool {
 fn end_of(stop: Stop) -> End {
     match stop {
         Stop::Quiet => End::Quiet,
-        Stop::Failed(why) => End::Asked(why),
+        Stop::Failed(why, _) => End::Asked(why),
     }
 }
 

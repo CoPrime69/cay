@@ -52,10 +52,12 @@ pub const CANVAS_H: f32 = 372.0;
 
 /// The bottom corners; the top ones are beyond the screen's edge.
 const CORNER: f32 = 22.0;
-const BUTTON_CORNER: f32 = 10.0;
+pub(super) const BUTTON_CORNER: f32 = 10.0;
 const PANEL_CORNER: f32 = 12.0;
 const SMALL_CORNER: f32 = 6.0;
 const STROKE: f32 = 2.0;
+/// The focus ring's width, also in high contrast.
+const RING: f32 = 2.0;
 /// The width of the light that crosses the Thinking island.
 const BAND: f32 = 120.0;
 /// How far the light behind the companion reaches, in companion boxes.
@@ -419,6 +421,8 @@ pub(super) struct Frame<'a> {
     pub old: Option<Content<'a>>,
     pub pose: &'a Pose,
     pub hot: Option<ControlId>,
+    /// The control the keyboard moved to.
+    pub ring: Option<ControlId>,
 }
 
 /// Paints one frame on the canvas, whose top edge is the screen's.
@@ -471,6 +475,7 @@ pub(super) fn paint(dc: &ID2D1DeviceContext, t: &Type, f: &Frame, c: &Palette) {
     }
     if pose.content > 0.0 {
         p.content(&f.now, pose.content, pose.rise);
+        p.ring(&f.now, pose.content, pose.rise);
     }
     p.companion(left);
     // SAFETY: pops the clip pushed above, and the layer if there is one.
@@ -668,6 +673,43 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The ring around the control with the keyboard, a gap away from it so it also shows around the
+    /// accent's own button. In high contrast the text's colour is the one sure to show.
+    fn ring(&self, content: &Content, opacity: f32, rise: f32) {
+        let l = content.layout;
+        let Some((r, corner, clip)) = self.frame.ring.and_then(|id| l.ring(id, content.scroll))
+        else {
+            return;
+        };
+        let left = (CANVAS_W - l.width) / 2.0;
+        let half = RING / 2.0;
+        let shape = D2D1_ROUNDED_RECT {
+            rect: rect(&Rc {
+                x: r.x + half,
+                y: r.y + half,
+                w: r.w - RING,
+                h: r.h - RING,
+            }),
+            radiusX: corner - half,
+            radiusY: corner - half,
+        };
+        let color = if self.c.system {
+            &self.c.text
+        } else {
+            &self.c.hot_accent
+        };
+        let brush = self.ink(color, opacity);
+        // SAFETY: as above; the clip is balanced and the transform is put back.
+        unsafe {
+            self.dc.SetTransform(&Matrix3x2::translation(left, rise));
+            self.dc
+                .PushAxisAlignedClip(&rect(&clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.dc.DrawRoundedRectangle(&shape, brush, RING, None);
+            self.dc.PopAxisAlignedClip();
+            self.dc.SetTransform(&Matrix3x2::identity());
+        }
+    }
+
     fn text(&self, s: &str, r: &Rc, style: Style, color: &D2D1_COLOR_F, o: f32, fit: Fit) {
         let Some(l) = self.t.lay_out(s, style, r.w) else {
             return;
@@ -826,6 +868,8 @@ impl<'a> Painter<'a> {
                 };
                 self.round(small, 3.0, &c.faint, o);
             }
+            // The keyboard has left the text.
+            Kind::Caret if self.frame.ring.is_some() => {}
             Kind::Caret => self.round(rect(r), 0.0, &c.accent, o),
             Kind::Bar(from_middle) => {
                 let bar = waveform::bar(r, self.frame.pose.wave[*from_middle]);

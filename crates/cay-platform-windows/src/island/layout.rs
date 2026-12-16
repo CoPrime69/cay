@@ -1,11 +1,16 @@
 //! Where everything on the island goes, in device-independent pixels, for any measure of text. The
 //! look lives here, in `draw` and in `motion`; nothing here knows what a control does.
 
+mod error;
+mod ring;
+
 use cay_platform::{CardView, Control, ControlId, Icon, Scene, StepState, StepView, View};
 
 use super::companion::Mood;
 use super::motion::{BOX, CARD, COLLAPSE, MORPH, Token, WAKE};
 use super::waveform;
+
+pub use self::ring::Seen;
 
 /// The widest the island gets, while it listens.
 pub const WIDTH_MAX: f32 = 380.0;
@@ -507,7 +512,14 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             };
             card(&scene.status, Ink::Good, Mood::Done, p)
         }
-        View::Error { line } => said(line, Ink::Bad, Mood::Oops, m),
+        View::Error {
+            line, toggle: None, ..
+        } => said(line, Ink::Bad, Mood::Oops, m),
+        View::Error {
+            line,
+            details,
+            toggle: Some(toggle),
+        } => error::layout(line, details, toggle, m),
     }
 }
 
@@ -831,7 +843,7 @@ mod tests {
         }
     }
 
-    fn of(view: View) -> Layout {
+    pub(super) fn of(view: View) -> Layout {
         laid(view, false)
     }
 
@@ -840,12 +852,13 @@ mod tests {
             version: 1,
             status: "Check this first".into(),
             hint: "step 1 of 2".into(),
+            focus: None,
             view,
         };
         layout(&scene, hover, &mut Fixed)
     }
 
-    fn button(id: u32, label: &str, primary: bool) -> Control {
+    pub(super) fn button(id: u32, label: &str, primary: bool) -> Control {
         Control {
             id: ControlId(id),
             label: label.into(),
@@ -853,7 +866,7 @@ mod tests {
         }
     }
 
-    fn send_card(body: &str) -> CardView {
+    pub(super) fn send_card(body: &str) -> CardView {
         CardView {
             title: "WhatsApp → Mom".into(),
             body: body.into(),
@@ -862,7 +875,7 @@ mod tests {
         }
     }
 
-    fn cards(cards: Vec<CardView>) -> View {
+    pub(super) fn cards(cards: Vec<CardView>) -> View {
         View::Cards {
             header: None,
             cards,
@@ -880,9 +893,17 @@ mod tests {
         }
     }
 
+    pub(super) fn error(line: &str, details: &[&str], toggle: bool) -> View {
+        View::Error {
+            line: line.into(),
+            details: details.iter().map(|d| d.to_string()).collect(),
+            toggle: toggle.then(|| button(4, "Show details", false)),
+        }
+    }
+
     #[test]
     fn a_short_island_is_the_minimum_height() {
-        assert_eq!(of(View::Error { line: "x".into() }).height, ROW);
+        assert_eq!(of(error("x", &[], false)).height, ROW);
     }
 
     #[test]
@@ -1011,9 +1032,7 @@ mod tests {
 
     #[test]
     fn an_outcome_too_long_for_one_row_wraps_and_is_never_cut() {
-        let l = of(View::Error {
-            line: "a".repeat(200),
-        });
+        let l = of(error(&"a".repeat(200), &[], false));
         assert!(l.height > ROW);
         assert!(l.at_end(0.0));
         assert!(matches!(
@@ -1050,9 +1069,8 @@ mod tests {
                 receipt: Some("r".into()),
                 undo: Some(button(3, "Undo", true)),
             },
-            View::Error {
-                line: "a".repeat(500),
-            },
+            error(&"a".repeat(500), &[], false),
+            error(&"a".repeat(500), &["Code: timed out"], true),
         ];
         for v in views {
             let name = format!("{v:?}");

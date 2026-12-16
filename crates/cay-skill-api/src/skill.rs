@@ -439,6 +439,19 @@ pub enum SkillError {
     Choose(Box<Choice>),
 }
 
+impl SkillError {
+    /// What went wrong in fixed words and numbers, for "Show details": never a sentence, which may
+    /// quote a name or a path, nor anything another program sent.
+    pub fn code(&self) -> String {
+        match self {
+            SkillError::Extension(ExtError::VersionMismatch { .. }) => {
+                "extension: too old".to_string()
+            }
+            e => e.to_string(),
+        }
+    }
+}
+
 /// A question whose answer becomes one argument of the step that asked it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -597,6 +610,30 @@ mod tests {
     use crate::args::{Arg, ArgProvenance, ArgValue};
     use crate::ids::AliasId;
     use crate::ids::ShortId;
+
+    #[test]
+    fn an_error_code_never_quotes_a_sentence_or_another_program() {
+        let secret = || UserText("C:/secret plans".into());
+        let choose = SkillError::Choose(Box::new(Choice {
+            question: secret(),
+            arg: "what",
+            options: Vec::new(),
+        }));
+        let old = SkillError::Extension(ExtError::VersionMismatch {
+            min_ext: "secret".into(),
+        });
+        for e in [
+            SkillError::Precondition(secret()),
+            SkillError::Verify(secret()),
+            choose,
+            old,
+        ] {
+            let code = e.code();
+            assert!(!code.is_empty() && !code.contains("secret"), "{code}");
+        }
+        let denied = SkillError::Platform(PlatformError::Os(5));
+        assert_eq!(denied.code(), "platform: os error 5");
+    }
 
     #[test]
     fn a_cancel_reaches_every_clone() {

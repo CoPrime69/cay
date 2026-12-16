@@ -1444,10 +1444,18 @@ The island is built in three layers, so its look can change without touching wha
   whatever refresh comes next, so a 165 Hz display draws no more; on battery or with reduced motion the
   loop sleeps on a timer between frames, whose 15.6 ms ticks make that 32 and 16 a second. The power
   source is read again when Windows says it changed. The waveform exists only while the view is Listening.
+- **Keyboard.** Tab moves `Scene::focus` through `View::controls`, the order a screen reader meets them in, and
+  the window rings that control. `island::ring` keeps the ring by card, so it never slips onto another when one goes.
+  Space is a click on it, through the same checks; Enter answers as before unless the ring is on another control.
+  Tab scrolls its control into view, and `layout::Seen` keeps text it jumped over from counting as shown.
+- **Details.** A failed step carries a code (`SkillError::code`, or the executor's own words) and its skill. The
+  coordinator sends them as `UiEvent::Details` right before the `Error`, with the skill's summary from its manifest:
+  no argument, path or sentence is ever in them.
 - **Accessibility.** `uia::nodes` turns a scene into the element tree as plain data, and a test
   compares it for every state. The provider serves that tree: the island is a `Pane` named "Cay",
   and buttons and options have `Invoke`, the text field `Value`. A change of state raises one
-  live-region event. A provider only reads the tree and posts what a client asked for to the UI
+  live-region event, and the control with the ring, or the text field, has the keyboard focus, with one event
+  when that moves. A provider only reads the tree and posts what a client asked for to the UI
   thread, since UI Automation may call it on any thread. Its three main interfaces are declared by
   hand, because a provider must answer "none" with `S_OK` and a null out-pointer and the bindings'
   traits cannot write one. The window tells UI Automation when it is destroyed.
@@ -1478,9 +1486,10 @@ The island is built in three layers, so its look can change without touching wha
   return, and what ended meanwhile shows then, one line after the other. The undo window, a question's wait and
   a card's expiry keep running.
 - **Not here yet.** Task chips,
-  folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
+  folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip's "game mode" and "this isn't a game". A website's card has a letter tile until the extension
-  can give the site's icon. A focused control has no ring, so Tab and Space do nothing yet.
+  can give the site's icon. F6 waits for the chip row. An Error card takes the keyboard only after a click into it, so a
+  keyboard-only user reaches its details through a screen reader.
 
 ## 18. Coordinator
 
