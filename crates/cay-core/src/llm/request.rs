@@ -9,9 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
 
-/// Srota's language-agnostic decoding prefix. A transcript request's assistant turn starts with it,
-/// followed by the committed text, so the model continues the transcript instead of restarting it.
-pub const SROTA_PREFILL: &str = "language None<asr_text>";
+use crate::speech::Spoken;
 
 /// Top tokens returned per generated position for the calls that read margins.
 const DECISION_PROBS: u8 = 50;
@@ -158,14 +156,19 @@ impl<'a> ChatRequest<'a> {
     }
 
     /// A transcript tail from Srota: instructions and alias names, the audio window, and an
-    /// assistant turn of `language None<asr_text>` plus the committed text. Trailing whitespace of
-    /// the committed text is dropped, because the next token carries its own leading space. The
-    /// stream carries only the new text.
-    pub fn transcript(system: &'a str, wav: &'a [u8], committed: &str) -> Self {
-        let prefill = format!("{SROTA_PREFILL}{}", committed.trim_end());
+    /// assistant turn of `language None<asr_text>`, or the language spoken, plus the committed text,
+    /// so the model continues the transcript instead of restarting it. Trailing whitespace of the
+    /// committed text is dropped, because the next token carries its own leading space. The stream
+    /// carries only the new text.
+    pub fn transcript(spoken: Spoken, wav: &'a [u8], committed: &str) -> Self {
+        let prefill = format!(
+            "language {}<asr_text>{}",
+            spoken.name(),
+            committed.trim_end()
+        );
         Self {
             messages: vec![
-                Message::System(system),
+                Message::System(spoken.system()),
                 Message::UserAudio(wav),
                 Message::Assistant(Cow::Owned(prefill)),
             ],
@@ -179,10 +182,10 @@ impl<'a> ChatRequest<'a> {
 
     /// A whole utterance's transcript, in one window of up to 30 s, which holds far more words than
     /// a partial's tail. The stream carries only the text.
-    pub fn final_transcript(system: &'a str, wav: &'a [u8]) -> Self {
+    pub fn final_transcript(spoken: Spoken, wav: &'a [u8]) -> Self {
         Self {
             n_predict: 256,
-            ..Self::transcript(system, wav, "")
+            ..Self::transcript(spoken, wav, "")
         }
     }
 
@@ -282,7 +285,7 @@ mod tests {
             ChatRequest::route("p", "s", "g"),
             ChatRequest::score("p", "s"),
             ChatRequest::draft("p", "s", "7|2|3>"),
-            ChatRequest::transcript("sys", b"RIFF", ""),
+            ChatRequest::transcript(Spoken::default(), b"RIFF", ""),
             ChatRequest::slot_build("p"),
         ] {
             let b = body(&req);
@@ -347,13 +350,13 @@ mod tests {
     fn transcript_sends_the_audio_and_the_prefill() {
         let wav = b"RIFF\x00\x01wav";
         let b = body(&ChatRequest::transcript(
-            "names: A, B",
+            Spoken::HinglishAndEnglish,
             wav,
             "volume kam karo ",
         ));
         assert_eq!(
             b["messages"][0],
-            json!({"role": "system", "content": "names: A, B"})
+            json!({"role": "system", "content": Spoken::HinglishAndEnglish.system()})
         );
         assert_eq!(
             b["messages"][1],
@@ -374,8 +377,13 @@ mod tests {
 
     #[test]
     fn transcript_with_nothing_committed_is_the_bare_prefill() {
-        let b = body(&ChatRequest::transcript("s", b"", ""));
-        assert_eq!(b["messages"][2]["content"], SROTA_PREFILL);
+        for (spoken, prefill) in [
+            (Spoken::HinglishAndEnglish, "language None<asr_text>"),
+            (Spoken::English, "language English<asr_text>"),
+        ] {
+            let b = body(&ChatRequest::transcript(spoken, b"", ""));
+            assert_eq!(b["messages"][2]["content"], prefill);
+        }
     }
 
     #[test]

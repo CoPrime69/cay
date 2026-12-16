@@ -27,7 +27,7 @@ use cay_core::router::l2::{self, Attempt, Verdict};
 use cay_core::screen::quick::taught;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
-use cay_core::speech::{SROTA_SYSTEM, has_devanagari, trim_window, wav};
+use cay_core::speech::{Spoken, has_devanagari, trim_window, wav};
 use cay_platform::{LaunchSpec, PipeHandle, Platform};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
@@ -80,6 +80,10 @@ pub struct RouteAsk {
 pub struct SpeechAsk {
     pub id: u64,
     pub samples: Vec<i16>,
+    pub spoken: Spoken,
+    /// Asked in a pause, before the speaker is known to have finished. On the CPU it waits for
+    /// [`ToModels::Wanted`], since a decode nobody wants would hold up the one after it.
+    pub early: bool,
 }
 
 pub enum ToModels {
@@ -87,6 +91,8 @@ pub enum ToModels {
     Press,
     Route(RouteAsk),
     Hear(SpeechAsk),
+    /// The speaker had finished, so this early decode is the one to use.
+    Wanted(u64),
     /// The user took the command back, or the words before it became one.
     Cancel(u64),
     StopAll,
@@ -282,7 +288,7 @@ enum Body {
     /// Reads the prefix into the child's cache, so every route finds it there.
     Prefix(Arc<str>),
     /// One press's audio as a WAV file.
-    Transcript(Vec<u8>),
+    Transcript(Spoken, Vec<u8>),
     Route {
         prefix: Arc<str>,
         suffix: String,
@@ -294,7 +300,7 @@ impl Body {
     fn chat(&self) -> ChatRequest<'_> {
         match self {
             Body::Prefix(prefix) => ChatRequest::slot_build(prefix),
-            Body::Transcript(wav) => ChatRequest::final_transcript(SROTA_SYSTEM, wav),
+            Body::Transcript(spoken, wav) => ChatRequest::final_transcript(*spoken, wav),
             Body::Route {
                 prefix,
                 suffix,
@@ -508,6 +514,11 @@ impl Host<'_> {
                 } else {
                     self.feed(now, Event::Wake(WakeReason::HotkeyDown));
                     self.hears_waiting.push_back(ask);
+                }
+            }
+            ToModels::Wanted(id) => {
+                if let Some(ask) = self.hears_waiting.iter_mut().find(|a| a.id == id) {
+                    ask.early = false;
                 }
             }
             ToModels::Cancel(id) => self.cancel(id, now),
@@ -841,8 +852,13 @@ impl Host<'_> {
         }
         match self.srota() {
             Some(true) => {
-                while let Some(ask) = self.hears_waiting.pop_front() {
-                    self.submit_hear(ask, now);
+                let on_gpu = self.placement(Child::Srota) == Placement::Gpu;
+                for ask in std::mem::take(&mut self.hears_waiting) {
+                    if on_gpu || !ask.early {
+                        self.submit_hear(ask, now);
+                    } else {
+                        self.hears_waiting.push_back(ask);
+                    }
                 }
             }
             Some(false) => {}
@@ -855,7 +871,7 @@ impl Host<'_> {
     }
 
     fn submit_hear(&mut self, ask: SpeechAsk, now: Instant) {
-        let body = Arc::new(Body::Transcript(wav(trim_window(&ask.samples))));
+        let body = Arc::new(Body::Transcript(ask.spoken, wav(trim_window(&ask.samples))));
         let deadline = if self.placement(Child::Srota) == Placement::Gpu {
             HEAR_ON_GPU
         } else {

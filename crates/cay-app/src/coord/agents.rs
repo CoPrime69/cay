@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use cay_core::sched::SchedCmd;
+use cay_core::speech::Spoken;
 use cay_skill_api::ids::TaskId;
 
 use super::models::ToModels;
@@ -62,6 +63,7 @@ impl Coord {
         self.platform.tray.menu(&tray_menu(Switches {
             preview: self.preview.load(Ordering::SeqCst),
             agents: self.agents.is_some(),
+            english: self.spoken == Spoken::English,
             ..Switches::default()
         }));
     }

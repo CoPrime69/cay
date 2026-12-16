@@ -39,6 +39,7 @@ pub const TRAY_OPEN: u32 = 1;
 pub const TRAY_QUIT: u32 = 2;
 pub const TRAY_PREVIEW: u32 = 3;
 pub const TRAY_AGENTS: u32 = 4;
+pub const TRAY_ENGLISH: u32 = 5;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub struct Switches {
     pub preview: bool,
     /// Let coding agents on this PC ask for tasks.
     pub agents: bool,
+    /// The user speaks only English to Cay, never Hinglish.
+    pub english: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
 }
@@ -61,6 +64,7 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_OPEN, strings::TRAY_OPEN, false),
         item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
         item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
+        item(TRAY_ENGLISH, strings::TRAY_ENGLISH, on.english),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ]
 }
@@ -183,6 +187,8 @@ pub enum UiCommand {
     TogglePreview,
     /// The tray's coding agents item.
     ToggleAgents,
+    /// The tray's English only item.
+    ToggleEnglish,
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -203,6 +209,7 @@ impl fmt::Debug for UiCommand {
             Self::Undo(_) => "Undo",
             Self::TogglePreview => "TogglePreview",
             Self::ToggleAgents => "ToggleAgents",
+            Self::ToggleEnglish => "ToggleEnglish",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -551,6 +558,7 @@ impl Island {
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
+            IslandInput::Tray(TRAY_ENGLISH) => out.push(Effect::Send(UiCommand::ToggleEnglish)),
             IslandInput::Tray(_) => {}
         }
         self.settle(now, &mut out);

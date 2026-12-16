@@ -75,8 +75,8 @@ pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOpti
 }
 
 /// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>`, `--data-dir <folder>`,
-/// `--mic <name>`, and `--preview`, `--agents` and `--timings`, each `on` or `off`. `None` for anything else, so a
-/// mistyped test chord can never fall back to the user's real hotkey.
+/// `--mic <name>`, `--speech <hinglish or english>`, and `--preview`, `--agents` and `--timings`, each `on` or
+/// `off`. `None` for anything else, so a mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
     let mut o = Options::default();
     let mut args = args.into_iter();
@@ -88,6 +88,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
             "--mic" => o.mic = Some(value),
             "--projects" => o.projects = Some(value.into()),
             "--data-dir" => o.data_dir = Some(value.into()),
+            "--speech" => {
+                o.switches.english = match value.as_str() {
+                    "hinglish" => false,
+                    "english" => true,
+                    _ => return None,
+                }
+            }
             "--preview" => o.switches.preview = on(&value)?,
             "--agents" => o.switches.agents = on(&value)?,
             "--timings" => o.switches.timings = on(&value)?,
@@ -156,6 +163,15 @@ mod tests {
         assert!(parsed(&["--preview", "on"]).unwrap().switches.preview);
         assert!(!parsed(&["--preview", "off"]).unwrap().switches.preview);
         assert_eq!(parsed(&["--preview", "yes"]), None);
+    }
+
+    #[test]
+    fn speech_is_hinglish_with_english_unless_told_english() {
+        let english = |v| parsed(&["--speech", v]).map(|o| o.switches.english);
+        assert!(!Options::default().switches.english);
+        assert_eq!(english("english"), Some(true));
+        assert_eq!(english("hinglish"), Some(false));
+        assert_eq!(english("hindi"), None);
     }
 
     #[test]
