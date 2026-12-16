@@ -182,9 +182,16 @@ CAY_TASK=game cargo test -p cay-app --test tasks -- --nocapture   # tasks with t
 ```
 
 A run prints each failure and how many passed. A task that only a planner can do has `by_hand`: the same
-job in commands that need no model, which is what a run says instead. That proves that the pretend PC
-allows the task and that the check at its end works, not that Cay can do it alone. The tasks are samples:
-nothing in Cay may name one, so add new ones often.
+job in commands that need no model, which is what that run says instead. It proves that the pretend PC
+allows the task and that the check at its end works, not that Cay can do it alone. To say the sentences
+themselves, name a planner as `--planner` takes it:
+
+```
+CAY_PLANNER=anthropic:<model> cargo test -p cay-app --test tasks -- --ignored --nocapture
+```
+
+Everything it sends is made up. A model does not answer the same way twice, so give the number of runs with
+any pass rate. The tasks are samples: nothing in Cay may name one, so add new ones often.
 
 ## Binary size
 
