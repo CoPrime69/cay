@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cay_platform::{ControlId, IslandInput, Scene, StepState, View};
 use crossbeam_channel::Sender;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, S_OK, WPARAM};
-use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetWindowRgnBox};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
@@ -52,6 +52,8 @@ pub(super) struct Node {
     pub control: Option<ControlId>,
     /// `Assertive` while listening, `Polite` otherwise; only live text has it.
     pub live: Option<bool>,
+    /// Its place in the window, in pixels; `None` is the whole island.
+    pub at: Option<[i32; 4]>,
 }
 
 fn node(role: Role, name: &str, parent: Option<usize>) -> Node {
@@ -61,6 +63,7 @@ fn node(role: Role, name: &str, parent: Option<usize>) -> Node {
         parent,
         control: None,
         live: None,
+        at: None,
     }
 }
 
@@ -153,6 +156,9 @@ fn live_node(nodes: &[Node]) -> Option<usize> {
 /// What the providers read and where they send what a client asked for.
 pub(super) struct Shared {
     hwnd: usize,
+    /// What a screen reader calls the window, and what pressing a control in it reports.
+    name: Mutex<String>,
+    press: fn(ControlId) -> IslandInput,
     tree: Mutex<Tree>,
     actions: Sender<IslandInput>,
 }
@@ -171,9 +177,15 @@ fn unavailable() -> Error {
 }
 
 impl Shared {
-    pub fn new(hwnd: HWND, actions: Sender<IslandInput>) -> Arc<Shared> {
+    pub fn new(
+        hwnd: HWND,
+        actions: Sender<IslandInput>,
+        press: fn(ControlId) -> IslandInput,
+    ) -> Arc<Shared> {
         Arc::new(Shared {
             hwnd: hwnd.0 as usize,
+            name: Mutex::new("Cay".into()),
+            press,
             tree: Mutex::new(Tree::default()),
             actions,
         })
@@ -212,11 +224,7 @@ impl Shared {
     /// Replaces the tree. With a new kind of view it raises the live-region event once, so a screen
     /// reader announces a change of state and not every key typed.
     pub fn update(self: &Arc<Self>, scene: &Scene, new_state: bool) {
-        {
-            let mut t = self.tree();
-            t.version = scene.version;
-            t.nodes = nodes(scene);
-        }
+        self.replace(scene.version, nodes(scene));
         // SAFETY: takes no arguments and only reads.
         if new_state && unsafe { UiaClientsAreListening() }.as_bool() {
             let live = live_node(&self.tree().nodes);
@@ -226,6 +234,42 @@ impl Shared {
                 // SAFETY: the provider is alive for the call.
                 let _ = unsafe { UiaRaiseAutomationEvent(&element, UIA_LiveRegionChangedEventId) };
             }
+        }
+    }
+
+    /// The same for a page: its title and what is on it.
+    pub fn show_page(&self, title: &str, version: u64, nodes: Vec<Node>) {
+        *self.name.lock().unwrap_or_else(PoisonError::into_inner) = title.into();
+        self.replace(version, nodes);
+    }
+
+    fn replace(&self, version: u64, nodes: Vec<Node>) {
+        let mut t = self.tree();
+        t.version = version;
+        t.nodes = nodes;
+    }
+
+    /// The node at a point of the screen; none on the island, whose nodes have no place of their own.
+    fn node_at(&self, x: f64, y: f64) -> Option<(u64, usize)> {
+        let t = self.tree();
+        let found = t.nodes.iter().rposition(|n| {
+            n.at.is_some_and(|at| {
+                let r = self.on_screen(at);
+                x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height
+            })
+        });
+        found.map(|i| (t.version, i))
+    }
+
+    fn on_screen(&self, [x, y, w, h]: [i32; 4]) -> UiaRect {
+        let mut p = POINT::default();
+        // SAFETY: `p` is valid for writing; a dead handle fails and leaves it.
+        let _ = unsafe { ClientToScreen(self.hwnd(), &mut p) };
+        UiaRect {
+            left: f64::from(p.x + x),
+            top: f64::from(p.y + y),
+            width: f64::from(w),
+            height: f64::from(h),
         }
     }
 
@@ -389,7 +433,13 @@ impl ISimple_Impl for Root_Impl {
     }
     unsafe fn GetPropertyValue(&self, id: UIA_PROPERTY_ID, out: *mut VARIANT) -> HRESULT {
         let value = match id {
-            UIA_NamePropertyId => v_bstr("Cay"),
+            UIA_NamePropertyId => v_bstr(
+                &self
+                    .shared
+                    .name
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ),
             UIA_ControlTypePropertyId => v_i4(UIA_PaneControlTypeId.0),
             _ => VARIANT::default(),
         };
@@ -443,9 +493,13 @@ impl IFragment_Impl for Root_Impl {
 }
 
 impl IFragmentRoot_Impl for Root_Impl {
-    unsafe fn ElementProviderFromPoint(&self, _: f64, _: f64, out: *mut *mut c_void) -> HRESULT {
+    unsafe fn ElementProviderFromPoint(&self, x: f64, y: f64, out: *mut *mut c_void) -> HRESULT {
+        let found = match self.shared.node_at(x, y) {
+            Some((version, i)) => self.shared.fragment(version, i),
+            None => self.shared.root_fragment(),
+        };
         // SAFETY: as above.
-        unsafe { give(out, Ok(Some(self.shared.root_fragment()))) }
+        unsafe { give(out, Ok(Some(found))) }
     }
     unsafe fn GetFocus(&self, out: *mut *mut c_void) -> HRESULT {
         // SAFETY: as above.
@@ -579,8 +633,10 @@ impl IFragment_Impl for Element_Impl {
         code
     }
     unsafe fn BoundingRectangle(&self, out: *mut UiaRect) -> HRESULT {
+        let at = self.node().ok().and_then(|n| n.at);
+        let rect = at.map_or_else(|| self.shared.rect(), |at| self.shared.on_screen(at));
         // SAFETY: as above.
-        unsafe { out.write(self.shared.rect()) };
+        unsafe { out.write(rect) };
         S_OK
     }
     unsafe fn GetEmbeddedFragmentRoots(&self, out: *mut *mut SAFEARRAY) -> HRESULT {
@@ -600,7 +656,7 @@ impl IFragment_Impl for Element_Impl {
 impl IInvokeProvider_Impl for Element_Impl {
     fn Invoke(&self) -> ComResult<()> {
         let id = self.node()?.control.ok_or_else(unavailable)?;
-        self.shared.post(IslandInput::Control(id))
+        self.shared.post((self.shared.press)(id))
     }
 }
 
@@ -635,7 +691,7 @@ mod tests {
 
     fn provider(view: View) -> Arc<Shared> {
         let (actions, _) = crossbeam_channel::unbounded();
-        let shared = Shared::new(HWND(std::ptr::null_mut()), actions);
+        let shared = Shared::new(HWND(std::ptr::null_mut()), actions, IslandInput::Control);
         shared.update(
             &Scene {
                 version: 1,

@@ -19,18 +19,20 @@ A ChatGPT or Claude subscription doesn't work here: it has to be an API key from
 
 ## Setting it up
 
-1. Save your key. It goes into Windows Credential Manager, and the variable is gone when you close the
-   window. In PowerShell, in Cay's folder:
+1. Open Settings from Cay's tray menu, or with Ctrl+, in the island, and go to Voice.
+2. Paste your key and click Save. It goes into Windows Credential Manager on this PC, never into a file.
+3. Turn on "Send what I say to OpenAI". It stays on until you turn it off.
 
-   ```powershell
-   $env:OPENAI_API_KEY = (New-Object PSCredential 'key', (Read-Host 'OpenAI API key' -AsSecureString)).GetNetworkCredential().Password
-   .\cay.exe openai-key save
-   ```
+Remove, beside the key, deletes it from this PC and turns cloud speech off.
 
-2. Click "Cloud speech: send what I say to OpenAI, billed to my key" in Cay's tray menu, or start Cay with
-   `--cloud-speech on`. It is off each time Cay starts unless you pass the flag.
+From PowerShell, in Cay's folder, with the variable gone when you close the window:
 
-`cay openai-key remove` deletes the key from this PC.
+```powershell
+$env:OPENAI_API_KEY = (New-Object PSCredential 'key', (Read-Host 'OpenAI API key' -AsSecureString)).GetNetworkCredential().Password
+.\cay.exe openai-key save
+```
+
+`cay openai-key remove` deletes it, and `--cloud-speech on` or `off` counts for that run only.
 
 ## When it can't
 

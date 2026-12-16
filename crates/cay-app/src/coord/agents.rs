@@ -5,14 +5,12 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use cay_core::sched::SchedCmd;
-use cay_core::speech::Spoken;
 use cay_skill_api::ids::TaskId;
 
 use super::models::ToModels;
 use super::{By, Coord};
 use crate::agents::{Answer, Ask, Asked, Stand, serve};
 use crate::install::own_folder;
-use crate::island::{Switches, tray_menu};
 use crate::strings::{self, s};
 
 /// How many tasks are remembered; an older one is forgotten.
@@ -59,16 +57,6 @@ pub(super) fn titled(title: String, by: &By) -> String {
 }
 
 impl Coord {
-    pub(super) fn show_switches(&self) {
-        self.platform.tray.menu(&tray_menu(Switches {
-            preview: self.preview.load(Ordering::SeqCst),
-            agents: self.agents.is_some(),
-            english: self.spoken == Spoken::English,
-            cloud: self.cloud,
-            ..Switches::default()
-        }));
-    }
-
     pub(super) fn toggle_agents(&mut self) {
         if self.agents.take().is_some() {
             return;

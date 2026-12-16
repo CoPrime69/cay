@@ -152,7 +152,7 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
             wake: Box::new(|| {}),
         },
         commands,
-        own_window: None,
+        own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
         mic: None,

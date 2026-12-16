@@ -110,7 +110,7 @@ fn inside(edges: &[Vec<(f32, f32)>], x: f32, y: f32) -> bool {
 }
 
 /// Whether the taskbar is light; the registry keeps the value in memory.
-fn light_taskbar() -> bool {
+pub(super) fn light_taskbar() -> bool {
     let mut value = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: the names are NUL-terminated and `value` is valid for `size` bytes.
@@ -158,8 +158,9 @@ fn pixels(look: TrayIcon, light: bool) -> Vec<u8> {
     out
 }
 
-fn make_icon(look: TrayIcon) -> Option<HICON> {
-    let xor = pixels(look, light_taskbar());
+/// The mark as an icon for something light, such as a light taskbar, or dark.
+pub(super) fn make_icon(look: TrayIcon, light: bool) -> Option<HICON> {
+    let xor = pixels(look, light);
     let and = [0u8; SIZE * SIZE / 8];
     // SAFETY: the buffers hold exactly what a 32 by 32 icon with 32 bits per pixel needs, and live
     // for the call; a null name asks for this module.
@@ -220,7 +221,7 @@ impl TrayIconState {
     }
 
     fn replace_icon(&mut self) {
-        let new = make_icon(self.look);
+        let new = make_icon(self.look, light_taskbar());
         if let Some(old) = std::mem::replace(&mut self.icon, new) {
             // SAFETY: this type made the icon, and the shell keeps its own copy.
             let _ = unsafe { DestroyIcon(old) };

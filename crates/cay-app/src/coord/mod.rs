@@ -10,6 +10,7 @@ mod early;
 mod memory;
 pub mod models;
 mod routines;
+mod settings;
 mod worker;
 
 use std::cell::Cell;
@@ -55,8 +56,11 @@ use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
 use crate::cloud::{self, Refused};
 use crate::donate::{ClipId, Donations};
+use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
+use crate::prefs;
 use crate::routines::parse as routine_said;
+use crate::settings::chord_name;
 use crate::strings::{self, s};
 use crate::timings::{self, Row, ms};
 
@@ -90,8 +94,8 @@ pub struct Wiring {
     pub memory: Arc<dyn MemoryView>,
     pub ui: UiLink,
     pub commands: Receiver<UiCommand>,
-    /// The island's own window, which is never the window to go back to.
-    pub own_window: Option<WindowId>,
+    /// Cay's own windows, which are never the window to go back to.
+    pub own_windows: Vec<WindowId>,
     pub hotkey: Chord,
     pub stop: Chord,
     /// Part of the name of the microphone to use.
@@ -168,10 +172,18 @@ pub struct Coord {
     memory: Arc<dyn MemoryView>,
     ui: UiLink,
     commands: Receiver<UiCommand>,
-    own_window: Option<WindowId>,
+    own_windows: Vec<WindowId>,
     machine: HotkeyMachine,
     sched: Scheduler,
     sched_wake: Option<Instant>,
+    /// The shortcuts in use, or wanted while another app holds one.
+    hotkey: Chord,
+    stop: Chord,
+    /// Cay's data folder, and where the model path's files are in it.
+    data: Option<PathBuf>,
+    files: Option<(Layout, Manifest)>,
+    /// The Settings window is open, so it hears of every change.
+    settings_open: bool,
     main_id: Option<HotkeyId>,
     stop_id: Option<HotkeyId>,
     mic: Option<String>,
@@ -266,10 +278,14 @@ impl Coord {
             .platform
             .windows
             .foreground()
-            .filter(|f| Some(*f) != w.own_window);
+            .filter(|f| !w.own_windows.contains(f));
         let sched = Scheduler::new();
         let (captured_tx, captured) = unbounded();
         let (asked_tx, asked) = unbounded();
+        let files = w
+            .models
+            .as_ref()
+            .map(|m| (m.layout.clone(), m.manifest.clone()));
         let models = w.models.and_then(|m| {
             models::start(
                 m,
@@ -290,7 +306,12 @@ impl Coord {
             memory: w.memory,
             ui: w.ui,
             commands: w.commands,
-            own_window: w.own_window,
+            own_windows: w.own_windows,
+            hotkey: w.hotkey,
+            stop: w.stop,
+            data: w.data.clone(),
+            files,
+            settings_open: false,
             machine: HotkeyMachine::default(),
             sched,
             sched_wake: None,
@@ -513,7 +534,7 @@ impl Coord {
 
     pub fn on_window(&mut self, e: WindowEvent, now: Instant) {
         if let WindowEvent::FocusChanged(w) = e
-            && Some(w) != self.own_window
+            && !self.own_windows.contains(&w)
         {
             self.target = Some(w);
             self.tell(UiEvent::Anchor(Anchor::MonitorOf(w)));
@@ -588,6 +609,7 @@ impl Coord {
             UiCommand::ToggleAgents => {
                 self.toggle_agents();
                 self.show_switches();
+                self.keep_switch(prefs::CODING_AGENTS, self.agents.is_some());
             }
             UiCommand::ToggleEnglish => {
                 self.spoken = match self.spoken {
@@ -595,6 +617,7 @@ impl Coord {
                     Spoken::HinglishAndEnglish => Spoken::English,
                 };
                 self.show_switches();
+                self.keep_switch(prefs::ENGLISH_ONLY, self.spoken == Spoken::English);
             }
             UiCommand::ToggleCloud => {
                 self.cloud = !self.cloud;
@@ -603,7 +626,17 @@ impl Coord {
                     self.say(s(strings::CLOUD_NO_KEY, &[]));
                 }
                 self.show_switches();
+                self.keep_switch(prefs::CLOUD_SPEECH, self.cloud);
             }
+            UiCommand::OpenSettings => self.open_settings(),
+            UiCommand::SettingsClosed => self.settings_open = false,
+            UiCommand::ToggleAutostart => self.toggle_autostart(),
+            UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
+            UiCommand::DefaultHotkeys => self.default_hotkeys(),
+            UiCommand::SetMic(name) => self.set_mic(name),
+            UiCommand::SaveKey(key) => self.save_key(key),
+            UiCommand::ForgetKey => self.forget_key(),
+            UiCommand::Open(link) => self.open_link(link),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
@@ -684,6 +717,7 @@ impl Coord {
                 if why != Refused::Unreachable {
                     self.cloud = false;
                     self.show_switches();
+                    self.keep_switch(prefs::CLOUD_SPEECH, false);
                 }
                 self.aside.set(Some(line));
             }
@@ -1769,26 +1803,6 @@ fn transcript(text: &str) -> Transcript {
         script_share: 1.0,
         utt_id: 0,
     }
-}
-
-fn chord_name(c: Chord) -> String {
-    let mut parts = Vec::new();
-    for (on, name) in [
-        (c.mods.ctrl, "Ctrl"),
-        (c.mods.alt, "Alt"),
-        (c.mods.shift, "Shift"),
-        (c.mods.win, "Win"),
-    ] {
-        if on {
-            parts.push(name.to_string());
-        }
-    }
-    parts.push(match c.key {
-        Key::Char(k) => k.to_uppercase().to_string(),
-        Key::F(n) => format!("F{n}"),
-        other => format!("{other:?}"),
-    });
-    parts.join("+")
 }
 
 #[cfg(test)]
