@@ -20,7 +20,7 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
-use super::act::{Check, click, entry_for, input_error, press, put_text};
+use super::act::{Check, click, entry_for, input_error, point_at, press, put_text};
 use super::{Screens, said};
 use crate::classifier::{classify, is_navigation_role};
 use crate::perception::{
@@ -548,6 +548,7 @@ impl ScreenStep {
             turns.give_back();
         }
         check()?;
+        point_at(ctx, raw);
         match ctx.platform.a11y.invoke(raw) {
             Ok(()) => Ok(()),
             Err(PlatformError::Unsupported) => click(ctx, raw, check),

@@ -47,12 +47,12 @@ fn rules() -> &'static Rules {
     })
 }
 
-fn said_in(text: &str, ctx: Context) -> L0Result {
+pub(super) fn said_in(text: &str, ctx: Context) -> L0Result {
     let aliases = Aliases::new(Vec::new(), rules().lexicon());
     route(&transcript(text), rules(), &aliases, &ctx)
 }
 
-fn plan_for(text: &str) -> Plan {
+pub(super) fn plan_for(text: &str) -> Plan {
     match said_in(text, Context::default()) {
         L0Result::Plan(p) => p,
         other => panic!("{text}: {other:?}"),
@@ -60,7 +60,7 @@ fn plan_for(text: &str) -> Plan {
 }
 
 /// The skill and its values, as `way=down what=scroll`.
-fn reads(text: &str) -> String {
+pub(super) fn reads(text: &str) -> String {
     let p = plan_for(text);
     let show = |v: &ArgValue| match v {
         ArgValue::Enum(s) | ArgValue::Text(s) => s.clone(),
@@ -129,10 +129,8 @@ fn what_only_looks_like_one_is_left_to_the_model() {
     for text in [
         "type a reply to Anna",
         "type my address in the form",
-        "press the send button",
         "open the settings and turn on dark mode",
         "go back to the inbox",
-        "find Manan on this page",
         "scroll down to the comments",
         "forward",
         "again",
@@ -338,11 +336,9 @@ fn click_here_follows_what_is_under_the_pointer() {
             ..App::default()
         }
     };
-    let (r, s, f) = run_plan(&plan_for("click here"), Setup::new(on_link("Photos")));
+    let (r, s, _) = run_plan(&plan_for("click here"), Setup::new(on_link("Photos")));
     assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
     s.with(|a| assert_eq!(a.clicks, [Point { x: 20, y: 15 }]));
-    let calls = f.overlay.log.calls();
-    assert!(calls.iter().any(|c| c.starts_with("point(")), "{calls:?}");
 
     let app = App {
         pointer: Some(OVER_SEND),

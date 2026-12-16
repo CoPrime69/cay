@@ -101,14 +101,21 @@ pub(super) fn centre(e: &Element) -> Point {
     }
 }
 
+/// Sends Cay's own pointer to the element, for the user to follow. The press doesn't wait for it or
+/// depend on it.
+pub(super) fn point_at(ctx: &Ctx, e: &Element) {
+    if e.rect.w > 0 && e.rect.h > 0 {
+        let _ = ctx.platform.overlay.point(centre(e));
+    }
+}
+
 /// A real click at the element's centre, as long as that is still where it is: the same point can be
 /// another control by now, and the classifier never saw that one. A click goes to whatever is at the
 /// point, not to the window in front, so a window on top of the target there stops it too.
 pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
     let at = centre(e);
     let moved = || said("That moved, so I didn't click it.");
-    // For the user to follow; a click doesn't wait for it or depend on it.
-    let _ = ctx.platform.overlay.point(at);
+    point_at(ctx, e);
     press(
         ctx,
         &mut || {
