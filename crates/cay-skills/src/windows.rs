@@ -62,7 +62,7 @@ const SCREEN_WORDS: &[&str] = &["screen", "display", "monitor"];
 const FILLER: &[&str] = &[
     "the", "my", "a", "an", "of", "on", "in", "to", "at", "onto", "into", "put", "keep", "move",
     "place", "open", "show", "snap", "arrange", "set", "make", "send", "have", "side", "half",
-    "please", "window", "windows", "app", "apps", "with", "between", "up", "it", "them", "remains",
+    "please", "window", "windows", "app", "apps", "with", "between", "up", "them", "remains",
     "remain", "stays", "stay", "view", "two", "three", "four", "2", "3", "4", "is", "are",
     "should", "be", "for", "both", "all", "over", "there", "corner", "ko", "pe", "par", "mein",
     "karo", "rakho", "can", "you", "me", "so", "that", "also", "then", "same", "time",
@@ -160,6 +160,7 @@ fn token(w: &[&str]) -> (Option<Token>, usize) {
         ["while" | ";", ..] => (Some(Token::Break), 1),
         ["and" | "," | "aur", ..] => (Some(Token::Join), 1),
         ["this" | "current", "window" | "app", ..] => (Some(Token::Name(String::new())), 2),
+        ["it", ..] => (Some(Token::Name(String::new())), 1),
         [one, ..] if FILLER.contains(one) || SCREEN_WORDS.contains(one) => (None, 1),
         [one, ..] => (Some(Token::Name((*one).into())), 1),
         [] => (None, 1),

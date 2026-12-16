@@ -6,12 +6,13 @@ examples    = ["split screen between Chrome and Notepad", "put Spotify on the se
 route       = "skill"
 side_effect = "local_write"
 undo        = "custom"
+trigger_ok  = true
 timeout_ms  = 40000
 languages   = ["en", "hi-Latn"]
 chainable   = false
 
 [args]
-how = { kind = "text", description = "which windows go where" }
+how = { kind = "span", description = "which windows go where" }
 
 [verify]
 kind = "custom"

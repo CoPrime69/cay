@@ -1,0 +1,613 @@
+//! Running commands joined by conditions (`crate::chains`), the questions a command can ask, and
+//! noticing that a game is being played. All of it waits on the OS's own signals or one timer: an app
+//! is looked for only while the user waits for it to open.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cay_core::sched::SchedCmd;
+use cay_platform::{NotifState, Platform, WindowId};
+use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args, PICKED};
+use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
+use cay_skill_api::ids::{CardId, SkillId};
+use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
+use cay_skill_api::skill::{Choice, ChoiceOption, RadioKind};
+use cay_skill_api::text::UserText;
+use cay_skills::apps::{Catalogue, inside};
+use cay_skills::{names, radio, windows};
+use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
+
+use super::models::ToModels;
+use super::{By, Coord, transcript};
+use crate::agents::Stand;
+use crate::chains::{Step, When};
+use crate::island::UiEvent;
+use crate::strings::{self, s};
+
+/// How long an app the user waits for gets to show a window. Big games take minutes (est.).
+const OPENS: Duration = Duration::from_secs(5 * 60);
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// Some apps hand over to another process of theirs: gone means gone for this long (est.).
+const GONE_FOR: Duration = Duration::from_secs(8);
+/// How long a question waits for an answer.
+const ASKS_FOR: Duration = Duration::from_secs(120);
+/// How old the list of game folders may be when a window comes to the front.
+const FOLDERS_KEPT: Duration = Duration::from_secs(10 * 60);
+const APP_LAUNCH: &str = "app.launch";
+
+/// What the helper threads report.
+pub(super) enum Signal {
+    /// The app a chain waits for did what it waits for; `false` if it was never seen.
+    App {
+        chain: u32,
+        seen: bool,
+    },
+    GameEnded(u32),
+}
+
+/// What is left of one line of joined commands. It can hold the user's words, so it has no `Debug`.
+struct Chain {
+    id: u32,
+    left: VecDeque<Step>,
+    /// The app its last launch opened, by the name it was given.
+    app: Option<String>,
+    /// The app it last saw open, so that one gone by the next look counts as closed.
+    seen: Option<String>,
+    /// When its next step's time comes.
+    at: Option<Instant>,
+    /// Dropping this ends the thread that watches an app for it.
+    _watch: Option<Sender<()>>,
+}
+
+/// What an answer completes.
+enum Then {
+    /// An argument of this line of the plan.
+    Arg {
+        plan: Plan,
+        line: usize,
+        arg: &'static str,
+        target: Option<WindowId>,
+        by: By,
+    },
+    /// When the steps said for "later" run.
+    Later(Vec<Step>),
+}
+
+struct Asking {
+    card: CardId,
+    options: Vec<ChoiceOption>,
+    then: Then,
+}
+
+pub(super) struct Chains {
+    all: Vec<Chain>,
+    next: u32,
+    asking: Option<Asking>,
+    apps: Arc<Catalogue>,
+    /// Where launchers keep their titles, and when that was read.
+    folders: Option<(Instant, Vec<PathBuf>)>,
+    /// The games running now, by process.
+    playing: HashSet<u32>,
+    tx: Sender<Signal>,
+    pub(super) signals: Receiver<Signal>,
+}
+
+impl Chains {
+    pub(super) fn new() -> Chains {
+        let (tx, signals) = unbounded();
+        Chains {
+            all: Vec::new(),
+            next: 0,
+            asking: None,
+            apps: Arc::default(),
+            folders: None,
+            playing: HashSet::new(),
+            tx,
+            signals,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn playing(&self) -> bool {
+        !self.playing.is_empty()
+    }
+
+    pub(super) fn next_wake(&self) -> Option<Instant> {
+        self.all.iter().filter_map(|c| c.at).min()
+    }
+
+    /// Ends everything still waiting, and returns the commands that will not run.
+    pub(super) fn stop(&mut self) -> Vec<String> {
+        self.asking = None;
+        let all = std::mem::take(&mut self.all);
+        all.into_iter()
+            .flat_map(|c| c.left)
+            .map(|s| s.line)
+            .collect()
+    }
+}
+
+/// The plan for a line read by Cay's own parsers: a layout, a launch, or a radio on or off.
+pub(super) fn own_plan(text: &str) -> Option<Plan> {
+    let t = transcript(text);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let said = |from: usize| {
+        let said = words[from..].join(" ");
+        ArgValue::Text(said.trim_matches(['.', ',', '!', '?', '"']).to_owned())
+    };
+    let (skill, arg, value, from, to) = if windows::parse(text).is_some() {
+        (windows::ARRANGE, "how", said(0), 0, words.len())
+    } else if let Some((kind, on, at)) = radio::parse(text) {
+        let skill = match kind {
+            RadioKind::Wifi => "net.wifi",
+            RadioKind::Bluetooth => "net.bluetooth",
+        };
+        let state = if on { "on" } else { "off" };
+        (skill, "state", ArgValue::Enum(state.into()), at, at + 1)
+    } else {
+        let from = launch_at(&words)?;
+        (APP_LAUNCH, "app", said(from), from, words.len())
+    };
+    let span = t.span(u16::try_from(from + 1).ok()?, u16::try_from(to).ok()?)?;
+    let arg_value = Arg::new(value, ArgProvenance::Transcript(span))?;
+    let mut args = Args::default();
+    args.0.insert(arg.into(), arg_value);
+    Some(Plan {
+        source: PlanSource::L0,
+        lines: vec![PlanLine {
+            skill: SkillId(skill.into()),
+            args,
+            refs: Vec::new(),
+        }],
+        transcript: t,
+        list_version: None,
+        wants_draft: false,
+    })
+}
+
+/// Where the name starts in "launch <name>", or in "open <name> on my other account".
+fn launch_at(words: &[&str]) -> Option<usize> {
+    let lower: Vec<String> = words
+        .iter()
+        .map(|w| w.to_lowercase().trim_matches([',', '.']).to_owned())
+        .collect();
+    let account = lower.iter().any(|w| w == "account");
+    let verb = match lower.first()?.as_str() {
+        "launch" => true,
+        "open" | "start" | "play" => account,
+        _ => false,
+    };
+    // Several apps in one line are the model's to take apart.
+    let several = lower.iter().any(|w| matches!(w.as_str(), "and" | "then")) || {
+        let inner = &words[..words.len() - 1];
+        inner.iter().any(|w| w.ends_with(','))
+    };
+    if !verb || several {
+        return None;
+    }
+    let skip = |w: &String| matches!(w.as_str(), "the" | "my" | "game" | "app");
+    let from = 1 + lower[1..].iter().take_while(|w| skip(w)).count();
+    (from < words.len()).then_some(from)
+}
+
+impl Coord {
+    /// Begins a line of joined commands, after asking about a "later" that says no more.
+    pub(super) fn start_chain(&mut self, steps: Vec<Step>, now: Instant) {
+        let Some(i) = steps.iter().position(|s| s.when == When::Later) else {
+            let id = self.chains.next;
+            self.chains.next += 1;
+            self.chains.all.push(Chain {
+                id,
+                left: steps.into(),
+                app: None,
+                seen: None,
+                at: None,
+                _watch: None,
+            });
+            return self.next_in_chain(id, now);
+        };
+        let opens = own_plan(&steps[0].line).is_some_and(|p| *p.lines[0].skill.0 == *APP_LAUNCH)
+            || steps[..i].iter().any(|s| {
+                matches!(s.when, When::Opens(_)) || s.line.to_lowercase().starts_with("open")
+            });
+        let option = |key: &str, value: &str| ChoiceOption {
+            shown: s(key, &[]),
+            names: vec![s(key, &[])],
+            value: value.into(),
+        };
+        let mut options = vec![
+            option(strings::LATER_HALF_HOUR, "1800"),
+            option(strings::LATER_HOUR, "3600"),
+            option(strings::LATER_TWO_HOURS, "7200"),
+        ];
+        if opens {
+            options.insert(0, option(strings::LATER_CLOSES, "closes"));
+        }
+        let question = s(strings::LATER_ASK, &[("line", &steps[i].line)]);
+        self.ask(question, options, Then::Later(steps), now);
+    }
+
+    fn next_in_chain(&mut self, id: u32, now: Instant) {
+        let preview = self.preview.load(std::sync::atomic::Ordering::SeqCst);
+        let Some(i) = self.chains.all.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let c = &mut self.chains.all[i];
+        let Some(step) = c.left.front() else {
+            self.chains.all.remove(i);
+            return;
+        };
+        let line = step.line.clone();
+        let (name, closes) = match &step.when {
+            // Preview only arms nothing: each step says what it would do, one after another.
+            _ if preview => return self.run_step(id, now),
+            When::Next | When::Later => return self.run_step(id, now),
+            When::In(long) => {
+                c.at = Some(now + *long);
+                return self.say_waiting(&line);
+            }
+            When::At(minute) => {
+                let day = self.platform.shell.time_of_day();
+                let wait = (minute * 60 + 24 * 3600 - day % (24 * 3600)) % (24 * 3600);
+                c.at = Some(now + Duration::from_secs(wait.into()));
+                return self.say_waiting(&line);
+            }
+            When::Opens(name) => (name.clone(), false),
+            When::Closes(name) => (name.clone(), true),
+        };
+        let Some(name) = name.or_else(|| c.app.clone()) else {
+            self.chains.all.remove(i);
+            return self.say(s(strings::CHAIN_NO_APP, &[("line", &line)]));
+        };
+        let (stop, stopped) = bounded(0);
+        c._watch = Some(stop);
+        let seen = closes && c.seen.as_ref() == Some(&name);
+        c.seen = Some(name.clone());
+        let watch = Watch {
+            seen,
+            platform: self.platform.clone(),
+            apps: self.chains.apps.clone(),
+            name,
+            closes,
+            stopped,
+        };
+        let tx = self.chains.tx.clone();
+        let _ = thread::Builder::new()
+            .name("chain-watch".into())
+            .spawn(move || {
+                if let Some(seen) = watch.run() {
+                    let _ = tx.send(Signal::App { chain: id, seen });
+                }
+            });
+        self.say_waiting(&line);
+    }
+
+    fn say_waiting(&mut self, line: &str) {
+        let task = self.new_task();
+        self.tell(UiEvent::Done {
+            task,
+            line: s(strings::CHAIN_WAITING, &[("line", line)]),
+            undo: false,
+        });
+    }
+
+    fn run_step(&mut self, id: u32, now: Instant) {
+        let Some(c) = self.chains.all.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        (c.at, c._watch) = (None, None);
+        let Some(step) = c.left.pop_front() else {
+            return;
+        };
+        let alone = step.when != When::Next;
+        if !self.route_quietly(&step.line, By::Chain { id, alone }, now) {
+            self.chains.all.retain(|c| c.id != id);
+            self.say(s(strings::CHAIN_BAD_LINE, &[("line", &step.line)]));
+        }
+    }
+
+    pub(super) fn chain_timers(&mut self, now: Instant) {
+        let due: Vec<u32> = self
+            .chains
+            .all
+            .iter()
+            .filter(|c| c.at.is_some_and(|at| now >= at))
+            .map(|c| c.id)
+            .collect();
+        for id in due {
+            self.run_step(id, now);
+        }
+    }
+
+    /// How a chain's step ended. The steps after one that failed do not run.
+    pub(super) fn chain_step_ended(&mut self, id: u32, how: &Stand, now: Instant) {
+        if matches!(how, Stand::Done(_)) {
+            return self.next_in_chain(id, now);
+        }
+        if let Some(i) = self.chains.all.iter().position(|c| c.id == id) {
+            let left = self.chains.all.remove(i).left;
+            if !left.is_empty() {
+                let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
+                self.say_dropped(&lines);
+            }
+        }
+    }
+
+    pub(super) fn say_dropped(&self, lines: &[String]) {
+        let lines = lines.join("; ");
+        self.tell(UiEvent::Note(s(
+            strings::CHAIN_DROPPED,
+            &[("lines", &lines)],
+        )));
+    }
+
+    /// Whether a chain may run this plan when nobody may be looking, and which app it opens.
+    pub(super) fn chain_allows(&mut self, plan: &Plan, id: u32, alone: bool) -> bool {
+        let safe = |l: &PlanLine| {
+            let m = self.registry.manifests().get(&l.skill.0);
+            m.is_some_and(|m| m.trigger_ok)
+        };
+        if alone && !plan.lines.iter().all(safe) {
+            return false;
+        }
+        let opened = plan.lines.iter().rev().find(|l| *l.skill.0 == *APP_LAUNCH);
+        if let Some(name) = opened.and_then(|l| l.args.text("app"))
+            && let Some(c) = self.chains.all.iter_mut().find(|c| c.id == id)
+        {
+            c.app = Some(name.to_owned());
+        }
+        true
+    }
+
+    /// Asks what only the user can say. A newer question takes the place of one still open.
+    pub(super) fn ask_choice(
+        &mut self,
+        choice: Choice,
+        line: usize,
+        plan: Plan,
+        target: Option<WindowId>,
+        by: By,
+        now: Instant,
+    ) {
+        let then = Then::Arg {
+            plan,
+            line,
+            arg: choice.arg,
+            target,
+            by,
+        };
+        self.ask(choice.question.0, choice.options, then, now);
+    }
+
+    fn ask(&mut self, title: String, options: Vec<ChoiceOption>, then: Then, now: Instant) {
+        if let Some(old) = self.chains.asking.take() {
+            self.cards.retain(|c| c.id != old.card);
+            self.tell(UiEvent::CardGone(old.card));
+            self.not_answered(old.then, now);
+        }
+        let task = self.new_task();
+        let id = CardId(task.0.wrapping_mul(256).wrapping_add(254));
+        let card = Card {
+            id,
+            task,
+            kind: CardKind::Question,
+            title: UserText(title),
+            body: CardBody::Options(options.iter().map(|o| UserText(o.shown.clone())).collect()),
+            accepts: Reply::Number(1..=options.len() as u8),
+            number: None,
+            armed_at: now,
+            target_fingerprint: Fingerprint::None,
+            expires: Some(now + ASKS_FOR),
+        };
+        self.chains.asking = Some(Asking {
+            card: id,
+            options,
+            then,
+        });
+        self.show_card(card, now);
+    }
+
+    /// Takes an answer in words, such as "not the work one". `false` when it is none.
+    pub(super) fn pick_by_words(&mut self, text: &str, now: Instant) -> bool {
+        let Some(a) = &self.chains.asking else {
+            return false;
+        };
+        let names: Vec<Vec<String>> = a.options.iter().map(|o| o.names.clone()).collect();
+        let Some(i) = names::pick(text, &names) else {
+            return false;
+        };
+        let card = a.card;
+        self.picked(card, i as u8 + 1, now);
+        true
+    }
+
+    /// The user picked option `n`, counted from 1.
+    pub(super) fn picked(&mut self, card: CardId, n: u8, now: Instant) {
+        let Some(a) = self.chains.asking.take_if(|a| a.card == card) else {
+            return;
+        };
+        self.cards.retain(|c| c.id != card);
+        self.tell(UiEvent::CardGone(card));
+        self.sync_card_state(now);
+        let Some(option) = a.options.into_iter().nth(usize::from(n).wrapping_sub(1)) else {
+            return self.not_answered(a.then, now);
+        };
+        match a.then {
+            Then::Arg {
+                mut plan,
+                line,
+                arg,
+                target,
+                by,
+            } => {
+                let from = ArgProvenance::AppList {
+                    list: PICKED.into(),
+                };
+                let value = Arg::new(ArgValue::Text(option.value), from);
+                if let (Some(l), Some(value)) = (plan.lines.get_mut(line), value) {
+                    l.args.0.insert(arg.into(), value);
+                }
+                self.submit_for(plan, target, by, now);
+            }
+            Then::Later(mut steps) => {
+                let when = match option.value.parse() {
+                    Ok(seconds) => When::In(Duration::from_secs(seconds)),
+                    Err(_) => When::Closes(None),
+                };
+                if let Some(s) = steps.iter_mut().find(|s| s.when == When::Later) {
+                    s.when = when;
+                }
+                self.start_chain(steps, now);
+            }
+        }
+    }
+
+    /// The question's card went without an answer. Returns whether it was one.
+    pub(super) fn question_gone(&mut self, card: CardId, now: Instant) -> bool {
+        let Some(a) = self.chains.asking.take_if(|a| a.card == card) else {
+            return false;
+        };
+        self.not_answered(a.then, now);
+        let task = self.new_task();
+        self.tell(UiEvent::Done {
+            task,
+            line: s(strings::NOT_DONE, &[]),
+            undo: false,
+        });
+        true
+    }
+
+    fn not_answered(&mut self, then: Then, now: Instant) {
+        if let Then::Arg { by, .. } = then {
+            self.ended(by, Stand::Failed(s(strings::NOT_DONE, &[])), now);
+        }
+    }
+
+    pub(super) fn on_signal(&mut self, signal: Signal, now: Instant) {
+        match signal {
+            Signal::App { chain, seen: true } => self.run_step(chain, now),
+            Signal::App { chain, seen: false } => {
+                let Some(i) = self.chains.all.iter().position(|c| c.id == chain) else {
+                    return;
+                };
+                let left = self.chains.all.remove(i).left;
+                let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
+                self.say(s(strings::CHAIN_NOT_SEEN, &[("lines", &lines.join("; "))]));
+            }
+            Signal::GameEnded(pid) => {
+                if self.chains.playing.remove(&pid) {
+                    self.to_models(ToModels::Game { pid, on: false });
+                    if self.chains.playing.is_empty() {
+                        self.sched_do(SchedCmd::GameEnded, now);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Frees the models when the window that came to the front is a game's: one a launcher installed,
+    /// or any program that has the screen to itself through Direct3D.
+    pub(super) fn notice_game(&mut self, w: WindowId, now: Instant) {
+        let stale = |(at, _): &(Instant, Vec<PathBuf>)| now.duration_since(*at) > FOLDERS_KEPT;
+        if self.chains.folders.as_ref().is_none_or(stale) {
+            let titles = self.platform.launchers.titles().unwrap_or_default();
+            let folders = titles.into_iter().map(|t| t.folder);
+            let folders = folders.filter(|f| !f.as_os_str().is_empty()).collect();
+            self.chains.folders = Some((now, folders));
+        }
+        let Ok(p) = self.platform.windows.process(w) else {
+            return;
+        };
+        let known = self.chains.folders.iter().flat_map(|(_, f)| f);
+        let is_game = known.into_iter().any(|f| inside(&p.exe, f))
+            || self.platform.shell.notification_state() == Ok(NotifState::FullscreenD3d);
+        if !is_game || !self.chains.playing.insert(p.pid) {
+            return;
+        }
+        let ended = self.platform.processes.watch_exit(p.pid);
+        let tx = self.chains.tx.clone();
+        let _ = thread::Builder::new()
+            .name("game-watch".into())
+            .spawn(move || {
+                let _ = ended.recv();
+                let _ = tx.send(Signal::GameEnded(p.pid));
+            });
+        self.to_models(ToModels::Game {
+            pid: p.pid,
+            on: true,
+        });
+        if self.chains.playing.len() == 1 {
+            self.sched_do(SchedCmd::GameStarted, now);
+        }
+    }
+}
+
+/// Waits for one app to open or close, on its own thread.
+struct Watch {
+    platform: Arc<Platform>,
+    apps: Arc<Catalogue>,
+    name: String,
+    closes: bool,
+    /// It was open a moment ago.
+    seen: bool,
+    stopped: Receiver<()>,
+}
+
+impl Watch {
+    /// Whether it happened; `None` if nobody waits for it any more.
+    fn run(&self) -> Option<bool> {
+        let Some(found) = self.apps.opened(&self.name, &self.platform) else {
+            return Some(false);
+        };
+        let running = || -> Vec<u32> {
+            let all = self.platform.processes.enumerate().unwrap_or_default();
+            let its = all.iter().filter(|p| found.runs_as(p));
+            its.map(|p| p.pid).collect()
+        };
+        let shows = |pids: &[u32]| {
+            let all = self.platform.windows.list().unwrap_or_default();
+            all.iter().any(|w| w.on_screen && pids.contains(&w.app.pid))
+        };
+        let end = Instant::now() + OPENS;
+        while !self.seen {
+            let pids = running();
+            // One already running in the background can still be waited on to close.
+            if shows(&pids) || (self.closes && !pids.is_empty()) {
+                break;
+            }
+            if Instant::now() >= end {
+                return Some(false);
+            }
+            self.pause(LOOK_EVERY)?;
+        }
+        if !self.closes {
+            return Some(true);
+        }
+        loop {
+            match running().first() {
+                Some(pid) => {
+                    let gone = self.platform.processes.watch_exit(*pid);
+                    select! {
+                        recv(gone) -> _ => {}
+                        recv(self.stopped) -> _ => return None,
+                    }
+                }
+                None => {
+                    self.pause(GONE_FOR)?;
+                    if running().is_empty() {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `None` when the chain was dropped.
+    fn pause(&self, long: Duration) -> Option<()> {
+        let left = self.stopped.recv_timeout(long);
+        (left == Err(crossbeam_channel::RecvTimeoutError::Timeout)).then_some(())
+    }
+}

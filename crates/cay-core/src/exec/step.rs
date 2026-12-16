@@ -73,6 +73,9 @@ pub enum TaskEvent {
         task: TaskId,
         line: usize,
         why: UserText,
+        /// What the user can pick from, when its first step needs them to. Nothing was done yet, so a
+        /// pick runs the plan again.
+        choice: Option<Box<Choice>>,
     },
     /// Preview only: what the step would have done. It did nothing.
     Would {
@@ -84,12 +87,6 @@ pub enum TaskEvent {
         asks: bool,
         /// Where on the screen it would act, in pixels.
         at: Option<Rect>,
-    },
-    /// A step needs the user to pick one of these. The task ends, and a pick runs the plan again.
-    Choose {
-        task: TaskId,
-        line: usize,
-        choice: Box<Choice>,
     },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
     Asked {
@@ -155,7 +152,6 @@ pub(super) enum Stop {
     /// The coordinator stopped it, or the user declined; the scheduler already knows or is told.
     Quiet,
     Failed(UserText),
-    Choose(Box<Choice>),
 }
 
 impl From<SkillError> for Stop {
@@ -163,7 +159,7 @@ impl From<SkillError> for Stop {
         match e {
             SkillError::Cancelled => Stop::Quiet,
             SkillError::Precondition(u) | SkillError::Verify(u) => Stop::Failed(u),
-            SkillError::Choose(c) => Stop::Choose(c),
+            SkillError::Choose(c) => Stop::Failed(c.question),
             SkillError::Timeout => {
                 Stop::Failed(UserText("That took too long, so I stopped.".into()))
             }
@@ -201,20 +197,27 @@ impl Executor<'_> {
                     break;
                 }
                 Err(Stop::Failed(why)) => return self.fail(run, i, why),
-                // Running the plan again would repeat the steps before this one.
-                Err(Stop::Choose(choice)) if i > 0 => return self.fail(run, i, choice.question),
-                Err(Stop::Choose(choice)) => {
-                    self.send(TaskEvent::Choose {
-                        task: run.id,
-                        line: i,
-                        choice,
-                    });
-                    self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
-                    return;
-                }
             }
         }
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));
+    }
+
+    fn look(
+        &self,
+        run: &TaskRun,
+        i: usize,
+        skill: &dyn Skill,
+        args: &Args,
+        ctx: &Ctx,
+    ) -> Result<(Precheck, Preview), Stop> {
+        look(skill, args, ctx).map_err(|e| match e {
+            // After a later step, running the plan again would repeat the ones before it.
+            LookError::Skill(SkillError::Choose(choice)) if i == 0 => {
+                self.fail_with(run, i, choice.question.clone(), Some(choice));
+                Stop::Quiet
+            }
+            e => e.into(),
+        })
     }
 
     pub(super) fn previewing(&self) -> bool {
@@ -246,7 +249,7 @@ impl Executor<'_> {
     ) -> Result<Option<String>, Stop> {
         let none = HeldLocks::none();
         let ctx = self.ctx(run, &none, Instant::now() + timeout);
-        let (precheck, preview) = look(skill, args, &ctx)?;
+        let (precheck, preview) = self.look(run, i, skill, args, &ctx)?;
         let print = self.fingerprint(&precheck, &preview);
         let asks = match judge(run, prov, i, m, args, &precheck, &preview, print)? {
             Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
@@ -259,10 +262,15 @@ impl Executor<'_> {
     }
 
     pub(super) fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
+        self.fail_with(run, line, why, None);
+    }
+
+    fn fail_with(&self, run: &TaskRun, line: usize, why: UserText, choice: Option<Box<Choice>>) {
         self.send(TaskEvent::Failed {
             task: run.id,
             line,
             why,
+            choice,
         });
         self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
     }
@@ -401,8 +409,13 @@ impl Executor<'_> {
         let mut shown_before = false;
         let mut changed = None;
         loop {
-            let (precheck, preview) =
-                look(skill, args, &self.ctx(run, &none, Instant::now() + timeout))?;
+            let (precheck, preview) = self.look(
+                run,
+                i,
+                skill,
+                args,
+                &self.ctx(run, &none, Instant::now() + timeout),
+            )?;
             let fingerprint = self.fingerprint(&precheck, &preview);
             let gate = judge(
                 run,
@@ -834,11 +847,32 @@ fn judge(
     ))
 }
 
-fn look(skill: &dyn Skill, args: &Args, ctx: &Ctx) -> Result<(Precheck, Preview), Stop> {
+/// Why a look at a step stopped it.
+enum LookError {
+    Skill(SkillError),
+    NotNow(UserText),
+}
+
+impl From<LookError> for Stop {
+    fn from(e: LookError) -> Self {
+        match e {
+            LookError::Skill(e) => e.into(),
+            LookError::NotNow(why) => Stop::Failed(why),
+        }
+    }
+}
+
+impl From<SkillError> for LookError {
+    fn from(e: SkillError) -> Self {
+        LookError::Skill(e)
+    }
+}
+
+fn look(skill: &dyn Skill, args: &Args, ctx: &Ctx) -> Result<(Precheck, Preview), LookError> {
     let precheck = skill.check(args, ctx)?;
     if !precheck.ok {
         let why = precheck.warnings.first().cloned();
-        return Err(Stop::Failed(
+        return Err(LookError::NotNow(
             why.unwrap_or_else(|| UserText("I can't do that right now.".into())),
         ));
     }

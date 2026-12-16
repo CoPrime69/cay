@@ -68,6 +68,7 @@ fn layouts_are_read_from_plain_words() {
             "move this window to the other monitor",
             &[("this", None, Some(Other))],
         ),
+        ("put it on the left", &[("this", Some(L), None)]),
         (
             "put slack in the top right corner",
             &[("slack", Some(part(3, 0, 3, 3)), None)],

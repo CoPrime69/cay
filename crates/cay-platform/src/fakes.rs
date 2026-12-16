@@ -1416,6 +1416,8 @@ pub struct ShellState {
     pub folders: HashMap<KnownFolder, PathBuf>,
     pub integrity: Integrity,
     pub notif: NotifState,
+    /// Seconds into the day.
+    pub time: u32,
 }
 
 impl Default for ShellState {
@@ -1426,6 +1428,7 @@ impl Default for ShellState {
             folders: HashMap::new(),
             integrity: Integrity::Medium,
             notif: NotifState::AcceptsNotifications,
+            time: 0,
         }
     }
 }
@@ -1455,6 +1458,10 @@ impl Shell for FakeShell {
     fn notification_state(&self) -> Result<NotifState> {
         self.log.query("notification_state")?;
         Ok(self.state().notif)
+    }
+
+    fn time_of_day(&self) -> u32 {
+        self.state().time
     }
 
     fn installed_apps(&self) -> Result<Vec<InstalledApp>> {

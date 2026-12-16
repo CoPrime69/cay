@@ -105,6 +105,17 @@ impl Catalogue {
     }
 }
 
+impl Catalogue {
+    /// The one thing a launch of these words opened, once any question was answered.
+    pub fn opened(&self, asked: &str, p: &Platform) -> Option<Found> {
+        let mut hits = self.find(asked, p).ok()?;
+        if hits.is_empty() {
+            hits = self.find(split_account(asked)?.0, p).ok()?;
+        }
+        hits.into_iter().next()
+    }
+}
+
 /// Opens an installed app or game, on the account asked for where its launcher has several. The name is
 /// only ever looked up in the installed lists, so no text can become a path, a URL or a command.
 #[derive(Default)]

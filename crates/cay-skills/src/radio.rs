@@ -11,6 +11,31 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
+/// Reads "turn off the Wi-Fi" in any order: which radio, on or off, and which word said so, counted
+/// from 0. `None` for a line that says anything more.
+pub fn parse(text: &str) -> Option<(RadioKind, bool, usize)> {
+    const REST: &[&str] = &[
+        "turn", "switch", "put", "the", "my", "please", "do", "karo", "kar", "back", "fi",
+    ];
+    let (mut kind, mut on) = (None, None);
+    let mut last = String::new();
+    for (i, word) in text.split_whitespace().enumerate() {
+        let word = word.to_lowercase().replace(['-', '.', ',', '!', '?'], "");
+        match word.as_str() {
+            "wifi" | "wi" if kind.is_none() => kind = Some(RadioKind::Wifi),
+            "bluetooth" if kind.is_none() => kind = Some(RadioKind::Bluetooth),
+            "on" | "chalu" | "enable" if on.is_none() => on = Some((true, i)),
+            "off" | "band" | "disable" if on.is_none() => on = Some((false, i)),
+            "fi" if last != "wi" => return None,
+            w if REST.contains(&w) => {}
+            _ => return None,
+        }
+        last = word;
+    }
+    let (on, at) = on?;
+    Some((kind?, on, at))
+}
+
 /// Switches one radio.
 pub struct Switch(pub RadioKind);
 
@@ -154,6 +179,29 @@ mod tests {
     }
 
     const KINDS: [RadioKind; 2] = [RadioKind::Wifi, RadioKind::Bluetooth];
+
+    #[test]
+    fn a_switch_is_read_in_any_order_and_nothing_more_is() {
+        for (text, want) in [
+            ("turn Wi-Fi off", (RadioKind::Wifi, false, 2)),
+            ("Turn off the wifi.", (RadioKind::Wifi, false, 1)),
+            ("wi fi on please", (RadioKind::Wifi, true, 2)),
+            ("bluetooth band karo", (RadioKind::Bluetooth, false, 1)),
+            ("enable my Bluetooth", (RadioKind::Bluetooth, true, 0)),
+        ] {
+            assert_eq!(parse(text), Some(want), "{text}");
+        }
+        for text in [
+            "is wifi on",
+            "don't turn wifi off",
+            "turn wifi and bluetooth off",
+            "turn off the lights",
+            "wifi",
+            "",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn looking_switches_nothing() {
