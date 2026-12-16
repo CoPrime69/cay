@@ -3,19 +3,14 @@
 //! What comes back is a command like any other, and is never stored or used to train a model, which
 //! OpenAI's terms forbid (docs/architecture.md, "Cloud speech").
 
-use std::io;
 use std::time::Duration;
 
 use cay_core::speech::Spoken;
-use cay_platform::{PlatformError, Secret, Secrets, wipe};
+use cay_platform::{Secret, wipe};
 use serde::Deserialize;
 use ureq::Agent;
 use ureq::http::HeaderValue;
 
-/// The user's key in Windows Credential Manager, the only place Cay keeps it.
-const KEY: &str = "Cay/openai_key";
-/// The variable `cay openai-key save` copies the key from, so it is never on a command line.
-pub const KEY_VARIABLE: &str = "OPENAI_API_KEY";
 const OPENAI: &str = "https://api.openai.com";
 const MODEL: &str = "gpt-transcribe";
 const CONNECT: Duration = Duration::from_secs(2); // (est.)
@@ -194,49 +189,9 @@ fn form(spoken: Spoken, wav: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The saved key; `None` too when Credential Manager can't be read.
-pub fn key(secrets: &dyn Secrets) -> Option<Secret> {
-    secrets.get(KEY).ok().flatten()
-}
-
-/// Saves the user's key. One that could not be a key is refused, and the old one stays.
-pub fn save_key(secrets: &dyn Secrets, key: &str) -> io::Result<()> {
-    let key = key.trim();
-    if !key.starts_with("sk-") || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::other("that doesn't look like an OpenAI API key"));
-    }
-    secrets
-        .put(KEY, &Secret(key.as_bytes().to_vec()))
-        .map_err(io::Error::other)
-}
-
-/// Deletes the key; nothing to delete is fine.
-pub fn forget_key(secrets: &dyn Secrets) -> io::Result<()> {
-    match secrets.delete(KEY) {
-        Ok(()) | Err(PlatformError::NotFound) => Ok(()),
-        Err(e) => Err(io::Error::other(e)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use cay_platform::fakes;
-
     use super::*;
-
-    #[test]
-    fn a_key_is_kept_until_it_is_forgotten_and_junk_never_replaces_it() {
-        let secrets = fakes::platform().1.secrets;
-        assert!(key(&secrets).is_none());
-        save_key(&secrets, "  sk-abc_123\r\n").unwrap();
-        for junk in ["", "my key", "sk-a b", "sk-a\r\nX-Other: 1"] {
-            assert!(save_key(&secrets, junk).is_err(), "{junk}");
-        }
-        assert_eq!(key(&secrets), Some(Secret(b"sk-abc_123".to_vec())));
-        forget_key(&secrets).unwrap();
-        forget_key(&secrets).unwrap();
-        assert!(key(&secrets).is_none());
-    }
 
     #[test]
     fn the_form_holds_the_clip_whole_and_only_fixed_words() {

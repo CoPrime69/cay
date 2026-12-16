@@ -18,6 +18,7 @@ use cay_skill_api::ids::{CardId, TaskId};
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
+use crate::keys::Provider;
 use crate::settings::{Link, State, Which};
 use crate::strings::{self, s};
 
@@ -211,9 +212,9 @@ pub enum UiCommand {
     DefaultHotkeys,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
-    /// The user's OpenAI key, for Credential Manager.
-    SaveKey(Secret),
-    ForgetKey,
+    /// One of the user's keys, for Credential Manager.
+    SaveKey(Provider, Secret),
+    ForgetKey(Provider),
     Open(Link),
     /// The stop button.
     Stop,
@@ -243,8 +244,8 @@ impl fmt::Debug for UiCommand {
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
             Self::SetMic(_) => "SetMic",
-            Self::SaveKey(_) => "SaveKey",
-            Self::ForgetKey => "ForgetKey",
+            Self::SaveKey(..) => "SaveKey",
+            Self::ForgetKey(_) => "ForgetKey",
             Self::Open(_) => "Open",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",

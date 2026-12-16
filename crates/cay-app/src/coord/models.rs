@@ -36,8 +36,9 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, UserText};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
-use crate::cloud::{self, Cloud, Refused};
+use crate::cloud::{Cloud, Refused};
 use crate::install::{Installed, Layout, Manifest, Verified};
+use crate::keys::{self, Provider};
 
 /// How long a route may take once its stream starts, on the GPU and on the CPU, where the first
 /// request also reads the whole prefix (est.).
@@ -650,7 +651,7 @@ impl Host<'_> {
     /// Sends the audio to OpenAI on a thread of its own. It needs no child, so nothing is woken for it;
     /// the press already warmed the router.
     fn ask_cloud(&mut self, ask: SpeechAsk, now: Instant) {
-        let Some(key) = cloud::key(self.secrets) else {
+        let Some(key) = keys::get(self.secrets, Provider::OpenAi) else {
             return self.cloud_done(ask, Err(Refused::NoKey), now);
         };
         let (id, spoken, clip) = (ask.id, ask.spoken, wav(&ask.samples));

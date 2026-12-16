@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod fetch;
 pub mod install;
 pub mod island;
+pub mod keys;
 pub mod prefs;
 pub mod routines;
 pub mod settings;

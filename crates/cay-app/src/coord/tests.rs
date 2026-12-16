@@ -1649,18 +1649,24 @@ fn a_shortcut_another_app_holds_leaves_the_old_one_working() {
 fn a_saved_key_turns_nothing_on_and_removing_it_turns_cloud_speech_off() {
     let mut h = start(Vec::new());
     h.ui(UiCommand::OpenSettings);
-    h.ui(UiCommand::SaveKey(Secret(b"hunter2".to_vec())));
+    h.ui(UiCommand::SaveKey(
+        Provider::OpenAi,
+        Secret(b"hunter2".to_vec()),
+    ));
     let state = h.settings().unwrap();
-    assert!(!state.key_saved && state.trouble.is_some());
-    h.ui(UiCommand::SaveKey(Secret(b" sk-test \r\n".to_vec())));
+    assert!(state.keys.is_empty() && state.trouble.is_some());
+    h.ui(UiCommand::SaveKey(
+        Provider::OpenAi,
+        Secret(b" sk-test \r\n".to_vec()),
+    ));
     let state = h.settings().unwrap();
-    assert!(state.key_saved && !state.switches.cloud);
+    assert!(state.keys == [Provider::OpenAi] && !state.switches.cloud);
     assert_eq!(state.trouble, None);
     h.ui(UiCommand::ToggleCloud);
     assert!(h.settings().unwrap().switches.cloud);
-    h.ui(UiCommand::ForgetKey);
+    h.ui(UiCommand::ForgetKey(Provider::OpenAi));
     let state = h.settings().unwrap();
-    assert!(!state.key_saved && !state.switches.cloud);
+    assert!(state.keys.is_empty() && !state.switches.cloud);
 }
 
 #[test]

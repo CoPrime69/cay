@@ -19,6 +19,7 @@ use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Build, Layout, Manifest, Pinned, SpeechPins, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
+use cay_app::keys::{self, Provider};
 use cay_app::skills::{Places, builtin};
 use cay_app::strings::{self, s};
 use cay_core::model::ModelCfg;
@@ -1115,7 +1116,7 @@ fn openai(
 }
 
 fn with_key(f: &Fakes) {
-    cay_app::cloud::save_key(&f.secrets, SAVED_KEY).unwrap();
+    keys::save(&f.secrets, Provider::OpenAi, SAVED_KEY).unwrap();
 }
 
 #[test]

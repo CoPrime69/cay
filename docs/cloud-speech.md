@@ -29,10 +29,10 @@ From PowerShell, in Cay's folder, with the variable gone when you close the wind
 
 ```powershell
 $env:OPENAI_API_KEY = (New-Object PSCredential 'key', (Read-Host 'OpenAI API key' -AsSecureString)).GetNetworkCredential().Password
-.\cay.exe openai-key save
+.\cay.exe key save openai
 ```
 
-`cay openai-key remove` deletes it, and `--cloud-speech on` or `off` counts for that run only.
+`cay key remove openai` deletes it, and `--cloud-speech on` or `off` counts for that run only.
 
 ## When it can't
 
