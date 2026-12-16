@@ -12,6 +12,10 @@ use crate::types::{Key, Mods};
 #[derive(Clone, Default, PartialEq)]
 pub struct Scene {
     pub version: u64,
+    /// A few words for the top row, such as "Quick question".
+    pub status: String,
+    /// A quiet note at its right, such as "step 2 of 4".
+    pub hint: String,
     pub view: View,
 }
 

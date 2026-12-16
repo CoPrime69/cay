@@ -36,6 +36,8 @@ fn debug_output_leaves_out_what_the_user_saw_or_kept() {
             "{:?}",
             Scene {
                 version: 1,
+                status: "WhatsApp Mom".into(),
+                hint: "WhatsApp Mom".into(),
                 view: View::Thinking {
                     transcript: "WhatsApp Mom".into(),
                 },
