@@ -40,6 +40,7 @@ pub const TRAY_QUIT: u32 = 2;
 pub const TRAY_PREVIEW: u32 = 3;
 pub const TRAY_AGENTS: u32 = 4;
 pub const TRAY_ENGLISH: u32 = 5;
+pub const TRAY_CLOUD: u32 = 6;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub struct Switches {
     pub agents: bool,
     /// The user speaks only English to Cay, never Hinglish.
     pub english: bool,
+    /// OpenAI hears the user's commands, on the user's own key.
+    pub cloud: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
 }
@@ -65,6 +68,7 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
         item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
         item(TRAY_ENGLISH, strings::TRAY_ENGLISH, on.english),
+        item(TRAY_CLOUD, strings::TRAY_CLOUD, on.cloud),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ]
 }
@@ -189,6 +193,7 @@ pub enum UiCommand {
     ToggleAgents,
     /// The tray's English only item.
     ToggleEnglish,
+    ToggleCloud,
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -210,6 +215,7 @@ impl fmt::Debug for UiCommand {
             Self::TogglePreview => "TogglePreview",
             Self::ToggleAgents => "ToggleAgents",
             Self::ToggleEnglish => "ToggleEnglish",
+            Self::ToggleCloud => "ToggleCloud",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -556,6 +562,7 @@ impl Island {
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
             IslandInput::Tray(TRAY_ENGLISH) => out.push(Effect::Send(UiCommand::ToggleEnglish)),
+            IslandInput::Tray(TRAY_CLOUD) => out.push(Effect::Send(UiCommand::ToggleCloud)),
             IslandInput::Tray(_) => {}
         }
         self.settle(now, &mut out);
