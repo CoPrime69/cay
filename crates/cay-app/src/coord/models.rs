@@ -10,14 +10,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use std::{fs, thread};
 
 use cay_core::gpu::{
     self, Action, CallKind, GpuOutcome, GpuQueue, GpuRequest, PARTIAL_CADENCE, ReqId,
 };
 use cay_core::grammar::{LocalNow, Mode, Request, build};
-use cay_core::llm::{CancelToken, ChatRequest, ChildClient, StopReason};
+use cay_core::llm::{CancelToken, ChatRequest, ChildClient, Completion, StopReason};
 use cay_core::model::{
     Child, Command, Component, Driver, Event, Lifecycle, Line, Machine, ModelCfg, Placement,
     WakeReason,
@@ -29,7 +29,7 @@ use cay_core::skills::SkillRegistry;
 use cay_core::speech::names::english_words;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
 use cay_core::speech::{Spoken, has_devanagari, trim_window, wav};
-use cay_platform::{LaunchSpec, PipeHandle, Platform, Secrets};
+use cay_platform::{Crypto, LaunchSpec, PipeHandle, Platform, Secrets};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
@@ -37,13 +37,16 @@ use cay_skill_api::text::{Transcript, UserText};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use crate::cloud::{Cloud, Refused};
-use crate::install::{Installed, Layout, Manifest, Verified};
+use crate::install::{Build, Installed, Layout, Manifest, Verified};
 use crate::keys::{self, Provider};
 
-/// How long a route may take once its stream starts, on the GPU and on the CPU, where the first
-/// request also reads the whole prefix (est.).
+/// How long a route may take once its stream starts, on the GPU and on the CPU (est.).
 const ROUTE_ON_GPU: Duration = Duration::from_secs(5);
 const ROUTE_ON_CPU: Duration = Duration::from_secs(30);
+/// How long the CPU may take to read the prefix, the first time only: 37 s on the test laptop.
+const PREFIX_ON_CPU: Duration = Duration::from_secs(300);
+/// How long the server may take to write or read a saved prefix of about 140 MB (est.).
+const SAVED_LIMIT: Duration = Duration::from_secs(30);
 /// How long one window of up to 30 s may take to decode, on the GPU and on the CPU (est.).
 const HEAR_ON_GPU: Duration = Duration::from_secs(10);
 const HEAR_ON_CPU: Duration = Duration::from_secs(60);
@@ -253,6 +256,7 @@ fn run(
         stt: None,
         cloud: setup.cloud,
         secrets: &*platform.secrets,
+        crypto: &*platform.crypto,
         clouds: HashMap::new(),
         hears_waiting: VecDeque::new(),
         hears: HashMap::new(),
@@ -306,7 +310,7 @@ fn run(
 /// What a request sends. Owned, so its stream can run on a thread of its own.
 enum Body {
     /// Reads the prefix into the child's cache, so every route finds it there.
-    Prefix(Arc<str>),
+    Prefix(Arc<str>, Option<Saved>),
     /// One press's audio as a WAV file.
     Transcript(Spoken, Vec<u8>),
     Route {
@@ -319,7 +323,7 @@ enum Body {
 impl Body {
     fn chat(&self) -> ChatRequest<'_> {
         match self {
-            Body::Prefix(prefix) => ChatRequest::slot_build(prefix),
+            Body::Prefix(prefix, _) => ChatRequest::slot_build(prefix),
             Body::Transcript(spoken, wav) => ChatRequest::final_transcript(*spoken, wav),
             Body::Route {
                 prefix,
@@ -331,6 +335,36 @@ impl Body {
                 suffix,
                 grammar: None,
             } => ChatRequest::route_free(prefix, suffix),
+        }
+    }
+}
+
+/// The file that keeps a prefix the CPU has read, so it is read once and not at every load. It holds
+/// nothing the user said.
+struct Saved {
+    dir: PathBuf,
+    name: String,
+}
+
+impl Saved {
+    /// Puts it into a server that just loaded. `false` when there is none or the server refuses it.
+    fn restore(&self, client: &ChildClient) -> bool {
+        self.dir.join(&self.name).is_file() && client.slot_restore(&self.name, SAVED_LIMIT).is_ok()
+    }
+
+    /// Keeps what the server has just read, under its name only once it is whole, and deletes those of
+    /// other models and prefixes. If any of it fails, the next load reads the prefix again.
+    fn save(&self, client: &ChildClient) {
+        let part = format!("{}.part", self.name);
+        if client.slot_save(&part, SAVED_LIMIT).is_err()
+            || fs::rename(self.dir.join(&part), self.dir.join(&self.name)).is_err()
+        {
+            return;
+        }
+        for other in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if other.file_name() != *self.name {
+                let _ = fs::remove_file(other.path());
+            }
         }
     }
 }
@@ -441,6 +475,7 @@ struct Host<'p> {
     stt: Option<SttLink>,
     cloud: Cloud,
     secrets: &'p dyn Secrets,
+    crypto: &'p dyn Crypto,
     /// Audio OpenAI has, kept for Srota in case no words come back.
     clouds: HashMap<u64, SpeechAsk>,
     /// Audio waiting for Srota to load.
@@ -1067,18 +1102,38 @@ impl Host<'_> {
             self.plain_prefix.clone()
         };
         self.prefix_of.insert(child, prefix.clone());
+        let on_cpu = self.placement(child) == Placement::Cpu;
+        let saved = (on_cpu && child == Child::SmallRouter)
+            .then(|| self.saved(&prefix))
+            .flatten();
         let req = GpuRequest::new(
             CallKind::SlotBuild,
             false,
             None,
-            Arc::new(Body::Prefix(prefix)),
-            self.deadline(child),
+            Arc::new(Body::Prefix(prefix, saved)),
+            if on_cpu { PREFIX_ON_CPU } else { ROUTE_ON_GPU },
             child,
             self.grant.clone(),
         );
         let (id, actions) = self.queue.submit(req, now);
         self.prefix_reads.insert(id, child);
         self.todo.extend(actions);
+    }
+
+    /// Where the small router's reading of this prefix is kept. The name changes with the model, the build
+    /// and the prefix, since the file is of use to no others.
+    fn saved(&self, prefix: &str) -> Option<Saved> {
+        let of = [
+            &self.manifest.small_router.sha256,
+            &self.manifest.build_marker(Build::Cpu),
+            prefix,
+        ]
+        .join("\n");
+        let hash = self.crypto.sha256(&mut of.as_bytes()).ok()?;
+        Some(Saved {
+            dir: self.layout.slots(),
+            name: hash.iter().map(|b| format!("{b:02x}")).collect(),
+        })
     }
 
     fn deadline(&self, child: Child) -> Duration {
@@ -1175,6 +1230,18 @@ impl Host<'_> {
                     text: String::new(),
                     margin: 0.0,
                 };
+                let saved = match &*body {
+                    Body::Prefix(_, saved) => saved.as_ref(),
+                    _ => None,
+                };
+                if saved.is_some_and(|s| s.restore(&client)) {
+                    let outcome = GpuOutcome::Done(Completion {
+                        stop: StopReason::Length,
+                        timings: None,
+                    });
+                    let _ = tx.send(Inner::Stream { id, outcome, reply });
+                    return;
+                }
                 let mut first = true;
                 let req = body.chat();
                 let outcome = gpu::run(&client, &req, deadline, &cancel, &mut |c| {
@@ -1186,6 +1253,9 @@ impl Host<'_> {
                     }
                     reply.text.push_str(&c.text.0);
                 });
+                if let (Some(saved), GpuOutcome::Done(_)) = (saved, &outcome) {
+                    saved.save(&client);
+                }
                 let _ = tx.send(Inner::Stream { id, outcome, reply });
             });
         if spawned.is_err() {
@@ -1231,7 +1301,14 @@ impl Host<'_> {
         }
         if let Some(child) = self.prefix_reads.remove(&id) {
             // A child that went keeps nothing here; `sync_children` and the probe decide about it.
-            if outcome != GpuOutcome::ChildGone && self.watched.contains_key(&child) {
+            if outcome == GpuOutcome::ChildGone || !self.watched.contains_key(&child) {
+                return;
+            }
+            if matches!(outcome, GpuOutcome::Aborted { .. }) {
+                // Stopping a command doesn't stop this: the next one would only wait for it again, and the
+                // server goes on from where it was.
+                self.read_prefix(child, now);
+            } else {
                 self.loaded.insert(child);
             }
             return;
