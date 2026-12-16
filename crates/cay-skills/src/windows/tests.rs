@@ -122,6 +122,7 @@ fn other_commands_are_left_alone() {
         "split the bill with Anna",
         "split screen",
         "make it fullscreen",
+        "open chrome, go to the news site, find today's match and play it fullscreen",
         "make this full screen",
         "",
     ] {

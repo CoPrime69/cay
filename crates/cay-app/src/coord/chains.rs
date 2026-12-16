@@ -8,22 +8,24 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cay_core::router::l0::{Context, L0Result, route};
 use cay_core::sched::SchedCmd;
 use cay_platform::{NotifState, Platform, WindowId};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args, PICKED};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId};
+use cay_skill_api::manifest::SideEffect;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{Choice, ChoiceOption, RadioKind};
-use cay_skill_api::text::UserText;
-use cay_skills::apps::{Catalogue, inside};
+use cay_skill_api::text::{Transcript, UserText};
+use cay_skills::apps::{Catalogue, Found, inside};
 use cay_skills::{names, radio, windows};
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 
 use super::models::ToModels;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
-use crate::chains::{Step, When};
+use crate::chains::{Step, When, joined};
 use crate::island::UiEvent;
 use crate::strings::{self, s};
 
@@ -153,6 +155,22 @@ pub(super) fn own_plan(text: &str) -> Option<Plan> {
         let from = launch_at(&words)?;
         (APP_LAUNCH, "app", said(from), from, words.len())
     };
+    one_line(t, skill, arg, value, from, to)
+}
+
+fn launch_plan(t: Transcript, name: String, from: usize, to: usize) -> Option<Plan> {
+    one_line(t, APP_LAUNCH, "app", ArgValue::Text(name), from, to)
+}
+
+/// A plan of one skill with one argument, which the words from `from` to `to` gave.
+fn one_line(
+    t: Transcript,
+    skill: &str,
+    arg: &str,
+    value: ArgValue,
+    from: usize,
+    to: usize,
+) -> Option<Plan> {
     let span = t.span(u16::try_from(from + 1).ok()?, u16::try_from(to).ok()?)?;
     let arg_value = Arg::new(value, ArgProvenance::Transcript(span))?;
     let mut args = Args::default();
@@ -196,6 +214,80 @@ fn launch_at(words: &[&str]) -> Option<usize> {
 }
 
 impl Coord {
+    /// The plan of "play <name>" or "start <name>" for a game that is installed. Music and videos are played
+    /// too, so any other name is no game's.
+    pub(super) fn game_plan(&self, text: &str) -> Option<Plan> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let verb = words.first()?.to_lowercase();
+        if !matches!(verb.as_str(), "play" | "start" | "run") || words.len() < 2 {
+            return None;
+        }
+        let name = words[1..].join(" ");
+        let hits = self.chains.apps.find(&name, &self.platform).ok()?;
+        let all_games = hits.iter().all(|f| matches!(f, Found::Title(_)));
+        (all_games && !hits.is_empty())
+            .then(|| launch_plan(transcript(text), name, 1, words.len()))
+            .flatten()
+    }
+
+    /// Whether the rules missed a line, or took all of it for the name of one app that isn't there:
+    /// "open Word and Excel".
+    pub(super) fn opens_nothing(&self, found: &L0Result) -> bool {
+        match found {
+            L0Result::Miss => true,
+            L0Result::Plan(p) => !p.lines.iter().all(|l| self.is_there(l)),
+            _ => false,
+        }
+    }
+
+    /// A launch of nothing installed may mean a site, which a model can tell.
+    fn is_there(&self, l: &PlanLine) -> bool {
+        let name = l.args.text("app").filter(|_| *l.skill.0 == *APP_LAUNCH);
+        name.is_none_or(|n| self.chains.apps.opened(n, &self.platform).is_some())
+    }
+
+    /// What a line the rules missed still says with no model: an installed game to play, or several plain
+    /// commands. Every one of those must be one Cay knows that stays on this PC, or none runs and the
+    /// whole line goes to a model. Returns whether it took the line.
+    pub(super) fn plain_commands(&mut self, text: &str, now: Instant) -> bool {
+        if let Some(plan) = self.game_plan(text) {
+            let by = By::User(Some(text.to_owned()));
+            self.submit_for(plan, self.target, by, now);
+            return true;
+        }
+        let Some(lines) = joined(text) else {
+            return false;
+        };
+        if !lines.iter().all(|l| self.is_plain(l)) {
+            return false;
+        }
+        let step = |line| Step {
+            line,
+            when: When::Next,
+        };
+        self.start_chain(lines.into_iter().map(step).collect(), now);
+        true
+    }
+
+    fn is_plain(&self, line: &str) -> bool {
+        let plan = own_plan(line).or_else(|| self.game_plan(line)).or_else(|| {
+            let ctx = Context::default();
+            let found = route(&transcript(line), &self.rules, &self.aliases, &ctx);
+            match self.without_model(line, found, false) {
+                L0Result::Plan(plan) => Some(plan),
+                _ => None,
+            }
+        });
+        plan.is_some_and(|p| {
+            p.lines.iter().all(|l| {
+                let m = self.registry.manifests().get(&l.skill.0);
+                let stays =
+                    m.is_some_and(|m| m.side_effect.is_some_and(|s| s <= SideEffect::LocalWrite));
+                stays && self.is_there(l)
+            })
+        })
+    }
+
     /// Begins a line of joined commands, after asking about a "later" that says no more.
     pub(super) fn start_chain(&mut self, steps: Vec<Step>, now: Instant) {
         let Some(i) = steps.iter().position(|s| s.when == When::Later) else {
