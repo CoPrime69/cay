@@ -22,6 +22,7 @@ use cay_app::install::{Build, Layout, Manifest, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
 use cay_core::model::ModelCfg;
+use cay_core::speech::is_silent;
 use cay_platform::fakes;
 use cay_platform::{HotkeyEvent, InstalledApp, Processes};
 use cay_platform_windows::{WinCrypto, WinGpu, WinProcesses};
@@ -52,7 +53,13 @@ fn data_folder(manifest: &Manifest) -> Layout {
     link(&var("CAY_VOICE_MMPROJ"), &layout.model(&speech.mmproj.file));
     link(
         &var("CAY_VOICE_ROUTER"),
-        &layout.model(&manifest.router.file),
+        &layout.model(
+            &manifest
+                .merged_router
+                .as_ref()
+                .unwrap_or(&manifest.router)
+                .file,
+        ),
     );
     for (pin, name) in speech
         .xlit
@@ -94,8 +101,8 @@ fn frames(path: &Path) -> Vec<[i16; 320]> {
         .collect()
 }
 
-/// What the island showed after one release, with the time to the command's first outcome.
-fn wait_outcome(ui: &Receiver<UiEvent>, released: Instant) -> (String, String, Duration) {
+/// What the island showed after one command, with the time from `since` to its first outcome.
+fn wait_outcome(ui: &Receiver<UiEvent>, since: Instant) -> (String, String, Duration) {
     let mut words = String::new();
     loop {
         let e = ui.recv_timeout(Duration::from_secs(180)).unwrap();
@@ -109,15 +116,14 @@ fn wait_outcome(ui: &Receiver<UiEvent>, released: Instant) -> (String, String, D
             UiEvent::Note(line) => format!("note: {line}"),
             _ => continue,
         };
-        return (words, outcome, released.elapsed());
+        return (words, outcome, since.elapsed());
     }
 }
 
 #[test]
 #[ignore = "needs the models, a GPU and the variables above"]
 fn a_clip_runs_as_a_command_on_the_real_models() {
-    let mut manifest = Manifest::shipped();
-    manifest.merged_router = None;
+    let manifest = Manifest::shipped();
     let layout = data_folder(&manifest);
     let (mut platform, f) = fakes::platform();
     platform.processes = Box::new(WinProcesses);
@@ -169,21 +175,35 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
         let clip = frames(Path::new(path));
         f.hotkeys.state().events.send(HotkeyEvent::Down(main));
         f.hotkeys.state().events.send(HotkeyEvent::Up(main));
-        for frame in &clip {
-            f.audio.state().mic.send(*frame);
-        }
-        for _ in 0..60 {
-            f.audio.state().mic.send([0; 320]);
-        }
-        let released = Instant::now();
-        let (words, outcome, took) = wait_outcome(&ui, released);
+        let spoken = clip
+            .iter()
+            .rposition(|frame| !is_silent(frame))
+            .map_or(0, |last| last + 1);
+        // At the pace a microphone gives them, so work begun in a pause overlaps it as it would live.
+        let play = |frames: &[[i16; 320]]| {
+            let start = Instant::now();
+            for (n, frame) in (1..).zip(frames) {
+                let due = start + n * Duration::from_millis(20);
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                f.audio.state().mic.send(*frame);
+            }
+        };
+        play(&clip[..spoken]);
+        let last_word = Instant::now();
+        let (words, outcome, took) = thread::scope(|scope| {
+            scope.spawn(|| play(&[[0; 320]; 60]));
+            wait_outcome(&ui, last_word)
+        });
         println!(
-            "#{round}: heard {words:?}; {outcome}; {} ms from stop",
+            "#{round}: heard {words:?}; {outcome}; {} ms after the last word",
             took.as_millis()
         );
         assert!(!words.is_empty(), "no transcript");
-        // The skill's work is against fakes; only its first step matters here.
+        // The skill's work is against fakes; only its first step matters here, and a card it leaves open
+        // would take the next command's words.
         thread::sleep(Duration::from_secs(1));
+        cmd.send(UiCommand::Stop).unwrap();
+        thread::sleep(Duration::from_millis(300));
         while ui.try_recv().is_ok() {}
     }
     let pids: Vec<u32> = WinProcesses

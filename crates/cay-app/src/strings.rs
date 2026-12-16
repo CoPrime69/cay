@@ -47,6 +47,7 @@ keys! {
     TRAY_OPEN = "tray_open",
     TRAY_PREVIEW = "tray_preview",
     TRAY_AGENTS = "tray_agents",
+    TRAY_ENGLISH = "tray_english",
     TRAY_QUIT = "tray_quit",
     AGENT_ASKS = "agent_asks",
     ROUTINE_SAVED = "routine_saved",

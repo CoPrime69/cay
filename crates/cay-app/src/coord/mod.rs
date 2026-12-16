@@ -5,6 +5,7 @@
 
 mod agents;
 mod capture;
+mod early;
 pub mod models;
 mod routines;
 mod worker;
@@ -28,7 +29,7 @@ use cay_core::sched::{
 };
 use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
-use cay_core::speech::is_silent;
+use cay_core::speech::{Spoken, is_silent};
 use cay_platform::{
     Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
     WindowId,
@@ -42,7 +43,8 @@ use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
-use self::capture::{Capture, Captured};
+use self::capture::{Capture, Captured, FromMic};
+use self::early::{Ahead, Early};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
 use crate::agents::{Asked, Server, Stand};
@@ -109,7 +111,8 @@ enum By {
 struct Pending {
     target: Option<WindowId>,
     by: By,
-    asked: Instant,
+    /// When, for the timing log. `None`: its time is in the log already.
+    asked: Option<Instant>,
 }
 
 /// When and over which window a press began. A reply begun before a card armed never counts, and the
@@ -200,8 +203,12 @@ pub struct Coord {
     next_route: u64,
     /// The press the microphone is open for.
     capture: Option<(Held, Capture)>,
-    captured_tx: Sender<Captured>,
-    captured: Receiver<Captured>,
+    captured_tx: Sender<FromMic>,
+    captured: Receiver<FromMic>,
+    /// Work begun in a pause of the open capture, and a plan begun that way for the words it gave.
+    early: Option<Early>,
+    ahead: Option<Ahead>,
+    spoken: Spoken,
     /// Presses released, whose audio is on its way here.
     awaiting_audio: HashMap<u64, Held>,
     /// Presses whose audio the model thread is decoding, by its request id.
@@ -296,6 +303,13 @@ impl Coord {
             capture: None,
             captured_tx,
             captured,
+            early: None,
+            ahead: None,
+            spoken: if w.switches.english {
+                Spoken::English
+            } else {
+                Spoken::default()
+            },
             awaiting_audio: HashMap::new(),
             hearing: HashMap::new(),
             finals: HashMap::new(),
@@ -364,7 +378,7 @@ impl Coord {
                 },
                 recv(captured) -> c => {
                     if let Ok(c) = c {
-                        self.on_captured(c, Instant::now());
+                        self.on_mic(c, Instant::now());
                     }
                 },
                 recv(asked) -> a => {
@@ -520,6 +534,13 @@ impl Coord {
                 self.toggle_agents();
                 self.show_switches();
             }
+            UiCommand::ToggleEnglish => {
+                self.spoken = match self.spoken {
+                    Spoken::English => Spoken::HinglishAndEnglish,
+                    Spoken::HinglishAndEnglish => Spoken::English,
+                };
+                self.show_switches();
+            }
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
@@ -545,9 +566,9 @@ impl Coord {
         match m {
             FromModels::Routed { id, result } => {
                 let Some(Pending { target, by, asked }) = self.routing.remove(&id) else {
-                    return;
+                    return self.routed_early(id, result, now);
                 };
-                if let Some(file) = &self.timings {
+                if let (Some(file), Some(asked)) = (&self.timings, asked) {
                     let ok = matches!(result, Routed::Plan(_));
                     timings::log_route(file, now.saturating_duration_since(asked), ok);
                 }
@@ -567,7 +588,7 @@ impl Coord {
             }
             FromModels::Heard { id, result } => {
                 let Some(press) = self.hearing.remove(&id) else {
-                    return;
+                    return self.heard_early(id, result, now);
                 };
                 let line = match result {
                     Decoded::Text(text) if !text.0.trim().is_empty() => {
@@ -609,10 +630,20 @@ impl Coord {
         let Some(press) = self.awaiting_audio.remove(&c.utt) else {
             return;
         };
+        let early = self.take_early(&c);
+        let mut decoded = None;
         let line = match c.audio {
             None => Some(strings::MIC_UNAVAILABLE),
             Some(samples) if is_silent(&samples) => Some(strings::HEARD_NOTHING),
-            Some(samples) => self.hear(samples, press),
+            Some(samples) => match early {
+                Some((id, text)) => {
+                    self.hearing.insert(id, press);
+                    self.show_hearing();
+                    decoded = text.map(|result| FromModels::Heard { id, result });
+                    None
+                }
+                None => self.hear(samples, press),
+            },
         };
         if let Some(line) = line {
             self.say(s(line, &[]));
@@ -624,27 +655,42 @@ impl Coord {
         if line.is_some() {
             self.machine_step(Input::FinalTranscript(press.utt), now);
         }
+        if let Some(decoded) = decoded {
+            self.on_models(decoded, now);
+        }
     }
 
     /// Passes audio on and shows the island thinking, as Enter does for a typed line. Returns the line to
     /// say instead when the model thread is gone.
     fn hear(&mut self, samples: Vec<i16>, press: Held) -> Option<&'static str> {
-        let id = self.next_route;
-        let Some(link) = &self.models else {
+        let Some(id) = self.ask_to_hear(samples, false) else {
             return Some(strings::ERROR_MODELS_UNAVAILABLE);
         };
-        let ask = ToModels::Hear(SpeechAsk { id, samples });
-        if link.tx.send(ask).is_err() {
-            return Some(strings::ERROR_MODELS_UNAVAILABLE);
-        }
-        self.next_route += 1;
         self.hearing.insert(id, press);
+        self.show_hearing();
+        None
+    }
+
+    /// Returns the decode's id; `None` when the model thread is gone.
+    fn ask_to_hear(&mut self, samples: Vec<i16>, early: bool) -> Option<u64> {
+        let id = self.next_route;
+        let ask = SpeechAsk {
+            id,
+            samples,
+            spoken: self.spoken,
+            early,
+        };
+        self.models.as_ref()?.tx.send(ToModels::Hear(ask)).ok()?;
+        self.next_route += 1;
+        Some(id)
+    }
+
+    fn show_hearing(&self) {
         if self.cards.is_empty() {
             self.tell(UiEvent::Thinking {
                 transcript: String::new(),
             });
         }
-        None
     }
 
     pub fn on_task(&mut self, e: TaskEvent, now: Instant) {
@@ -789,6 +835,7 @@ impl Coord {
                     }
                     Output::StopCapture => {
                         self.capture = None;
+                        self.drop_early();
                         self.tell(UiEvent::ListeningEnded);
                     }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
@@ -852,7 +899,7 @@ impl Coord {
     /// why already.
     fn route_utterance(&mut self, u: Utterance, now: Instant) {
         let Some((text, press)) = self.finals.remove(&u.utt) else {
-            return;
+            return self.drop_ahead();
         };
         let to_cards = !self.cards.is_empty();
         if !to_cards {
@@ -864,6 +911,7 @@ impl Coord {
         let focus = std::mem::replace(&mut self.target, press.target);
         self.route_line(&text, press.at, to_cards, now);
         self.target = focus;
+        self.drop_ahead();
     }
 
     /// Esc is a hotkey only while the listening island shows, and is freed the moment it closes.
@@ -893,6 +941,8 @@ impl Coord {
         self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
         self.clear_outlines();
         self.routing.clear();
+        self.early = None;
+        self.ahead = None;
         self.capture = None;
         self.awaiting_audio.clear();
         self.hearing.clear();
@@ -941,22 +991,20 @@ impl Coord {
             self.say_models_unavailable();
             return;
         };
+        let transcript = transcript(text);
+        if let Some(ahead) = self.ahead.take_if(|a| a.transcript == transcript) {
+            return self.use_ahead(ahead, target, by, now);
+        }
         let id = self.next_route;
         let ask = RouteAsk {
             id,
-            transcript: transcript(text),
+            transcript,
             locks: self.sched.model_grant(),
         };
         if link.tx.send(ToModels::Route(ask)).is_ok() {
             self.next_route += 1;
-            self.routing.insert(
-                id,
-                Pending {
-                    target,
-                    by,
-                    asked: now,
-                },
-            );
+            let asked = Some(now);
+            self.routing.insert(id, Pending { target, by, asked });
         } else {
             self.ended(by, unavailable, now);
             self.say_models_unavailable();
@@ -1013,14 +1061,7 @@ impl Coord {
         }
     }
 
-    /// One command's words, typed or said: the rules, then the model router.
-    fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
-        if self.cards.is_empty()
-            && let Some(said) = routine_said(text)
-        {
-            return self.on_routine(said, now);
-        }
-        let transcript = transcript(text);
+    fn by_rules(&self, text: &str, to_cards: bool, now: Instant) -> L0Result {
         let ctx = Context {
             list_pending: self
                 .cards
@@ -1029,7 +1070,17 @@ impl Coord {
             repeatable: !to_cards && self.recent_step(now).is_some(),
             ..Context::default()
         };
-        match route(&transcript, &self.rules, &self.aliases, &ctx) {
+        route(&transcript(text), &self.rules, &self.aliases, &ctx)
+    }
+
+    /// One command's words, typed or said: the rules, then the model router.
+    fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
+        if self.cards.is_empty()
+            && let Some(said) = routine_said(text)
+        {
+            return self.on_routine(said, now);
+        }
+        match self.by_rules(text, to_cards, now) {
             L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
             L0Result::Plan(plan) => {
                 // Whatever comes between a step and "again" makes it mean something else.

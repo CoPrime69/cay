@@ -80,7 +80,8 @@ impl Llama {
     fn answer(&self, stream: TcpStream) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut first = String::new();
-        if reader.read_line(&mut first).is_err() {
+        // A request cancelled before it was sent leaves an empty connection, which asks for nothing.
+        if !matches!(reader.read_line(&mut first), Ok(n) if n > 0) {
             return;
         }
         let mut length = 0;
@@ -888,6 +889,168 @@ fn quiet_after_speech_sends_it_with_no_second_press() {
     a.serve_router_and_srota(&router, &srota);
     assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
     assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+/// Frames at this level, 20 ms each.
+fn mic(a: &App, level: i16, frames: usize) {
+    for _ in 0..frames {
+        a.f.audio.state().mic.send([level; 320]);
+    }
+}
+
+/// What the island showed since the last look. Listening is all it may show in a pause.
+fn only_listening(a: &App) {
+    for e in a.ui.try_iter() {
+        assert!(
+            matches!(
+                e,
+                UiEvent::Listening { .. } | UiEvent::Note(_) | UiEvent::Anchor(_)
+            ),
+            "something showed before the command ended"
+        );
+    }
+}
+
+#[test]
+fn a_pause_gets_the_words_and_the_plan_ready_and_shows_nothing_until_the_end() {
+    let a = speech_app("early", |f| rtx(f, 6));
+    let router = Llama::new(&[Answer::Line("o|4")]);
+    let srota = Llama::new(&[Answer::Line("could you get notepad going")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the plan asked for in the pause", || {
+        router.requests().len() == 1
+    });
+    thread::sleep(Duration::from_millis(200));
+    only_listening(&a);
+    assert!(a.apps_opened().is_empty());
+    mic(&a, 0, 40);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!((srota.requests().len(), router.requests().len()), (1, 1));
+}
+
+#[test]
+fn without_a_gpu_a_pause_waits_for_the_end_before_it_is_decoded() {
+    let a = speech_app("early-cpu", |_| {});
+    let srota = Llama::new(&[Answer::Line("open notepad")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    thread::sleep(Duration::from_secs(1));
+    assert!(srota.requests().is_empty());
+    mic(&a, 0, 40);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(srota.requests().len(), 1);
+}
+
+#[test]
+fn words_after_a_pause_replace_what_was_begun_in_it() {
+    let a = speech_app("early-more", |f| rtx(f, 6));
+    let router = Llama::new(&[Answer::Line("o|4")]);
+    let srota = Llama::new(&[
+        Answer::Line("could you get notepad going"),
+        Answer::Line("open notepad"),
+    ]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the plan asked for in the pause", || {
+        router.requests().len() == 1
+    });
+    mic(&a, 3000, 25);
+    mic(&a, 0, 60);
+    let (shown, result) = a.shown_and_result();
+    assert_eq!(shown, ["", "open notepad"]);
+    assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!((srota.requests().len(), router.requests().len()), (2, 1));
+}
+
+#[test]
+fn a_decode_that_fails_in_the_pause_is_tried_again_at_the_end() {
+    let a = speech_app("early-fails", |f| rtx(f, 6));
+    let router = Llama::new(&[]);
+    let srota = Llama::new(&[Answer::Line(" "), Answer::Line("open notepad")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the decode in the pause", || srota.requests().len() == 1);
+    thread::sleep(Duration::from_millis(200));
+    mic(&a, 0, 40);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+fn a_plan_that_fails_in_the_pause_is_asked_for_again_at_the_end() {
+    let a = speech_app("early-route-fails", |f| rtx(f, 6));
+    let router = Llama::new(&[Answer::Drop, Answer::Line("o|4")]);
+    let srota = Llama::new(&[Answer::Line("could you get notepad going")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the plan asked for in the pause", || {
+        router.requests().len() == 1
+    });
+    thread::sleep(Duration::from_millis(200));
+    only_listening(&a);
+    mic(&a, 0, 40);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!(router.requests().len(), 2);
+}
+
+#[test]
+fn a_stop_in_the_pause_runs_nothing() {
+    let a = speech_app("early-stop", |f| rtx(f, 6));
+    let router = Llama::new(&[Answer::Line("o|4")]);
+    let srota = Llama::new(&[Answer::Line("could you get notepad going")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the plan asked for in the pause", || {
+        router.requests().len() == 1
+    });
+    a.cmd.send(UiCommand::Stop).unwrap();
+    wait_until("the stop", || {
+        a.ui.try_iter().any(|e| matches!(e, UiEvent::Stopped))
+    });
+    mic(&a, 0, 60);
+    thread::sleep(Duration::from_millis(300));
+    assert!(a.apps_opened().is_empty());
+    assert!(
+        !a.ui
+            .try_iter()
+            .any(|e| matches!(e, UiEvent::Progress { .. }))
+    );
+}
+
+#[test]
+fn english_only_tells_srota_so_from_the_next_press() {
+    let a = speech_app("english", |_| {});
+    let srota = Llama::new(&[Answer::Line("open notepad"), Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    assert!(a.result().is_ok());
+    a.cmd.send(UiCommand::ToggleEnglish).unwrap();
+    thread::sleep(cay_core::input::REPRESS_GUARD);
+    a.press_and_say(3000);
+    assert!(a.result().is_ok());
+    let reqs = srota.requests();
+    assert!(
+        reqs[0].contains("language None<asr_text>") && reqs[0].contains("in Hinglish or English.")
+    );
+    assert!(
+        reqs[1].contains("language English<asr_text>") && reqs[1].contains("spoken, in English.")
+    );
 }
 
 #[test]

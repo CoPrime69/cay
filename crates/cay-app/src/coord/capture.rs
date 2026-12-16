@@ -24,6 +24,12 @@ const MIN_SPEECH_RMS: f64 = 150.0;
 const SPEECH_FRAMES: usize = 5;
 /// This long quiet after speech, 1 s, ends the capture.
 const QUIET_FRAMES: usize = 50;
+/// This long quiet after speech, 300 ms, is a pause worth starting work in. It may not be the end.
+const PAUSE_FRAMES: usize = 15;
+/// A frame this many times the room's noise may be a soft word, so it is no part of a pause: lower
+/// than speech, as a missed word costs more than the time saved (est.).
+const OVER_STILL: f64 = 2.0;
+const MIN_STILL_RMS: f64 = 100.0;
 /// This long with no speech, 6 s, ends it with nothing heard.
 const NO_SPEECH_FRAMES: usize = 300;
 
@@ -32,6 +38,18 @@ pub struct Captured {
     pub utt: u64,
     /// `None`: the microphone could not be opened. Empty: nobody spoke.
     pub audio: Option<Vec<i16>>,
+    /// Nothing but quiet came after the last [`FromMic::Paused`], so that one had every word.
+    pub as_paused: bool,
+}
+
+/// What a capture says. Only in memory, and never in a log: it has no `Debug`.
+pub enum FromMic {
+    /// The speaker paused and may have finished: everything heard so far.
+    Paused { utt: u64, samples: Vec<i16> },
+    /// They had not finished.
+    Resumed { utt: u64 },
+    /// Comes once, last.
+    Done(Captured),
 }
 
 /// A running capture. Tells its thread whether the audio is wanted; dropped, it counts as not.
@@ -66,13 +84,13 @@ pub fn pick_mic(devices: &[AudioDevice], wanted: Option<&str>) -> MicSource {
     }
 }
 
-/// `None` only if the OS refuses a thread. What was heard arrives on `done`, once, when the capture
-/// ends by itself or by [`Capture::finish`]; a capture dropped first sends nothing.
+/// `None` only if the OS refuses a thread. What was heard arrives on `out`, once, when the capture
+/// ends by itself or by [`Capture::finish`]; a capture dropped first sends no [`FromMic::Done`].
 pub fn start(
     platform: Arc<Platform>,
     mic: Option<String>,
     utt: u64,
-    done: Sender<Captured>,
+    out: Sender<FromMic>,
 ) -> Option<Capture> {
     let (stop, stopped) = bounded(1);
     thread::Builder::new()
@@ -84,42 +102,66 @@ pub fn start(
             let mic = platform.audio.open_mic(false, source).ok();
             let opened = mic.is_some();
             let mut samples = Vec::new();
-            let wanted = mic.is_none_or(|(mic, _)| gather(mic, &stopped, &mut samples));
-            if wanted {
-                let _ = done.send(Captured {
+            let ended = match mic {
+                Some((mic, _)) => gather(mic, &stopped, &mut samples, utt, &out),
+                None => Some(false),
+            };
+            if let Some(as_paused) = ended {
+                let _ = out.send(FromMic::Done(Captured {
                     utt,
                     audio: opened.then_some(samples),
-                });
+                    as_paused,
+                }));
             }
         })
         .ok()?;
     Some(Capture { stop })
 }
 
-/// Until the stop or the end of the speech: returns whether the audio is wanted. A lost microphone or a
-/// full buffer sends what came; if nobody spoke, `samples` ends empty.
-fn gather(mic: MicStream, stop: &Receiver<bool>, samples: &mut Vec<i16>) -> bool {
+/// Until the stop or the end of the speech. `None`: the audio isn't wanted; otherwise whether the last
+/// pause told on `out` had every word. A lost microphone or a full buffer sends what came; if nobody
+/// spoke, `samples` ends empty.
+fn gather(
+    mic: MicStream,
+    stop: &Receiver<bool>,
+    samples: &mut Vec<i16>,
+    utt: u64,
+    out: &Sender<FromMic>,
+) -> Option<bool> {
     let mut ear = Endpoint::default();
     loop {
         select! {
             recv(stop) -> wanted => {
+                // A pause that starts in what is left was never told.
+                let mut as_paused = ear.paused;
                 for frame in mic.frames.try_iter() {
                     push(samples, &frame);
+                    ear.hear(&frame);
+                    as_paused &= ear.paused;
                 }
-                return wanted.unwrap_or(false);
+                return wanted.unwrap_or(false).then_some(as_paused);
             }
             recv(mic.frames) -> frame => {
                 let Ok(frame) = frame else {
-                    return true;
+                    return Some(ear.paused);
                 };
                 let room = push(samples, &frame);
-                match ear.hear(&frame) {
-                    Some(Heard::Finished) => return true,
+                let was = ear.paused;
+                let heard = ear.hear(&frame);
+                if ear.paused != was {
+                    let _ = out.send(if was {
+                        FromMic::Resumed { utt }
+                    } else {
+                        FromMic::Paused { utt, samples: samples.clone() }
+                    });
+                }
+                match heard {
+                    Some(Heard::Finished) => return Some(ear.paused),
                     Some(Heard::Nothing) => {
                         samples.clear();
-                        return true;
+                        return Some(false);
                     }
-                    None if !room => return true,
+                    None if !room => return Some(ear.paused),
                     None => {}
                 }
             }
@@ -155,6 +197,8 @@ struct Endpoint {
     /// looks back over every level.
     floor: f64,
     heard: bool,
+    /// In a pause after speech, with nothing since it began that could be a word.
+    paused: bool,
 }
 
 impl Endpoint {
@@ -192,6 +236,13 @@ impl Endpoint {
                 .windows(SPEECH_FRAMES)
                 .any(|run| run.iter().all(loud));
         let quiet = self.levels.iter().rev().take_while(|l| !loud(l)).count();
+        let still = (self.floor * OVER_STILL).max(MIN_STILL_RMS);
+        self.paused = if self.paused {
+            rms < still
+        } else {
+            let run = self.levels.iter().rev().take_while(|l| **l < still);
+            self.heard && run.count() >= PAUSE_FRAMES
+        };
         if self.heard && quiet >= QUIET_FRAMES {
             Some(Heard::Finished)
         } else if !self.heard && n >= NO_SPEECH_FRAMES {
@@ -249,6 +300,63 @@ mod tests {
 
     fn near(got: f64, want: f64) {
         assert!((got - want).abs() < 0.1, "{got} s, not {want} s");
+    }
+
+    /// Every change of `paused` over these parts, with the time in seconds it came at.
+    fn pauses(parts: &[(f64, f64)]) -> Vec<(bool, f64)> {
+        let mut rng = 0x9e37_79b9;
+        let mut ear = Endpoint::default();
+        let (mut fed, mut out) = (0, Vec::new());
+        for &(rms, secs) in parts {
+            for frame in noise(&mut rng, rms, secs).chunks(160) {
+                let was = ear.paused;
+                fed += frame.len();
+                ear.hear(frame);
+                if ear.paused != was {
+                    out.push((ear.paused, fed as f64 / SAMPLE_RATE as f64));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_pause_shows_early_and_ends_when_they_go_on() {
+        let p = pauses(&[
+            (40.0, 0.5),
+            (2500.0, 1.0),
+            (40.0, 0.6),
+            (2500.0, 1.0),
+            (40.0, 0.9),
+        ]);
+        let [(true, a), (false, b), (true, c)] = p[..] else {
+            panic!("{p:?}");
+        };
+        near(a, 1.8);
+        near(b, 2.1);
+        near(c, 3.4);
+    }
+
+    #[test]
+    fn a_soft_word_after_a_pause_ends_it_though_it_is_too_quiet_to_be_speech() {
+        let p = pauses(&[
+            (40.0, 0.5),
+            (2500.0, 1.0),
+            (40.0, 0.4),
+            (130.0, 0.2),
+            (40.0, 0.2),
+        ]);
+        let [(true, a), (false, b)] = p[..] else {
+            panic!("{p:?}");
+        };
+        near(a, 1.8);
+        near(b, 1.9);
+    }
+
+    #[test]
+    fn a_gap_between_words_and_silence_before_any_are_no_pause() {
+        let gaps = pauses(&[(40.0, 3.0), (2500.0, 0.5), (40.0, 0.2), (2500.0, 0.5)]);
+        assert!(gaps.is_empty(), "{gaps:?}");
     }
 
     #[test]

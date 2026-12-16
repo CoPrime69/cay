@@ -5,9 +5,45 @@ pub mod proto;
 
 /// What Srota is told. The names help it spell them; these are the apps and folders it was measured
 /// on, with no person's name, since no contact reaches it yet.
-pub const SROTA_SYSTEM: &str = "Transcribe the command exactly as spoken, in Hinglish or English. \
-    Names that may occur: Notion, Discord, Steam, Chrome, VS Code, WhatsApp, Instagram, Gmail, \
-    Spotify, Claude Code, Windows Terminal, Downloads, Documents, Desktop, Pictures, OneDrive, GitHub.";
+macro_rules! srota_system {
+    ($spoken:literal) => {
+        concat!(
+            "Transcribe the command exactly as spoken, in ",
+            $spoken,
+            ". Names that may occur: Notion, Discord, Steam, Chrome, VS Code, WhatsApp, Instagram, \
+             Gmail, Spotify, Claude Code, Windows Terminal, Downloads, Documents, Desktop, Pictures, \
+             OneDrive, GitHub."
+        )
+    };
+}
+
+/// What the user speaks to Cay. There are only these two, since the rules and the router know no
+/// other language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Spoken {
+    #[default]
+    HinglishAndEnglish,
+    /// Fewer mistakes for someone who never mixes in Hindi (docs/benchmarks.md).
+    English,
+}
+
+impl Spoken {
+    /// Srota's instructions.
+    pub fn system(self) -> &'static str {
+        match self {
+            Spoken::HinglishAndEnglish => srota_system!("Hinglish or English"),
+            Spoken::English => srota_system!("English"),
+        }
+    }
+
+    /// The language Srota's reply opens with. It has no name for a mix of two.
+    pub fn name(self) -> &'static str {
+        match self {
+            Spoken::HinglishAndEnglish => "None",
+            Spoken::English => "English",
+        }
+    }
+}
 
 /// Samples per second in everything Cay captures.
 pub const SAMPLE_RATE: usize = 16_000;
@@ -75,7 +111,17 @@ pub fn trim_window(samples: &[i16]) -> &[i16] {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_devanagari, is_silent, trim_window, wav};
+    use super::{Spoken, has_devanagari, is_silent, trim_window, wav};
+
+    #[test]
+    fn srota_is_told_what_is_spoken_and_the_names_either_way() {
+        let (both, english) = (Spoken::default().system(), Spoken::English.system());
+        assert!(both.starts_with(
+            "Transcribe the command exactly as spoken, in Hinglish or English. Names that may occur: Notion, "
+        ));
+        assert_eq!(english, both.replace("Hinglish or ", ""));
+        assert!(!both.contains("  "), "{both}");
+    }
 
     #[test]
     fn whole_seconds_lose_one_mel_frame_and_other_lengths_nothing() {
