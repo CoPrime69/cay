@@ -17,11 +17,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
-use cay_app::cloud::{self, Cloud};
+use cay_app::cloud::Cloud;
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Build, Layout, Manifest, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
+use cay_app::keys::{self, Provider};
 use cay_app::skills::{Places, builtin};
 use cay_core::model::ModelCfg;
 use cay_core::speech::is_silent;
@@ -173,8 +174,8 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
 
     // Sends the clips to OpenAI, on the key in the usual variable, and is billed for them.
     if env::var_os("CAY_VOICE_CLOUD").is_some() {
-        let key = env::var(cloud::KEY_VARIABLE).expect("a key");
-        cloud::save_key(&f.secrets, &key).unwrap();
+        let key = env::var(Provider::OpenAi.variable()).expect("a key");
+        keys::save(&f.secrets, Provider::OpenAi, &key).unwrap();
         cmd.send(UiCommand::ToggleCloud).unwrap();
     }
 

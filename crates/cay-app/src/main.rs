@@ -39,8 +39,8 @@ fn main() -> std::process::ExitCode {
     if argv.peek().is_some_and(|a| a == "timings") {
         return timings(argv.skip(1));
     }
-    if argv.peek().is_some_and(|a| a == "openai-key") {
-        return openai_key(argv.skip(1));
+    if argv.peek().is_some_and(|a| a == "key") {
+        return key(argv.skip(1));
     }
     let argv: Vec<String> = argv.collect();
     let Some(asked) = cay_app::args::parse(argv.clone()) else {
@@ -159,30 +159,38 @@ fn timings(args: impl Iterator<Item = String>) -> std::process::ExitCode {
     }
 }
 
-/// `cay openai-key save` and `cay openai-key remove`. The key comes from a variable, since a command line
+/// `cay key save openai` and `cay key remove openai`. The key comes from a variable, since a command line
 /// is kept in the shell's history and shown to other programs.
 #[cfg(windows)]
-fn openai_key(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+fn key(args: impl Iterator<Item = String>) -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    use cay_app::cloud::{KEY_VARIABLE, forget_key, save_key};
+    use cay_app::keys::{self, Provider};
     use cay_platform_windows::{WinSecrets, attach_parent_console};
 
     attach_parent_console();
     let args: Vec<String> = args.collect();
-    let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["save"] => match std::env::var(KEY_VARIABLE) {
-            Ok(key) => save_key(&WinSecrets, &key).map(|()| "Saved in Windows Credential Manager."),
-            Err(_) => {
-                println!("Put your OpenAI API key in the variable {KEY_VARIABLE} first.");
-                return ExitCode::FAILURE;
-            }
-        },
-        ["remove"] => forget_key(&WinSecrets).map(|()| "Cay no longer has an OpenAI key."),
-        _ => {
-            println!("usage: cay openai-key save | remove");
-            return ExitCode::from(2);
-        }
+    let provider = |name: &str| {
+        let mut all = Provider::ALL.into_iter();
+        all.find(|p| p.name().eq_ignore_ascii_case(name))
+    };
+    let (save, provider) = match &args[..] {
+        [verb, name] if verb == "save" || verb == "remove" => (verb == "save", provider(name)),
+        _ => (false, None),
+    };
+    let Some(provider) = provider else {
+        println!("usage: cay key save | remove <openai | anthropic | gemini | openrouter>");
+        return ExitCode::from(2);
+    };
+    let (name, variable) = (provider.name(), provider.variable());
+    let done = if !save {
+        keys::forget(&WinSecrets, provider).map(|()| format!("Cay no longer has a key for {name}."))
+    } else if let Ok(key) = std::env::var(variable) {
+        keys::save(&WinSecrets, provider, &key)
+            .map(|()| format!("Your {name} key is saved in Windows Credential Manager."))
+    } else {
+        println!("Put your {name} API key in the variable {variable} first.");
+        return ExitCode::FAILURE;
     };
     match done {
         Ok(line) => {
@@ -190,7 +198,7 @@ fn openai_key(args: impl Iterator<Item = String>) -> std::process::ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            println!("cay openai-key stopped: {e}");
+            println!("cay key stopped: {e}");
             ExitCode::FAILURE
         }
     }
