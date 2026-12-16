@@ -155,6 +155,9 @@ jobs:
       - name: Unit tests for tools/scrub
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tools/scrub -p 'test_*.py'
+      - name: Unit tests for tools/voice-store
+        if: ${{ !cancelled() }}
+        run: node --test tools/voice-store/worker.test.mjs
       - name: Data generator tests and lock files
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s training
