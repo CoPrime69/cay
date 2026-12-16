@@ -321,7 +321,7 @@ impl World {
                 name: g.clone(),
                 id: g.clone(),
                 launcher: l.name.clone(),
-                folder: PathBuf::from(r"C:\Games").join(g),
+                folder: PathBuf::from("C:/Games").join(g),
             }));
             let account = |(i, name): (usize, &String)| LauncherAccount {
                 id: name.clone(),
@@ -724,7 +724,7 @@ fn exe_of(name: &str) -> PathBuf {
         "Google Chrome" => "chrome".to_owned(),
         n => n.to_lowercase().replace(' ', ""),
     };
-    PathBuf::from(format!(r"C:\Apps\{name}\{file}.exe"))
+    PathBuf::from(format!("C:/Apps/{name}/{file}.exe"))
 }
 
 fn may_press(locks: &HeldLocks) -> Result<()> {
