@@ -10,7 +10,8 @@ use cay_platform::{Adapter, Crypto};
 
 use crate::fetch::{self, Client, FetchError};
 use crate::install::{
-    Build, Layout, Manifest, Pinned, Verified, build_intact, builds_for, mark_build,
+    Build, Layout, Manifest, Pinned, Verified, build_intact, build_ready, builds_for, mark_build,
+    whole,
 };
 
 const NO_MERGED: &str = "Note: the fine-tuned router isn't ready yet, so Cay uses the unmodified \
@@ -19,6 +20,25 @@ one.";
 
 const CUDA_NOTICE: &str = "The CUDA build includes NVIDIA software (the CUDA runtime and cuBLAS) under \
 NVIDIA's CUDA EULA, fetched from llama.cpp's own release.";
+
+/// What this PC gets besides the small router and the CPU build, which every PC needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Picks {
+    /// The bigger router and the build that runs it on the graphics card.
+    pub graphics: bool,
+    pub speech: bool,
+}
+
+impl Picks {
+    /// Speech asks for a usable GPU for now; typing and the rules never need it.
+    pub fn recommended(adapters: &[Adapter]) -> Picks {
+        let gpu = builds_for(adapters).len() > 1;
+        Picks {
+            graphics: gpu,
+            speech: gpu,
+        }
+    }
+}
 
 /// One thing to bring in.
 enum Item<'m> {
@@ -55,6 +75,32 @@ impl Item<'_> {
         }
     }
 
+    /// Downloads it; `at` hears the bytes of the file at hand.
+    fn bring(
+        &self,
+        client: &Client,
+        crypto: &dyn Crypto,
+        layout: &Layout,
+        manifest: &Manifest,
+        at: &mut dyn FnMut(&Pinned, u64),
+    ) -> Result<(), FetchError> {
+        match self {
+            Item::Model(p) => {
+                let dest = layout.model(&p.file);
+                fetch::fetch(client, crypto, p, &dest, &mut |n| at(p, n))
+            }
+            Item::Build(b, zips) => get_build(client, crypto, layout, manifest, *b, zips, at),
+        }
+    }
+
+    /// The same by size and marker alone, which is quick.
+    fn here(&self, layout: &Layout, manifest: &Manifest) -> bool {
+        match self {
+            Item::Model(p) => whole(&layout.model(&p.file), p.size),
+            Item::Build(b, _) => build_ready(layout, manifest, *b),
+        }
+    }
+
     fn source(&self) -> String {
         let url = match self {
             Item::Model(p) => p.url.as_str(),
@@ -70,8 +116,11 @@ impl Item<'_> {
 
 /// What this PC needs, in the order it is fetched: the build first, so a small download tells early
 /// if the network or a host is wrong.
-fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter]) -> Vec<Item<'m>> {
-    let builds = builds_for(adapters);
+fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter], picks: Picks) -> Vec<Item<'m>> {
+    let mut builds = builds_for(adapters);
+    if !picks.graphics {
+        builds.truncate(1);
+    }
     let mut items: Vec<Item> = builds
         .iter()
         .map(|&b| Item::Build(b, manifest.zips(b)))
@@ -80,14 +129,56 @@ fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter]) -> Vec<Item<'m>> {
     items.push(Item::Model(&manifest.small_router));
     if builds.len() > 1 {
         items.push(Item::Model(manifest.best_router()));
-        // Speech asks for a usable GPU for now; typing and the rules never need it.
-        if let Some(s) = &manifest.speech {
-            items.push(Item::Model(&s.srota));
-            items.push(Item::Model(&s.mmproj));
-            items.extend(s.xlit.iter().map(Item::Model));
-        }
+    }
+    if let Some(s) = manifest.speech.as_ref().filter(|_| picks.speech) {
+        items.push(Item::Model(&s.srota));
+        items.push(Item::Model(&s.mmproj));
+        items.extend(s.xlit.iter().map(Item::Model));
     }
     items
+}
+
+/// Bytes to download for these picks, by sizes alone.
+pub fn missing(layout: &Layout, manifest: &Manifest, adapters: &[Adapter], picks: Picks) -> u64 {
+    let items = wanted(manifest, adapters, picks);
+    let gone = items.iter().filter(|i| !i.here(layout, manifest));
+    gone.map(Item::size).sum()
+}
+
+/// Brings in everything these picks need and this PC lacks. `at` hears the bytes here and in all, and
+/// the rest still arrive when one file fails. The error names the first that did.
+pub fn fetch_missing(
+    client: &Client,
+    crypto: &dyn Crypto,
+    layout: &Layout,
+    manifest: &Manifest,
+    adapters: &[Adapter],
+    picks: Picks,
+    at: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let mut seen = Verified::default();
+    let mut items = wanted(manifest, adapters, picks);
+    items.retain(|i| !i.present(layout, manifest, crypto, &mut seen));
+    let all = items.iter().map(Item::size).sum();
+    let mut before = 0;
+    let mut failed = None;
+    for item in &items {
+        // A build's zips count on from one another.
+        let (mut zip, mut earlier) = (None, 0);
+        let done = item.bring(client, crypto, layout, manifest, &mut |pin, n| {
+            if let Some((file, size)) = zip.replace((pin.file.clone(), pin.size))
+                && file != pin.file
+            {
+                earlier += size;
+            }
+            at(before + earlier + n, all);
+        });
+        if let Err(e) = done {
+            failed.get_or_insert(format!("{}: {e}", item.name()));
+        }
+        before += item.size();
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 fn gib(bytes: u64) -> String {
@@ -145,7 +236,7 @@ pub fn run(
     crypto: &dyn Crypto,
     fetch: Option<&Client>,
 ) -> io::Result<bool> {
-    let items = wanted(manifest, adapters);
+    let items = wanted(manifest, adapters, Picks::recommended(adapters));
     let mut seen = Verified::default();
     let missing = list(out, layout, manifest, &items, crypto, &mut seen)?;
     if !missing {
@@ -162,10 +253,17 @@ pub fn run(
             continue;
         }
         writeln!(out, "Fetching {}", item.name())?;
-        let done = match item {
-            Item::Model(p) => get(out, client, crypto, p, &layout.model(&p.file)),
-            Item::Build(b, zips) => get_build(out, client, crypto, layout, manifest, *b, zips),
-        };
+        let mut shown = 0;
+        let done = item.bring(client, crypto, layout, manifest, &mut |pin, at| {
+            if at < shown * REPORT_EVERY {
+                shown = 0;
+            }
+            if at / REPORT_EVERY > shown {
+                shown = at / REPORT_EVERY;
+                // Progress that can't be written doesn't stop the download.
+                let _ = writeln!(out, "  {} of {}", gib(at), gib(pin.size));
+            }
+        });
         if let Err(e) = done {
             writeln!(out, "Couldn't fetch {}: {e}", item.name())?;
             whole_set = false;
@@ -183,45 +281,24 @@ pub fn run(
     Ok(whole_set)
 }
 
-fn get(
-    out: &mut dyn Write,
-    client: &Client,
-    crypto: &dyn Crypto,
-    pin: &Pinned,
-    dest: &Path,
-) -> Result<(), FetchError> {
-    let from = fetch::have(dest);
-    if from > 0 {
-        writeln!(out, "  resuming {} at {}", pin.file, gib(from))?;
-    }
-    let mut shown = from / REPORT_EVERY;
-    fetch::fetch(client, crypto, pin, dest, &mut |at| {
-        if at / REPORT_EVERY > shown {
-            shown = at / REPORT_EVERY;
-            // Progress that can't be written doesn't stop the download.
-            let _ = writeln!(out, "  {} of {}", gib(at), gib(pin.size));
-        }
-    })
-}
-
 const REPORT_EVERY: u64 = 100_000_000;
 
 /// Downloads a build's zips, unpacks them beside each other in a temporary folder, records its files
 /// and only then gives it the build's name, so a build is either whole or absent. The zips go once it
 /// is whole.
 fn get_build(
-    out: &mut dyn Write,
     client: &Client,
     crypto: &dyn Crypto,
     layout: &Layout,
     manifest: &Manifest,
     build: Build,
     zips: &[Pinned],
+    at: &mut dyn FnMut(&Pinned, u64),
 ) -> Result<(), FetchError> {
     let mut paths = Vec::new();
     for z in zips {
         let dest = layout.download(&z.file);
-        get(out, client, crypto, z, &dest)?;
+        fetch::fetch(client, crypto, z, &dest, &mut |n| at(z, n))?;
         paths.push(dest);
     }
     let dir = layout.build_dir(build);
@@ -281,7 +358,7 @@ fn tar() -> Command {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::env;
     use std::path::PathBuf;
 
@@ -292,7 +369,7 @@ mod tests {
     use crate::fetch::testserver::{Serve, serve};
     use crate::install::{Installed, whole};
 
-    fn temp(name: &str) -> PathBuf {
+    pub(crate) fn temp(name: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("cay-doctor-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
@@ -308,7 +385,7 @@ mod tests {
         hash.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn pin(port: u16, file: &str, bytes: &[u8]) -> Pinned {
+    pub(crate) fn pin(port: u16, file: &str, bytes: &[u8]) -> Pinned {
         Pinned {
             file: file.into(),
             url: format!("http://127.0.0.1:{port}/{file}"),
@@ -328,7 +405,7 @@ mod tests {
 
     /// A zip holding a `llama-server.exe`, made with the same `tar` the doctor unpacks with.
     #[cfg(windows)]
-    fn zip_with_server(dir: &Path, name: &str) -> Vec<u8> {
+    pub(crate) fn zip_with_server(dir: &Path, name: &str) -> Vec<u8> {
         let src = dir.join(format!("{name}-src"));
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("llama-server.exe"), name).unwrap();
@@ -465,6 +542,41 @@ mod tests {
         let mut out = Vec::new();
         assert!(run(&mut out, &layout, &m, &[], &crypto(), Some(&client)).unwrap());
         assert_eq!(zip_s.requests.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn progress_only_grows_and_counts_every_zip_once() {
+        let root = temp("progress");
+        let (a, b, small) = (vec![1u8; 3000], vec![2u8; 5000], vec![7u8; 2000]);
+        let serve_one = |bytes: &Vec<u8>| serve(bytes.clone(), vec![Serve::Honest]);
+        let (a_s, b_s, small_s) = (serve_one(&a), serve_one(&b), serve_one(&small));
+        let m = Manifest {
+            router: pin(1, "router.gguf", b"unused"),
+            small_router: pin(small_s.port, "small.gguf", &small),
+            merged_router: None,
+            speech: None,
+            cpu: vec![pin(a_s.port, "a.zip", &a), pin(b_s.port, "b.zip", &b)],
+            cuda: vec![],
+            vulkan: vec![],
+        };
+        let layout = Layout { root };
+        assert_eq!(missing(&layout, &m, &[], Picks::default()), 10_000);
+        let mut seen = Vec::new();
+        let done = fetch_missing(
+            &Client::new(Hosts::local()),
+            &crypto(),
+            &layout,
+            &m,
+            &[],
+            Picks::default(),
+            &mut |got, all| seen.push((got, all)),
+        );
+        // They aren't zips, so the build fails, is named, and the model still arrives.
+        assert!(done.unwrap_err().contains("llama.cpp build (cpu)"));
+        assert!(seen.is_sorted() && seen.iter().all(|(got, all)| got <= all));
+        assert!(seen.contains(&(8000, 10_000)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(10_000, 10_000)));
+        assert_eq!(missing(&layout, &m, &[], Picks::default()), 8000);
     }
 
     #[test]

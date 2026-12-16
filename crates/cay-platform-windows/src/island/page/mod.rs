@@ -643,7 +643,15 @@ impl PageWindow {
             Key::Tab => self.tab(mods().shift),
             Key::Enter | Key::Space => {
                 let in_box = self.typing().then(|| self.edit.as_ref().map(|e| e.id));
-                let id = in_box.flatten().or(self.focus)?;
+                // Enter with the keyboard nowhere means the page's main button, as in any dialog.
+                let main = || {
+                    let footer = &self.page.as_ref()?.footer;
+                    footer.iter().find(|c| c.primary && key == Key::Enter)
+                };
+                let id = in_box
+                    .flatten()
+                    .or(self.focus)
+                    .or_else(|| main().map(|c| c.id))?;
                 return Some(self.press(id));
             }
             Key::Down => return self.arrow(1),

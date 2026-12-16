@@ -37,6 +37,8 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     /// What the tray's switches start as.
     pub switches: Switches,
+    /// Whether the first run was finished, if it ever began (`crate::prefs`); no flag sets it.
+    pub setup_done: Option<bool>,
 }
 
 /// `cay doctor [--fetch-models] [--data-dir <folder>]`.
@@ -55,6 +57,7 @@ impl Default for Options {
             projects: None,
             data_dir: None,
             switches: Switches::default(),
+            setup_done: None,
         }
     }
 }
