@@ -557,7 +557,7 @@ fn platform(stage: &Stage, foreground: WindowId, title: &str) -> (Platform, Fake
 }
 
 /// Runs `body` as the worker while a coordinator drives the real scheduler by the clock.
-fn drive(
+pub fn drive(
     plan: &Plan,
     mut setup: Setup,
     kind: TaskKind,
