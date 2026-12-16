@@ -7,9 +7,9 @@ use cay_platform::{Chord, HotkeyId, Secret, wipe};
 
 use super::Coord;
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
-use crate::cloud;
 use crate::install::{Build, Installed, Layout, Manifest, builds_for};
 use crate::island::{Switches, UiEvent, setup_menu, tray_menu};
+use crate::keys::{self, Provider};
 use crate::prefs;
 use crate::settings::{Link, Part, SOURCE, State, Which, chord_name};
 use crate::strings::{self, s};
@@ -59,7 +59,10 @@ impl Coord {
                 .filter(|d| !d.output && !d.loopback)
                 .map(|d| d.name)
                 .collect(),
-            key_saved: cloud::key(&*self.platform.secrets).is_some(),
+            keys: Provider::ALL
+                .into_iter()
+                .filter(|p| keys::get(&*self.platform.secrets, *p).is_some())
+                .collect(),
             parts: self.parts(),
             download: self.download.clone(),
             setup: self.setup(),
@@ -112,16 +115,18 @@ impl Coord {
     }
 
     /// Saving a key turns nothing on: the switch beside it does.
-    pub(super) fn save_key(&mut self, mut key: Secret) {
+    pub(super) fn save_key(&mut self, provider: Provider, mut key: Secret) {
         let saved = std::str::from_utf8(&key.0)
-            .is_ok_and(|text| cloud::save_key(&*self.platform.secrets, text).is_ok());
+            .is_ok_and(|text| keys::save(&*self.platform.secrets, provider, text).is_ok());
         wipe(&mut key.0);
-        self.show_settings((!saved).then(|| s(strings::SET_KEY_BAD, &[])));
+        self.show_settings(
+            (!saved).then(|| s(strings::SET_KEY_BAD, &[("company", provider.name())])),
+        );
     }
 
-    pub(super) fn forget_key(&mut self) {
-        let failed = cloud::forget_key(&*self.platform.secrets).is_err();
-        if !failed {
+    pub(super) fn forget_key(&mut self, provider: Provider) {
+        let failed = keys::forget(&*self.platform.secrets, provider).is_err();
+        if !failed && provider == Provider::OpenAi {
             self.cloud = false;
             self.keep_switch(prefs::CLOUD_SPEECH, false);
         }

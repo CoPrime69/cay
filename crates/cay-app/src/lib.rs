@@ -11,6 +11,7 @@ pub mod donate;
 pub mod fetch;
 pub mod install;
 pub mod island;
+pub mod keys;
 pub mod memory;
 pub mod prefs;
 pub mod routines;

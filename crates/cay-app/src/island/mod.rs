@@ -19,6 +19,7 @@ use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
 use crate::doctor::Picks;
+use crate::keys::Provider;
 use crate::settings::{Download, Link, State, Which};
 use crate::strings::{self, s};
 
@@ -228,9 +229,9 @@ pub enum UiCommand {
     DefaultHotkeys,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
-    /// The user's OpenAI key, for Credential Manager.
-    SaveKey(Secret),
-    ForgetKey,
+    /// One of the user's keys, for Credential Manager.
+    SaveKey(Provider, Secret),
+    ForgetKey(Provider),
     Open(Link),
     /// Fetch what is missing: for these picks, or what suits this PC.
     Download(Option<Picks>),
@@ -266,8 +267,8 @@ impl fmt::Debug for UiCommand {
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
             Self::SetMic(_) => "SetMic",
-            Self::SaveKey(_) => "SaveKey",
-            Self::ForgetKey => "ForgetKey",
+            Self::SaveKey(..) => "SaveKey",
+            Self::ForgetKey(_) => "ForgetKey",
             Self::Open(_) => "Open",
             Self::Download(_) => "Download",
             Self::FinishSetup { .. } => "FinishSetup",

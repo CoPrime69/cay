@@ -746,7 +746,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_key` | OpenAI API key |
 | `set_key_detail` | Saved in Windows Credential Manager on this PC. Removing it also turns cloud speech off. |
 | `set_key_paste` | Paste your OpenAI API key. It stays in Windows Credential Manager on this PC. |
-| `set_key_bad` | That doesn't look like an OpenAI API key, or Windows couldn't save it. |
+| `set_key_bad` | That doesn't look like an API key from {company}, or Windows couldn't save it. |
 | `set_key_stuck` | Windows couldn't remove the key, so it is still saved. |
 | `set_language` | Language |
 | `set_english` | I speak only English to Cay |

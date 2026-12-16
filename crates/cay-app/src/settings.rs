@@ -8,6 +8,7 @@ use cay_platform::{
 
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
 use crate::island::{Switches, UiCommand};
+use crate::keys::Provider;
 use crate::strings::{self as k, s};
 
 mod setup;
@@ -29,8 +30,8 @@ pub struct State {
     /// The microphone picked; `None` follows Windows.
     pub mic: Option<String>,
     pub mics: Vec<String>,
-    /// An OpenAI key is in Credential Manager.
-    pub key_saved: bool,
+    /// Who has a key in Credential Manager.
+    pub keys: Vec<Provider>,
     pub parts: Vec<Part>,
     pub download: Download,
     /// The first run isn't over.
@@ -144,7 +145,9 @@ impl Window {
         match input {
             PageInput::Closed => Act::Close,
             PageInput::Key { key, mods } => self.on_key(key, mods),
-            PageInput::Submit { id: SAVE_KEY, text } => Act::Send(UiCommand::SaveKey(text)),
+            PageInput::Submit { id: SAVE_KEY, text } => {
+                Act::Send(UiCommand::SaveKey(Provider::OpenAi, text))
+            }
             PageInput::Submit { .. } => Act::Nothing,
             PageInput::Press(id) => self.on_press(id),
         }
@@ -171,7 +174,7 @@ impl Window {
             ENGLISH => UiCommand::ToggleEnglish,
             CLOUD => UiCommand::ToggleCloud,
             AGENTS => UiCommand::ToggleAgents,
-            REMOVE_KEY => UiCommand::ForgetKey,
+            REMOVE_KEY => UiCommand::ForgetKey(Provider::OpenAi),
             OPEN_SOURCE => UiCommand::Open(Link::Source),
             OPEN_DATA => UiCommand::Open(Link::DataFolder),
             DEFAULT_KEYS => UiCommand::DefaultHotkeys,
@@ -334,7 +337,7 @@ impl Window {
         let state = &self.state;
         page.blocks.push(Block::Section(s(k::SET_CLOUD, &[])));
         page.blocks.push(Block::Text(s(k::SET_CLOUD_ABOUT, &[])));
-        if state.key_saved {
+        if state.keys.contains(&Provider::OpenAi) {
             page.blocks.push(switch(
                 CLOUD,
                 k::SET_CLOUD_ON,
@@ -614,8 +617,8 @@ mod tests {
             id: SAVE_KEY,
             text: text.clone(),
         });
-        assert_eq!(sent, Act::Send(UiCommand::SaveKey(text)));
-        w.state.key_saved = true;
+        assert_eq!(sent, Act::Send(UiCommand::SaveKey(Provider::OpenAi, text)));
+        w.state.keys = vec![Provider::OpenAi];
         assert_eq!(switch(&w), (true, false));
     }
 
@@ -646,7 +649,11 @@ mod tests {
             here: false,
         }];
         for saved in [false, true] {
-            w.state.key_saved = saved;
+            w.state.keys = if saved {
+                vec![Provider::OpenAi]
+            } else {
+                Vec::new()
+            };
             w.state.hotkey = None;
             for (g, _) in GROUPS {
                 go(&mut w, g);

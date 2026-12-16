@@ -55,11 +55,12 @@ use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, Spee
 use self::worker::{Job, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
-use crate::cloud::{self, Refused};
+use crate::cloud::Refused;
 use crate::donate::{ClipId, Donations};
 use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
+use crate::keys::{self, Provider};
 use crate::prefs;
 use crate::routines::parse as routine_said;
 use crate::settings::{Download, chord_name};
@@ -653,7 +654,7 @@ impl Coord {
             }
             UiCommand::ToggleCloud => {
                 self.cloud = !self.cloud;
-                if self.cloud && cloud::key(&*self.platform.secrets).is_none() {
+                if self.cloud && keys::get(&*self.platform.secrets, Provider::OpenAi).is_none() {
                     self.cloud = false;
                     self.say(s(strings::CLOUD_NO_KEY, &[]));
                 }
@@ -666,8 +667,8 @@ impl Coord {
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
-            UiCommand::SaveKey(key) => self.save_key(key),
-            UiCommand::ForgetKey => self.forget_key(),
+            UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
+            UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Open(link) => self.open_link(link),
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
