@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn a_name_is_found_by_its_words_numbers_and_initials() {
         for (name, asked, found) in [
-            ("007 First Light", "007", true),
+            ("404 Last Light", "404", true),
             ("Grand Theft Auto V Legacy", "gta 5", true),
             ("Visual Studio Code", "vs code", true),
             ("PICO PARK:Classic Edition", "pico park", true),

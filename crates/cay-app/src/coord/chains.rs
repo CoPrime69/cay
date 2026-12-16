@@ -571,17 +571,19 @@ impl Watch {
             let all = self.platform.windows.list().unwrap_or_default();
             all.iter().any(|w| w.on_screen && pids.contains(&w.app.pid))
         };
-        let end = Instant::now() + OPENS;
-        while !self.seen {
-            let pids = running();
-            // One already running in the background can still be waited on to close.
-            if shows(&pids) || (self.closes && !pids.is_empty()) {
-                break;
+        if !self.seen {
+            let end = Instant::now() + OPENS;
+            loop {
+                let pids = running();
+                // One already running in the background can still be waited on to close.
+                if shows(&pids) || (self.closes && !pids.is_empty()) {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Some(false);
+                }
+                self.pause(LOOK_EVERY)?;
             }
-            if Instant::now() >= end {
-                return Some(false);
-            }
-            self.pause(LOOK_EVERY)?;
         }
         if !self.closes {
             return Some(true);

@@ -352,9 +352,9 @@ mod tests {
     fn any_command_takes_any_condition() {
         let cases: Vec<(&str, Vec<(&str, When)>)> = vec![
             (
-                "Launch 007, turn Wi-Fi off after the game launches, back on later.",
+                "Launch 404, turn Wi-Fi off after the game launches, back on later.",
                 vec![
-                    ("Launch 007", When::Next),
+                    ("Launch 404", When::Next),
                     ("turn Wi-Fi off", opens("")),
                     ("turn Wi-Fi on", When::Later),
                 ],

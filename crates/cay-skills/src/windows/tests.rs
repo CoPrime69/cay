@@ -42,10 +42,10 @@ fn layouts_are_read_from_plain_words() {
     use Screen::*;
     let cases: &[(&str, &[Want])] = &[
         (
-            "Split screen between chrome and claude and keep file explorer my laptop's screen while the split view of the 2 app remains on primary display",
+            "Split screen between chrome and notion and keep file explorer my laptop's screen while the split view of the 2 app remains on primary display",
             &[
                 ("chrome", None, Some(Main)),
-                ("claude", None, Some(Main)),
+                ("notion", None, Some(Main)),
                 ("file explorer", None, Some(Laptop)),
             ],
         ),
