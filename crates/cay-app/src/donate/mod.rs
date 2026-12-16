@@ -62,6 +62,20 @@ pub struct Clip {
     pub read: Option<&'static str>,
 }
 
+/// What the user asks for on the donation page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Agree(Ticked),
+    /// Stop donating and delete everything.
+    Withdraw,
+    /// Record the sentence shown.
+    Read,
+    Finish,
+    Skip,
+    Play(ClipId),
+    Delete(ClipId),
+}
+
 /// A sentence to read aloud.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sentence {
@@ -182,15 +196,11 @@ impl Donations {
         Ok(clips)
     }
 
-    /// Plays a recording to its end, so never call it on a thread the user waits for.
-    pub fn play(&self, id: &ClipId) -> io::Result<()> {
+    /// A recording as a WAV file, to play.
+    pub fn open(&self, id: &ClipId) -> io::Result<Vec<u8>> {
         let sealed = fs::read(self.dir.join(&id.0))?;
-        let wav = self
-            .platform
-            .crypto
-            .unprotect(&sealed)
-            .map_err(io::Error::other)?;
-        self.platform.audio.play_wav(&wav).map_err(io::Error::other)
+        let wav = self.platform.crypto.unprotect(&sealed);
+        wav.map_err(io::Error::other)
     }
 
     /// For good: a recording someone takes back must not wait in the Recycle Bin.
@@ -273,7 +283,7 @@ mod tests {
     use std::collections::HashSet;
     use std::env;
 
-    use cay_platform::fakes::{self, Fakes};
+    use cay_platform::fakes;
 
     use super::*;
 
@@ -282,11 +292,10 @@ mod tests {
         in_india: true,
     };
 
-    fn donations(name: &str) -> (Donations, Fakes) {
+    fn donations(name: &str) -> Donations {
         let data = env::temp_dir().join(format!("cay-donate-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
-        let (platform, f) = fakes::platform();
-        (Donations::new(&data, Arc::new(platform)), f)
+        Donations::new(&data, Arc::new(fakes::platform().0))
     }
 
     fn day(n: u64) -> SystemTime {
@@ -295,7 +304,7 @@ mod tests {
 
     #[test]
     fn nothing_is_kept_before_both_boxes_are_ticked() {
-        let (d, _) = donations("off");
+        let d = donations("off");
         for ticked in [
             Ticked::default(),
             Ticked {
@@ -316,8 +325,8 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_is_sealed_listed_played_and_deleted() {
-        let (d, f) = donations("clip");
+    fn a_recording_is_sealed_listed_opened_and_deleted() {
+        let d = donations("clip");
         d.agree(YES, day(0)).unwrap();
         let id = d.keep(&[7; 32_000], day(0)).unwrap().unwrap();
         let on_disk = fs::read(d.dir.join(&id.0)).unwrap();
@@ -326,8 +335,7 @@ mod tests {
         assert_eq!((clips.len(), &clips[0].id, clips[0].read), (1, &id, None));
         assert_eq!(clips[0].at, day(0));
         assert_eq!(clips[0].length.as_secs(), 2);
-        d.play(&id).unwrap();
-        assert_eq!(f.audio.state().played, [wav(&[7; 32_000])]);
+        assert_eq!(d.open(&id).unwrap(), wav(&[7; 32_000]));
         d.delete(&id).unwrap();
         d.delete(&id).unwrap();
         assert!(d.clips().unwrap().is_empty());
@@ -335,7 +343,7 @@ mod tests {
 
     #[test]
     fn withdrawing_deletes_everything() {
-        let (d, _) = donations("withdraw");
+        let d = donations("withdraw");
         d.agree(YES, day(0)).unwrap();
         d.keep(&[1; 320], day(0)).unwrap().unwrap();
         d.withdraw().unwrap();
@@ -345,7 +353,7 @@ mod tests {
 
     #[test]
     fn new_words_need_a_new_yes() {
-        let (d, _) = donations("words");
+        let d = donations("words");
         d.agree(YES, day(0)).unwrap();
         let mut donor = d.donor().unwrap();
         donor.agreed = "another text's hash".into();
@@ -356,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_recording_goes_after_thirty_days() {
-        let (d, _) = donations("old");
+        let d = donations("old");
         d.agree(YES, day(0)).unwrap();
         d.keep(&[1; 320], day(0)).unwrap();
         let newer = d.keep(&[1; 320], day(30)).unwrap().unwrap();
@@ -368,7 +376,7 @@ mod tests {
 
     #[test]
     fn reading_aloud_goes_through_every_sentence_and_keeps_its_text() {
-        let (d, _) = donations("read");
+        let d = donations("read");
         d.agree(YES, day(0)).unwrap();
         let first = d.next_sentence().unwrap();
         assert_eq!(d.next_sentence(), Some(first));

@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
+  You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
   clear on light and on dark windows. Neither takes a click or slows Cay down.
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
@@ -32,7 +34,7 @@ release may change behaviour when its entry says so.
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.
 - Cay works out a spoken command while you pause, so on the test laptop it acts about 0.6 s sooner. Nothing
   happens until you have finished, and if you go on speaking it starts over ([benchmarks](docs/benchmarks.md)).
-- Hold the hotkey, speak and release: the words run as a typed command would. `cay doctor --fetch-models` fetches Srota and IndicXlit on a usable GPU.
+- Press the hotkey and speak: the words run as a typed command would. `cay doctor --fetch-models` fetches Srota and IndicXlit on a usable GPU.
 - `cay doctor` fetches the fine-tuned routers, with the 1.7B at 90.6% in English and 84.8% in Hinglish on the router test set.
 - Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read or anything shaped like a code, refuses secrets, and finds them again for a request.
 - Memory is sealed under keys kept outside the database; forgetting deletes the keys first, a lost key starts a new memory and keeps the old file, and a key that will not open right now changes nothing.
