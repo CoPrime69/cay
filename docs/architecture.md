@@ -1411,6 +1411,12 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   afresh after the one before it ended well, and stops at the first that doesn't. Only the user saves or runs one.
 - **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
   `timings.jsonl`, which starts again past 1 MB.
+- **Voice donation.** `donate` keeps the audio of spoken commands to train Srota, only for a user who agreed to
+  `consent.txt` on a screen that isn't built yet; until then nothing is kept. Any change to that text asks again.
+  Recordings are sealed with DPAPI in `donation/` in the data folder for 30 days, and can be played and deleted.
+  They are deleted for good, not to the Recycle Bin. Each is kept whatever was said, with no
+  transcript beside it, since a cloud model's words may not be used to train or pick (ADR-0026); sentences read
+  aloud give the exact text. A command taken back before its words come is not kept. Nothing is uploaded.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use cay_core::exec::gate::{ARM_DELAY, Answer, Press, ReplyEffect, on_reply};
 use cay_core::exec::step::{CardAnswer, TaskEvent, WorkerCmd};
@@ -50,6 +50,7 @@ use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, Spee
 use self::worker::Job;
 use crate::agents::{Asked, Server, Stand};
 use crate::cloud::{self, Refused};
+use crate::donate::{ClipId, Donations};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::routines::parse as routine_said;
 use crate::strings::{self, s};
@@ -216,6 +217,10 @@ pub struct Coord {
     /// What went wrong with it, to say with the line the command ends on: the PC's own speech took over,
     /// so there is no moment of its own to say it in.
     aside: Cell<Option<&'static str>>,
+    /// Where donated recordings go; `None` with no data folder.
+    donations: Option<Donations>,
+    /// Recordings kept of utterances whose words haven't come yet.
+    donated: HashMap<u64, ClipId>,
     /// Presses released, whose audio is on its way here.
     awaiting_audio: HashMap<u64, Held>,
     /// Presses whose audio the model thread is decoding, by its request id.
@@ -258,6 +263,10 @@ impl Coord {
                 sched.model_grant(),
             )
         });
+        let donations = w
+            .data
+            .as_deref()
+            .map(|d| Donations::new(d, w.platform.clone()));
         let mut c = Coord {
             platform: w.platform,
             registry: w.registry,
@@ -319,10 +328,15 @@ impl Coord {
             },
             cloud: w.switches.cloud,
             aside: Cell::new(None),
+            donations,
+            donated: HashMap::new(),
             awaiting_audio: HashMap::new(),
             hearing: HashMap::new(),
             finals: HashMap::new(),
         };
+        if let Some(d) = &c.donations {
+            let _ = d.tidy(SystemTime::now());
+        }
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
         if w.switches.agents {
@@ -527,6 +541,7 @@ impl Coord {
                         let _ = link.tx.send(ToModels::Cancel(id));
                     }
                 }
+                self.undonate();
                 // Each answers with `Decoded::Cancelled`, which the hotkey machine is waiting for.
                 for id in self.hearing.keys() {
                     if let Some(link) = &self.models {
@@ -607,6 +622,7 @@ impl Coord {
                 let Some(press) = self.hearing.remove(&id) else {
                     return self.heard_early(id, result, now);
                 };
+                self.donated.remove(&press.utt);
                 let line = match result {
                     Decoded::Text(text) if !text.0.trim().is_empty() => {
                         self.finals.insert(press.utt, (text.0, press));
@@ -666,18 +682,22 @@ impl Coord {
         };
         let early = self.take_early(&c);
         let mut decoded = None;
+        let mut donated = None;
         let line = match c.audio {
             None => Some(strings::MIC_UNAVAILABLE),
             Some(samples) if is_silent(&samples) => Some(strings::HEARD_NOTHING),
-            Some(samples) => match early {
-                Some((id, text)) => {
-                    self.hearing.insert(id, press);
-                    self.show_hearing();
-                    decoded = text.map(|result| FromModels::Heard { id, result });
-                    None
+            Some(samples) => {
+                donated = Some(samples.clone());
+                match early {
+                    Some((id, text)) => {
+                        self.hearing.insert(id, press);
+                        self.show_hearing();
+                        decoded = text.map(|result| FromModels::Heard { id, result });
+                        None
+                    }
+                    None => self.hear(samples, press),
                 }
-                None => self.hear(samples, press),
-            },
+            }
         };
         if let Some(line) = line {
             self.say(s(line, &[]));
@@ -691,6 +711,34 @@ impl Coord {
         }
         if let Some(decoded) = decoded {
             self.on_models(decoded, now);
+        }
+        // Last, as it takes some 10 to 30 ms.
+        if let Some(samples) = donated {
+            self.donate(press.utt, &samples);
+        }
+    }
+
+    /// Keeps the audio if the user donates their voice. Never looks at what was said, so no transcript
+    /// decides which are kept.
+    fn donate(&mut self, utt: u64, samples: &[i16]) {
+        // A recording lost costs the command nothing.
+        let kept = self
+            .donations
+            .as_ref()
+            .and_then(|d| d.keep(samples, SystemTime::now()).ok()?);
+        if let Some(id) = kept
+            && self.hearing.values().any(|p| p.utt == utt)
+        {
+            self.donated.insert(utt, id);
+        }
+    }
+
+    /// A command taken back before its words came is not kept.
+    fn undonate(&mut self) {
+        for (_, id) in self.donated.drain() {
+            if let Some(d) = &self.donations {
+                let _ = d.delete(&id);
+            }
         }
     }
 
@@ -983,6 +1031,7 @@ impl Coord {
         self.routing.clear();
         self.early = None;
         self.ahead = None;
+        self.undonate();
         self.capture = None;
         self.awaiting_audio.clear();
         self.hearing.clear();

@@ -134,6 +134,8 @@ pub trait Audio: Send + Sync {
     fn set_ducking_opt_out(&self) -> Result<()>;
     /// Plays a sound cue without waiting.
     fn play_cue(&self, cue: Cue);
+    /// Plays a whole WAV file that Cay made, and returns when it ends.
+    fn play_wav(&self, wav: &[u8]) -> Result<()>;
 }
 
 /// Display topology.

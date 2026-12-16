@@ -6,6 +6,7 @@ pub mod args;
 pub mod cloud;
 pub mod coord;
 pub mod doctor;
+pub mod donate;
 pub mod fetch;
 pub mod install;
 pub mod island;

@@ -3,8 +3,12 @@
 
 use std::sync::OnceLock;
 
-use cay_platform::Cue;
-use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use cay_platform::{Cue, Result};
+use windows_sys::Win32::Media::Audio::{
+    PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_SYNC,
+};
+
+use crate::error::{INVALID, last_error};
 
 const RATE: u32 = 16_000;
 /// Soft: about 15% of full scale.
@@ -77,6 +81,29 @@ pub(super) fn play(cue: Cue) {
     };
 }
 
+/// Plays a WAV file to its end.
+pub(super) fn play_wav(wav: &[u8]) -> Result<()> {
+    // `PlaySoundW` takes no length and reads as far as the header says.
+    let size = wav.get(4..8).and_then(|b| b.try_into().ok());
+    let size = size.map_or(u64::MAX, |b| u64::from(u32::from_le_bytes(b)) + 8);
+    if !wav.starts_with(b"RIFF") || size > wav.len() as u64 {
+        return Err(INVALID);
+    }
+    // SAFETY: with SND_MEMORY the pointer is a WAV image, checked above to end inside `wav`, which
+    // outlives this synchronous call.
+    let played = unsafe {
+        PlaySoundW(
+            wav.as_ptr().cast(),
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+        )
+    };
+    if played == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +131,26 @@ mod tests {
             assert_eq!(u32_at(&w, 40) as usize, w.len() - 44);
             assert_eq!(w.len() - 44, 32 * ms, "{cue:?}");
         }
+    }
+
+    #[test]
+    fn a_file_that_claims_more_than_it_has_is_never_played() {
+        let mut w = wav(Cue::Heard);
+        w.pop();
+        assert_eq!(play_wav(&w), Err(INVALID));
+        assert_eq!(play_wav(b"RIFF"), Err(INVALID));
+        assert_eq!(play_wav(b""), Err(INVALID));
+    }
+
+    /// Silence, so nobody hears it.
+    #[test]
+    #[ignore = "needs an output device"]
+    fn a_file_plays_to_its_end() {
+        let mut w = wav(Cue::Stop);
+        w[44..].fill(0);
+        let start = std::time::Instant::now();
+        play_wav(&w).unwrap();
+        assert!(start.elapsed().as_millis() >= 150, "{:?}", start.elapsed());
     }
 
     #[test]
