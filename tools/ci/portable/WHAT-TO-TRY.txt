@@ -69,7 +69,8 @@ KNOWN LIMITS
 - Cay can get a command wrong. In our own test set the larger model picked the right action for
   about 91 of 100 English commands and 85 of 100 Hinglish ones. Read what it asks before "yes".
 - It can't find a person and message them, write an email, or work inside apps such as Notion.
-  It says "I can't do that yet."
+  It says "I can't do that yet." A planner, which is off until you pick one in Settings, can try
+  goals that no single command fits.
 - It never presses pay, buy or log in buttons, and never presses Enter for you when you ask for a key.
 - It looks for files in your projects folder, Desktop, Documents, Downloads and the top of your
   home folder, and only a few folders deep.

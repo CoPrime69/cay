@@ -33,6 +33,7 @@ use cay_core::router::l0::{Context, L0Result, Repeat, Rules, route};
 use cay_core::sched::{
     FailWhy, Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec, TaskState,
 };
+use cay_core::screen::Screens;
 use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::{Spoken, is_silent};
@@ -40,10 +41,11 @@ use cay_platform::{
     Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
     WindowId,
 };
+use cay_skill_api::args::Args;
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
-use cay_skill_api::plan::Plan;
+use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
@@ -62,6 +64,7 @@ use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::keys::{self, Provider};
+use crate::planner::Picked;
 use crate::prefs;
 use crate::routines::parse as routine_said;
 use crate::settings::{Download, chord_name};
@@ -107,6 +110,9 @@ pub struct Wiring {
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
     pub switches: Switches,
+    /// Who plans what no single command does, and the screens a plan reads, which `registry` shares.
+    pub planner: Option<Picked>,
+    pub screens: Arc<Screens>,
     /// Cay's data folder, for the settings, the routines and the timing log.
     pub data: Option<PathBuf>,
     /// The first run isn't finished: only the setup window and the tray icon are there.
@@ -175,6 +181,8 @@ pub struct Coord {
     registry: Arc<SkillRegistry>,
     rules: Rules,
     aliases: Aliases,
+    planner: Option<Picked>,
+    screens: Arc<Screens>,
     memory: Arc<dyn MemoryView>,
     ui: UiLink,
     commands: Receiver<UiCommand>,
@@ -320,6 +328,8 @@ impl Coord {
             platform: w.platform,
             registry: w.registry,
             rules: w.rules,
+            planner: w.planner,
+            screens: w.screens,
             aliases: w.aliases,
             memory: w.memory,
             ui: w.ui,
@@ -676,6 +686,7 @@ impl Coord {
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
+            UiCommand::SetPlanner(text) => self.set_planner(text),
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Donate(wish) => self.on_wish(wish),
@@ -984,6 +995,18 @@ impl Coord {
                     t.choice = choice.map(|c| (line, *c));
                 }
             }
+            TaskEvent::Doing { task, title } => {
+                if let Some(t) = self.tasks.get(&task) {
+                    let title = titled(title.0, &t.by);
+                    let steps = vec![title.clone()];
+                    self.tell(UiEvent::Progress { task, title, steps });
+                }
+            }
+            TaskEvent::Told { task, line } => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.said.push(line.0);
+                }
+            }
             TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
@@ -1207,6 +1230,11 @@ impl Coord {
     /// The rules missed: the router child takes the command, under the scheduler's grant for a request
     /// with no step. The result arrives through `on_models`.
     fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
+        // Only for the user's own words, said now: nobody else's may start something open-ended.
+        if let (Some(picked), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
+            let job = Job::Goal(goal(text), picked.minds.clone());
+            return self.start_goal(job, target, by, now);
+        }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
         let Some(link) = &self.models else {
             self.ended(by, unavailable, now);
@@ -1348,7 +1376,11 @@ impl Coord {
     ) {
         if !to_cards {
             // From the text box, where no card shows: not a reply, whatever it says.
-            if self.cards.is_empty() {
+            let goal = |t: &Running| matches!(t.job, Some(Job::Goal(..)));
+            if reply == Heard::No && self.tasks.values().any(goal) {
+                // "Stop" over a goal under way is for it, not a goal of its own.
+                self.machine_step(Input::StopDown, now);
+            } else if self.cards.is_empty() {
                 self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
             } else {
                 self.tell(UiEvent::Hide);
@@ -1545,7 +1577,20 @@ impl Coord {
         self.add_task(task, Job::Plan(plan), target, by, now);
     }
 
+    fn start_goal(&mut self, job: Job, target: Option<WindowId>, by: By, now: Instant) {
+        self.clear_outlines();
+        let task = self.new_task();
+        let title = titled(s(strings::PLANNING, &[]), &by);
+        let steps = vec![title.clone()];
+        self.tell(UiEvent::Progress { task, title, steps });
+        self.add_task(task, job, target, by, now);
+    }
+
     fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, by: By, now: Instant) {
+        let kind = match job {
+            Job::Goal(..) => TaskKind::Loop,
+            _ => TaskKind::Plain,
+        };
         self.tasks.insert(
             task,
             Running {
@@ -1569,7 +1614,7 @@ impl Coord {
                 task,
                 spec: TaskSpec {
                     origin: Origin::Command,
-                    kind: TaskKind::Plain,
+                    kind,
                     after: None,
                 },
             },
@@ -1818,6 +1863,7 @@ impl Coord {
             job,
             platform: self.platform.clone(),
             registry: self.registry.clone(),
+            screens: self.screens.clone(),
             memory: self.memory.clone(),
             preview: self.preview.clone(),
             target: t.target,
@@ -1842,6 +1888,21 @@ impl Coord {
 
     pub fn quitting(&self) -> bool {
         self.quit
+    }
+}
+
+/// What the user asked for as a task of its own: the words, and the step a planner takes over.
+fn goal(text: &str) -> Plan {
+    Plan {
+        source: PlanSource::L0,
+        transcript: transcript(text),
+        lines: vec![PlanLine {
+            skill: SkillId("t16.step".into()),
+            args: Args::default(),
+            refs: Vec::new(),
+        }],
+        list_version: None,
+        wants_draft: false,
     }
 }
 

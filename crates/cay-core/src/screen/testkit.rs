@@ -494,6 +494,8 @@ pub struct Ran {
     pub changed: Vec<String>,
     pub asked: Vec<String>,
     pub did: Vec<String>,
+    /// What a goal said at its end.
+    pub told: Vec<String>,
     pub verified: Vec<String>,
     pub grants: u32,
     pub revoked: u32,
@@ -555,7 +557,7 @@ fn platform(stage: &Stage, foreground: WindowId, title: &str) -> (Platform, Fake
 }
 
 /// Runs `body` as the worker while a coordinator drives the real scheduler by the clock.
-fn drive(
+pub fn drive(
     plan: &Plan,
     mut setup: Setup,
     kind: TaskKind,
@@ -703,7 +705,8 @@ fn drive(
                 Ok(TaskEvent::Would {
                     title, asks, at, ..
                 }) => ran.would.push((title.0, asks, at)),
-                Ok(TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
+                Ok(TaskEvent::Told { line, .. }) => ran.told.push(line.0),
+                Ok(TaskEvent::Doing { .. } | TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();
                     sched

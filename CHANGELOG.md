@@ -29,6 +29,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Many commands follow fixed rules and need no model. Others go to a small model on your PC, which loads when you press the hotkey and unloads when idle.
+- A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
+  on this page". It gets your words and what the window shows, but never a window with a password box
+  ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.
@@ -72,7 +75,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 #### Privacy and safety
 
-- Commands, speech and memory are handled on your PC. There is no account and no telemetry.
+- Commands, speech and memory are handled on your PC unless you turn on cloud speech or a cloud planner. There is no account and no telemetry.
 - Memory is sealed on this PC, under keys kept apart from it in Windows Credential Manager. Cay refuses to remember passwords and codes.
 - Cloud speech, off by default: your spoken commands can go to OpenAI on your own key, with fewer mistakes. The PC's own
   speech takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).

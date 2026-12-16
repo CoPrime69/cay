@@ -272,6 +272,8 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
     let (ui_tx, ui) = unbounded();
     let (_cmd, cmd_rx) = unbounded();
     let c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -471,6 +473,8 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
     let (ui_tx, ui) = unbounded();
     let (_cmd, cmd_rx) = unbounded();
     let _c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -1457,6 +1461,8 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
     let (cmd, cmd_rx) = unbounded();
     let count = woken.clone();
     let c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -1695,6 +1701,138 @@ fn a_choice_is_kept_for_the_next_start() {
         std::fs::read_to_string(prefs::file(&data)).unwrap(),
         "broken = "
     );
+}
+
+/// A planner that answers from a script, and once that is over thinks until it is cancelled.
+#[derive(Clone, Default)]
+struct Scripted {
+    says: Arc<Mutex<VecDeque<&'static str>>>,
+    asked: Arc<AtomicUsize>,
+    cancelled: Arc<AtomicUsize>,
+}
+
+impl cay_core::planner::Mind for Scripted {
+    fn ask(
+        &self,
+        _: &cay_core::planner::Ask,
+        cancel: &CancelToken,
+    ) -> std::result::Result<String, UserText> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(say) = self.says.lock().unwrap().pop_front() {
+            return Ok(say.into());
+        }
+        let limit = Instant::now() + WAIT;
+        while !cancel.is_cancelled() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if cancel.is_cancelled() {
+            self.cancelled.fetch_add(1, Ordering::SeqCst);
+        }
+        Err(UserText("The script is over.".into()))
+    }
+}
+
+/// A coordinator whose planner, over a window with nothing in it, says these lines.
+fn planning(says: &[&'static str]) -> (H, Scripted) {
+    let mind = Scripted::default();
+    mind.says.lock().unwrap().extend(says);
+    let mut h = start(Vec::new());
+    h.c.planner = Some(crate::planner::Picked {
+        choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
+        minds: Arc::new(crate::planner::Minds {
+            planner: Box::new(mind.clone()),
+            checker: Box::new(mind.clone()),
+        }),
+    });
+    let mut a11y = h.f.a11y.state();
+    a11y.tree.insert(WindowId(1), Vec::new());
+    a11y.integrity
+        .insert(WindowId(1), cay_platform::Integrity::Medium);
+    drop(a11y);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(1)), h.now);
+    (h, mind)
+}
+
+#[test]
+fn a_line_the_rules_miss_is_a_goal_that_ends_with_the_planners_summary() {
+    let (mut h, mind) = planning(&["here", "done \"The bill is 42 rupees\"", "yes"]);
+    h.line("how much is my bill");
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(done_line(&h.events), Some("The bill is 42 rupees"));
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn only_the_users_own_words_reach_the_planner() {
+    let (mut h, mind) = planning(&["here"]);
+    let now = h.now;
+    for by in [By::Agent(1), By::Routine] {
+        assert!(h.c.route_quietly("how much is my bill", by, now));
+        h.collect();
+        assert!(h.c.tasks.is_empty());
+        assert!(h.events.drain(..).any(|e| is_error(&e, "Models aren't")));
+    }
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_word_stop_and_the_stop_button_end_a_goal() {
+    for word in [true, false] {
+        let (mut h, mind) = planning(&["here"]);
+        h.line("how much is my bill");
+        let limit = Instant::now() + WAIT;
+        while mind.asked.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < limit, "{:?}", h.events);
+            if let Ok(e) = h.c.task_events().recv_timeout(Duration::from_millis(5)) {
+                h.c.on_task(e, Instant::now());
+            }
+        }
+        if word {
+            h.line("stop");
+        } else {
+            h.ui(UiCommand::Stop);
+        }
+        assert!(h.c.tasks.is_empty(), "by word: {word}");
+        assert!(h.events.iter().any(|e| matches!(e, UiEvent::Stopped)));
+        while mind.cancelled.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < limit, "the planner was never told");
+            std::thread::yield_now();
+        }
+        assert_eq!(mind.asked.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[test]
+fn a_planner_is_picked_kept_and_turned_off_in_settings() {
+    let data = std::env::temp_dir().join(format!("cay-planner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut h = start(Vec::new());
+    h.c.data = Some(data.clone());
+    let kept = || {
+        let mut o = crate::args::Options::default();
+        prefs::apply(&prefs::file(&data), &mut o);
+        o.planner.map(|p| p.to_string())
+    };
+    h.ui(UiCommand::OpenSettings);
+    assert_eq!(h.settings().unwrap().planner, None);
+    let pick = |text: &str| UiCommand::SetPlanner(Some(text.into()));
+    h.ui(pick(" Anthropic:m-1 "));
+    let state = h.settings().unwrap();
+    assert_eq!(state.planner.as_deref(), Some("anthropic:m-1"));
+    assert_eq!(state.trouble, None);
+    assert_eq!(kept().as_deref(), Some("anthropic:m-1"));
+    // One that can't be read changes nothing, and is not shown back.
+    h.ui(pick("sk-ant-x"));
+    let state = h.settings().unwrap();
+    assert!(!state.trouble.as_ref().unwrap().contains("sk-ant-x"));
+    assert_eq!(state.planner.as_deref(), Some("anthropic:m-1"));
+    assert_eq!(kept().as_deref(), Some("anthropic:m-1"));
+    assert!(!format!("{:?}", pick("sk-ant-x")).contains("sk-ant"));
+    h.ui(UiCommand::SetPlanner(None));
+    assert_eq!(h.settings().unwrap().planner, None);
+    assert_eq!(kept(), None);
+    assert!(h.c.planner.is_none());
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 #[test]

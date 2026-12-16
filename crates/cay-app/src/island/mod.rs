@@ -230,6 +230,8 @@ pub enum UiCommand {
     DefaultHotkeys,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
+    /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
+    SetPlanner(Option<String>),
     /// One of the user's keys, for Credential Manager.
     SaveKey(Provider, Secret),
     ForgetKey(Provider),
@@ -270,6 +272,7 @@ impl fmt::Debug for UiCommand {
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
             Self::SetMic(_) => "SetMic",
+            Self::SetPlanner(_) => "SetPlanner",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
             Self::Donate(_) => "Donate",

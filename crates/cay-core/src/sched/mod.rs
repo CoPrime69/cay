@@ -29,9 +29,9 @@ pub const OWN_INPUT_ECHO: Duration = Duration::from_millis(50);
 /// The longest a stop may take to release every lock. [`SchedCmd::StopAll`] releases them at once.
 pub const STOP_DEADLINE: Duration = Duration::from_millis(200);
 /// Steps a loop task runs before it asks whether to keep going.
-pub const LOOP_STEP_LIMIT: u32 = 15;
+pub const LOOP_STEP_LIMIT: u32 = 25;
 /// Running time of a loop task before it asks whether to keep going.
-pub const LOOP_TIME_LIMIT: Duration = Duration::from_secs(60);
+pub const LOOP_TIME_LIMIT: Duration = Duration::from_secs(240); // (est.)
 /// Running time of any other task before it asks whether to keep going.
 pub const TASK_TIME_LIMIT: Duration = Duration::from_secs(600);
 
@@ -524,6 +524,11 @@ impl Scheduler {
                 let t = self.active(task)?;
                 if t.open.is_some() {
                     return Err(SchedError::WrongState);
+                }
+                // Its time starts now, not when the task last began to run: a planner thinks in between.
+                if let Some(since) = &mut t.since {
+                    t.used += now.saturating_duration_since(*since);
+                    *since = now;
                 }
                 t.steps += 1;
                 t.open = Some(Step {
