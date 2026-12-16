@@ -784,13 +784,16 @@ fn one_change_resets_the_stuck_count() {
 }
 
 #[test]
-fn it_stops_at_fifteen_steps_and_lists_them() {
+fn it_stops_at_the_step_limit_and_lists_them() {
     let app = changes_on_click(with_button("link", "Settings"));
     let plan = vec![("click", "Settings"); 40];
     let mut c = ByName(plan.into_iter().collect(), 0);
     let (r, s, _) = run_loop(&goal(), Setup::new(app), &mut c);
-    assert_eq!(s.with(|a| a.invoked.len()), 15);
-    assert_eq!(r.did.len(), 15);
+    assert_eq!(
+        s.with(|a| a.invoked.len()),
+        crate::sched::LOOP_STEP_LIMIT as usize
+    );
+    assert_eq!(r.did.len(), crate::sched::LOOP_STEP_LIMIT as usize);
     assert!(r.asked[0].contains("got this far"), "{:?}", r.asked);
 }
 
@@ -1466,6 +1469,10 @@ fn what_a_chooser_sees_prints_nothing_in_debug() {
     let seen = Seen {
         goal: "private goal",
         recent: &[],
+        did: &[],
+        unchanged: 0,
+        ids: Vec::new(),
+        text: String::new(),
         title: "private title".into(),
         list: "private list".into(),
     };
@@ -1476,9 +1483,11 @@ fn what_a_chooser_sees_prints_nothing_in_debug() {
 #[test]
 fn a_loop_stops_at_its_step_and_time_limits_and_not_before() {
     use crate::exec::screen::over_limit;
-    assert!(!over_limit(14, Duration::from_secs(59)));
-    assert!(over_limit(15, Duration::ZERO));
-    assert!(over_limit(0, Duration::from_secs(60)));
+    use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT};
+    let almost = LOOP_TIME_LIMIT - Duration::from_millis(1);
+    assert!(!over_limit(LOOP_STEP_LIMIT - 1, almost));
+    assert!(over_limit(LOOP_STEP_LIMIT, Duration::ZERO));
+    assert!(over_limit(0, LOOP_TIME_LIMIT));
 }
 
 #[test]

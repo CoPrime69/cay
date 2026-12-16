@@ -31,7 +31,7 @@ use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
 use cay_skill_api::text::UserText;
 
 use crate::perception::{
-    ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead, name_rank,
+    ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead, content_rect, name_rank,
 };
 
 pub use send::{ScreenSend, send_manifest};
@@ -41,6 +41,8 @@ pub use step::{SCREEN_LIST, ScreenStep};
 const READ_DEPTH: u8 = 32;
 /// What one read may take. The walk stops here and keeps what it has, nearest the window first.
 const READ_BUDGET: Duration = Duration::from_millis(400);
+/// The same for a planner, whose answer takes seconds: a long page on a busy PC needs more. (est.)
+const WIDE_BUDGET: Duration = Duration::from_millis(1500);
 /// How long Chromium needs to turn its tree on after the first query (measured about 100 ms).
 const WAKE_WAIT: Duration = Duration::from_millis(150);
 /// How long a browser's page may take to appear in its tree after the first query. Four public pages
@@ -102,6 +104,8 @@ struct Session {
     fresh: bool,
     /// The first read of a window has run, and woken its tree if it had one to wake.
     woken: bool,
+    /// Reads list more, for a planner.
+    wide: bool,
     /// The element the step acts on, as it was when it was picked.
     chosen: Option<ListElem>,
     /// What the step's latest look found.
@@ -174,9 +178,11 @@ impl Screens {
                 ));
             }
         }
+        let wide = self.with(ctx.task, |s| s.wide);
+        let budget = if wide { WIDE_BUDGET } else { READ_BUDGET };
         let tree = || {
             p.a11y
-                .tree(window, READ_DEPTH, READ_BUDGET)
+                .tree(window, READ_DEPTH, budget)
                 .map_err(|e| match e {
                     PlatformError::Busy => said("That app isn't answering."),
                     PlatformError::NotFound => said("That window has gone."),
@@ -185,22 +191,29 @@ impl Screens {
         };
         let mut raw = tree()?;
         let woken = self.with(ctx.task, |s| std::mem::replace(&mut s.woken, true));
-        if !woken && !raw.iter().any(|e| e.role == "document") {
+        let page_up = |raw: &[cay_platform::Element]| content_rect(raw).is_some();
+        // A step may have just opened a page, so a planner's read waits for one every time.
+        if (!woken || wide) && !page_up(&raw) {
             let until = Instant::now() + PAGE_WAIT;
             let browser = quick::in_browser(ctx, window);
             loop {
                 sleep(WAKE_WAIT);
                 raw = tree()?;
-                let there = raw.iter().any(|e| e.role == "document");
-                if there || !browser || Instant::now() >= until || ctx.cancel.is_cancelled() {
+                if page_up(&raw) || !browser || Instant::now() >= until || ctx.cancel.is_cancelled()
+                {
                     break;
                 }
+            }
+            // Still loading: what is left is the browser's own tabs and buttons, which no goal is about.
+            if wide && browser && !page_up(&raw) {
+                raw.clear();
             }
         }
         let title = p.windows.title(window).unwrap_or_default();
         let title = PageText::new(title);
         Ok(match self.with(ctx.task, |s| s.want.clone()) {
             Some(want) => ScreenRead::from_uia_by(window, title, raw, |e| want.rank(e)),
+            None if wide => ScreenRead::from_uia_wide(window, title, raw),
             None => ScreenRead::from_uia(window, title, raw),
         })
     }
@@ -222,6 +235,16 @@ impl Screens {
             s.fresh = true;
         });
         Ok(r)
+    }
+
+    /// The task works in another window from now on, so nothing read before counts.
+    pub fn moved(&self, task: TaskId, wide: bool) {
+        self.with(task, |s| {
+            *s = Session {
+                wide,
+                ..Session::default()
+            };
+        });
     }
 
     /// The step about to run acts on this element.

@@ -10,6 +10,7 @@ use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
 use crate::install::{Build, Installed, Layout, Manifest, builds_for};
 use crate::island::{Switches, UiEvent, setup_menu, tray_menu};
 use crate::keys::{self, Provider};
+use crate::planner::{Choice, Picked};
 use crate::prefs;
 use crate::settings::{Link, Part, SOURCE, State, Which, chord_name};
 use crate::strings::{self, s};
@@ -59,6 +60,7 @@ impl Coord {
                 .filter(|d| !d.output && !d.loopback)
                 .map(|d| d.name)
                 .collect(),
+            planner: self.planner.as_ref().map(|p| p.choice.to_string()),
             keys: Provider::ALL
                 .into_iter()
                 .filter(|p| keys::get(&*self.platform.secrets, *p).is_some())
@@ -112,6 +114,22 @@ impl Coord {
     pub(super) fn set_mic(&mut self, name: Option<String>) {
         self.mic = name.clone();
         let trouble = self.keep(prefs::MICROPHONE, name.map(Into::into));
+        self.show_settings(trouble);
+    }
+
+    /// The next command already has it; a goal under way keeps the planner it began with.
+    pub(super) fn set_planner(&mut self, text: Option<String>) {
+        let choice = text.as_deref().and_then(Choice::read);
+        if let (Some(text), None) = (text, &choice) {
+            // It may be a key pasted in the wrong box.
+            wipe(&mut text.into_bytes());
+            return self.show_settings(Some(s(strings::SET_PLANNER_BAD, &[])));
+        }
+        let trouble = self.keep(
+            prefs::PLANNER,
+            choice.as_ref().map(|c| c.to_string().into()),
+        );
+        self.planner = choice.map(|c| Picked::new(c, &self.platform));
         self.show_settings(trouble);
     }
 

@@ -31,7 +31,8 @@ Dependency direction: `cay-skill-api` → `cay-platform`; `cay-core` and `cay-sk
 `cay-platform-windows` → `cay-platform`; `cay-app` → `cay-core`, `cay-skills`, `cay-skill-api`,
 `cay-platform` and `cay-platform-windows`; `cay-bridge` → `cay-platform` and `cay-platform-windows`
 (its `ipc` and `process_info` features only); `cay-bench` → `cay-core` (with `bench`),
-`cay-skill-api`, `cay-platform` and, on Windows, `cay-platform-windows` for the real seal; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
+`cay-skill-api`, `cay-platform` and, on Windows, `cay-platform-windows` for the real seal and `cay-app` for
+the planners; `tools/cay-sign` → `cay-platform-windows` (its `crypto` feature only). `cay-stt`
 depends on no workspace crate; its pipe protocol (docs/protocol-stt.md) is implemented on both
 sides against a shared fixture file. Its one FFI declaration, `crates/cay-stt/src/rss.rs`, reads
 the worker's own private commit for `hello` and `heartbeat` because std cannot; it is the one
@@ -1091,7 +1092,7 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   still marks it as possibly acted. Locks and cards belong to an open step: a worker
   asks for neither before it has said which step it is on, so every grant is counted against a step.
 - **Limits.** A step fails when it has run for its timeout; time spent waiting for locks, the user
-  or a card does not count. A loop task asks "keep going?" after 15 steps or 60 s of running time,
+  or a card does not count. A loop task asks "keep going?" after 25 steps or 240 s (est.) of running time,
   any other task after 10 min, and gets no lock until the user answers.
 - **Stop.** `StopAll` ends every task and releases every lock in the same call, well inside the
   200 ms a stop may take.
@@ -1181,10 +1182,10 @@ decides nothing here.
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
   and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
-  only a link, tab, menu or scrollbar with a name the tables can read, and Enter in a search box,
-  run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  only a link, tab, menu or scrollbar with a name the tables can read, and Enter or the user's own words in
+  a search box, run without asking, and a verb still raises them. Every other role, a menu's items included, waits
   on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
-  So does a name the tables cannot read (empty, or not ASCII with no verb). The re-check before
+  So does a name the tables cannot read (empty, or with letters that are not ASCII and no verb). The re-check before
   acting compares the element, so a label changed after the look shows again or is handed back.
   **What this cannot see:** page text only ever matches a table, so it cannot lower a class, but a
   page can label a link "Projects", or use a language the tables lack, and have it send. The first
@@ -1234,7 +1235,7 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   back everything but plain navigation, since the tree has no forms. An element's action (`Invoke`) needs no
   focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, the same box for a real click, and no other window on top at that point. It is then read back, and the
   next step is chosen from that read. A send reads back until its box empties; with no box or no read it says to check, never that it failed.
-- **The loop** stops and asks after 15 steps or 60 s of its own time (not waits on cards or locks), after
+- **The loop** stops and asks after 25 steps or 240 s (est.) of its own time (not waits on cards or locks), after
   two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
   the chooser asks. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
   scheduler's own limit on a loop task stays as the backstop. `TaskEvent::Asked` carries why and the steps
@@ -1288,6 +1289,45 @@ closes gets a card.
 no card to confirm, if it would delete, format, shut down or run something fetched. It is a list of known forms, so
 it catches mistakes and not a determined author. `Console::write_input` has no check of its own: whoever
 calls it checks first.
+
+## 15b. Planner
+
+A goal no single command fits is worked out one step at a time by a language model (ADR-0027). It is off unless the
+user picks one in Settings, with `--planner` or with the `planner` key in `settings.toml`, which is read at start. A change
+in Settings counts from the next command; a goal under way keeps its planner.
+`cay-core::planner` holds the loop's side and knows no service: `Planner` is a `StepChooser` for the loop above, and
+`Mind` is the one question it asks. `cay-app::planner` holds the models.
+
+- **Who plans.** `Choice::read` takes three forms: a company Cay keeps a key for (`anthropic:<model>`, and `openai`,
+  `gemini` or `openrouter`), a server with the chat completions format and no key (`<address>#<model>`, plain `http`
+  only to this PC), or a command-line program the user is signed in to (`cli:<model>`, with `@<folder>` for a sign-in
+  kept apart). `Chat` speaks HTTP with no proxy and no redirect, so the key and the screen go to one host. `Program`
+  starts the program once for each question with no tools, no settings and no saved session, so all it can do is
+  answer. A question gets 60 s (est.); a busy or silent server is asked once more.
+- **What starts a goal.** `Coord::route_model` gives a planner every line the rules miss, but only for the user's own
+  words said now: `By::User`, or a joined command that hasn't waited yet. A coding agent's, a routine's and a waited
+  step's words go to the router model. With a planner on, the router gets no early start at a pause. The task is a
+  `TaskKind::Loop`.
+- **What it may do.** `TaskProvenance::for_goal` allows `t16.step`, `app.launch` and `browser.open` and nothing else.
+  Every step is a step of the executor, with the same gate, card, re-check and locks as any other. Text it types
+  counts as the user's only where it is a run of the goal's own words; the rest is labelled `Page`, so it has to be
+  shown whole.
+- **The opening.** The first question holds the user's words and no screen. Its answer names up to six places to open,
+  or says the goal is about the window in front. Later an "open" or a "search" must be one of those, or be made of
+  words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site.
+- **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
+  numbers for ids and what each box holds. With it go the title, up to 6,000 characters (est.) of text, every step done
+  and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the
+  read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
+- **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
+  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
+- **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
+  goes back to the planner; the next "done" stands, and a checker that can't answer holds nothing up. The
+  summary is the task's last line (`TaskEvent::Told`), and `TaskEvent::Doing` names each step on the island.
+- **Trying it.** `cay-bench page --url URL --planner WHO --goal GOAL` runs goals on a real page and declines every
+  card. What the page shows goes to that planner, so use public pages.
+
+Nothing asked or answered is written to a file or a log. An error line says who failed and why, never what was asked.
 
 ## 16. GPU queue
 
@@ -1416,7 +1456,8 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   the tray still works. An event for an id no longer registered is dropped. A closed event channel
   counts as every key released. Esc is registered only while the listening island shows, never over
   a card, and is freed the moment that ends.
-- **Typed lines.** The rules route a line. A plan becomes a task; a miss goes to the model thread. A line
+- **Typed lines.** The rules route a line. A plan becomes a task; a miss goes to the model thread, or to the
+  planner if the user picked one (section 15b). A line
   from the text box is never a reply, since no card shows beside it.
 - **The model thread.** `coord::models` owns the lifecycle `Driver`, the GPU queue and the children's
   watchers, so a launch, a VRAM reading or a slow child never holds the coordinator up. Two channels join
@@ -1491,7 +1532,7 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   transcript beside it, since a cloud model's words may not be used to train or pick (ADR-0026); sentences read
   aloud on that page give the exact text. A hotkey press ends a reading, so a command is never kept as a sentence. A command taken back before its words come is not kept. Nothing is uploaded.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
-  don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
+  don't count as a running command for the lifecycle's idle timer, since no step calls one of Cay's own models yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
   what was running, including a step that may have acted. Tainted and learned statements that wait for a yes have no card yet;
   "keep going?" and "after that" have nothing behind them. The rectangle hook (`WinWindows::focus_only` leaves

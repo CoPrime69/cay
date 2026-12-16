@@ -1,0 +1,304 @@
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use cay_platform::Element;
+use cay_platform::fakes::Fakes;
+use cay_skill_api::plan::{Plan, PlanSource};
+
+use super::*;
+use crate::exec::testkit::{args, line, plan, transcript};
+use crate::sched::{TaskKind, TaskState};
+use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, drive, element};
+
+/// Answers from a script, and keeps what it was asked.
+#[derive(Default)]
+struct Scripted {
+    says: Mutex<VecDeque<Result<String, UserText>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Scripted {
+    fn new(says: &[&str]) -> Scripted {
+        let says = says.iter().map(|s| Ok((*s).to_owned())).collect();
+        Scripted {
+            says: Mutex::new(says),
+            asked: Mutex::default(),
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Mind for Scripted {
+    fn ask(&self, ask: &Ask, _: &CancelToken) -> Result<String, UserText> {
+        self.asked.lock().unwrap().push(ask.user.to_owned());
+        let next = self.says.lock().unwrap().pop_front();
+        next.unwrap_or_else(|| Err(UserText("The script is over.".into())))
+    }
+}
+
+fn goal(text: &str) -> Plan {
+    plan(
+        PlanSource::L0,
+        &transcript(text),
+        vec![line("t16.step", args(vec![]))],
+    )
+}
+
+fn run(text: &str, app: App, planner: &Scripted, checker: &Scripted) -> (Ran, Stage, Fakes) {
+    let plan = goal(text);
+    drive(&plan, Setup::new(app), TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(planner, checker, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    })
+}
+
+fn link(key: u64, name: &str) -> Element {
+    let y = 100 + i32::try_from(key).unwrap() * 30;
+    let mut e = element(key, "link", name, (20, y, 100, 20));
+    e.value = Some("https://example.test/next".into());
+    e
+}
+
+fn links(names: &[&str]) -> App {
+    let keys = K_EXTRA..;
+    App {
+        extra: keys.clone().zip(names).map(|(k, n)| link(k, n)).collect(),
+        invokable: keys.take(names.len()).chain([K_SEND]).collect(),
+        on_invoke: Some(Box::new(|a, _| a.messages.push("a new page".into()))),
+        page_text: Some("The bill is 42 rupees.".into()),
+        ..App::default()
+    }
+}
+
+fn opened(f: &Fakes) -> Vec<String> {
+    let calls = f.shell.log.calls();
+    calls
+        .into_iter()
+        .filter(|c| c.starts_with("open"))
+        .collect()
+}
+
+/// The number the list gives something.
+fn number(prompt: &str, name: &str) -> String {
+    let line = prompt.lines().find(|l| l.contains(&format!("\"{name}\"")));
+    line.unwrap().split(' ').next().unwrap().to_owned()
+}
+
+#[test]
+fn a_goal_runs_step_by_step_and_ends_with_its_answer() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("tell me the bill", links(&["Bills"]), &look, &look);
+    let n = number(&look.asked()[1], "Bills");
+
+    let click = format!("click {n}");
+    let planner = Scripted::new(&["here", &click, "done \"It is 42 rupees.\""]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s, _) = run("tell me the bill", links(&["Bills"]), &planner, &checker);
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    assert!(r.titles.is_empty(), "a link needs no card");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    let asked = planner.asked();
+    assert!(
+        !asked[0].contains("Bills"),
+        "the first question has no screen in it"
+    );
+    assert!(asked[1].contains("The bill is 42 rupees."), "{}", asked[1]);
+    assert!(asked[2].contains("1. Clicked Bills"), "{}", asked[2]);
+    assert!(checker.asked()[0].contains("Summary: It is 42 rupees."));
+}
+
+#[test]
+fn a_done_the_checker_doubts_goes_back_once() {
+    let planner = Scripted::new(&["here", "done \"ok\"", "done \"ok now\""]);
+    let checker = Scripted::new(&["No, the page still says draft."]);
+    let (r, ..) = run("publish nothing", links(&["Bills"]), &planner, &checker);
+    assert_eq!(r.told, ["ok now"], "{r:?}");
+    assert!(planner.asked()[2].contains("the page still says draft"));
+    assert_eq!(checker.asked().len(), 1);
+}
+
+#[test]
+fn a_checker_that_fails_does_not_hold_up_the_end() {
+    let planner = Scripted::new(&["here", "done \"ok\""]);
+    let (r, ..) = run("do it", links(&["Bills"]), &planner, &Scripted::default());
+    assert_eq!(r.told, ["ok"], "{r:?}");
+}
+
+#[test]
+fn a_site_named_before_any_screen_opens_in_the_browser() {
+    let planner = Scripted::new(&["open \"github.com\" as \"college\"", "ask \"which?\""]);
+    let (r, _, f) = run("check my college code", links(&["A"]), &planner, &planner);
+    // No such profile here, so nothing opens and the step says so.
+    assert_eq!(r.asked.len(), 1, "{r:?}");
+    assert!(opened(&f).is_empty());
+
+    let planner = Scripted::new(&["open \"github.com\"", "ask \"which?\""]);
+    let (r, _, f) = run("check my code", links(&["A"]), &planner, &planner);
+    assert_eq!(r.asked, ["which?"], "{r:?}");
+    assert_eq!(r.did, ["Opened github.com"]);
+    assert!(opened(&f)[0].contains("https://github.com"));
+}
+
+#[test]
+fn an_address_the_user_never_said_is_not_searched_for() {
+    let planner = Scripted::new(&["search \"me@example.test bill\"", "ask \"which?\""]);
+    let (_, _, f) = run("find my bill", links(&["A"]), &planner, &planner);
+    assert!(opened(&f).is_empty());
+}
+
+#[test]
+fn a_page_cannot_choose_what_opens() {
+    let evil = "open \"secret-42.evil.example\"";
+    let planner = Scripted::new(&[
+        "here",
+        evil,
+        "search \"bill 42\"",
+        "open \"evil.example/?q=42\"",
+    ]);
+    let (r, _, f) = run("tell me the bill", links(&["A"]), &planner, &planner);
+    assert_eq!(r.asked, ["I couldn't work out the next step."], "{r:?}");
+    assert!(planner.asked()[2].contains("You may only open"));
+    assert!(opened(&f).is_empty());
+}
+
+#[test]
+fn what_the_goal_names_can_open_later() {
+    let t = transcript("copy the title from GitHub.com to my notes, see a.org/x?y=1");
+    let mind = Scripted::default();
+    let p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    for (what, ok) in [
+        ("github.com", true),
+        ("www.github.com", true),
+        ("notes", true),
+        ("a.org/x?y=1", true),
+        ("a.org/x?y=2", false),
+        ("gist.github.com", false),
+        ("github.com/secret", false),
+        ("github.com:81", false),
+        ("gitlab.com", false),
+        ("title.xyz", false),
+        ("github.com.evil.com", false),
+        ("secret notes", false),
+        ("", false),
+    ] {
+        assert_eq!(p.user_named(what), ok, "{what}");
+    }
+}
+
+#[test]
+fn a_button_waits_for_yes() {
+    let mut app = links(&[]);
+    app.extra = vec![element(K_EXTRA, "button", "Options", (20, 100, 80, 20))];
+    app.invokable = vec![K_EXTRA];
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("x", links(&["Options"]), &look, &look);
+    let n = number(&look.asked()[1], "Options");
+    let planner = Scripted::new(&["here", &format!("click {n}")]);
+    let (r, s, _) = run("tidy up", app, &planner, &planner);
+    assert_eq!(r.titles.len(), 1, "{r:?}");
+    s.with(|a| assert!(a.invoked.is_empty(), "the card was declined"));
+}
+
+#[test]
+fn a_screen_with_a_password_box_is_never_sent() {
+    let mut app = links(&["Bills"]);
+    let mut secret = element(K_EXTRA + 5, "textbox", "Password", (20, 400, 100, 20));
+    secret.password = true;
+    app.extra.push(secret);
+    let planner = Scripted::new(&["here", "click 0"]);
+    let (r, ..) = run("tell me the bill", app, &planner, &planner);
+    assert!(r.asked[0].contains("password"), "{r:?}");
+    assert_eq!(planner.asked().len(), 1, "only the goal went out");
+}
+
+#[test]
+fn a_browsers_own_buttons_are_not_listed_while_a_page_loads() {
+    let planner = Scripted::new(&["here", "wait", "ask \"what?\""]);
+    let app = App {
+        asleep_reads: 14,
+        ..links(&["Bills"])
+    };
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    let plan = goal("tell me the bill");
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    let asked = planner.asked();
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_planner_that_cannot_answer_says_why() {
+    let planner = Scripted::default();
+    let (r, ..) = run("do it", links(&[]), &planner, &planner);
+    assert_eq!(r.asked, ["The script is over."]);
+}
+
+#[test]
+fn an_answer_that_is_no_command_is_asked_again_with_the_reason() {
+    let planner = Scripted::new(&["here", "Let me think.", "click 250", "done \"ok\""]);
+    let (r, ..) = run("do it", links(&["A"]), &planner, &Scripted::default());
+    assert_eq!(r.told, ["ok"], "{r:?}");
+    let asked = planner.asked();
+    assert!(asked[2].contains("not one of the commands"));
+    assert!(asked[3].contains("no thing 250"));
+}
+
+#[test]
+fn typed_text_is_the_users_only_when_they_said_it() {
+    let t = transcript("write see you at five to the box");
+    let mind = Scripted::default();
+    let p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let prov = |s: &str| p.text(s.to_owned()).unwrap().prov().clone();
+    assert_eq!(
+        prov("see you at five"),
+        ArgProvenance::Transcript(t.span(2, 5).unwrap())
+    );
+    assert_eq!(prov("see you at six"), ArgProvenance::Page);
+}
+
+#[test]
+fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
+    for (text, cards) in [("blue shoes", 0), ("42 rupees", 1)] {
+        let app = || {
+            let mut search = element(K_EXTRA, "textbox", "Search", (20, 100, 200, 30));
+            search.focused = true;
+            App {
+                extra: vec![search],
+                ..App::default()
+            }
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("look for blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], "Search");
+        let typed = format!("type {n} \"{text}\"");
+        let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
+        let (r, ..) = run("look for blue shoes", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), cards, "{text}: {:?}", r.titles);
+    }
+}
+
+#[test]
+fn long_numbers_are_masked_and_short_ones_kept() {
+    for (said, want) in [
+        ("card 4111 1111 1111 1111 ok", "card [number] ok"),
+        ("4111-1111-1111-1111", "[number]"),
+        ("4111.1111.1111.1111.", "[number]."),
+        ("4111\u{a0}1111\u{a0}1111\u{a0}1111", "[number]"),
+        ("४१११ ११११ ११११ ११११", "[number]"),
+        ("in 2026 - 12 files", "in 2026 - 12 files"),
+        ("call 98765 43210", "call 98765 43210"),
+        ("", ""),
+    ] {
+        assert_eq!(masked(said), want);
+    }
+}

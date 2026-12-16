@@ -418,7 +418,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                     held_at_verify = sched.held_by(ID);
                     log.push(format!("{verified:?}"));
                 }
-                TaskEvent::Timed { .. } => {}
+                TaskEvent::Timed { .. } | TaskEvent::Doing { .. } | TaskEvent::Told { .. } => {}
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),
                 TaskEvent::Failed { why, .. } => log.push(format!("failed: {}", why.0)),
                 TaskEvent::Changed { why, .. } => log.push(format!("changed: {}", why.0)),

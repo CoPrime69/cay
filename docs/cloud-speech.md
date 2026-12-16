@@ -7,7 +7,8 @@ commands to OpenAI instead, on your own API key. It is off until you turn it on.
 
 - **Sent to OpenAI:** what the microphone hears from the hotkey until you finish, and a short fixed note
   about what to expect. It goes at your first pause, so a command you take back may already have been sent.
-- **Never sent:** your screen, files, typed commands, contacts, or anything Cay remembers.
+- **Never sent:** your screen, files, typed commands, contacts, or anything Cay remembers. A planner, if you
+  pick one, is separate and does get some of these ([below](#a-planner-of-your-choice)).
 - **Cost:** OpenAI bills your key $0.0045 a minute (December 2026). A hundred five-second commands a day is
   about $1.10 a month. A pause in the middle of a command sends it again, which adds to that.
 
@@ -38,3 +39,37 @@ $env:OPENAI_API_KEY = (New-Object PSCredential 'key', (Read-Host 'OpenAI API key
 
 If OpenAI doesn't answer, Cay uses the PC's own speech for that command and says so. If the key is refused or
 the account has no credit, it does the same and turns cloud speech off.
+
+## A planner of your choice
+
+Some goals need more than one command, such as "tell me the top story on this page". A model you pick can work
+those out, one step at a time. It is off until you pick one. Then it gets every command Cay's own rules don't
+know, and Cay's own model no longer tries those first.
+
+- **Sent to that model:** your words; the title, controls, filled boxes and text of the window being worked in,
+  with the part of a web page you would have to scroll to; and the steps done so far.
+- **Never sent:** a window that shows a password box. Cay stops there and asks you. Numbers of 12 digits or more
+  are masked. Cay adds nothing from its memory, your files or your contacts, but what the window shows of them
+  is part of its text.
+- **Still yours to decide:** sends wait for "send it", other buttons for "yes", and Cay never pays, buys or logs
+  in for you.
+
+To pick one, open Settings, go to Planner, type who plans and click Save. Remove turns it off. The choice is one
+line in `settings.toml`, in Cay's data folder, which you can also write yourself before Cay starts. Use one of
+these; in Settings, type only what is between the quotes:
+
+```toml
+planner = "anthropic:<model>"                  # or openai:, gemini:, openrouter:, on your own key
+planner = "http://127.0.0.1:1234/v1#<model>"   # a server with the chat completions format, without a key
+planner = 'cli:<model>'                        # a command-line program you are signed in to
+planner = 'cli:<model>@C:\path\to\folder'      # the same, with its sign-in in a folder of its own
+```
+
+- **For one run:** `--planner` takes the same forms, or `off`.
+- **Keys:** add and remove them on the same page. Or `cay key save anthropic` takes the key from the variable
+  `ANTHROPIC_API_KEY`. Either way it is kept in Windows Credential Manager.
+  `openai`, `gemini` and `openrouter` work the same way, and `cay key remove` deletes one. The OpenAI key is the
+  one cloud speech uses. Your account pays for each step.
+- **Servers:** one on another PC has to use `https://`. One on this PC keeps everything here.
+- **The command-line program** is for the developer's own use while Cay is being built. It may be gone in the first
+  public release ([ADR-0027](adr/0027-planner.md)).

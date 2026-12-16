@@ -271,6 +271,34 @@ fn a_step_times_out_on_running_time_only() {
     assert_eq!(h.s.holder(&win(1)), None);
 }
 
+/// A planner thinks between steps, while its task still counts as running.
+#[test]
+fn a_steps_time_starts_with_the_step() {
+    let mut h = Harness::new();
+    h.command(1);
+    h.cmd(SchedCmd::StepEnded { task: t(1) });
+    h.at(60_000);
+    h.cmd(SchedCmd::StepStarted {
+        task: t(1),
+        timeout: Duration::from_secs(5),
+        side_effect: true,
+    });
+    h.at(64_999);
+    h.cmd(SchedCmd::Tick);
+    assert!(matches!(h.s.state(t(1)), Some(TaskState::Running { .. })));
+    h.at(65_000);
+    let ev = h.cmd(SchedCmd::Tick);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        SchedEvent::State(
+            _,
+            TaskState::Failed {
+                why: FailWhy::StepTimedOut
+            }
+        )
+    )));
+}
+
 #[test]
 fn a_loop_task_asks_to_keep_going_after_15_steps() {
     let mut h = Harness::new();
