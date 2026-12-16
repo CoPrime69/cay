@@ -136,7 +136,7 @@ impl Coord {
     /// The rules, then the model, for words the user isn't saying now. They never answer a card, pick from
     /// a list or repeat the user's last step: those come back `false`, with nothing done.
     pub(super) fn route_quietly(&mut self, text: &str, by: By, now: Instant) -> bool {
-        if let Some(plan) = own_plan(text) {
+        if let Some(plan) = own_plan(text).or_else(|| self.game_plan(text)) {
             let target = self.window_now();
             self.submit_for(plan, target, by, now);
             return true;

@@ -139,6 +139,32 @@ pub fn parse(text: &str) -> Option<Vec<Step>> {
     (ahead.is_none() && steps.iter().any(|s| s.when != When::Next)).then_some(steps)
 }
 
+/// The commands of a line that joins them with no condition, as [`parse`] reads those with one. "Open Word
+/// and Excel" is two. Whether each is a command Cay knows is the caller's to find out. `None` for a line of
+/// one.
+pub fn joined(text: &str) -> Option<Vec<String>> {
+    let mut lines: Vec<String> = Vec::new();
+    for (join, piece) in pieces(text) {
+        let line = join_words(&piece);
+        let Some(last) = lines.last_mut() else {
+            lines.push(line);
+            continue;
+        };
+        let first = piece.first()?.1.as_str();
+        let last_word = piece.last()?.1.as_str();
+        let verb = last.split_whitespace().next()?.to_owned();
+        if COMMANDS.contains(&first) || COMMAND_ENDS.contains(&last_word) {
+            lines.push(line);
+        } else if matches!(verb.to_lowercase().as_str(), "open" | "launch" | "start") {
+            lines.push(format!("{verb} {line}"));
+        } else {
+            last.push_str(&join);
+            last.push_str(&line);
+        }
+    }
+    (lines.len() > 1).then_some(lines)
+}
+
 fn opens_something(line: &str) -> bool {
     let lower = line.to_lowercase();
     let mut words = lower.split_whitespace();
@@ -410,6 +436,34 @@ mod tests {
                 })
                 .collect();
             assert_eq!(parse(text), Some(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn plain_commands_are_taken_apart() {
+        for (text, want) in [
+            (
+                "set the volume to 30 and turn bluetooth off",
+                &["set the volume to 30", "turn bluetooth off"][..],
+            ),
+            (
+                "open Word, Excel and Paint",
+                &["open Word", "open Excel", "open Paint"],
+            ),
+            (
+                "mute, then open Tom and Jerry",
+                &["mute", "open Tom", "open Jerry"],
+            ),
+            (
+                "wifi band karo aur Word kholo",
+                &["wifi band karo", "Word kholo"],
+            ),
+        ] {
+            let got = joined(text).unwrap();
+            assert_eq!(got, want, "{text}");
+        }
+        for text in ["open Word", "find salt and pepper", ""] {
+            assert_eq!(joined(text), None, "{text}");
         }
     }
 

@@ -76,7 +76,6 @@ then.wifi = true
 
 [[task]]
 name = "a game of a launcher with no accounts"
-by_hand = ["launch moss garden"]
 steps = [{ say = "play moss garden", then = { running = ["Moss Garden"] } }]
 
 [[task]]
@@ -89,8 +88,21 @@ then.account = ["Steam", "osprey"]
 
 [[task]]
 name = "open two apps"
-by_hand = ["open painter", "open music box"]
 steps = [{ say = "open painter and music box", then = { running = ["Painter", "Music Box"] } }]
+
+[[task]]
+name = "three short names in one go"
+steps = [{ say = "open notepad, quill and painter", then = { running = ["Notepad", "Quill", "Painter"] } }]
+
+[[task]]
+name = "two short names in one go"
+steps = [{ say = "open notepad and quill", then = { running = ["Notepad", "Quill"] } }]
+
+[[task]]
+name = "one unknown name stops both"
+[[task.steps]]
+say = "open quill and zorbflex"
+refused = true
 
 [[task]]
 name = "mirror, extend, one screen"
@@ -111,7 +123,6 @@ then.place = [["Google Chrome", "left"], ["Painter", "right"], ["File Explorer",
 
 [[task]]
 name = "volume and bluetooth in one go"
-by_hand = ["set the volume to 30", "turn bluetooth off"]
 steps = [{ say = "set the volume to 30 and turn bluetooth off", then = { volume = 30, bluetooth = false } }]
 
 # ---- one command on a page ------------------------------------------------------------------------

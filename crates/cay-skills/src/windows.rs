@@ -74,7 +74,8 @@ const VERBS: &[&str] = &[
     "send",
 ];
 
-/// Words of the commands that choose which screens are on, or that are about a browser or a video.
+/// Words of the commands that choose which screens are on, that are about a browser or a video, or that do
+/// something else in the same line.
 const OTHER_COMMANDS: &[&str] = &[
     "only",
     "mirror",
@@ -83,6 +84,16 @@ const OTHER_COMMANDS: &[&str] = &[
     "tab",
     "video",
     "bill",
+    "go",
+    "find",
+    "play",
+    "search",
+    "watch",
+    "copy",
+    "paste",
+    "type",
+    "click",
+    "tell",
 ];
 
 #[derive(Debug, PartialEq)]
