@@ -63,7 +63,7 @@ use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::keys::{self, Provider};
-use crate::planner::Minds;
+use crate::planner::Picked;
 use crate::prefs;
 use crate::routines::parse as routine_said;
 use crate::settings::{Download, chord_name};
@@ -110,7 +110,7 @@ pub struct Wiring {
     pub models: Option<ModelSetup>,
     pub switches: Switches,
     /// Who plans what no single command does, and the screens a plan reads, which `registry` shares.
-    pub planner: Option<Arc<Minds>>,
+    pub planner: Option<Picked>,
     pub screens: Arc<Screens>,
     /// Cay's data folder, for the settings, the routines and the timing log.
     pub data: Option<PathBuf>,
@@ -180,7 +180,7 @@ pub struct Coord {
     registry: Arc<SkillRegistry>,
     rules: Rules,
     aliases: Aliases,
-    planner: Option<Arc<Minds>>,
+    planner: Option<Picked>,
     screens: Arc<Screens>,
     memory: Arc<dyn MemoryView>,
     ui: UiLink,
@@ -677,6 +677,7 @@ impl Coord {
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
+            UiCommand::SetPlanner(text) => self.set_planner(text),
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Open(link) => self.open_link(link),
@@ -1210,8 +1211,8 @@ impl Coord {
     /// with no step. The result arrives through `on_models`.
     fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
         // Only for the user's own words, said now: nobody else's may start something open-ended.
-        if let (Some(minds), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
-            let job = Job::Goal(goal(text), minds.clone());
+        if let (Some(picked), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
+            let job = Job::Goal(goal(text), picked.minds.clone());
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
@@ -1355,7 +1356,11 @@ impl Coord {
     ) {
         if !to_cards {
             // From the text box, where no card shows: not a reply, whatever it says.
-            if self.cards.is_empty() {
+            let goal = |t: &Running| matches!(t.job, Some(Job::Goal(..)));
+            if reply == Heard::No && self.tasks.values().any(goal) {
+                // "Stop" over a goal under way is for it, not a goal of its own.
+                self.machine_step(Input::StopDown, now);
+            } else if self.cards.is_empty() {
                 self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
             } else {
                 self.tell(UiEvent::Hide);

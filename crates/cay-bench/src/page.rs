@@ -8,7 +8,8 @@
 //! Goals and what the page shows go to it, so use public pages.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -23,7 +24,10 @@ use cay_core::sched::TaskKind;
 use cay_core::screen::quick::{quick_manifests, quick_skills};
 use cay_core::screen::{ScreenStep, Screens};
 use cay_core::skills::SkillRegistry;
-use cay_platform::{A11y, Clipboard, Platform, WindowId, Windows};
+use cay_platform::{
+    A11y, Browser, Clipboard, InstalledApp, Integrity, KnownFolder, NotifState, Platform,
+    PlatformError, Shell, WindowId, Windows, is_safe_url,
+};
 use cay_platform_windows::{
     WinA11y, WinClipboard, WinInput, WinSecrets, WinWindows, set_dpi_aware, top_windows_of,
 };
@@ -151,7 +155,12 @@ pub fn run(args: &[String]) -> Result<Report, String> {
         for goal in goals {
             sleep(SETTLE);
             let t = Instant::now();
-            let r = run_goal(goal, window, &windows, &minds)?;
+            let shell = OwnShell {
+                chrome: find_chrome(args)?,
+                profile: own.profile().to_owned(),
+                rest: cay_platform::fakes::platform().0.shell,
+            };
+            let r = run_goal(goal, window, &windows, &minds, shell)?;
             let _ = writeln!(
                 out,
                 "  {goal}: {:?} in {:.1} s, {} steps\n    did {:?}\n    cards {:?}\n    said {:?} {:?}",
@@ -171,6 +180,46 @@ pub fn run(args: &[String]) -> Result<Report, String> {
     Ok(Report { report: out, pass })
 }
 
+/// Opens pages in the run's own Chrome and never in the user's. Nothing else of it is real.
+struct OwnShell {
+    chrome: PathBuf,
+    profile: PathBuf,
+    rest: Box<dyn Shell>,
+}
+
+impl Shell for OwnShell {
+    fn open(&self, target: &str) -> Result<(), PlatformError> {
+        if !is_safe_url(target) {
+            return Err(PlatformError::Denied);
+        }
+        let mut chrome = Command::new(&self.chrome);
+        chrome.arg(format!("--user-data-dir={}", self.profile.display()));
+        chrome.arg(target).stderr(Stdio::null());
+        chrome.spawn().map(drop).map_err(|_| PlatformError::Denied)
+    }
+    fn known_folder(&self, k: KnownFolder) -> Result<PathBuf, PlatformError> {
+        self.rest.known_folder(k)
+    }
+    fn integrity_of_foreground(&self) -> Result<Integrity, PlatformError> {
+        self.rest.integrity_of_foreground()
+    }
+    fn notification_state(&self) -> Result<NotifState, PlatformError> {
+        self.rest.notification_state()
+    }
+    fn time_of_day(&self) -> u32 {
+        self.rest.time_of_day()
+    }
+    fn installed_apps(&self) -> Result<Vec<InstalledApp>, PlatformError> {
+        self.rest.installed_apps()
+    }
+    fn launch_app(&self, _: &InstalledApp) -> Result<(), PlatformError> {
+        Err(PlatformError::Denied)
+    }
+    fn open_in_browser(&self, _: Browser, _: &str, _: Option<&str>) -> Result<(), PlatformError> {
+        Err(PlatformError::Denied)
+    }
+}
+
 /// Only the saved keys are real: the planners use nothing else of it.
 fn build_platform_for_keys() -> Platform {
     let (mut p, _) = cay_platform::fakes::platform();
@@ -183,13 +232,18 @@ fn run_goal(
     window: WindowId,
     windows: &WinWindows,
     minds: &Minds,
+    shell: OwnShell,
 ) -> Result<Ran, String> {
     focus_ours(windows, window, &WinInput::new())?;
     let screens = Screens::new(parse_notes(SHIPPED_NOTES)?, None);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills");
-    let set = ManifestSet::load_dir(dir.as_ref()).map_err(|e| format!("{e:?}"))?;
-    let reg = SkillRegistry::new(vec![Arc::new(ScreenStep::new(screens.clone()))], set)
-        .map_err(|id| format!("no manifest for {id:?}"))?;
+    let mut set = ManifestSet::load_dir(dir.as_ref()).map_err(|e| format!("{e:?}"))?;
+    for m in quick_manifests() {
+        set = set.with(m).map_err(|e| format!("{e:?}"))?;
+    }
+    let mut skills = quick_skills(&screens);
+    skills.push(Arc::new(ScreenStep::new(screens.clone())));
+    let reg = SkillRegistry::new(skills, set).map_err(|id| format!("no manifest for {id:?}"))?;
     let plan = Plan {
         source: PlanSource::L0,
         transcript: transcript(goal),
@@ -198,11 +252,13 @@ fn run_goal(
         wants_draft: false,
     };
     let declined = |_: &Card| CardAnswer::Declined;
+    let shell = Some(Box::new(shell) as Box<dyn Shell>);
     run_with(
         &plan,
         window,
         &reg,
         TaskKind::Loop,
+        shell,
         declined,
         |exec, run| {
             let cancel = run.cancel.clone();

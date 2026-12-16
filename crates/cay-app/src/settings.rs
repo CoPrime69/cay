@@ -30,6 +30,8 @@ pub struct State {
     /// The microphone picked; `None` follows Windows.
     pub mic: Option<String>,
     pub mics: Vec<String>,
+    /// Who plans, as the settings file says it; `None` is nobody.
+    pub planner: Option<String>,
     /// Who has a key in Credential Manager.
     pub keys: Vec<Provider>,
     pub parts: Vec<Part>,
@@ -70,15 +72,17 @@ enum Group {
     General,
     Hotkeys,
     Voice,
+    Planner,
     Agents,
     Models,
     About,
 }
 
-const GROUPS: [(Group, &str); 6] = [
+const GROUPS: [(Group, &str); 7] = [
     (Group::General, k::SET_GENERAL),
     (Group::Hotkeys, k::SET_HOTKEYS),
     (Group::Voice, k::SET_VOICE),
+    (Group::Planner, k::SET_PLANNER),
     (Group::Agents, k::SET_AGENTS),
     (Group::Models, k::SET_MODELS),
     (Group::About, k::SET_ABOUT),
@@ -99,6 +103,13 @@ const AGENTS: ControlId = ControlId(29);
 const OPEN_SOURCE: ControlId = ControlId(30);
 const OPEN_DATA: ControlId = ControlId(31);
 const FETCH: ControlId = ControlId(32);
+const SAVE_PLANNER: ControlId = ControlId(33);
+const REMOVE_PLANNER: ControlId = ControlId(34);
+const PICK_PLANNER: ControlId = ControlId(35);
+/// On the Planner page, each of these plus a company's place in `Provider::ALL`.
+const KEY_ADD: u32 = 50;
+const KEY_SAVE: u32 = 60;
+const KEY_REMOVE: u32 = 70;
 /// Windows' own microphone, and then each one by its place.
 const MIC: u32 = 100;
 
@@ -123,6 +134,8 @@ pub struct Window {
     asking: Option<Which>,
     /// Why the last key pressed can't be one.
     refused: Option<&'static str>,
+    /// Whose key the Planner page's box takes. A page has one box, which otherwise takes who plans.
+    adding: Option<Provider>,
     /// The first run, until it is over.
     flow: Option<setup::Flow>,
 }
@@ -148,7 +161,20 @@ impl Window {
             PageInput::Submit { id: SAVE_KEY, text } => {
                 Act::Send(UiCommand::SaveKey(Provider::OpenAi, text))
             }
-            PageInput::Submit { .. } => Act::Nothing,
+            PageInput::Submit {
+                id: SAVE_PLANNER,
+                text,
+            } => {
+                let text = String::from_utf8_lossy(&text.0).into_owned();
+                Act::Send(UiCommand::SetPlanner(Some(text)))
+            }
+            PageInput::Submit { id, text } => match company(id, KEY_SAVE) {
+                Some(provider) => {
+                    self.adding = None;
+                    Act::Send(UiCommand::SaveKey(provider, text))
+                }
+                None => Act::Nothing,
+            },
             PageInput::Press(id) => self.on_press(id),
         }
     }
@@ -164,8 +190,17 @@ impl Window {
         } else if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize))
         {
             self.group = *group;
+            self.adding = None;
             self.state.trouble = None;
             return Act::Redraw;
+        }
+        let add = company(id, KEY_ADD);
+        if add.is_some() || id == PICK_PLANNER {
+            self.adding = add;
+            return Act::Redraw;
+        }
+        if let Some(provider) = company(id, KEY_REMOVE) {
+            return Act::Send(UiCommand::ForgetKey(provider));
         }
         let ask = |w| (was_asking != Some(w)).then_some(w);
         Act::Send(match id {
@@ -175,6 +210,7 @@ impl Window {
             CLOUD => UiCommand::ToggleCloud,
             AGENTS => UiCommand::ToggleAgents,
             REMOVE_KEY => UiCommand::ForgetKey(Provider::OpenAi),
+            REMOVE_PLANNER => UiCommand::SetPlanner(None),
             OPEN_SOURCE => UiCommand::Open(Link::Source),
             OPEN_DATA => UiCommand::Open(Link::DataFolder),
             DEFAULT_KEYS => UiCommand::DefaultHotkeys,
@@ -246,6 +282,7 @@ impl Window {
             Group::General => self.general(&mut page),
             Group::Hotkeys => self.hotkeys(&mut page),
             Group::Voice => self.voice(&mut page),
+            Group::Planner => self.planner(&mut page),
             Group::Agents => page.blocks.push(switch(
                 AGENTS,
                 k::SET_AGENTS_ON,
@@ -392,6 +429,60 @@ impl Window {
         }
     }
 
+    fn planner(&self, page: &mut Page) {
+        let state = &self.state;
+        let row = |title, detail, id, label| {
+            Block::Row(Row {
+                title,
+                detail,
+                end: End::Button(control(id, label, false)),
+                ..Row::default()
+            })
+        };
+        let field = |label, secret, id| {
+            Block::Field(Field {
+                label,
+                secret,
+                button: control(id, k::SET_SAVE, true),
+            })
+        };
+        page.blocks.push(Block::Text(s(k::SET_PLANNER_ABOUT, &[])));
+        let now = s(k::SET_PLANNER_NOW, &[]);
+        page.blocks.push(match &state.planner {
+            Some(who) => row(now, who.clone(), REMOVE_PLANNER, k::SET_REMOVE),
+            None => Block::Row(Row {
+                title: now,
+                detail: s(k::SET_PLANNER_NONE, &[]),
+                ..Row::default()
+            }),
+        });
+        page.blocks.push(if self.adding.is_none() {
+            field(s(k::SET_PLANNER_PASTE, &[]), false, SAVE_PLANNER)
+        } else {
+            let title = s(k::SET_PLANNER_PICK, &[]);
+            row(title, String::new(), PICK_PLANNER, k::SET_CHANGE)
+        });
+        page.blocks
+            .push(Block::Section(s(k::SET_PLANNER_KEYS, &[])));
+        for (provider, i) in Provider::ALL.into_iter().zip(0..) {
+            let say = |key| s(key, &[("company", provider.name())]);
+            let title = say(k::SET_PLANNER_KEY);
+            page.blocks.push(if state.keys.contains(&provider) {
+                let detail = match provider {
+                    Provider::OpenAi => k::SET_KEY_DETAIL,
+                    _ => k::SET_PLANNER_KEY_SAVED,
+                };
+                row(title, say(detail), ControlId(KEY_REMOVE + i), k::SET_REMOVE)
+            } else if self.adding == Some(provider) {
+                let label = say(k::SET_PLANNER_KEY_PASTE);
+                field(label, true, ControlId(KEY_SAVE + i))
+            } else {
+                let detail = say(k::SET_PLANNER_KEY_NONE);
+                row(title, detail, ControlId(KEY_ADD + i), k::SET_ADD)
+            });
+        }
+    }
+
     fn models(&self, page: &mut Page) {
         page.blocks.push(Block::Text(s(k::SET_MODELS_ABOUT, &[])));
         for p in &self.state.parts {
@@ -418,6 +509,12 @@ impl Window {
                 .push(control(FETCH, k::SET_DOWNLOAD_BUTTON, true));
         }
     }
+}
+
+/// The company whose button this is, among those that start at `first`.
+fn company(id: ControlId, first: u32) -> Option<Provider> {
+    let i = id.0.checked_sub(first)?;
+    Provider::ALL.get(i as usize).copied()
 }
 
 fn about(page: &mut Page) {
@@ -623,6 +720,59 @@ mod tests {
     }
 
     #[test]
+    fn the_planner_page_has_one_box_at_a_time() {
+        let mut w = window();
+        go(&mut w, Group::Planner);
+        let boxes = |w: &Window| -> Vec<(u32, bool)> {
+            let blocks = w.page().blocks;
+            let fields = blocks.iter().filter_map(|b| match b {
+                Block::Field(f) => Some((f.button.id.0, f.secret)),
+                _ => None,
+            });
+            fields.collect()
+        };
+        let submit = |w: &mut Window, id, text: &str| {
+            let text = Secret(text.into());
+            w.on_input(PageInput::Submit { id, text })
+        };
+        assert_eq!(boxes(&w), [(SAVE_PLANNER.0, false)]);
+        assert_eq!(
+            submit(&mut w, SAVE_PLANNER, "cli:sonnet"),
+            Act::Send(UiCommand::SetPlanner(Some("cli:sonnet".into())))
+        );
+        for (p, i) in Provider::ALL.into_iter().zip(0..) {
+            let save = ControlId(KEY_SAVE + i);
+            assert_eq!(press(&mut w, ControlId(KEY_ADD + i)), Act::Redraw);
+            assert_eq!(boxes(&w), [(save.0, true)]);
+            assert_eq!(
+                submit(&mut w, save, "k"),
+                Act::Send(UiCommand::SaveKey(p, Secret(b"k".to_vec())))
+            );
+            assert_eq!(boxes(&w), [(SAVE_PLANNER.0, false)]);
+            assert_eq!(
+                press(&mut w, ControlId(KEY_REMOVE + i)),
+                Act::Send(UiCommand::ForgetKey(p))
+            );
+        }
+        press(&mut w, ControlId(KEY_ADD));
+        press(&mut w, PICK_PLANNER);
+        assert_eq!(boxes(&w), [(SAVE_PLANNER.0, false)]);
+        w.state.planner = Some("cli:sonnet".into());
+        w.state.keys = Provider::ALL.to_vec();
+        let page = w.page();
+        assert!(rows(&page).iter().any(|r| r.detail == "cli:sonnet"));
+        let removes = rows(&page)
+            .iter()
+            .filter(|r| matches!(&r.end, End::Button(c) if c.label == "Remove"))
+            .count();
+        assert_eq!(removes, 1 + Provider::ALL.len());
+        assert_eq!(
+            press(&mut w, REMOVE_PLANNER),
+            Act::Send(UiCommand::SetPlanner(None))
+        );
+    }
+
+    #[test]
     fn a_microphone_is_picked_by_its_row_and_a_lost_one_is_said() {
         let mut w = window();
         go(&mut w, Group::Voice);
@@ -650,10 +800,11 @@ mod tests {
         }];
         for saved in [false, true] {
             w.state.keys = if saved {
-                vec![Provider::OpenAi]
+                Provider::ALL.to_vec()
             } else {
                 Vec::new()
             };
+            w.state.planner = saved.then(|| "cli:sonnet".into());
             w.state.hotkey = None;
             for (g, _) in GROUPS {
                 go(&mut w, g);

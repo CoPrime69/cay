@@ -23,7 +23,7 @@ fn main() -> std::process::ExitCode {
     use cay_app::install::{Installed, Layout, Manifest};
     use cay_app::island::UiEvent;
     use cay_app::memory::Store;
-    use cay_app::planner::Minds;
+    use cay_app::planner::Picked;
     use cay_app::prefs;
     use cay_app::skills::builtin_with;
     use cay_app::ui::UiDriver;
@@ -70,8 +70,7 @@ fn main() -> std::process::ExitCode {
     let screens = Screens::new(Vec::new(), None);
     let (registry, rules, aliases) = builtin_with(&screens);
     let platform = Arc::new(platform);
-    let planner = options.planner.as_ref();
-    let planner = planner.map(|c| Arc::new(Minds::new(c, &platform)));
+    let planner = options.planner.map(|c| Picked::new(c, &platform));
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
     let layout = Layout::resolve(options.data_dir);

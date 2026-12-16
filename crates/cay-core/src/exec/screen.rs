@@ -302,14 +302,14 @@ impl Executor<'_> {
         // It needs no window of its own, and the one worked in may have closed.
         let run = &at(run, None);
         // A name no app here has is a site's.
-        if &*line.skill.0 == LAUNCH
-            && let Some(skill) = self.reg.get(&line.skill)
-        {
+        if &*line.skill.0 == LAUNCH {
             let none = HeldLocks::none();
             let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
-            if let Err(SkillError::Precondition(_)) = skill.check(&line.args, &ctx)
-                && let Some(name) = line.args.0.remove("app")
-            {
+            let app = self.reg.get(&line.skill);
+            let no_app = app.is_none_or(|a| {
+                matches!(a.check(&line.args, &ctx), Err(SkillError::Precondition(_)))
+            });
+            if no_app && let Some(name) = line.args.0.remove("app") {
                 line.args.0.insert("site".into(), name);
                 line.skill = SkillId(BROWSE.into());
             }

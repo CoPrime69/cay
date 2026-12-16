@@ -3,6 +3,7 @@
 //! picks one, and then the goal and what the window shows go there (docs/architecture.md, "Planner").
 //! What is asked and answered is never written to a file or a log.
 
+use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -77,10 +78,41 @@ impl Choice {
     }
 }
 
+/// As [`Choice::read`] reads it.
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Choice::Company(p, model) => write!(f, "{}:{model}", p.name().to_ascii_lowercase()),
+            Choice::Server { base, model } => write!(f, "{base}#{model}"),
+            Choice::Program { model, folder } => {
+                write!(f, "cli:{model}")?;
+                folder
+                    .as_ref()
+                    .map_or(Ok(()), |d| write!(f, "@{}", d.display()))
+            }
+        }
+    }
+}
+
 /// Whether it can be a model's name, which goes on a command line and in a request.
 fn named(model: &str) -> bool {
     let fine = |c: char| c.is_ascii_alphanumeric() || "-._/:".contains(c);
     model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.chars().all(fine)
+}
+
+/// The planner in use, with the choice it was made from.
+pub struct Picked {
+    pub choice: Choice,
+    pub minds: Arc<Minds>,
+}
+
+impl Picked {
+    pub fn new(choice: Choice, platform: &Arc<Platform>) -> Picked {
+        Picked {
+            minds: Arc::new(Minds::new(&choice, platform)),
+            choice,
+        }
+    }
 }
 
 /// Who plans, and who checks that a goal is met.
@@ -360,6 +392,8 @@ impl Program {
             // The sign-in is what the user picked, not a key some other program left here.
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("ANTHROPIC_AUTH_TOKEN")
+            // Nor may one send what the screen shows to another host.
+            .env_remove("ANTHROPIC_BASE_URL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -494,12 +528,16 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(Choice::read(text), want, "{text}");
+            let written = want.as_ref().map(Choice::to_string);
+            assert_eq!(written.and_then(|w| Choice::read(&w)), want, "{text}");
         }
         #[cfg(windows)]
-        assert_eq!(
-            Choice::read(r"cli:sonnet@C:\Users\me\.other"),
-            Some(program("sonnet", Some(r"C:\Users\me\.other")))
-        );
+        {
+            let text = r"cli:sonnet@C:\Users\me\.other";
+            let want = program("sonnet", Some(r"C:\Users\me\.other"));
+            assert_eq!(want.to_string(), text);
+            assert_eq!(Choice::read(text), Some(want));
+        }
     }
 
     /// Answers each connection with the next of `answers`, and gives back the requests.

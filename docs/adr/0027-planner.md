@@ -1,0 +1,71 @@
+# ADR-0027: A planner that uses the model the user picks
+
+- Status: accepted
+- Date: 2026-12-17
+- Deciders: CoPrime69
+- Spike: none; measured on 30 made-up screens, one run for each model
+
+## Context
+
+A command that fits no rule and no single skill, such as "tell me the top story on this page", needs steps
+chosen one at a time from what the screen shows. That takes a better model than the one that routes commands.
+Cay's own models run on the user's PC, and many PCs have no graphics card for a bigger one.
+[ADR-0024](0024-deliberate-path.md) turned a cloud planner down, because v1 was to have no cloud model.
+[ADR-0026](0026-cloud-speech.md) has since let one in for speech, off by default and on the user's own key.
+
+## Options
+
+1. **A local model only.** Nothing leaves the PC. The best one measured picked the right step on 26 of 30
+   made-up screens, and it would be slow on weak PCs (est.).
+2. **The user's own choice of model, off by default** (recommended). A company's model on the user's own key,
+   a server the user runs or trusts, or a command-line program the user is signed in to. Better steps on any
+   PC, and no RAM for a model in Cay. What the window shows leaves the PC for whoever turns it on with a
+   model that isn't on it.
+3. **A key that ships with Cay.** No: anyone could take it out of the program, and one person would pay.
+
+## Decision
+
+Option 2. With no planner picked, nothing changes. With one, it takes every command of the user's own that the
+rules miss, in place of the router model, and these hold:
+
+- **What leaves the PC,** to the model the user picked and nobody else: the goal's words; the title of the
+  window worked in, the list of its controls with what its boxes hold, and its text, which for a web page is the
+  start of the whole page and not only the part on show; and the steps done so far, with the names of what they
+  acted on. The check at the end sends the same with the planner's summary.
+- **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
+  more digits, spaces and hyphens between them included, are masked. Cay adds nothing from its memory, the
+  user's files or contacts. If the window worked in shows some of those, they are part of its text.
+- **Where it may go.** The places to open first are asked for from the user's words alone, before any screen is
+  shown to the model. After that only those can be opened, or ones the goal names. So a page can't choose an
+  address, and nothing a page says can be put in one. One part is loose: of a host the goal names, the ending
+  (`.com`, `.org`) need not be in the goal. A link on the page still leads where the page says.
+- **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
+  apps and pages. Each click, key and typed text gets the class and the card it would get from any other
+  command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.
+- **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
+  command that has waited for something goes to the router model as before.
+- **Done is checked.** When the planner says the goal is met, a second question asks if the steps and the
+  window agree. It goes to a small model for Anthropic's models and the command-line program, else to the same one. A "no" goes back to the planner once. The
+  next "done" stands, and so does the first if the check can't be made.
+- **Keys** live in Windows Credential Manager, never in a file, a log or a command line. A company's key goes
+  only to that company. Plain `http` is taken only for a server on this PC.
+- **Nothing asked or answered** is written to a file or a log by Cay.
+
+**Measured.** The command-line program's larger model picked the right step on 29 of 30 made-up screens, at a
+median of 2.8 s a step. Its small one got 23 of 30, at 3.0 s. One run each, so a point or two is noise.
+These are single steps on made-up screens, not whole goals on real sites.
+
+## Consequences
+
+- The command-line option uses a sign-in that belongs to another program. It is meant for the developer's own
+  use. Before the first public release it must be reviewed against that program's terms, or removed:
+  ADR-0026 option 2 says why.
+- A planned step takes seconds and not under 1 s, since it waits for the model. So a loop now stops to ask after
+  25 steps or 240 s (est.), where it was 15 steps or 60 s.
+- With a planner on, a command the rules miss leaves the PC even if the router model on it would have known it,
+  misheard ones included.
+- What the model's maker keeps, and for how long, is covered by its own terms. The user's account pays.
+- The README, CONTRIBUTING and [the user's page](../cloud-speech.md#a-planner-of-your-choice) now say so, and
+  so do Settings and the first-run screen. The website still says "no cloud" and has to change before a release
+  has this.
+- Section 15b of [the architecture](../architecture.md) says how it works.

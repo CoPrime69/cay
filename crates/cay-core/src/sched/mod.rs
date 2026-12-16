@@ -525,6 +525,11 @@ impl Scheduler {
                 if t.open.is_some() {
                     return Err(SchedError::WrongState);
                 }
+                // Its time starts now, not when the task last began to run: a planner thinks in between.
+                if let Some(since) = &mut t.since {
+                    t.used += now.saturating_duration_since(*since);
+                    *since = now;
+                }
                 t.steps += 1;
                 t.open = Some(Step {
                     side_effect,

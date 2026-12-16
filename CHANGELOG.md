@@ -9,6 +9,9 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
+  on this page". It gets your words and what the window shows, but never a window with a password box. Pick one in Settings,
+  with `--planner` or in `settings.toml` ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
   watch, resumes after a break, and lets you pick your hotkeys and microphone meanwhile. Settings, Models fetches anything missing later.
 - A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove

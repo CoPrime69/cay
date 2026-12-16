@@ -24,7 +24,7 @@ use cay_core::sched::{
 };
 use cay_core::screen::{ScreenSend, Screens, send_manifest};
 use cay_core::skills::SkillRegistry;
-use cay_platform::{A11y, Element, Input, Platform, Windows};
+use cay_platform::{A11y, Element, Input, Platform, Shell, Windows};
 use cay_platform_windows::{
     WinA11y, WinClipboard, WinCrypto, WinInput, WinWindows, set_dpi_aware, top_windows_of,
 };
@@ -145,6 +145,10 @@ pub(crate) struct OwnChrome {
 impl OwnChrome {
     pub(crate) fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(crate) fn profile(&self) -> &Path {
+        &self.profile
     }
 }
 
@@ -583,22 +587,34 @@ pub(crate) fn run_plan(
     reg: &SkillRegistry,
     answer: impl FnMut(&Card) -> CardAnswer + Send,
 ) -> Result<Ran, String> {
-    run_with(plan, window, reg, TaskKind::Plain, answer, |exec, run| {
-        let mut prov = TaskProvenance::new(plan, reg.manifests());
-        exec.run_task(run, &mut prov);
-    })
+    run_with(
+        plan,
+        window,
+        reg,
+        TaskKind::Plain,
+        None,
+        answer,
+        |exec, run| {
+            let mut prov = TaskProvenance::new(plan, reg.manifests());
+            exec.run_task(run, &mut prov);
+        },
+    )
 }
 
-/// The same, with `body` as what the worker does.
+/// The same, with `body` as what the worker does, and `shell` to open pages with.
 pub(crate) fn run_with(
     plan: &Plan,
     window: WindowId,
     reg: &SkillRegistry,
     kind: TaskKind,
+    shell: Option<Box<dyn Shell>>,
     answer: impl FnMut(&Card) -> CardAnswer + Send,
     body: impl FnOnce(&Executor, &TaskRun),
 ) -> Result<Ran, String> {
-    let platform = real_platform()?;
+    let mut platform = real_platform()?;
+    if let Some(shell) = shell {
+        platform.shell = shell;
+    }
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
     let preview = std::sync::atomic::AtomicBool::new(false);

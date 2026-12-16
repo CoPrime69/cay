@@ -173,6 +173,8 @@ fn what_the_goal_names_can_open_later() {
         ("github.com/secret", false),
         ("github.com:81", false),
         ("gitlab.com", false),
+        ("title.xyz", false),
+        ("github.com.evil.com", false),
         ("secret notes", false),
         ("", false),
     ] {
@@ -241,6 +243,9 @@ fn long_numbers_are_masked_and_short_ones_kept() {
     for (said, want) in [
         ("card 4111 1111 1111 1111 ok", "card [number] ok"),
         ("4111-1111-1111-1111", "[number]"),
+        ("4111.1111.1111.1111.", "[number]."),
+        ("4111\u{a0}1111\u{a0}1111\u{a0}1111", "[number]"),
+        ("४१११ ११११ ११११ ११११", "[number]"),
         ("in 2026 - 12 files", "in 2026 - 12 files"),
         ("call 98765 43210", "call 98765 43210"),
         ("", ""),
