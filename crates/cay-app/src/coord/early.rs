@@ -88,6 +88,7 @@ impl Coord {
         let to_cards = !self.cards.is_empty();
         if let Some(text) = text
             && (to_cards || !is_ours(&text))
+            && self.planner.is_none()
             && matches!(self.by_rules(&text, to_cards, now), L0Result::Miss)
         {
             self.drop_ahead();

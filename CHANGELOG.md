@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
+  watch, resumes after a break, and lets you pick your hotkeys and microphone meanwhile. Settings, Models fetches anything missing later.
 - A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove
   the OpenAI key for cloud speech, and see which models are installed. Choices last between starts, in `settings.toml`.
 - Files and folders in your own words: find, open, create, move, copy, rename, zip and delete anything you can name ("the venv in

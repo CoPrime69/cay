@@ -11,6 +11,10 @@ use crate::island::{Switches, UiCommand};
 use crate::keys::Provider;
 use crate::strings::{self as k, s};
 
+mod setup;
+
+pub use self::setup::{Download, Setup};
+
 /// Inside the frame; with Windows' own title bar it is 600 high.
 const SIZE: (u16, u16) = (880, 568);
 pub const SOURCE: &str = "https://github.com/CoPrime69/cay";
@@ -29,6 +33,9 @@ pub struct State {
     /// Who has a key in Credential Manager.
     pub keys: Vec<Provider>,
     pub parts: Vec<Part>,
+    pub download: Download,
+    /// The first run isn't over.
+    pub setup: Option<Setup>,
     /// Why the last change did not happen or was not kept.
     pub trouble: Option<String>,
 }
@@ -91,6 +98,7 @@ const REMOVE_KEY: ControlId = ControlId(28);
 const AGENTS: ControlId = ControlId(29);
 const OPEN_SOURCE: ControlId = ControlId(30);
 const OPEN_DATA: ControlId = ControlId(31);
+const FETCH: ControlId = ControlId(32);
 /// Windows' own microphone, and then each one by its place.
 const MIC: u32 = 100;
 
@@ -102,6 +110,8 @@ pub enum Act {
     Redraw,
     Send(UiCommand),
     Close,
+    /// The first run is over.
+    Finish(UiCommand),
 }
 
 /// The open window.
@@ -113,11 +123,22 @@ pub struct Window {
     asking: Option<Which>,
     /// Why the last key pressed can't be one.
     refused: Option<&'static str>,
+    /// The first run, until it is over.
+    flow: Option<setup::Flow>,
 }
 
 impl Window {
     pub fn set(&mut self, state: State) {
+        self.flow = match (&state.setup, self.flow.take()) {
+            (None, _) => None,
+            (Some(_), Some(flow)) => Some(flow),
+            (Some(setup), None) => Some(setup::Flow::new(setup, &state.download)),
+        };
         self.state = state;
+    }
+
+    pub fn set_download(&mut self, d: Download) {
+        self.state.download = d;
     }
 
     pub fn on_input(&mut self, input: PageInput) -> Act {
@@ -135,7 +156,13 @@ impl Window {
     fn on_press(&mut self, id: ControlId) -> Act {
         let was_asking = self.asking.take();
         self.refused = None;
-        if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize)) {
+        if let Some(flow) = &mut self.flow {
+            if let Some(act) = flow.on_press(id) {
+                self.state.trouble = None;
+                return act;
+            }
+        } else if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize))
+        {
             self.group = *group;
             self.state.trouble = None;
             return Act::Redraw;
@@ -151,6 +178,7 @@ impl Window {
             OPEN_SOURCE => UiCommand::Open(Link::Source),
             OPEN_DATA => UiCommand::Open(Link::DataFolder),
             DEFAULT_KEYS => UiCommand::DefaultHotkeys,
+            FETCH => UiCommand::Download(None),
             CHANGE_HOTKEY | CHANGE_STOP => {
                 self.asking = ask(if id == CHANGE_HOTKEY {
                     Which::Command
@@ -196,6 +224,9 @@ impl Window {
     }
 
     pub fn page(&self) -> Page {
+        if let (Some(flow), Some(setup)) = (&self.flow, &self.state.setup) {
+            return self.setup_page(flow, setup);
+        }
         let mut page = Page {
             title: s(k::SET_TITLE, &[]),
             size: SIZE,
@@ -210,13 +241,7 @@ impl Window {
         let name = GROUPS.iter().find(|(g, _)| *g == self.group);
         page.blocks
             .push(Block::Heading(s(name.map_or("", |(_, n)| n), &[])));
-        if let Some(t) = &self.state.trouble {
-            page.blocks.push(Block::Row(Row {
-                title: t.clone(),
-                dot: Some(Dot::Attention),
-                ..Row::default()
-            }));
-        }
+        self.say_trouble(&mut page);
         match self.group {
             Group::General => self.general(&mut page),
             Group::Hotkeys => self.hotkeys(&mut page),
@@ -231,6 +256,16 @@ impl Window {
             Group::About => about(&mut page),
         }
         page
+    }
+
+    fn say_trouble(&self, page: &mut Page) {
+        if let Some(t) = &self.state.trouble {
+            page.blocks.push(Block::Row(Row {
+                title: t.clone(),
+                dot: Some(Dot::Attention),
+                ..Row::default()
+            }));
+        }
     }
 
     fn general(&self, page: &mut Page) {
@@ -273,10 +308,12 @@ impl Window {
                 title: s(name, &[("keys", &keys)]),
                 detail: if asking {
                     s(self.refused.unwrap_or(k::SET_KEY_PRESS), &[])
+                } else if now.is_none() {
+                    s(k::SET_KEY_HELD, &[])
                 } else {
                     s(what, &[])
                 },
-                dot: asking.then_some(Dot::Attention),
+                dot: (asking || now.is_none()).then_some(Dot::Attention),
                 end: End::Button(control(
                     id,
                     if asking {
@@ -371,8 +408,14 @@ impl Window {
                 ..Row::default()
             }));
         }
-        if self.state.parts.iter().any(|p| !p.here) {
-            page.blocks.push(Block::Text(s(k::SET_MODELS_FETCH, &[])));
+        let running = matches!(self.state.download, Download::Running { .. });
+        if running || matches!(self.state.download, Download::Failed(_)) {
+            let row = setup::progress(&self.state.download);
+            page.blocks.push(Block::Row(row));
+        }
+        if !running && self.state.parts.iter().any(|p| !p.here) {
+            page.footer
+                .push(control(FETCH, k::SET_DOWNLOAD_BUTTON, true));
         }
     }
 }
@@ -599,6 +642,12 @@ mod tests {
     #[test]
     fn every_id_on_a_page_is_there_once() {
         let mut w = window();
+        w.state.parts = vec![Part {
+            name: k::PART_SPEECH,
+            does: k::PART_SPEECH_DOES,
+            size: 1,
+            here: false,
+        }];
         for saved in [false, true] {
             w.state.keys = if saved {
                 vec![Provider::OpenAi]

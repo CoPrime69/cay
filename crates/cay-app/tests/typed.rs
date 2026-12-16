@@ -41,6 +41,8 @@ fn app_with(data: Option<PathBuf>, switches: Switches, prepare: impl FnOnce(&Fak
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches,
         data,
         platform: Arc::new(platform),
@@ -53,6 +55,7 @@ fn app_with(data: Option<PathBuf>, switches: Switches, prepare: impl FnOnce(&Fak
             wake: Box::new(|| {}),
         },
         commands,
+        locked: false,
         own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,

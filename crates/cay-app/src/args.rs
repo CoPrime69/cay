@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use cay_platform::{Chord, Key, Mods};
 
 use crate::island::Switches;
+use crate::planner::Choice;
 
 pub const DEFAULT_HOTKEY: Chord = Chord {
     mods: Mods {
@@ -35,8 +36,12 @@ pub struct Options {
     pub projects: Option<PathBuf>,
     /// Where models live, instead of `%LOCALAPPDATA%\Cay`.
     pub data_dir: Option<PathBuf>,
+    /// Who plans what no single command does (`crate::planner`). `None`: nobody, as shipped.
+    pub planner: Option<Choice>,
     /// What the tray's switches start as.
     pub switches: Switches,
+    /// Whether the first run was finished, if it ever began (`crate::prefs`); no flag sets it.
+    pub setup_done: Option<bool>,
 }
 
 /// `cay doctor [--fetch-models] [--data-dir <folder>]`.
@@ -54,7 +59,9 @@ impl Default for Options {
             stop: DEFAULT_STOP,
             projects: None,
             data_dir: None,
+            planner: None,
             switches: Switches::default(),
+            setup_done: None,
         }
     }
 }
@@ -74,7 +81,7 @@ pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOpti
 }
 
 /// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>`, `--data-dir <folder>`,
-/// `--mic <name>`, `--speech <hinglish or english>`, and `--cloud-speech`, `--preview`, `--agents` and `--timings`, each `on` or
+/// `--mic <name>`, `--planner <who, or off>`, `--speech <hinglish or english>`, and `--cloud-speech`, `--preview`, `--agents` and `--timings`, each `on` or
 /// `off`. `None` for anything else, so a mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
     parse_over(Options::default(), args)
@@ -98,6 +105,8 @@ pub fn parse_over(mut o: Options, args: impl IntoIterator<Item = String>) -> Opt
                     _ => return None,
                 }
             }
+            "--planner" if value == "off" => o.planner = None,
+            "--planner" => o.planner = Some(Choice::read(&value)?),
             "--cloud-speech" => o.switches.cloud = on(&value)?,
             "--preview" => o.switches.preview = on(&value)?,
             "--agents" => o.switches.agents = on(&value)?,

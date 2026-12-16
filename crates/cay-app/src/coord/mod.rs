@@ -11,6 +11,7 @@ mod memory;
 pub mod models;
 mod routines;
 mod settings;
+mod setup;
 mod worker;
 
 use std::cell::Cell;
@@ -31,6 +32,7 @@ use cay_core::router::l0::{Context, L0Result, Repeat, Rules, route};
 use cay_core::sched::{
     FailWhy, Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec, TaskState,
 };
+use cay_core::screen::Screens;
 use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::{Spoken, is_silent};
@@ -38,10 +40,11 @@ use cay_platform::{
     Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
     WindowId,
 };
+use cay_skill_api::args::Args;
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
-use cay_skill_api::plan::Plan;
+use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
@@ -56,12 +59,14 @@ use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
 use crate::cloud::Refused;
 use crate::donate::{ClipId, Donations};
+use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::keys::{self, Provider};
+use crate::planner::Minds;
 use crate::prefs;
 use crate::routines::parse as routine_said;
-use crate::settings::chord_name;
+use crate::settings::{Download, chord_name};
 use crate::strings::{self, s};
 use crate::timings::{self, Row, ms};
 
@@ -104,8 +109,13 @@ pub struct Wiring {
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
     pub switches: Switches,
-    /// Cay's data folder, for the routines and the timing log.
+    /// Who plans what no single command does, and the screens a plan reads, which `registry` shares.
+    pub planner: Option<Arc<Minds>>,
+    pub screens: Arc<Screens>,
+    /// Cay's data folder, for the settings, the routines and the timing log.
     pub data: Option<PathBuf>,
+    /// The first run isn't finished: only the setup window and the tray icon are there.
+    pub locked: bool,
 }
 
 /// Who a task is for. It can hold the user's text, so it has no `Debug`.
@@ -170,6 +180,8 @@ pub struct Coord {
     registry: Arc<SkillRegistry>,
     rules: Rules,
     aliases: Aliases,
+    planner: Option<Arc<Minds>>,
+    screens: Arc<Screens>,
     memory: Arc<dyn MemoryView>,
     ui: UiLink,
     commands: Receiver<UiCommand>,
@@ -185,6 +197,12 @@ pub struct Coord {
     files: Option<(Layout, Manifest)>,
     /// The Settings window is open, so it hears of every change.
     settings_open: bool,
+    /// See [`Wiring::locked`].
+    locked: bool,
+    download: Download,
+    hosts: Hosts,
+    fetched_tx: Sender<Download>,
+    fetched: Receiver<Download>,
     main_id: Option<HotkeyId>,
     stop_id: Option<HotkeyId>,
     mic: Option<String>,
@@ -283,6 +301,9 @@ impl Coord {
         let sched = Scheduler::new();
         let (captured_tx, captured) = unbounded();
         let (asked_tx, asked) = unbounded();
+        let (fetched_tx, fetched) = unbounded();
+        // Without a data folder there is nothing to download into.
+        let locked = w.locked && w.models.is_some();
         let files = w
             .models
             .as_ref()
@@ -303,6 +324,8 @@ impl Coord {
             platform: w.platform,
             registry: w.registry,
             rules: w.rules,
+            planner: w.planner,
+            screens: w.screens,
             aliases: w.aliases,
             memory: w.memory,
             ui: w.ui,
@@ -313,6 +336,11 @@ impl Coord {
             data: w.data.clone(),
             files,
             settings_open: false,
+            locked,
+            download: Download::None,
+            hosts: Hosts::named(),
+            fetched_tx,
+            fetched,
             machine: HotkeyMachine::default(),
             sched,
             sched_wake: None,
@@ -375,6 +403,11 @@ impl Coord {
         if let Some(d) = &c.donations {
             let _ = d.tidy(SystemTime::now());
         }
+        if locked {
+            c.show_switches();
+            c.open_settings();
+            return c;
+        }
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
         if w.switches.agents {
@@ -407,6 +440,7 @@ impl Coord {
         let tasks = self.task_events.clone();
         let captured = self.captured.clone();
         let asked = self.asked.clone();
+        let fetched = self.fetched.clone();
         let signals = self.chains.signals.clone();
         let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
@@ -448,6 +482,11 @@ impl Coord {
                 recv(asked) -> a => {
                     if let Ok(a) = a {
                         self.on_asked(a, Instant::now());
+                    }
+                },
+                recv(fetched) -> d => {
+                    if let Ok(d) = d {
+                        self.on_fetched(d);
                     }
                 },
                 recv(signals) -> e => {
@@ -544,6 +583,9 @@ impl Coord {
     }
 
     pub fn on_ui(&mut self, c: UiCommand, now: Instant) {
+        if self.locked && matches!(c, UiCommand::Line { .. } | UiCommand::ToggleAgents) {
+            return;
+        }
         match c {
             UiCommand::Line {
                 text,
@@ -638,6 +680,8 @@ impl Coord {
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Open(link) => self.open_link(link),
+            UiCommand::Download(picks) => self.start_download(picks),
+            UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
@@ -937,6 +981,18 @@ impl Coord {
                     t.choice = choice.map(|c| (line, *c));
                 }
             }
+            TaskEvent::Doing { task, title } => {
+                if let Some(t) = self.tasks.get(&task) {
+                    let title = titled(title.0, &t.by);
+                    let steps = vec![title.clone()];
+                    self.tell(UiEvent::Progress { task, title, steps });
+                }
+            }
+            TaskEvent::Told { task, line } => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.said.push(line.0);
+                }
+            }
             TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
@@ -1153,6 +1209,11 @@ impl Coord {
     /// The rules missed: the router child takes the command, under the scheduler's grant for a request
     /// with no step. The result arrives through `on_models`.
     fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
+        // Only for the user's own words, said now: nobody else's may start something open-ended.
+        if let (Some(minds), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
+            let job = Job::Goal(goal(text), minds.clone());
+            return self.start_goal(job, target, by, now);
+        }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
         let Some(link) = &self.models else {
             self.ended(by, unavailable, now);
@@ -1491,7 +1552,20 @@ impl Coord {
         self.add_task(task, Job::Plan(plan), target, by, now);
     }
 
+    fn start_goal(&mut self, job: Job, target: Option<WindowId>, by: By, now: Instant) {
+        self.clear_outlines();
+        let task = self.new_task();
+        let title = titled(s(strings::PLANNING, &[]), &by);
+        let steps = vec![title.clone()];
+        self.tell(UiEvent::Progress { task, title, steps });
+        self.add_task(task, job, target, by, now);
+    }
+
     fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, by: By, now: Instant) {
+        let kind = match job {
+            Job::Goal(..) => TaskKind::Loop,
+            _ => TaskKind::Plain,
+        };
         self.tasks.insert(
             task,
             Running {
@@ -1515,7 +1589,7 @@ impl Coord {
                 task,
                 spec: TaskSpec {
                     origin: Origin::Command,
-                    kind: TaskKind::Plain,
+                    kind,
                     after: None,
                 },
             },
@@ -1764,6 +1838,7 @@ impl Coord {
             job,
             platform: self.platform.clone(),
             registry: self.registry.clone(),
+            screens: self.screens.clone(),
             memory: self.memory.clone(),
             preview: self.preview.clone(),
             target: t.target,
@@ -1788,6 +1863,21 @@ impl Coord {
 
     pub fn quitting(&self) -> bool {
         self.quit
+    }
+}
+
+/// What the user asked for as a task of its own: the words, and the step a planner takes over.
+fn goal(text: &str) -> Plan {
+    Plan {
+        source: PlanSource::L0,
+        transcript: transcript(text),
+        lines: vec![PlanLine {
+            skill: SkillId("t16.step".into()),
+            args: Args::default(),
+            refs: Vec::new(),
+        }],
+        list_version: None,
+        wants_draft: false,
     }
 }
 

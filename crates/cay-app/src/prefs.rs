@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use toml::Table;
 
 use crate::args::{Options, chord};
+use crate::planner::Choice;
 
 /// The keys, each with its default when its line is missing.
 pub const HOTKEY: &str = "hotkey";
@@ -17,6 +18,10 @@ pub const MICROPHONE: &str = "microphone";
 pub const ENGLISH_ONLY: &str = "english_only";
 pub const CLOUD_SPEECH: &str = "cloud_speech";
 pub const CODING_AGENTS: &str = "coding_agents";
+/// Who plans what no single command does, as `crate::planner::Choice` reads it.
+pub const PLANNER: &str = "planner";
+/// Whether the first run was finished; no line at all before it began.
+pub const SETUP_DONE: &str = "setup_done";
 
 pub fn file(data: &Path) -> PathBuf {
     data.join("settings.toml")
@@ -36,9 +41,11 @@ pub fn apply(file: &Path, o: &mut Options) {
         (o.hotkey, o.stop) = (hotkey, stop);
     }
     o.mic = text(MICROPHONE).map(str::to_owned).or(o.mic.take());
+    o.planner = text(PLANNER).and_then(Choice::read).or(o.planner.take());
     o.switches.english = on(ENGLISH_ONLY).unwrap_or(o.switches.english);
     o.switches.cloud = on(CLOUD_SPEECH).unwrap_or(o.switches.cloud);
     o.switches.agents = on(CODING_AGENTS).unwrap_or(o.switches.agents);
+    o.setup_done = on(SETUP_DONE);
 }
 
 fn read(text: &str) -> Option<Table> {

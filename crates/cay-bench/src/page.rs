@@ -3,28 +3,37 @@
 //! `page --url URL --say "find prices on this page" --say "scroll down"` opens the page on a new temporary
 //! profile, runs each command in turn, and prints how it ended. Every card is declined, so nothing that
 //! needs a "yes" ever happens. It takes the keyboard only while nobody is using it.
+//!
+//! `--planner WHO --goal "tell me the top story"` has that planner work out each goal on the page instead.
+//! Goals and what the page shows go to it, so use public pages.
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use cay_app::planner::{Choice, Minds};
 use cay_core::exec::step::CardAnswer;
+use cay_core::planner::Planner;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::{Context, L0Result, Rules, route};
 use cay_core::router::normalise::Lexicon;
-use cay_core::screen::Screens;
+use cay_core::sched::TaskKind;
 use cay_core::screen::quick::{quick_manifests, quick_skills};
+use cay_core::screen::{ScreenStep, Screens};
 use cay_core::skills::SkillRegistry;
-use cay_platform::{A11y, Clipboard, Windows};
+use cay_platform::{A11y, Clipboard, Platform, WindowId, Windows};
 use cay_platform_windows::{
-    WinA11y, WinClipboard, WinInput, WinWindows, set_dpi_aware, top_windows_of,
+    WinA11y, WinClipboard, WinInput, WinSecrets, WinWindows, set_dpi_aware, top_windows_of,
 };
+use cay_skill_api::card::Card;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::notes::{SHIPPED_NOTES, parse_notes};
+use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, Word};
 
-use crate::s28::{Report, find_chrome, focus_ours, own_chrome, run_plan};
+use crate::s28::{Ran, Report, find_chrome, focus_ours, own_chrome, run_plan, run_with};
 
 /// How long a page gets to load and settle before the next command.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -39,9 +48,15 @@ pub fn run(args: &[String]) -> Result<Report, String> {
     };
     let urls = values("--url");
     let says = values("--say");
-    let ([url], false) = (&urls[..], says.is_empty()) else {
-        return Err("usage: cay-bench page --url URL --say COMMAND [--say COMMAND]...".into());
+    let goals = values("--goal");
+    let planner = values("--planner").first().map(|p| Choice::read(p));
+    let usage = "usage: cay-bench page --url URL [--say COMMAND]... [--planner WHO --goal GOAL...]";
+    let (&[url], Some(planner)) = (&urls[..], planner.map_or(Some(None), |p| p.map(Some))) else {
+        return Err(usage.into());
     };
+    if goals.is_empty() != planner.is_none() || (says.is_empty() && goals.is_empty()) {
+        return Err(usage.into());
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let set = || ManifestSet::new(quick_manifests()).map_err(|e| format!("{e:?}"));
     let lexicon = Lexicon::load(&root.join("evals/lexicon.tsv")).map_err(|e| format!("{e:?}"))?;
@@ -130,9 +145,71 @@ pub fn run(args: &[String]) -> Result<Report, String> {
         );
         pass &= r.failed.is_empty();
     }
+    if let Some(choice) = planner {
+        let platform = Arc::new(build_platform_for_keys());
+        let minds = Minds::new(&choice, &platform);
+        for goal in goals {
+            sleep(SETTLE);
+            let t = Instant::now();
+            let r = run_goal(goal, window, &windows, &minds)?;
+            let _ = writeln!(
+                out,
+                "  {goal}: {:?} in {:.1} s, {} steps\n    did {:?}\n    cards {:?}\n    said {:?} {:?}",
+                r.state,
+                t.elapsed().as_secs_f32(),
+                r.did.len(),
+                r.did,
+                r.titles,
+                r.told,
+                r.failed
+            );
+            pass &= r.failed.is_empty();
+        }
+    }
     drop(own);
     clipboard.restore(held).map_err(|e| format!("{e:?}"))?;
     Ok(Report { report: out, pass })
+}
+
+/// Only the saved keys are real: the planners use nothing else of it.
+fn build_platform_for_keys() -> Platform {
+    let (mut p, _) = cay_platform::fakes::platform();
+    p.secrets = Box::new(WinSecrets);
+    p
+}
+
+fn run_goal(
+    goal: &str,
+    window: WindowId,
+    windows: &WinWindows,
+    minds: &Minds,
+) -> Result<Ran, String> {
+    focus_ours(windows, window, &WinInput::new())?;
+    let screens = Screens::new(parse_notes(SHIPPED_NOTES)?, None);
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills");
+    let set = ManifestSet::load_dir(dir.as_ref()).map_err(|e| format!("{e:?}"))?;
+    let reg = SkillRegistry::new(vec![Arc::new(ScreenStep::new(screens.clone()))], set)
+        .map_err(|id| format!("no manifest for {id:?}"))?;
+    let plan = Plan {
+        source: PlanSource::L0,
+        transcript: transcript(goal),
+        lines: Vec::new(),
+        list_version: None,
+        wants_draft: false,
+    };
+    let declined = |_: &Card| CardAnswer::Declined;
+    run_with(
+        &plan,
+        window,
+        &reg,
+        TaskKind::Loop,
+        declined,
+        |exec, run| {
+            let cancel = run.cancel.clone();
+            let mut p = Planner::new(&*minds.planner, &*minds.checker, &plan.transcript, cancel);
+            exec.run_goal(run, &screens, &mut p);
+        },
+    )
 }
 
 fn transcript(text: &str) -> Transcript {

@@ -1,0 +1,624 @@
+//! The models that can plan for `cay_core::planner`: a company's, on the user's own key; any server that
+//! speaks the same chat format; or a command-line program the user is signed in to. Off unless the user
+//! picks one, and then the goal and what the window shows go there (docs/architecture.md, "Planner").
+//! What is asked and answered is never written to a file or a log.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::thread::{sleep, spawn};
+use std::time::{Duration, Instant};
+
+use cay_core::planner::{Ask, Mind};
+use cay_platform::{Platform, Secret, wipe};
+use cay_skill_api::skill::CancelToken;
+use cay_skill_api::text::UserText;
+use serde_json::{Value, json};
+use ureq::Agent;
+use ureq::http::HeaderValue;
+
+use crate::keys::{self, Provider};
+use crate::strings::{self, s};
+
+const CONNECT: Duration = Duration::from_secs(5); // (est.)
+/// One question, with the answer.
+const LIMIT: Duration = Duration::from_secs(60); // (est.)
+/// Before the one other try, when a server is busy.
+const RETRY: Duration = Duration::from_secs(1); // (est.)
+const MAX_REPLY: u64 = 1024 * 1024;
+/// On top of the answer, for a model that thinks before it writes.
+const THINKING: u32 = 4000; // (est.)
+
+/// Who plans, as the settings file and `--planner` write it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// `anthropic:<model>`, and the same for the other companies Cay keeps a key for.
+    Company(Provider, String),
+    /// `http://127.0.0.1:1234/v1#<model>`: any server with the chat completions format, with no key.
+    Server { base: String, model: String },
+    /// `cli:<model>`, or `cli:<model>@<folder>` for a sign-in kept in a folder of its own.
+    Program {
+        model: String,
+        folder: Option<PathBuf>,
+    },
+}
+
+impl Choice {
+    pub fn read(text: &str) -> Option<Choice> {
+        let text = text.trim();
+        if let Some((base, model)) = text.split_once('#') {
+            let here = ["http://127.0.0.1:", "http://localhost:", "https://"];
+            let fine = here.iter().any(|h| base.starts_with(h)) && !base.contains('@');
+            return (fine && !model.is_empty()).then(|| Choice::Server {
+                base: base.trim_end_matches('/').to_owned(),
+                model: model.to_owned(),
+            });
+        }
+        let (who, model) = text.split_once(':')?;
+        if who == "cli" {
+            let (model, folder) = match model.split_once('@') {
+                Some((m, f)) => (m, Some(PathBuf::from(f)).filter(|f| f.is_absolute())?),
+                None => {
+                    return named(model).then(|| Choice::Program {
+                        model: model.to_owned(),
+                        folder: None,
+                    });
+                }
+            };
+            return named(model).then(|| Choice::Program {
+                model: model.to_owned(),
+                folder: Some(folder),
+            });
+        }
+        let mut all = Provider::ALL.into_iter();
+        let provider = all.find(|p| p.name().eq_ignore_ascii_case(who))?;
+        named(model).then(|| Choice::Company(provider, model.to_owned()))
+    }
+}
+
+/// Whether it can be a model's name, which goes on a command line and in a request.
+fn named(model: &str) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || "-._/:".contains(c);
+    model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.chars().all(fine)
+}
+
+/// Who plans, and who checks that a goal is met.
+pub struct Minds {
+    pub planner: Box<dyn Mind>,
+    pub checker: Box<dyn Mind>,
+}
+
+impl Minds {
+    pub fn new(choice: &Choice, platform: &Arc<Platform>) -> Minds {
+        let mind = |c: &Choice| -> Box<dyn Mind> {
+            match c {
+                Choice::Company(provider, model) => {
+                    Box::new(Chat::new(Some(*provider), base(*provider), model, platform))
+                }
+                Choice::Server { base, model } => Box::new(Chat::new(None, base, model, platform)),
+                Choice::Program { model, folder } => Box::new(Program {
+                    exe: program(),
+                    model: model.clone(),
+                    folder: folder.clone(),
+                }),
+            }
+        };
+        // A yes or no about one screen: the small model of the same maker does it sooner.
+        let quick = match choice {
+            Choice::Company(Provider::Anthropic, _) => {
+                Choice::Company(Provider::Anthropic, "claude-haiku-5-5".into())
+            }
+            Choice::Program { folder, .. } => Choice::Program {
+                model: "haiku".into(),
+                folder: folder.clone(),
+            },
+            same => same.clone(),
+        };
+        Minds {
+            planner: mind(choice),
+            checker: mind(&quick),
+        }
+    }
+}
+
+fn base(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenAi => "https://api.openai.com/v1",
+        Provider::Anthropic => "https://api.anthropic.com/v1",
+        Provider::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
+        Provider::OpenRouter => "https://openrouter.ai/api/v1",
+    }
+}
+
+/// Why there is no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    NoKey,
+    Key,
+    Credit,
+    Busy,
+    Model,
+    Unreachable,
+    Declined,
+}
+
+/// A model over HTTP.
+struct Chat {
+    agent: Agent,
+    /// Whose key goes along; `None` for a server with none.
+    provider: Option<Provider>,
+    base: String,
+    model: String,
+    platform: Arc<Platform>,
+}
+
+impl Chat {
+    /// No proxy from the environment and no redirect, so the key and the screen go to one host.
+    fn new(provider: Option<Provider>, base: &str, model: &str, platform: &Arc<Platform>) -> Chat {
+        let config = Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .proxy(None)
+            .user_agent("cay")
+            .timeout_connect(Some(CONNECT))
+            .timeout_global(Some(LIMIT));
+        #[cfg(windows)]
+        let config = config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        );
+        Chat {
+            agent: config.build().into(),
+            provider,
+            base: base.to_owned(),
+            model: model.to_owned(),
+            platform: platform.clone(),
+        }
+    }
+
+    fn body(&self, ask: &Ask) -> Value {
+        let limit = ask.max_tokens + THINKING;
+        if self.provider == Some(Provider::Anthropic) {
+            let mut body = json!({
+                "model": self.model,
+                "max_tokens": limit,
+                "system": ask.system,
+                "messages": [{ "role": "user", "content": ask.user }],
+            });
+            // The models before this setting refuse it.
+            if !self.model.contains("haiku-4") && !self.model.contains("sonnet-4-5") {
+                body["output_config"] = json!({ "effort": "low" });
+            }
+            return body;
+        }
+        // OpenAI's newer models take only the first name, and other servers only the second.
+        let name = match self.provider {
+            Some(Provider::OpenAi) => "max_completion_tokens",
+            _ => "max_tokens",
+        };
+        json!({
+            "model": self.model,
+            name: limit,
+            "messages": [
+                { "role": "system", "content": ask.system },
+                { "role": "user", "content": ask.user },
+            ],
+        })
+    }
+
+    fn send(&self, body: &[u8]) -> Result<String, Refused> {
+        let anthropic = self.provider == Some(Provider::Anthropic);
+        let path = if anthropic {
+            "messages"
+        } else {
+            "chat/completions"
+        };
+        let mut post = self
+            .agent
+            .post(format!("{}/{path}", self.base))
+            .header("Content-Type", "application/json");
+        if let Some(provider) = self.provider {
+            let key = keys::get(&*self.platform.secrets, provider).ok_or(Refused::NoKey)?;
+            let (name, before) = if anthropic {
+                ("x-api-key", "")
+            } else {
+                ("Authorization", "Bearer ")
+            };
+            post = post.header(name, secret_header(before, key).ok_or(Refused::Key)?);
+        }
+        if anthropic {
+            post = post.header("anthropic-version", "2026-10-21");
+        }
+        let mut answer = post.send(body).map_err(|_| Refused::Unreachable)?;
+        let status = answer.status().as_u16();
+        let body = answer
+            .body_mut()
+            .with_config()
+            .limit(MAX_REPLY)
+            .read_to_vec()
+            .map_err(|_| Refused::Unreachable)?;
+        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        if status == 200 {
+            answered(&body)
+        } else {
+            Err(refused(status, &body))
+        }
+    }
+
+    fn say(&self, why: Refused) -> UserText {
+        let who = match self.provider {
+            Some(p) => p.name().to_owned(),
+            None => s(strings::PLANNER_COMPANY_SERVER, &[]),
+        };
+        said(why, &who, &self.model)
+    }
+}
+
+impl Mind for Chat {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        let body = self.body(ask).to_string();
+        let mut got = self.send(body.as_bytes());
+        // Asking does nothing but answer, so asking twice is safe.
+        if matches!(got, Err(Refused::Busy | Refused::Unreachable)) && !cancel.is_cancelled() {
+            sleep(RETRY);
+            got = self.send(body.as_bytes());
+        }
+        got.map_err(|why| self.say(why))
+    }
+}
+
+fn secret_header(before: &str, mut key: Secret) -> Option<HeaderValue> {
+    let mut line = [before.as_bytes(), &key.0[..]].concat();
+    wipe(&mut key.0);
+    let value = HeaderValue::from_bytes(&line).ok();
+    wipe(&mut line);
+    let mut value = value?;
+    // Keeps it out of `Debug`.
+    value.set_sensitive(true);
+    Some(value)
+}
+
+/// The text of an answer in either format.
+fn answered(body: &Value) -> Result<String, Refused> {
+    if body["stop_reason"] == "refusal" || body["choices"][0]["message"]["refusal"].is_string() {
+        return Err(Refused::Declined);
+    }
+    let text = match body["content"].as_array() {
+        Some(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        None => body["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    Ok(text)
+}
+
+fn refused(status: u16, body: &Value) -> Refused {
+    let error = &body["error"];
+    let no_credit = error["code"] == "insufficient_quota"
+        || error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("credit balance"));
+    match status {
+        _ if no_credit => Refused::Credit,
+        402 => Refused::Credit,
+        401 | 403 => Refused::Key,
+        404 => Refused::Model,
+        429 | 529 | 503 => Refused::Busy,
+        _ => Refused::Unreachable,
+    }
+}
+
+fn said(why: Refused, who: &str, model: &str) -> UserText {
+    let key = match why {
+        Refused::NoKey => return UserText(s(strings::PLANNER_NO_KEY, &[("company", who)])),
+        Refused::Model => {
+            let names = [("who", who), ("model", model)];
+            return UserText(s(strings::PLANNER_MODEL, &names));
+        }
+        Refused::Declined => return UserText(s(strings::PLANNER_DECLINED, &[])),
+        Refused::Key => strings::PLANNER_KEY,
+        Refused::Credit => strings::PLANNER_CREDIT,
+        Refused::Busy => strings::PLANNER_BUSY,
+        Refused::Unreachable => strings::PLANNER_UNREACHABLE,
+    };
+    UserText(s(key, &[("who", who)]))
+}
+
+/// The command-line program the user is signed in to, run once for each question with no tools, no
+/// settings and no saved session, so all it can do is answer.
+struct Program {
+    exe: Option<PathBuf>,
+    model: String,
+    folder: Option<PathBuf>,
+}
+
+/// The program itself, not the script beside it: a script can't take a line break in an argument.
+fn program() -> Option<PathBuf> {
+    let npm = "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+    let at = |var: &str, rest: &str| Some(Path::new(&std::env::var_os(var)?).join(rest));
+    [
+        at("USERPROFILE", ".local/bin/claude.exe"),
+        at("APPDATA", npm),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
+}
+
+impl Program {
+    fn command(&self, exe: &Path, system: &str) -> Command {
+        let mut c = Command::new(exe);
+        c.args(["-p", "--model", &self.model, "--effort", "low"])
+            .args(["--tools", "", "--strict-mcp-config"])
+            .args(["--setting-sources", "", "--disable-slash-commands"])
+            .args(["--no-session-persistence", "--output-format", "json"])
+            .args(["--system-prompt", system])
+            // The sign-in is what the user picked, not a key some other program left here.
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(folder) = &self.folder {
+            c.env("CLAUDE_CONFIG_DIR", folder);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c
+    }
+
+    fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
+        let exe = self.exe.as_deref().ok_or(Refused::NoKey)?;
+        let mut child = self
+            .command(exe, ask.system)
+            .spawn()
+            .map_err(|_| Refused::NoKey)?;
+        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        // Each on its own thread, so neither pipe can fill up and hold the other.
+        let question = ask.user.to_owned();
+        let asking = spawn(move || stdin.map(|mut i| i.write_all(question.as_bytes())));
+        let reading = spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.map(|o| o.take(MAX_REPLY).read_to_end(&mut out));
+            out
+        });
+        let ended = wait(&mut child, cancel);
+        let _ = asking.join();
+        let out = reading.join().unwrap_or_default();
+        if !ended {
+            return Err(Refused::Unreachable);
+        }
+        let answer: Value = serde_json::from_slice(&out).map_err(|_| Refused::Unreachable)?;
+        let text = answer["result"].as_str().unwrap_or_default();
+        if answer["stop_reason"] == "refusal" {
+            return Err(Refused::Declined);
+        }
+        if answer["is_error"] != false {
+            return Err(match answer["api_error_status"].as_u64() {
+                Some(429 | 529) => Refused::Busy,
+                Some(404) => Refused::Model,
+                Some(500..) => Refused::Unreachable,
+                Some(_) => Refused::Key,
+                None if text.contains("limit") && !text.contains("login") => Refused::Busy,
+                None => Refused::Key,
+            });
+        }
+        Ok(text.to_owned())
+    }
+}
+
+/// Waits for the child to end. One that takes too long, or whose task was stopped, is ended here.
+fn wait(child: &mut Child, cancel: &CancelToken) -> bool {
+    let until = Instant::now() + LIMIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if !cancel.is_cancelled() && Instant::now() < until => {
+                sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+impl Mind for Program {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        self.run(ask, cancel).map_err(|why| match why {
+            Refused::NoKey => UserText(s(strings::PLANNER_NO_PROGRAM, &[])),
+            why => {
+                let who = s(strings::PLANNER_COMPANY_COMMAND, &[]);
+                said(why, &who, &self.model)
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    use cay_platform::fakes;
+
+    use super::*;
+
+    const ASK: Ask = Ask {
+        system: "plan",
+        user: "the goal",
+        max_tokens: 10,
+    };
+
+    #[test]
+    fn who_plans_reads_from_one_line() {
+        let program = |model: &str, folder: Option<&str>| Choice::Program {
+            model: model.into(),
+            folder: folder.map(Into::into),
+        };
+        let company = |p, m: &str| Some(Choice::Company(p, m.into()));
+        for (text, want) in [
+            ("anthropic:m-1", company(Provider::Anthropic, "m-1")),
+            ("OpenAI:gpt-x", company(Provider::OpenAi, "gpt-x")),
+            (
+                "openrouter:a/b:free",
+                company(Provider::OpenRouter, "a/b:free"),
+            ),
+            ("cli:sonnet", Some(program("sonnet", None))),
+            (
+                "http://127.0.0.1:1234/v1/#qwen",
+                Some(Choice::Server {
+                    base: "http://127.0.0.1:1234/v1".into(),
+                    model: "qwen".into(),
+                }),
+            ),
+            // What the screen shows never goes over a network in the clear.
+            ("http://example.com/v1#m", None),
+            ("http://127.0.0.1:1@example.com/v1#m", None),
+            ("https://example.com/v1#", None),
+            ("anthropic:", None),
+            ("cli:--model", None),
+            ("cli:sonnet@relative", None),
+            ("someone:m", None),
+            ("off", None),
+            ("", None),
+        ] {
+            assert_eq!(Choice::read(text), want, "{text}");
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            Choice::read(r"cli:sonnet@C:\Users\me\.other"),
+            Some(program("sonnet", Some(r"C:\Users\me\.other")))
+        );
+    }
+
+    /// Answers each connection with the next of `answers`, and gives back the requests.
+    fn server(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let served = spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut asked = vec![0; length];
+                reader.read_exact(&mut asked).unwrap();
+                seen.push(format!("{head}\n{}", String::from_utf8(asked).unwrap()));
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (base, served)
+    }
+
+    fn chat(provider: Option<Provider>, base: &str, key: &str) -> Chat {
+        let platform = Arc::new(fakes::platform().0);
+        if let Some(p) = provider {
+            keys::save(&*platform.secrets, p, key).unwrap();
+        }
+        Chat::new(provider, base, "m", &platform)
+    }
+
+    #[test]
+    fn both_formats_send_the_key_their_way_and_give_the_text() {
+        let chat_answer = r#"{"choices":[{"message":{"content":"click 1"}}]}"#;
+        let (base, served) = server(vec![(200, chat_answer)]);
+        let c = chat(Some(Provider::OpenAi), &base, "sk-a1");
+        assert_eq!(c.ask(&ASK, &CancelToken::new()).unwrap(), "click 1");
+        let seen = served.join().unwrap().remove(0);
+        assert!(seen.starts_with("POST /v1/chat/completions"), "{seen}");
+        assert!(seen.to_lowercase().contains("authorization: bearer sk-a1"));
+        assert!(seen.contains("max_completion_tokens"));
+
+        let blocks = r#"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"done \"ok\""}]}"#;
+        let (base, served) = server(vec![(200, blocks)]);
+        let c = chat(Some(Provider::Anthropic), &base, "sk-ant-a1");
+        assert_eq!(c.ask(&ASK, &CancelToken::new()).unwrap(), "done \"ok\"");
+        let seen = served.join().unwrap().remove(0);
+        assert!(seen.starts_with("POST /v1/messages"), "{seen}");
+        assert!(seen.to_lowercase().contains("x-api-key: sk-ant-a1"));
+        assert!(seen.contains("anthropic-version: 2026-10-21"));
+        assert!(!seen.to_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_once_more() {
+        let answer = r#"{"choices":[{"message":{"content":"wait"}}]}"#;
+        let (base, served) = server(vec![(429, "{}"), (200, answer)]);
+        let c = chat(None, &base, "");
+        assert_eq!(c.ask(&ASK, &CancelToken::new()).unwrap(), "wait");
+        let seen = served.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(!seen[0].to_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn with_no_key_nothing_is_sent() {
+        let platform = Arc::new(fakes::platform().0);
+        // Nothing listens there, so a request would say it can't be reached.
+        let c = Chat::new(
+            Some(Provider::Gemini),
+            "http://127.0.0.1:9/v1",
+            "m",
+            &platform,
+        );
+        let why = c.ask(&ASK, &CancelToken::new()).unwrap_err().0;
+        assert_eq!(why, s(strings::PLANNER_NO_KEY, &[("company", "Gemini")]));
+    }
+
+    #[test]
+    fn what_a_server_says_is_wrong_is_told_apart() {
+        let quota = json!({"error": {"code": "insufficient_quota"}});
+        let balance = json!({"error": {"message": "Your credit balance is too low"}});
+        for (status, body, want) in [
+            (429, &quota, Refused::Credit),
+            (400, &balance, Refused::Credit),
+            (401, &Value::Null, Refused::Key),
+            (404, &Value::Null, Refused::Model),
+            (529, &Value::Null, Refused::Busy),
+            (500, &Value::Null, Refused::Unreachable),
+        ] {
+            assert_eq!(refused(status, body), want, "{status}");
+        }
+        let declined = json!({"stop_reason": "refusal", "content": []});
+        assert_eq!(answered(&declined), Err(Refused::Declined));
+    }
+
+    #[test]
+    fn a_missing_program_says_so() {
+        let p = Program {
+            exe: None,
+            model: "m".into(),
+            folder: None,
+        };
+        let why = p.ask(&ASK, &CancelToken::new()).unwrap_err().0;
+        assert_eq!(why, s(strings::PLANNER_NO_PROGRAM, &[]));
+    }
+}

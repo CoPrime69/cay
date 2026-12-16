@@ -141,6 +141,8 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let coord = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -153,6 +155,7 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
             wake: Box::new(|| {}),
         },
         commands,
+        locked: false,
         own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,

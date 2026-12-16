@@ -6,8 +6,8 @@ use std::sync::Arc;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::Rules;
 use cay_core::router::normalise::Lexicon;
-use cay_core::screen::Screens;
 use cay_core::screen::quick::{quick_manifests, quick_skills};
+use cay_core::screen::{ScreenStep, Screens};
 use cay_core::skills::SkillRegistry;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::skill::{MemoryView, RadioKind, Skill};
@@ -42,12 +42,18 @@ pub fn lexicon() -> Lexicon {
 /// The registry, its rules and the empty alias table. A built-in file that does not load is a bug in
 /// this build; tests load them all.
 pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
+    builtin_with(&Screens::new(Vec::new(), None))
+}
+
+/// The same, reading the screen through `screens`, which a planner's goal then shares.
+pub fn builtin_with(screens: &Arc<Screens>) -> (SkillRegistry, Rules, Aliases) {
     let manifests: Vec<Manifest> = MANIFESTS
         .iter()
         .chain(files::MANIFESTS)
         .chain(memory::MANIFESTS)
         .map(|t| Manifest::from_toml(t).expect("a built-in manifest parses"))
         .chain(quick_manifests())
+        .chain([step_manifest()])
         .collect();
     let set = ManifestSet::new(manifests).expect("the built-in manifests agree");
     let rules = Rules::new(&set, lexicon());
@@ -65,11 +71,21 @@ pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
     ];
     skills.extend(files::skills());
     skills.extend(memory::skills());
-    skills.extend(quick_skills(&Screens::new(Vec::new(), None)));
+    skills.extend(quick_skills(screens));
+    skills.push(Arc::new(ScreenStep::new(screens.clone())));
     let Ok(registry) = SkillRegistry::new(skills, set) else {
         unreachable!("every built-in skill has its manifest");
     };
     (registry, rules, aliases)
+}
+
+/// Only a planner takes steps with it, so the model that routes one command doesn't know it.
+fn step_manifest() -> Manifest {
+    let text = include_str!("../../../skills/t16.step.toml");
+    let mut m = Manifest::from_toml(text).expect("a built-in manifest parses");
+    m.taught = false;
+    m.short = '0';
+    m
 }
 
 /// A memory that knows only where projects go, for tests; `cay.exe` has `crate::memory::Store`.

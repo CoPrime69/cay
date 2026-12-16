@@ -19,7 +19,8 @@ use cay_core::exec::TaskProvenance;
 use cay_core::exec::step::{CardAnswer, Executor, TaskEvent, TaskRun, WorkerCmd};
 use cay_core::perception::{ScreenRead, read_chat};
 use cay_core::sched::{
-    Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec, TaskState,
+    LOOP_TIME_LIMIT, Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec,
+    TaskState,
 };
 use cay_core::screen::{ScreenSend, Screens, send_manifest};
 use cay_core::skills::SkillRegistry;
@@ -549,6 +550,9 @@ pub(crate) struct Ran {
     pub verified: Vec<String>,
     pub failed: Vec<String>,
     changed: Vec<String>,
+    /// What a planned goal did, and what it said at its end.
+    pub did: Vec<String>,
+    pub told: Vec<String>,
 }
 
 /// The worker on this thread, the real scheduler by the clock on another: the coordinator's job, as
@@ -579,6 +583,21 @@ pub(crate) fn run_plan(
     reg: &SkillRegistry,
     answer: impl FnMut(&Card) -> CardAnswer + Send,
 ) -> Result<Ran, String> {
+    run_with(plan, window, reg, TaskKind::Plain, answer, |exec, run| {
+        let mut prov = TaskProvenance::new(plan, reg.manifests());
+        exec.run_task(run, &mut prov);
+    })
+}
+
+/// The same, with `body` as what the worker does.
+pub(crate) fn run_with(
+    plan: &Plan,
+    window: WindowId,
+    reg: &SkillRegistry,
+    kind: TaskKind,
+    answer: impl FnMut(&Card) -> CardAnswer + Send,
+    body: impl FnOnce(&Executor, &TaskRun),
+) -> Result<Ran, String> {
     let platform = real_platform()?;
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
@@ -601,12 +620,11 @@ pub(crate) fn run_plan(
         cancel: CancelToken::new(),
         start: 0,
     };
-    let mut prov = TaskProvenance::new(plan, reg.manifests());
     let cancel = run.cancel.clone();
     let ran = thread::scope(|s| {
         let input = &*platform.input;
-        let coord = s.spawn(move || coordinate(events, commands, answer, input, cancel));
-        exec.run_task(&run, &mut prov);
+        let coord = s.spawn(move || coordinate(events, commands, kind, answer, input, cancel));
+        body(&exec, &run);
         drop(exec);
         coord.join()
     });
@@ -617,6 +635,7 @@ pub(crate) fn run_plan(
 fn coordinate(
     events: std::sync::mpsc::Receiver<TaskEvent>,
     commands: std::sync::mpsc::Sender<WorkerCmd>,
+    kind: TaskKind,
     mut answer: impl FnMut(&Card) -> CardAnswer,
     input: &dyn Input,
     cancel: CancelToken,
@@ -627,8 +646,12 @@ fn coordinate(
     let started = Instant::now();
     let spec = TaskSpec {
         origin: Origin::Command,
-        kind: TaskKind::Plain,
+        kind,
         after: None,
+    };
+    let limit = match kind {
+        TaskKind::Plain => SEND_TIMEOUT,
+        TaskKind::Loop => LOOP_TIME_LIMIT,
     };
     let step = |sched: &mut Scheduler, cmd: SchedCmd, ran: &mut Ran, wake: &mut Option<Instant>| {
         // The person's own input holds every step that needs the keyboard (the typing rule).
@@ -665,7 +688,7 @@ fn coordinate(
         &mut wake,
     );
     loop {
-        if started.elapsed() > SEND_TIMEOUT {
+        if started.elapsed() > limit {
             cancel.cancel();
             step(&mut sched, SchedCmd::StopAll, &mut ran, &mut wake);
         }
@@ -688,6 +711,8 @@ fn coordinate(
             Ok(TaskEvent::Verified { verified, .. }) => {
                 ran.verified.push(short_verified(&format!("{verified:?}")));
             }
+            Ok(TaskEvent::Doing { title, .. }) => ran.did.push(title.0),
+            Ok(TaskEvent::Told { line, .. }) => ran.told.push(line.0),
             Ok(TaskEvent::Undo { .. } | TaskEvent::Would { .. } | TaskEvent::Timed { .. }) => {}
             Err(RecvTimeoutError::Timeout) => {
                 step(&mut sched, SchedCmd::Tick, &mut ran, &mut wake);

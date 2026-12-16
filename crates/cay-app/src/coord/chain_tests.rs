@@ -39,6 +39,8 @@ fn start() -> H {
         win: false,
     };
     let c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -51,6 +53,7 @@ fn start() -> H {
             wake: Box::new(|| {}),
         },
         commands,
+        locked: false,
         own_windows: vec![WindowId(99)],
         hotkey: cay_platform::Chord { mods, key },
         stop: cay_platform::Chord {

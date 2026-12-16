@@ -79,6 +79,8 @@ impl Home {
         let (ui_tx, ui) = unbounded();
         let (cmd, commands) = unbounded();
         let c = Coord::new(Wiring {
+            planner: None,
+            screens: cay_core::screen::Screens::new(Vec::new(), None),
             switches: Switches::default(),
             data: None,
             platform: Arc::new(platform),
@@ -91,6 +93,7 @@ impl Home {
                 wake: Box::new(|| {}),
             },
             commands,
+            locked: false,
             own_windows: Vec::new(),
             hotkey: DEFAULT_HOTKEY,
             stop: DEFAULT_STOP,

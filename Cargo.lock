@@ -120,6 +120,7 @@ dependencies = [
 name = "cay-bench"
 version = "0.0.0"
 dependencies = [
+ "cay-app",
  "cay-core",
  "cay-platform",
  "cay-platform-windows",
