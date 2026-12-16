@@ -165,6 +165,26 @@ pub fn joined(text: &str) -> Option<Vec<String>> {
     (lines.len() > 1).then_some(lines)
 }
 
+/// One command that stands alone, such as a planner wrote, with the condition it waits for. "It" is the
+/// app an earlier command opened.
+pub fn one(text: &str) -> Step {
+    let words: Vec<Said> = text
+        .split_whitespace()
+        .map(|w| (w, w.to_lowercase()))
+        .collect();
+    let (rest, when) = condition(&words);
+    match when {
+        Some(when) if !rest.is_empty() => Step {
+            line: join_words(&rest),
+            when,
+        },
+        _ => Step {
+            line: text.to_owned(),
+            when: When::Next,
+        },
+    }
+}
+
 fn opens_something(line: &str) -> bool {
     let lower = line.to_lowercase();
     let mut words = lower.split_whitespace();
@@ -359,6 +379,30 @@ fn resolve(words: &[Said], line: String, before: &[Step]) -> Option<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_command_keeps_its_words_and_gives_up_its_condition() {
+        for (text, line, when) in [
+            (
+                "turn wifi on when it closes",
+                "turn wifi on",
+                When::Closes(None),
+            ),
+            (
+                "open youtube and play jazz",
+                "open youtube and play jazz",
+                When::Next,
+            ),
+            (
+                "mute in 10 minutes",
+                "mute",
+                When::In(Duration::from_secs(600)),
+            ),
+        ] {
+            let step = one(text);
+            assert_eq!((step.line.as_str(), step.when), (line, when));
+        }
+    }
 
     const MINUTE: u64 = 60;
 

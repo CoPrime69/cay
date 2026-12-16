@@ -25,7 +25,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 use super::models::ToModels;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
-use crate::chains::{Step, When, joined};
+use crate::chains::{Step, When, joined, one};
 use crate::island::UiEvent;
 use crate::strings::{self, s};
 
@@ -62,6 +62,8 @@ struct Chain {
     seen: Option<String>,
     /// It has waited for something, so the user may not be looking any more.
     alone: bool,
+    /// A planner wrote its steps.
+    planned: bool,
     /// When its next step's time comes.
     at: Option<Instant>,
     /// Dropping this ends the thread that watches an app for it.
@@ -138,6 +140,10 @@ impl Chains {
 
     pub(super) fn next_wake(&self) -> Option<Instant> {
         self.all.iter().filter_map(|c| c.at).min()
+    }
+
+    pub(super) fn planned(&self, id: u32) -> bool {
+        self.all.iter().any(|c| c.id == id && c.planned)
     }
 
     /// Ends everything still waiting, and returns the commands that will not run.
@@ -316,6 +322,7 @@ impl Coord {
                 app: None,
                 seen: None,
                 alone: false,
+                planned: false,
                 at: None,
                 _watch: None,
             });
@@ -340,6 +347,37 @@ impl Coord {
         }
         let question = s(strings::LATER_ASK, &[("line", &steps[i].line)]);
         self.ask(question, options, Then::Later(steps), now);
+    }
+
+    /// Runs what a planner made of a goal: in the goal's place, when it was a step of a line.
+    pub(super) fn run_planned(&mut self, commands: Vec<String>, by: By, now: Instant) {
+        let steps: Vec<Step> = commands.iter().map(|c| one(c)).collect();
+        let id = match by {
+            By::Chain { id, .. } => id,
+            _ => {
+                self.chains.next += 1;
+                self.chains.next - 1
+            }
+        };
+        match self.chains.all.iter_mut().find(|c| c.id == id) {
+            Some(c) => {
+                c.planned = true;
+                for step in steps.into_iter().rev() {
+                    c.left.push_front(step);
+                }
+            }
+            None => self.chains.all.push(Chain {
+                id,
+                left: steps.into(),
+                app: None,
+                seen: None,
+                alone: false,
+                planned: true,
+                at: None,
+                _watch: None,
+            }),
+        }
+        self.next_in_chain(id, now);
     }
 
     fn next_in_chain(&mut self, id: u32, now: Instant) {
