@@ -53,6 +53,12 @@ The `changes` job looks at the changed files. When all of them are under `websit
 
 PRs that qualify then merge by themselves: `website-automerge` runs after `ci` passes and squash-merges an open, non-draft PR from this repo by `CoPrime69` if every changed file is under `website/`, no commits landed since that CI run, and every other check on the commit passed. Otherwise it logs why and leaves the PR alone. A merge made with `GITHUB_TOKEN` doesn't start workflows on `main`, so `ci` doesn't run for that commit. Vercel still deploys it through its GitHub app.
 
+## The `package` workflow
+
+`package.yml` builds the installer and the zip, checks their size and tries the installer on the runner
+([release.md](release.md)). It runs by hand, and on a pull request that changes the packaging or `VERSION`.
+It is not a required check.
+
 ## Required checks
 
 The `main` ruleset matches checks by name, so these five job ids are the required checks:
@@ -108,8 +114,8 @@ The Rust toolchain comes from `rust-toolchain.toml` through the runner's own `ru
 | Sharded nextest (`build-windows` + `nextest archive` + 3 `--partition` shards) | `test-windows` passing 4 min (est.) | nothing to shard; one job is cheaper |
 | `cache.yml` (refill `main`'s cache) | the first `windows-rs` build | the only dependency is `crossbeam-channel`; the push-to-`main` run saves a cache meanwhile |
 | Tested-tree reuse on `main` (`tested-tree-<tree SHA>` artifact) | `cache.yml` | `main` runs take about a minute today (see [Timings](#timings)) |
-| `nightly.yml` (full router evaluation, `cargo audit`, speech clips, `release-dbg` + installer) | the first models | nothing to run nightly; `cargo deny` checks advisories on every PR |
-| `release.yml` (tag, notes, `SHA256SUMS.txt`, `--latest`) | release 0.1.0 | nothing to release; the release-notes word check reuses `forbidden_words.py` |
+| `nightly.yml` (full router evaluation, `cargo audit`, speech clips, `release-dbg`) | the first models | nothing to run nightly; `cargo deny` checks advisories on every PR |
+| `release.yml` (tag, notes, `--latest`) | enough releases to be worth it | releases are cut by hand from `package`'s files ([release.md](release.md)) |
 | Re-run guard (refuse a third attempt on one SHA), flake marking | the first tests that touch the OS | the only tests run in memory against `cay-platform`'s fakes, and nothing in them waits on a timer or another thread |
 | Log-content check, duplicate-figure docs check, `docs` stage, dependency counts, micro-benchmarks | the code each one checks | no logs, figures in `docs/` tables or benchmarks to check yet |
 

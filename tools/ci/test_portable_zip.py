@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 import zipfile
@@ -11,54 +12,42 @@ class WriteZip(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
-        self.exe = self.dir / "bin"
-        self.exe.mkdir()
-        (self.exe / "cay.exe").write_bytes(b"MZ")
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        for name in [*portable_zip.PROGRAMS, *portable_zip.RUNTIME, "licences.txt"]:
+            (self.bin / name).write_bytes(b"MZ")
 
-    def names(self, **kw):
-        path = portable_zip.write_zip("0.1.0", self.exe, self.dir / "out", **kw)
-        with zipfile.ZipFile(path) as z:
-            return path, z.namelist()
+    def write(self):
+        return portable_zip.write_zip("0.1.0", self.bin, self.bin, self.bin / "licences.txt", self.dir / "out")
 
-    def test_it_holds_the_app_the_fetch_script_the_notes_and_the_licences(self):
-        path, names = self.names(with_stt=False)
+    def test_it_holds_both_programs_the_runtime_the_notes_and_the_licences_in_one_folder(self):
+        path = self.write()
         self.assertEqual(path.name, "cay-0.1.0-windows-x64-portable.zip")
+        with zipfile.ZipFile(path) as z:
+            names = [n.split("/", 1) for n in z.namelist()]
+        self.assertEqual({folder for folder, _ in names}, {"cay-0.1.0-windows-x64-portable"})
         self.assertEqual(
-            sorted(n.split("/", 1)[1] for n in names),
-            sorted(["cay.exe", "fetch-models.cmd", "WHAT-TO-TRY.txt", "LICENSE", "THIRD_PARTY_NOTICES.md"]),
+            sorted(n for _, n in names),
+            sorted(["cay.exe", "cay-stt.exe", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+                    "WHAT-TO-TRY.txt", "LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENCES.txt", "OFL.txt"]),
         )
 
-    def test_everything_sits_in_one_folder(self):
-        _, names = self.names(with_stt=False)
-        self.assertEqual({n.split("/")[0] for n in names}, {"cay-0.1.0-windows-x64-portable"})
+    def test_a_missing_file_stops_it_with_no_zip(self):
+        for name in ["cay-stt.exe", "msvcp140.dll"]:
+            (self.bin / name).unlink()
+            with self.assertRaises(FileNotFoundError):
+                self.write()
+            self.assertFalse((self.dir / "out").exists())
 
-    def test_the_extension_and_the_models_stay_out(self):
-        _, names = self.names(with_stt=False)
-        for n in names:
-            self.assertNotIn("extension", n)
-            self.assertFalse(n.endswith((".gguf", ".crx")), n)
+    def test_cay_looks_for_the_same_runtime(self):
+        doctor = (portable_zip.ROOT / "crates/cay-app/src/doctor.rs").read_text(encoding="utf8")
+        names = re.search(r"const RUNTIME: \[&str; \d\] = \[(.*?)\];", doctor, re.DOTALL)[1]
+        self.assertEqual(re.findall(r'"(.*?)"', names), portable_zip.RUNTIME)
 
-    def test_the_speech_worker_goes_in_only_when_asked(self):
-        _, names = self.names(with_stt=False)
-        self.assertFalse(any(n.endswith("cay-stt.exe") for n in names))
-        (self.exe / "cay-stt.exe").write_bytes(b"MZ")
-        _, names = self.names(with_stt=True)
-        self.assertTrue(any(n.endswith("cay-stt.exe") for n in names))
-
-    def test_a_missing_binary_stops_it_with_no_zip(self):
-        (self.exe / "cay.exe").unlink()
-        with self.assertRaises(FileNotFoundError):
-            portable_zip.write_zip("0.1.0", self.exe, self.dir / "out", with_stt=False)
-        self.assertFalse((self.dir / "out").exists())
-
-    def test_the_notes_name_the_setup_and_the_limits(self):
+    def test_the_notes_name_the_hotkeys(self):
         notes = (portable_zip.EXTRAS / "WHAT-TO-TRY.txt").read_text(encoding="utf8")
-        for needed in ["fetch-models.cmd", "Ctrl+Space", "open notepad", "Ctrl+Alt+Shift+Backspace"]:
+        for needed in ["Ctrl+Space", "Ctrl+Alt+Shift+Backspace"]:
             self.assertIn(needed, notes)
-
-    def test_the_script_fetches_through_the_app(self):
-        script = (portable_zip.EXTRAS / "fetch-models.cmd").read_text(encoding="utf8")
-        self.assertIn("doctor --fetch-models", script)
 
 
 if __name__ == "__main__":

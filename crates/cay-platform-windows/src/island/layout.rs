@@ -5,6 +5,7 @@ use cay_platform::{CardView, Control, ControlId, Icon, Scene, StepState, StepVie
 
 use super::companion::Mood;
 use super::motion::{BOX, CARD, COLLAPSE, MORPH, Token, WAKE};
+use super::waveform;
 
 /// The widest the island gets, while it listens.
 pub const WIDTH_MAX: f32 = 380.0;
@@ -152,6 +153,8 @@ pub enum Kind {
     Spinner,
     Dot,
     Caret,
+    /// A bar of the waveform, this many from the middle; `at` is its place at its tallest.
+    Bar(usize),
 }
 
 /// A laid-out view. `header` and `footer` stay put; `body` scrolls inside its view.
@@ -175,6 +178,8 @@ pub struct Layout {
     /// How the island grows to this view; it always shrinks the same way.
     pub spring: Token,
     pub breathes: bool,
+    /// The waveform follows the microphone.
+    pub waves: bool,
     pub blinks: bool,
     pub shimmers: bool,
     pub spins: bool,
@@ -198,6 +203,7 @@ impl Default for Layout {
             scale: 1.0,
             spring: MORPH,
             breathes: false,
+            waves: false,
             blinks: false,
             shimmers: false,
             spins: false,
@@ -509,13 +515,15 @@ fn listening(scene: &Scene, session: bool, transcript: &str, m: &mut dyn Measure
     let base = Layout {
         mood: Mood::Listen,
         breathes: true,
+        waves: true,
         ..Layout::default()
     };
-    // Just the companion, looking up. A session says so, since it goes on listening.
+    // Just the companion, looking up, with half of the waveform at each side. A session says so, since it goes on listening.
     if transcript.is_empty() && !session {
         return Layout {
             width: 200.0,
             height: 76.0,
+            footer: waveform::around(100.0, 38.0),
             companion_top: (76.0 - BOX) / 2.0,
             scale: 1.7,
             spring: WAKE,
@@ -526,10 +534,14 @@ fn listening(scene: &Scene, session: bool, transcript: &str, m: &mut dyn Measure
     let label = Rc {
         x: HEARD_LEFT,
         y: HEARD_TOP,
-        w,
+        w: w - waveform::ROW_W - GAP,
         h: HEARD_LABEL,
     };
-    let header = vec![text(label, &scene.status, Style::Label, Ink::Accent, true)];
+    let mut header = vec![text(label, &scene.status, Style::Label, Ink::Accent, true)];
+    header.extend(waveform::in_row(
+        WIDTH_MAX - PAD,
+        HEARD_TOP + HEARD_LABEL / 2.0,
+    ));
     let (shown, ink) = if transcript.is_empty() {
         (scene.hint.as_str(), Ink::Faint)
     } else {

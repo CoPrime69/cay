@@ -6,6 +6,7 @@
 mod agents;
 mod capture;
 mod chains;
+mod cues;
 mod donate;
 mod early;
 mod memory;
@@ -65,7 +66,7 @@ use crate::install::{Layout, Manifest};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::keys::{self, Provider};
 use crate::planner::Picked;
-use crate::prefs;
+use crate::prefs::{self, Sounds};
 use crate::routines::parse as routine_said;
 use crate::settings::{Download, chord_name};
 use crate::strings::{self, s};
@@ -240,6 +241,9 @@ pub struct Coord {
     keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
+    sounds: Sounds,
+    /// The newest card that asked for the user with a sound, and when it asks once more.
+    nudge: Option<(CardId, Instant)>,
     /// When a card's number last changed: a reply begun before that may mean another card.
     numbers_changed: Option<Instant>,
     target: Option<WindowId>,
@@ -378,6 +382,8 @@ impl Coord {
             keep: None,
             next_task: 1,
             cards: Vec::new(),
+            sounds: w.switches.sounds,
+            nudge: None,
             numbers_changed: None,
             target,
             last_island_input: None,
@@ -519,6 +525,7 @@ impl Coord {
             cards,
             self.outlines_until,
             self.chains.next_wake(),
+            self.next_nudge(),
         ]
         .into_iter()
         .flatten()
@@ -539,6 +546,7 @@ impl Coord {
             self.answer_card(id, CardAnswer::Declined, now);
         }
         self.chain_timers(now);
+        self.nudge_again(now);
         if self.input_waiting() {
             self.note_user_input(now);
         }
@@ -821,8 +829,9 @@ impl Coord {
                 }
             }
         };
-        if let Some(line) = line {
-            self.say(s(line, &[]));
+        match line {
+            Some(line) => self.say(s(line, &[])),
+            None => self.cue(Cue::Heard),
         }
         // A new press may already be listening.
         if self.machine.phase() != Phase::Listening {
@@ -1069,6 +1078,9 @@ impl Coord {
                             // Over a card no listening island shows: the card stays, with focus.
                             self.tell(UiEvent::Listening { session: false });
                         }
+                        if self.capture.is_some() {
+                            self.cue(Cue::Listen);
+                        }
                     }
                     Output::StopCapture => {
                         self.capture = None;
@@ -1198,7 +1210,7 @@ impl Coord {
         self.sched_do(SchedCmd::StopAll, now);
         self.stopping = false;
         self.platform.input.release_all();
-        self.platform.audio.play_cue(Cue::Stop);
+        self.cue(Cue::Stop);
         self.cards.clear();
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
@@ -1491,6 +1503,7 @@ impl Coord {
     }
 
     fn show_card(&mut self, card: Card, now: Instant) {
+        let (id, new) = (card.id, !self.has_card(card.id));
         match self.cards.iter_mut().find(|c| c.id == card.id) {
             Some(c) => *c = card.clone(),
             None => self.cards.push(card.clone()),
@@ -1501,6 +1514,9 @@ impl Coord {
             self.tell(UiEvent::Card(Box::new(card)));
         }
         self.sync_card_state(now);
+        if new {
+            self.needs_you(id, now);
+        }
     }
 
     /// With two or more waiting, each gets its number and is shown again with it.
@@ -1766,6 +1782,7 @@ impl Coord {
         }
         match state {
             TaskState::Done => {
+                let verified = t.would.is_empty() && t.unsure.is_none();
                 let undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
                 let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
@@ -1793,6 +1810,9 @@ impl Coord {
                     line: line.clone(),
                     undo: !undo.is_empty(),
                 });
+                if verified {
+                    self.cue(Cue::Done);
+                }
                 if let Some(Undo { skill, record, .. }) = undo
                     .iter()
                     .find(|u| matches!(u.record, UndoRecord::Topology(_)))
