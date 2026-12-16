@@ -7,6 +7,7 @@ mod error;
 mod frame;
 mod island;
 mod lock;
+mod page;
 mod traits;
 mod types;
 
@@ -18,6 +19,7 @@ pub use error::{PlatformError, Result};
 pub use frame::{BRIDGE_PIPE, FrameError, MAX_FRAME, in_folder, read_frame, write_frame};
 pub use island::*;
 pub use lock::{HeldLocks, Lock};
+pub use page::*;
 pub use traits::*;
 pub use types::*;
 

@@ -44,6 +44,8 @@ mod radios;
 #[cfg(all(windows, feature = "full"))]
 mod secrets;
 #[cfg(all(windows, feature = "full"))]
+mod settings;
+#[cfg(all(windows, feature = "full"))]
 mod shell;
 #[cfg(all(windows, feature = "full"))]
 mod unbuilt;
@@ -74,6 +76,8 @@ pub use process::{WinMemory, WinProcesses};
 pub use radios::WinRadios;
 #[cfg(all(windows, feature = "full"))]
 pub use secrets::WinSecrets;
+#[cfg(all(windows, feature = "full"))]
+pub use settings::WinSettings;
 #[cfg(all(windows, feature = "full"))]
 pub use shell::WinShell;
 #[cfg(all(windows, feature = "full"))]

@@ -53,7 +53,7 @@ fn app_with(data: Option<PathBuf>, switches: Switches, prepare: impl FnOnce(&Fak
             wake: Box::new(|| {}),
         },
         commands,
-        own_window: None,
+        own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
         mic: None,

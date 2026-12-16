@@ -865,8 +865,8 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
 - **Half-written plans.** Cay never acts on a plan before its last word is written. With the pause work
   it would gain almost nothing ([benchmarks](benchmarks.md)), and the end of a plan can change what it does.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
-  Srota's instructions, from the next press. It is off at every start, as the other switches are.
-- **Cloud speech** (ADR-0026). Off unless the user turns it on in the tray or with `--cloud-speech on`. The
+  Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
+- **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
   model thread then gives the audio to `crate::cloud` instead of Srota, at the pause as well, on a thread of
   its own outside the GPU queue. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
   gives up after 6 s (est.). A missing or refused key, or an empty account, turns the switch off; any failure
@@ -1364,6 +1364,14 @@ The island is built in three layers, so its look can change without touching wha
   thread, since UI Automation may call it on any thread. Its three main interfaces are declared by
   hand, because a provider must answer "none" with `S_OK` and a null out-pointer and the bindings'
   traits cannot write one. The window tells UI Automation when it is destroyed.
+- **Settings window.** `cay_platform::Page` is a window's content in plain types, as `Scene` is the
+  island's: groups, rows, switches, one text field and a footer. `cay-platform-windows::island::page` draws any
+  page and reports presses; the window is made hidden at start, has a drawing surface only while it shows, and
+  redraws only on a change. `cay-app::settings` builds the pages from the `State` the coordinator sends, so a
+  switch moves when the change has happened. The coordinator makes each change and keeps it through `prefs`,
+  which writes one line of `settings.toml` and leaves the rest as the user wrote it; a flag counts over the
+  file for that run, and a file that can't be read is neither used nor overwritten. The field is Windows' own
+  edit control, and what is typed in it leaves as a `Secret`.
 - **Not here yet.** A live waveform, sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon

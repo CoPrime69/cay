@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cay_platform::{
     Capabilities, Console, Crash, CrashHistory, Overlay, Platform, PlatformError, Power,
-    PowerEvent, Receiver, RelaunchPolicy, Result, Session, SessionEvent, Settings, Tray,
+    PowerEvent, Receiver, RelaunchPolicy, Result, Session, SessionEvent, Tray,
 };
 use crossbeam_channel::never;
 
@@ -13,7 +13,7 @@ use crate::audio::WinAudio;
 use crate::files::WinFiles;
 use crate::{
     WinA11y, WinClipboard, WinCrypto, WinDisplay, WinGpu, WinHotkeys, WinInput, WinIpc, WinMemory,
-    WinProcesses, WinRadios, WinSecrets, WinShell, WinWindows,
+    WinProcesses, WinRadios, WinSecrets, WinSettings, WinShell, WinWindows,
 };
 
 struct Unbuilt;
@@ -32,15 +32,6 @@ impl Power for Unbuilt {
     }
     fn events(&self) -> Receiver<PowerEvent> {
         never()
-    }
-}
-
-impl Settings for Unbuilt {
-    fn set_gpu_preference(&self, _: &Path) -> Result<()> {
-        Err(NO)
-    }
-    fn autostart(&self, _: bool) -> Result<()> {
-        Err(NO)
     }
 }
 
@@ -76,7 +67,7 @@ pub fn build_platform(overlay: Box<dyn Overlay>, tray: Box<dyn Tray>) -> Result<
         tray,
         power: Box::new(Unbuilt),
         radios: Box::new(WinRadios),
-        settings: Box::new(Unbuilt),
+        settings: Box::new(WinSettings),
         secrets: Box::new(WinSecrets),
         crypto: Box::new(WinCrypto),
         ipc: Box::new(WinIpc::default()),

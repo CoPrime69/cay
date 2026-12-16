@@ -10,6 +10,7 @@ mod gfx;
 pub mod layout;
 mod motion;
 mod outline;
+mod page;
 mod tray;
 mod uia;
 
@@ -20,8 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay,
-    PlatformError, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
+    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, Page,
+    PageInput, PlatformError, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
@@ -42,8 +43,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
     VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
-    VK_NUMPAD0, VK_NUMPAD9, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
-    VK_UP,
+    VK_NUMPAD0, VK_NUMPAD9, VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
@@ -94,6 +95,8 @@ enum Cmd {
     Icon(TrayIcon),
     Menu(Vec<MenuItem>),
     Outlines(Vec<Rect>),
+    /// A page for the ordinary window, and whether to bring it to the front.
+    Page(Option<Page>, bool),
 }
 
 /// What the window procedure recorded.
@@ -125,6 +128,7 @@ enum Raw {
     Focus(bool),
     Tray(u32),
     Relayout,
+    Page(page::PageRaw),
     Quit,
 }
 
@@ -277,6 +281,11 @@ impl Overlay for WinOverlay {
         self.send(Cmd::Outlines(items.iter().map(|b| b.rect).collect()));
         Ok(())
     }
+
+    fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {
+        self.send(Cmd::Page(page, raise));
+        Ok(())
+    }
 }
 
 /// The tray icon as other threads see it. The icon appears with the first `menu` call.
@@ -374,6 +383,7 @@ pub struct UiLoop {
     tracking_mouse: bool,
     tray: tray::TrayIconState,
     outlines: outline::Outlines,
+    page: page::PageWindow,
     timer_set: bool,
 }
 
@@ -413,7 +423,8 @@ impl UiLoop {
         .map_err(from_hresult)?;
         let (commands_tx, commands) = unbounded();
         let (actions_tx, actions) = unbounded();
-        let shared = Shared::new(hwnd, actions_tx);
+        let page = page::PageWindow::new(hwnd, actions_tx.clone())?;
+        let shared = Shared::new(hwnd, actions_tx, IslandInput::Control);
         UIA.with(|u| *u.borrow_mut() = Some(shared.clone()));
         let overlay = WinOverlay {
             commands: commands_tx,
@@ -457,6 +468,7 @@ impl UiLoop {
                 tracking_mouse: false,
                 tray: tray::TrayIconState::default(),
                 outlines: outline::Outlines::default(),
+                page,
                 timer_set: false,
             },
             overlay,
@@ -465,9 +477,9 @@ impl UiLoop {
         ))
     }
 
-    /// The island's window, so the app can tell it from other apps' windows.
-    pub fn window_id(&self) -> WindowId {
-        WindowId(self.hwnd.0 as u64)
+    /// The island and the ordinary window, so the app can tell them from other apps' windows.
+    pub fn window_ids(&self) -> Vec<WindowId> {
+        vec![WindowId(self.hwnd.0 as u64), self.page.window_id()]
     }
 
     /// Runs the message loop until the handler says it is done.
@@ -486,6 +498,7 @@ impl UiLoop {
             }
         }
         self.tray.remove(self.hwnd);
+        self.page.end();
         // The composition target goes while its window is still there.
         self.gfx = None;
         // SAFETY: the window belongs to this thread.
@@ -532,6 +545,13 @@ impl UiLoop {
             }
             while let Ok(input) = self.actions.try_recv() {
                 idle = false;
+                let input = match input {
+                    // Through accessibility too, a field's button sends what is in its box.
+                    IslandInput::Page(PageInput::Press(id)) => {
+                        IslandInput::Page(self.page.press(id))
+                    }
+                    other => other,
+                };
                 h.on_input(input, Instant::now());
             }
             if woken {
@@ -657,6 +677,11 @@ impl UiLoop {
                 self.tray.add_again(self.hwnd);
                 self.draw(h, false, false);
             }
+            Raw::Page(raw) => {
+                if let Some(input) = self.page.on_raw(raw) {
+                    h.on_input(IslandInput::Page(input), now);
+                }
+            }
             Raw::Quit => {}
         }
         false
@@ -713,6 +738,7 @@ impl UiLoop {
             }
             Cmd::Icon(i) => self.tray.set_look(self.hwnd, i),
             Cmd::Outlines(around) => self.outlines.show(&around),
+            Cmd::Page(page, raise) => self.page.show(page, raise),
             Cmd::Menu(items) => self.tray.set_menu(self.hwnd, items),
         }
     }
@@ -1034,6 +1060,9 @@ impl UiLoop {
 }
 
 fn dispatch(msg: &MSG) {
+    if page::takes(msg) {
+        return;
+    }
     // SAFETY: `msg` came from this thread's own queue.
     unsafe {
         let _ = TranslateMessage(msg);
@@ -1091,6 +1120,7 @@ fn key_of(vk: u16) -> Option<Key> {
         v if v == VK_PRIOR.0 => Key::PageUp,
         v if v == VK_NEXT.0 => Key::PageDown,
         CTRL_Z => Key::Char('z'),
+        v if v == VK_OEM_COMMA.0 => Key::Char(','),
         0x30..=0x39 => Key::Char(char::from(vk as u8)),
         v if (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&v) => {
             Key::Char(char::from(b'0' + (v - VK_NUMPAD0.0) as u8))

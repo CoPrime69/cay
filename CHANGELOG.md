@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove
+  the OpenAI key for cloud speech, and see which models are installed. Choices last between starts, in `settings.toml`.
 - Cloud speech, off by default: your commands can go to OpenAI on your own key, with far fewer mistakes than the PC's own speech, which
   still takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.

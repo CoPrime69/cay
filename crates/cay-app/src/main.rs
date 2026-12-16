@@ -17,9 +17,11 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use std::sync::Arc;
 
+    use cay_app::args::Options;
     use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
     use cay_app::install::{Layout, Manifest};
+    use cay_app::prefs;
     use cay_app::skills::{Places, builtin};
     use cay_app::ui::UiDriver;
     use cay_platform_windows::build_platform;
@@ -38,7 +40,16 @@ fn main() -> std::process::ExitCode {
     if argv.peek().is_some_and(|a| a == "openai-key") {
         return openai_key(argv.skip(1));
     }
-    let Some(options) = cay_app::args::parse(argv) else {
+    let argv: Vec<String> = argv.collect();
+    let Some(asked) = cay_app::args::parse(argv.clone()) else {
+        return ExitCode::from(2);
+    };
+    // A flag counts over what Settings saved, and which folder that is in may be a flag too.
+    let mut saved = Options::default();
+    if let Some(l) = Layout::resolve(asked.data_dir) {
+        prefs::apply(&prefs::file(&l.root), &mut saved);
+    }
+    let Some(options) = cay_app::args::parse_over(saved, argv) else {
         return ExitCode::from(2);
     };
     // A second copy could only fail to get the hotkeys and add a second tray icon.
@@ -48,7 +59,7 @@ fn main() -> std::process::ExitCode {
     let Ok((ui, overlay, tray, waker)) = UiLoop::new(UiOptions::default()) else {
         return ExitCode::FAILURE;
     };
-    let own_window = Some(ui.window_id());
+    let own_windows = ui.window_ids();
     let Ok(platform) = build_platform(Box::new(overlay.clone()), Box::new(tray)) else {
         return ExitCode::FAILURE;
     };
@@ -69,7 +80,7 @@ fn main() -> std::process::ExitCode {
             wake: Box::new(move || waker.wake()),
         },
         commands,
-        own_window,
+        own_windows,
         hotkey: options.hotkey,
         stop: options.stop,
         mic: options.mic,

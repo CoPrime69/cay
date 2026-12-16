@@ -11,6 +11,7 @@ use crossbeam_channel::Receiver;
 use crate::error::Result;
 use crate::island::Scene;
 use crate::lock::HeldLocks;
+use crate::page::Page;
 use crate::types::*;
 
 /// Global hotkeys; presses arrive as events, never as callbacks.
@@ -114,6 +115,9 @@ pub trait Overlay: Send + Sync {
     fn take_focus(&self);
     /// Draws badges over elements; an empty slice clears them.
     fn badges(&self, items: &[Badge]) -> Result<()>;
+    /// Shows a page in Cay's ordinary window, or closes it. `raise` also brings the window to the
+    /// front, which only something the user did may cause.
+    fn page(&self, page: Option<Page>, raise: bool) -> Result<()>;
 }
 
 /// Microphone, audio devices and sound cues.
@@ -273,6 +277,8 @@ pub trait Settings: Send + Sync {
     fn set_gpu_preference(&self, exe: &Path) -> Result<()>;
     /// Turns starting with Windows on or off.
     fn autostart(&self, on: bool) -> Result<()>;
+    /// Whether Cay starts with Windows.
+    fn autostarts(&self) -> Result<bool>;
 }
 
 /// The OS credential store.

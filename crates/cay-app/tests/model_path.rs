@@ -263,7 +263,7 @@ fn app_at(
             wake: Box::new(|| {}),
         },
         commands,
-        own_window: None,
+        own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
         mic: None,
