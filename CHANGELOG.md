@@ -46,6 +46,8 @@ release may change behaviour when its entry says so.
   each time.
 - `--timings on` writes how long each step took to a file on this PC, with no words from you in it, and `cay timings`
   shows it as a table.
+- On any website, with no model: open an address or a web search, in a browser or profile you name; press anything by its name; search with the
+  site's own box; find words; copy the page; play, pause and full screen. Anything public, such as a like, waits for "yes".
 
 ### Changed
 

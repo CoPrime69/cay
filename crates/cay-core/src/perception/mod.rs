@@ -25,6 +25,12 @@ const HEADER_BAND: i32 = 64;
 const SEARCH_FIRST_WORDS: &[&str] = &["search", "khoj", "khojo", "खोज", "खोजें"];
 /// Hindi puts the verb last.
 const SEARCH_LAST_WORDS: &[&str] = &["खोज", "खोजें"];
+/// Whole names of search boxes that start with another word.
+const SEARCH_NAMES: &[&[&str]] = &[
+    &["quick", "search"],
+    &["site", "search"],
+    &["web", "search"],
+];
 
 /// Text an app or a page wrote. It can be shown, or become an argument labelled as page text, which
 /// the executor never lets name a skill or a recipient. Its `Debug` hides it.
@@ -366,6 +372,7 @@ fn names_search(name: &str) -> bool {
         .first()
         .is_some_and(|w| SEARCH_FIRST_WORDS.contains(w))
         || words.last().is_some_and(|w| SEARCH_LAST_WORDS.contains(w))
+        || SEARCH_NAMES.contains(&words.as_slice())
 }
 
 /// The page's box in a browser, whose own tabs and toolbars are not the app being worked: the largest

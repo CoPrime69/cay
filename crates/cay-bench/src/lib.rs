@@ -8,6 +8,8 @@ pub mod eval;
 pub mod eval_router;
 pub mod eval_text;
 pub mod metrics;
+#[cfg(windows)]
+pub mod page;
 pub mod personal;
 pub mod retrieval;
 #[cfg(windows)]

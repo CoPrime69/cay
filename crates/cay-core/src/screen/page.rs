@@ -29,6 +29,8 @@ const LISTED: usize = 4;
 const POLL: Duration = Duration::from_millis(25);
 /// How long a box has to take the cursor.
 const CURSOR_WAIT: Duration = Duration::from_millis(600);
+/// How long a pressed search button has to show its box (est.).
+const OPENS_WITHIN: Duration = Duration::from_secs(2);
 
 const CTRL: Mods = Mods {
     ctrl: true,
@@ -130,11 +132,30 @@ fn closest<'a>(read: &'a ScreenRead, phrases: &[String]) -> Vec<&'a ListElem> {
         .filter_map(|e| Some((name_rank(e.name.as_str(), phrases)?, e)))
         .collect();
     let best = ranked.iter().map(|(r, _)| *r).min();
-    ranked
+    let hits = ranked
         .into_iter()
         .filter(|(r, _)| Some(*r) == best)
-        .map(|(_, e)| e)
-        .collect()
+        .map(|(_, e)| e);
+    without_wrappers(hits.collect())
+}
+
+/// A list's row often carries the name of the one link in it, so a row whose box holds another hit is
+/// the same thing said twice.
+fn without_wrappers(hits: Vec<&ListElem>) -> Vec<&ListElem> {
+    let around = |outer: &ListElem, inner: &ListElem| {
+        let (Some(o), Some(i)) = (outer.rect, inner.rect) else {
+            return false;
+        };
+        outer.id != inner.id
+            && matches!(outer.role.as_str(), "listitem" | "treeitem" | "row")
+            && !matches!(inner.role.as_str(), "listitem" | "treeitem" | "row")
+            && o.x <= i.x
+            && o.y <= i.y
+            && o.x + o.w >= i.x + i.w
+            && o.y + o.h >= i.y + i.h
+    };
+    let wraps = |e: &ListElem| hits.iter().any(|i| around(e, i));
+    hits.iter().copied().filter(|e| !wraps(e)).collect()
 }
 
 /// Presses a control the user named.
@@ -164,7 +185,7 @@ impl PressNamed {
         let does: Vec<(&ListElem, Vec<String>)> = read
             .list
             .iter()
-            .filter(|e| matches!(e.role.as_str(), "button" | "checkbox" | "radio"))
+            .filter(|e| matches!(e.role.as_str(), "button" | "checkbox" | "radio" | "link"))
             .map(|e| (e, name_words(e.name.as_str())))
             .filter(|(e, w)| !e.disabled && w.first().is_some_and(|f| f == action))
             .collect();
@@ -321,19 +342,26 @@ impl Media {
                 ref many => Err(several(many)),
             }
         })?;
-        // The table says what the button is, and a "yes" to play a video would only be in the way. Any
-        // other sign, such as a password or a draft beside it, still stops it.
+        // The table says what the button is, so a "yes" to play a video would only be in the way, and a
+        // text box beside the player makes it no send. A password on the screen still stops it.
         let plain = pre.looked_at.take().is_some_and(|l| {
-            matches!(
-                classify(&l.element, l.form.as_ref()),
-                ActionClass::Unknown | ActionClass::Navigate
-            )
+            !l.form.is_some_and(|f| f.secret_field)
+                && matches!(
+                    classify(&l.element, None),
+                    ActionClass::Unknown | ActionClass::Navigate
+                )
         });
         if !plain {
             return Err(said(
                 "I can't tell what that button would do here, so press it yourself.",
             ));
         }
+        // The step's own look took the box beside the player for a draft about to go.
+        self.screens.with(ctx.task, |s| {
+            if let Some(t) = &mut s.target {
+                t.class = ActionClass::LocalUndoable;
+            }
+        });
         Ok(pre)
     }
 }
@@ -414,10 +442,46 @@ impl PageWords {
         }
     }
 
-    fn search_box(&self, ctx: &Ctx) -> Result<Element, SkillError> {
+    fn searching(&self, ctx: &Ctx) -> Result<ScreenRead, SkillError> {
         self.screens
             .with(ctx.task, |s| s.want = Some(Want::search()));
-        let read = self.screens.read_uia(ctx, target_window(ctx)?)?;
+        self.screens.read_uia(ctx, target_window(ctx)?)
+    }
+
+    /// The button or link a site shows in place of its search box until it is pressed: its whole name
+    /// is the word.
+    fn opener<'a>(read: &'a ScreenRead) -> Option<&'a ListElem> {
+        let mut named = read.list.iter().filter(|e| {
+            matches!(e.role.as_str(), "button" | "link")
+                && !e.disabled
+                && name_words(e.name.as_str()) == ["search"]
+        });
+        named.next().filter(|_| named.next().is_none())
+    }
+
+    /// The search box, opened first where the site keeps it behind a button.
+    fn opened_box(&self, ctx: &Ctx) -> Result<Element, SkillError> {
+        let read = self.searching(ctx)?;
+        let hidden = !read.list.iter().any(|e| e.hints.search);
+        let Some(opener) = PageWords::opener(&read).filter(|_| hidden) else {
+            return PageWords::search_box(&read);
+        };
+        let raw = read
+            .raw_of(opener)
+            .ok_or_else(|| said("I can't see a search box in this window."))?;
+        click(ctx, raw, &mut || Ok(()))?;
+        give_back(ctx);
+        let until = Instant::now() + OPENS_WITHIN;
+        loop {
+            sleep(POLL);
+            let found = PageWords::search_box(&self.searching(ctx)?);
+            if found.is_ok() || Instant::now() >= until || ctx.cancel.is_cancelled() {
+                return found;
+            }
+        }
+    }
+
+    fn search_box(read: &ScreenRead) -> Result<Element, SkillError> {
         let boxes: Vec<&ListElem> = read
             .list
             .iter()
@@ -474,7 +538,7 @@ impl PageWords {
     /// Empties the box, puts the words in and presses Enter, which only a search box gets from Cay, and
     /// only while it holds exactly these words.
     fn search(&self, ctx: &Ctx, text: &str) -> Result<bool, SkillError> {
-        let on = self.search_box(ctx)?;
+        let on = self.opened_box(ctx)?;
         let p = ctx.platform;
         let cursor = || p.a11y.refresh(&on).is_ok_and(|e| e.focused && !e.password);
         if !cursor() {
@@ -563,7 +627,14 @@ impl Skill for PageWords {
                 Err(said("That works in a browser window. Click on one first."))
             }
             Job::Find(_) => Ok(ready(input_in(window))),
-            Job::Search(_) => self.search_box(ctx).map(|_| ready(input_in(window))),
+            Job::Search(_) => self.searching(ctx).and_then(|read| {
+                let found = PageWords::search_box(&read);
+                if found.is_ok() || PageWords::opener(&read).is_some() {
+                    Ok(ready(input_in(window)))
+                } else {
+                    found.map(|_| ready(Vec::new()))
+                }
+            }),
             Job::Copy => self.page(ctx).map(|_| ready(Vec::new())),
         };
         ending(&self.screens, ctx, looked)

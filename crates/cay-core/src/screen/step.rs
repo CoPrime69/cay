@@ -51,7 +51,7 @@ enum Act {
 pub(super) struct Target {
     act: Act,
     element: Option<ListElem>,
-    class: ActionClass,
+    pub(super) class: ActionClass,
     chat: Option<ChatRead>,
     /// What every filled box holds, which is what a send from this screen could carry.
     filled: String,

@@ -22,7 +22,7 @@ mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cay_platform::{Integrity, PlatformError};
 use cay_skill_api::ids::{TaskId, WindowId};
@@ -43,6 +43,9 @@ const READ_DEPTH: u8 = 32;
 const READ_BUDGET: Duration = Duration::from_millis(400);
 /// How long Chromium needs to turn its tree on after the first query (measured about 100 ms).
 const WAKE_WAIT: Duration = Duration::from_millis(150);
+/// How long a browser's page may take to appear in its tree after the first query. Four public pages
+/// took 0.5 to 0.9 s on a laptop.
+const PAGE_WAIT: Duration = Duration::from_millis(1500);
 /// Tasks whose reads are kept, the newest last. A task that failed before its end stays until pushed out.
 const SESSIONS: usize = 8;
 
@@ -183,8 +186,16 @@ impl Screens {
         let mut raw = tree()?;
         let woken = self.with(ctx.task, |s| std::mem::replace(&mut s.woken, true));
         if !woken && !raw.iter().any(|e| e.role == "document") {
-            sleep(WAKE_WAIT);
-            raw = tree()?;
+            let until = Instant::now() + PAGE_WAIT;
+            let browser = quick::in_browser(ctx, window);
+            loop {
+                sleep(WAKE_WAIT);
+                raw = tree()?;
+                let there = raw.iter().any(|e| e.role == "document");
+                if there || !browser || Instant::now() >= until || ctx.cancel.is_cancelled() {
+                    break;
+                }
+            }
         }
         let title = p.windows.title(window).unwrap_or_default();
         let title = PageText::new(title);

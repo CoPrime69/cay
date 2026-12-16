@@ -365,6 +365,16 @@ fn an_unknown_button_waits_for_yes_and_buying_is_never_pressed() {
     }
 }
 
+#[test]
+fn a_row_around_a_link_is_the_link() {
+    let link = link(1, "Talk", "https://a.example/t");
+    let mut row = at(0, "listitem", "Talk");
+    row.rect = link.rect;
+    let (r, s, _) = run_plan(&plan_for("click talk"), Setup::new(page(vec![row, link])));
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA + 1]));
+}
+
 fn watch_page(state: Option<ElemState>) -> App {
     let mut like = at(0, "button", "like this video along with 20 other people");
     like.state = state;
@@ -407,6 +417,17 @@ fn a_like_that_could_be_several_asks_which() {
     let (r, s, _) = run_plan(&plan_for("like this post"), setup);
     assert!(r.failed[0].contains("more than one"), "{r:?}");
     s.with(|a| assert!(a.invoked.is_empty()));
+}
+
+#[test]
+fn a_filled_box_beside_a_player_does_not_make_play_a_send() {
+    let mut notes = at(1, "textbox", "Code");
+    notes.value = Some("half a thought".into());
+    let app = page(vec![at(0, "button", "play"), notes]);
+    let (r, s, _) = run_plan(&plan_for("play the video"), Setup::new(app));
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert!(r.titles.is_empty(), "{r:?}");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
 }
 
 #[test]

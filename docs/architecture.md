@@ -1202,7 +1202,8 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
 - **Reading.** `Screens::read` goes down the ladder: the page's DOM when the extension is connected and
   its active tab is the one this window shows, then the accessibility tree, then `VisionSeam`, which
   nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
-  page tree until it is first queried, so a first read with no document looks once more after 150 ms.
+  page tree until it is first queried, so a first read with no document looks once more after 150 ms. In
+  a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop.
 - **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
   numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
   reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
@@ -1220,6 +1221,15 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   the chooser asks. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
   scheduler's own limit on a loop task stays as the backstop. `TaskEvent::Asked` carries why and the steps
   so far; the answer is a new command until the coordinator lands.
+- **Page skills** (`browser.open`, `page.press`, `page.media`, `page.text`) are rules over the same step, for
+  any site: there is no table of sites. `browser.open` takes an address or a web search and only `http` and
+  `https`; the browser and the profile come from what the user said, matched against the profiles the browser
+  lists. `page.press` ranks elements by how their whole name matches the words said, drops a list row that only
+  wraps the matching link, and asks when two still tie. A press keeps the class the classifier gives it, so a like
+  waits for "yes". `page.media` presses a player's own button without asking, since a fixed table names it, but
+  not with a password on the screen. `page.text` presses Enter only in a box read as a search box.
+  `cay-bench page --url URL --say COMMAND` runs commands on a real page in a temporary profile and declines
+  every card.
 - **A send** (`screen.send`) reads who from the screen: the box is the lowest in the focused text box's
   column, or the lowest one, and the header is the top band of named text above it, in its column, so the
   chat list beside it and the messages below the band do not count. It must name the recipient the user
