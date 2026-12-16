@@ -454,6 +454,7 @@ impl PageWindow {
                 parent: None,
                 control: s.id,
                 live: None,
+                focused: false,
                 at: Some([r.x, r.y, r.w, r.h].map(|v| (v * scale).round() as i32)),
             }
         });

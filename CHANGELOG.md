@@ -20,6 +20,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - The island: a black shape at the top of the screen that shows what Cay is doing, with each step under the pointer. It follows
   Windows' animation and high-contrast settings.
 - A card shows the real icon of the app it is about, read from the app on your PC.
+- The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
+  follows. A failed step's card has "Show details", with the error code and the step.
 
 #### Voice and typing
 

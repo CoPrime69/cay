@@ -32,7 +32,7 @@ with the screen's resolution.
 | `island_listening` | Listening before the first word: the companion alone | 200 × 76 px |
 | `island_heard` | Listening with words; the height grows to three lines | 380 px wide |
 | `island_row` | Thinking, Progress, Typing, Done and Error on one line | 220–360 × 44 px |
-| `island_card` | A card: Question, Confirm, open Progress, Done with Undo | 360 px wide |
+| `island_card` | A card: Question, Confirm, open Progress, Done with Undo, Error with details | 360 px wide |
 | `island_height_max` | The height the island grows to with its content | 360 px |
 | `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
 | `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
@@ -219,7 +219,12 @@ the window. Typing and the panels take focus when they open, using the foregroun
 press granted. Question and Confirm show without taking focus, so typing in another app can never
 confirm a card; they take focus only on a hotkey press or a click into them. A press while a card or
 question shows brings the island forward with focus, so a keyboard-only user can answer any card
-after one press; it also listens, so the answer can be spoken. A click on the Thinking island gives it focus without changing the state.
+after one press; it also listens, so the answer can be spoken. A click on the Thinking island or on an
+Error card gives it focus without changing the state.
+
+"Show details" is on an Error card only when a step failed. It opens to the step's number with its
+skill's summary, and the error code: fixed words and numbers, never a name, a path or anything the user
+said or wrote. Opening or closing it starts `error_hide` again.
 
 When the island stops needing focus, focus goes back to the window that had it before the hotkey,
 after checking that window still exists. Cay always acts on the last foreign foreground window, and
@@ -401,7 +406,8 @@ game is in front.
 - **High contrast.** When a high-contrast theme is active (`SPI_GETHIGHCONTRAST`), the island uses
   only the theme's system colours, drops transparency and the shimmer, and draws an `hc_border`
   border. Badges use highlight on highlight text.
-- **Focus rings** show only after keyboard navigation.
+- **Focus rings** show only after keyboard navigation: 2 px of a lighter accent (#62E3D8), or of the theme's
+  text colour in high contrast, with a gap around the control. A click on the card or losing focus takes the ring away.
 
 ## Keyboard
 
@@ -410,11 +416,11 @@ game is in front.
 | Global | Ctrl+Space, changeable | The command hotkey; see `docs/architecture.md`, section "Hotkey" |
 | Global | Ctrl+Alt+Shift+Backspace, changeable | The emergency stop |
 | Global, only while the Listening island shows | Esc | Cancels the capture |
-| Focused | Enter | Answers the card with its reply, once armed and the full text has shown |
+| Focused | Enter | Answers the card with its reply, once armed and the full text has shown. With the ring on any other control it presses that one instead, so on Cancel it cancels. With several cards it answers none |
 | Focused | Esc | Cancels the card or hides the island |
 | Focused | 1–9 | Pick an option or a numbered card |
-| Focused | Tab | Moves between the text field, the buttons and the chips |
-| Focused | Space | Activates a button |
+| Focused | Tab, Shift+Tab | Moves between the text field, the options, the buttons and the chips, forward and back, as they are read |
+| Focused | Space | Activates the button or option with the ring, under the same rules as a click: armed, not already held, and a send only once the full text has shown. Text that Tab jumped over has not shown |
 | Focused | ↑ in the text field | Recalls the last command |
 | Focused | Ctrl+Z in a text field | The field's own undo |
 | Focused | F6 | Cycles between the card and the chip row |
@@ -660,6 +666,11 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `warming_up` | Warming up; try again in a moment |
 | `error_models_unavailable` | Models aren't available; rule commands still work |
 | `error_no_skill` | I can't do that yet. |
+| `details_show` | Show details |
+| `details_hide` | Hide details |
+| `details_code` | Code: {code} |
+| `details_step` | Step {n} |
+| `details_step_what` | Step {n}: {what} |
 | `error_rdp_display` | Display changes aren't available over Remote Desktop. |
 | `status_low_disk` | low disk ({free} free) |
 | `status_no_mic` | no mic |
@@ -902,8 +913,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 This document uses these strings, which have no key in the table above yet. Each needs one before the
 island's copy is checked.
 
-- Island: "finishing the current file"; "I'll leave this one with you"; "undoing"; "Show details";
-  "Cancel all".
+- Island: "finishing the current file"; "I'll leave this one with you"; "undoing"; "Cancel all".
 - Cards: "Make it shorter"; "More formal"; the verb buttons other than Delete, Yes and Click ("Like it",
   "Post it", "Make it public"); "goes to the Recycle Bin; Undo for {`undo_window`}"; To; Subject; the total's label.
 - Chips: "needs you"; "failed"; "1 message waiting"; "waiting: game"; "waiting for {what}"; "pace: visible";
