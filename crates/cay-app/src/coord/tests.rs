@@ -695,6 +695,23 @@ fn a_failed_step_shows_its_sentence() {
 }
 
 #[test]
+fn a_failed_steps_details_name_the_code_and_the_step_and_quote_nothing() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.fail = Some("I can't find C:/secret plans.");
+    let mut h = start(vec![p]);
+    h.line("write now");
+    h.until("error", |ev| ev.iter().any(|e| is_error(e, "secret plans")));
+    let at = |f: fn(&UiEvent) -> bool| h.events.iter().position(f).unwrap();
+    let details = at(|e| matches!(e, UiEvent::Details(_)));
+    assert_eq!(details + 1, at(|e| matches!(e, UiEvent::Error { .. })));
+    let UiEvent::Details(d) = &h.events[details] else {
+        unreachable!()
+    };
+    assert_eq!(d.code, "precondition failed");
+    assert_eq!(d.step, Some((1, Some("Write it".into()))));
+}
+
+#[test]
 fn a_verify_it_cannot_confirm_is_the_done_line() {
     let mut p = Probe::new(READ, ActionClass::Navigate);
     p.verified = Verified::Unknown(UserText("I can't confirm it.".into()));
