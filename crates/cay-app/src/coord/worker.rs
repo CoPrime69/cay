@@ -144,7 +144,7 @@ fn undo(s: &Spawn, steps: &[Undo]) {
         target: s.target,
         turns: None,
     };
-    let back = steps.iter().rev().try_for_each(|u| {
+    let back: Result<(), SkillError> = steps.iter().rev().try_for_each(|u| {
         let skill = s.registry.get(&u.skill);
         skill
             .ok_or(SkillError::Precondition(UserText(
@@ -162,6 +162,7 @@ fn undo(s: &Spawn, steps: &[Undo]) {
             send(SchedCmd::TaskDone { task });
         }
         Err(e) => {
+            let code = e.code();
             let why = match e {
                 SkillError::Precondition(u) | SkillError::Verify(u) => u,
                 _ => UserText("I couldn't undo that.".into()),
@@ -170,6 +171,8 @@ fn undo(s: &Spawn, steps: &[Undo]) {
                 task,
                 line: 0,
                 why,
+                code,
+                skill: None,
                 choice: None,
             });
             send(SchedCmd::TaskFailed { task });

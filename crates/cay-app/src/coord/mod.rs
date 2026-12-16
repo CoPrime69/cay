@@ -7,6 +7,7 @@ mod agents;
 mod capture;
 mod chains;
 mod cues;
+mod details;
 mod donate;
 mod early;
 mod front;
@@ -56,6 +57,7 @@ use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use self::agents::titled;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
+use self::details::{Failed, details};
 use self::early::{Ahead, Early};
 use self::front::Front;
 use self::icons::Icons;
@@ -164,6 +166,8 @@ struct Running {
     target: Option<WindowId>,
     /// The sentence for a failed step.
     why: Option<UserText>,
+    /// What the worker said of that step, for "Show details".
+    failed: Option<Failed>,
     /// What it needs the user to pick, and the plan line that asked.
     choice: Option<(usize, Choice)>,
     /// The line for a verify that could not confirm.
@@ -1014,10 +1018,13 @@ impl Coord {
             TaskEvent::Failed {
                 task,
                 why,
+                code,
+                skill,
                 line,
                 choice,
             } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
+                    t.failed = Some(Failed { line, code, skill });
                     t.why = Some(why);
                     t.choice = choice.map(|c| (line, *c));
                 }
@@ -1666,6 +1673,7 @@ impl Coord {
                 job: Some(job),
                 target,
                 why: None,
+                failed: None,
                 choice: None,
                 unsure: None,
                 undo: Vec::new(),
@@ -1885,6 +1893,7 @@ impl Coord {
                 }
             }
             TaskState::Failed { why } => {
+                let details = details(&t, why, &self.registry);
                 let line = match why {
                     FailWhy::StepFailed | FailWhy::MayHaveRun => t
                         .why
@@ -1897,11 +1906,12 @@ impl Coord {
                     .map_or(line.clone(), |did| {
                         s(strings::STOPPED_HALFWAY, &[("did", &did), ("why", &line)])
                     });
-                self.tell(if self.ends_unseen(&t) {
-                    UiEvent::Quiet(task)
+                if self.ends_unseen(&t) {
+                    self.tell(UiEvent::Quiet(task));
                 } else {
-                    UiEvent::Error { line: line.clone() }
-                });
+                    self.tell(UiEvent::Details(details));
+                    self.tell(UiEvent::Error { line: line.clone() });
+                }
                 self.ended(t.by, Stand::Failed(line), now);
             }
             TaskState::Stopped if !self.stopping => {

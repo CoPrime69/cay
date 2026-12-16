@@ -3,6 +3,7 @@
 //! its effects (docs/architecture.md, "Island").
 
 mod field;
+mod ring;
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -98,12 +99,36 @@ pub fn setup_menu() -> Vec<MenuItem> {
 const CONTROL_SEND: ControlId = ControlId(1);
 const CONTROL_STOP: ControlId = ControlId(2);
 const CONTROL_UNDO: ControlId = ControlId(3);
+const CONTROL_DETAILS: ControlId = ControlId(4);
 /// A card's controls: its index times this, plus the offset below.
 const CARD_CONTROLS: u32 = 16;
 const CARD_BASE: u32 = 16;
 const OFFSET_PRIMARY: u32 = 0;
 const OFFSET_CANCEL: u32 = 1;
 const OFFSET_OPTIONS: u32 = 2;
+
+/// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
+/// user said, wrote or has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Details {
+    pub code: String,
+    /// The step's number and its skill's summary, if the failure was a step's.
+    pub step: Option<(usize, Option<String>)>,
+}
+
+impl Details {
+    fn lines(&self) -> Vec<String> {
+        let step = self.step.as_ref().map(|(n, what)| {
+            let n = n.to_string();
+            match what {
+                Some(w) => s(strings::DETAILS_STEP_WHAT, &[("n", &n), ("what", w)]),
+                None => s(strings::DETAILS_STEP, &[("n", &n)]),
+            }
+        });
+        let code = s(strings::DETAILS_CODE, &[("code", &self.code)]);
+        step.into_iter().chain([code]).collect()
+    }
+}
 
 /// What the coordinator tells the island.
 pub enum UiEvent {
@@ -145,6 +170,8 @@ pub enum UiEvent {
     Error {
         line: String,
     },
+    /// The details of the `Error` that comes right after; an `Error` without them has none to show.
+    Details(Details),
     /// The emergency stop fired.
     Stopped,
     Hide,
@@ -178,6 +205,7 @@ impl fmt::Debug for UiEvent {
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
+            Self::Details(_) => "Details",
             Self::Stopped => "Stopped",
             Self::Hide => "Hide",
             Self::Withhold(_) => "Withhold",
@@ -339,6 +367,9 @@ enum Base {
     },
     Error {
         line: String,
+        details: Option<Details>,
+        /// They are showing.
+        open: bool,
         since: Instant,
     },
 }
@@ -365,8 +396,14 @@ pub struct Island {
     note: Option<String>,
     /// A reply being typed on a focused card, and its first key's time.
     reply: Option<(TextField, Instant)>,
+    /// The control Tab moved to.
+    ring: Option<ring::Ring>,
+    /// The ring in the last frame asked for.
+    ring_shown: Option<ControlId>,
+    /// For the `Error` that comes next.
+    details: Option<Details>,
     focused: bool,
-    /// Focus was asked for by a click on the Thinking island.
+    /// Focus was asked for by a click on the Thinking island or an Error card.
     click_focus: bool,
     release_sent: bool,
     pointer: bool,
@@ -402,6 +439,9 @@ impl Island {
             cards: Vec::new(),
             note: None,
             reply: None,
+            ring: None,
+            ring_shown: None,
+            details: None,
             focused: false,
             click_focus: false,
             release_sent: false,
@@ -471,6 +511,7 @@ impl Island {
 
     pub fn on_event(&mut self, e: UiEvent, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
+        let details = self.details.take();
         match e {
             UiEvent::Anchor(a) => self.next_anchor = a,
             UiEvent::Listening { session } => {
@@ -488,7 +529,10 @@ impl Island {
                     self.take_focus(&mut out);
                 }
             }
-            UiEvent::Thinking { transcript } => self.base = Base::Thinking { transcript },
+            UiEvent::Thinking { transcript } => {
+                self.click_focus &= matches!(self.base, Base::Thinking { .. });
+                self.base = Base::Thinking { transcript };
+            }
             UiEvent::Card(card) => {
                 let id = card.id;
                 self.note = None;
@@ -556,7 +600,13 @@ impl Island {
             }
             UiEvent::Error { line } if self.withheld => {
                 self.ended_unseen(None);
-                self.wait(Base::Error { line, since: now });
+                self.click_focus = false;
+                self.wait(Base::Error {
+                    line,
+                    details,
+                    open: false,
+                    since: now,
+                });
             }
             UiEvent::Quiet(task) => self.ended_unseen(Some(task)),
             UiEvent::Withhold(on) => {
@@ -565,6 +615,7 @@ impl Island {
                     // The window has gone already, and what was typed on a card with it.
                     self.on_screen = None;
                     self.reply = None;
+                    self.ring = None;
                 } else if std::mem::take(&mut self.focus_due) {
                     out.push(Effect::TakeFocus);
                 }
@@ -580,7 +631,16 @@ impl Island {
                     };
                 }
             }
-            UiEvent::Error { line } => self.base = Base::Error { line, since: now },
+            UiEvent::Error { line } => {
+                self.click_focus = false;
+                self.base = Base::Error {
+                    line,
+                    details,
+                    open: false,
+                    since: now,
+                };
+            }
+            UiEvent::Details(d) => self.details = Some(d),
             UiEvent::Stopped => {
                 let showing = !self.withheld
                     && (!self.cards.is_empty() || matches!(self.base, Base::Progress { .. }));
@@ -614,7 +674,10 @@ impl Island {
             IslandInput::Key { key, mods, repeat } => {
                 if self.focused {
                     let first = self.down.insert(key);
-                    self.on_key(key, mods.ctrl, mods.alt, repeat || !first, now, &mut out);
+                    let repeat = repeat || !first;
+                    if !self.ring_key(key, mods, repeat, now, &mut out) {
+                        self.on_key(key, mods.ctrl, mods.alt, repeat, now, &mut out);
+                    }
                 }
             }
             IslandInput::KeyUp(key) => {
@@ -624,7 +687,7 @@ impl Island {
                 }
             }
             IslandInput::Char { c, repeat } => {
-                if self.focused {
+                if self.focused && !self.ring_char(c) {
                     self.on_char(c, repeat, now, &mut out);
                 }
             }
@@ -660,6 +723,7 @@ impl Island {
                         c.held.clear();
                     }
                     self.click_focus = false;
+                    self.ring = None;
                     if matches!(self.open, Open::Typing(_)) {
                         self.open = Open::None;
                         out.push(Effect::Send(UiCommand::TextBoxClosed { esc: false }));
@@ -927,6 +991,19 @@ impl Island {
                     self.base = Base::Hidden;
                 }
             }
+            CONTROL_DETAILS => {
+                if let Base::Error {
+                    details: Some(_),
+                    open,
+                    since,
+                    ..
+                } = &mut self.base
+                {
+                    *open = !*open;
+                    // There is more to read now, or the user is at it.
+                    *since = now;
+                }
+            }
             ControlId(n) if n >= CARD_BASE && self.on_top_cards() => {
                 let (index, offset) = (
                     (n - CARD_BASE) / CARD_CONTROLS,
@@ -957,15 +1034,16 @@ impl Island {
         }
     }
 
-    /// Only a click into a card, the listening island or the Thinking island moves focus.
+    /// Only a click into a card, an error or the listening or Thinking island moves focus.
     fn on_click_body(&mut self, out: &mut Vec<Effect>) {
+        self.ring = None;
         if matches!(self.open, Open::Listening { .. }) {
             self.open = Open::Typing(TextField::default());
             out.push(Effect::TakeFocus);
             out.push(Effect::Send(UiCommand::ListeningToTyping));
         } else if self.on_top_cards() || matches!(self.open, Open::Typing(_)) {
             out.push(Effect::TakeFocus);
-        } else if matches!(self.base, Base::Thinking { .. }) {
+        } else if matches!(self.base, Base::Thinking { .. } | Base::Error { .. }) {
             self.click_focus = true;
             out.push(Effect::TakeFocus);
         }
@@ -1038,6 +1116,13 @@ impl Island {
         matches!(self.open, Open::None) && !self.cards.is_empty()
     }
 
+    /// Whether what shows keeps the keyboard.
+    fn wants_focus(&self) -> bool {
+        matches!(self.open, Open::Typing(_))
+            || self.on_top_cards()
+            || (self.click_focus && matches!(self.base, Base::Thinking { .. } | Base::Error { .. }))
+    }
+
     /// Brings the screen and focus into line with the state. While the island has focus and a key is
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
@@ -1058,9 +1143,11 @@ impl Island {
         }
         let view = self.view();
         let visible = view != View::Empty && !self.withheld;
-        let wants_focus = matches!(self.open, Open::Typing(_))
-            || self.on_top_cards()
-            || (self.click_focus && matches!(self.base, Base::Thinking { .. }));
+        let wants_focus = self.wants_focus();
+        let ringed = self.ringed(&view).filter(|_| wants_focus);
+        if ringed.is_none() {
+            self.ring = None;
+        }
         let key_down = self.focused && !self.down.is_empty();
         if self.focused && !wants_focus && !key_down && !self.release_sent {
             self.release_sent = true;
@@ -1071,8 +1158,9 @@ impl Island {
             if self.on_screen.is_none() {
                 self.anchor = self.next_anchor;
             }
-            if self.on_screen.as_ref() != Some(&view) || needs_frame {
+            if self.on_screen.as_ref() != Some(&view) || needs_frame || self.ring_shown != ringed {
                 self.version += 1;
+                self.ring_shown = ringed;
                 self.on_screen = Some(view.clone());
                 out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
@@ -1117,6 +1205,7 @@ impl Island {
             version: self.version,
             status,
             hint,
+            focus: self.ringed(&view),
             view,
         }
     }
@@ -1202,7 +1291,30 @@ impl Island {
                     primary: true,
                 }),
             },
-            Base::Error { line, .. } => View::Error { line: line.clone() },
+            Base::Error {
+                line,
+                details,
+                open,
+                ..
+            } => View::Error {
+                line: line.clone(),
+                details: details
+                    .as_ref()
+                    .filter(|_| *open)
+                    .map_or_else(Vec::new, Details::lines),
+                toggle: details.as_ref().map(|_| Control {
+                    id: CONTROL_DETAILS,
+                    label: s(
+                        if *open {
+                            strings::DETAILS_HIDE
+                        } else {
+                            strings::DETAILS_SHOW
+                        },
+                        &[],
+                    ),
+                    primary: false,
+                }),
+            },
         }
     }
 }
