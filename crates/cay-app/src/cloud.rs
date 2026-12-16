@@ -71,24 +71,9 @@ impl Cloud {
         Cloud::at(format!("http://127.0.0.1:{port}"))
     }
 
-    /// No proxy from the environment and no redirect, so the key and the audio go to one host.
     fn at(base: String) -> Cloud {
-        let config = Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .proxy(None)
-            .user_agent("cay")
-            .timeout_connect(Some(CONNECT))
-            .timeout_global(Some(LIMIT));
-        #[cfg(windows)]
-        let config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
         Cloud {
-            agent: config.build().into(),
+            agent: agent(LIMIT),
             base,
         }
     }
@@ -127,6 +112,25 @@ impl Cloud {
             _ => Refused::Unreachable,
         })
     }
+}
+
+/// No proxy from the environment and no redirect, so the key and the audio go to one host.
+pub(crate) fn agent(limit: Duration) -> Agent {
+    let config = Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .user_agent("cay")
+        .timeout_connect(Some(CONNECT))
+        .timeout_global(Some(limit));
+    #[cfg(windows)]
+    let config = config.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    config.build().into()
 }
 
 #[derive(Deserialize)]
