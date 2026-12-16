@@ -20,12 +20,12 @@ fn main() -> std::process::ExitCode {
     use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
     use cay_app::install::{Layout, Manifest};
+    use cay_app::island::UiEvent;
     use cay_app::memory::Store;
     use cay_app::skills::builtin;
     use cay_app::ui::UiDriver;
-    use cay_app::island::UiEvent;
-    use cay_platform_windows::{WinCrypto, WinSecrets, build_platform};
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
+    use cay_platform_windows::{WinCrypto, WinSecrets, build_platform};
 
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().is_some_and(|a| a == "doctor") {

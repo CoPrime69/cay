@@ -9,6 +9,10 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Files and folders in your own words: find, open, create, move, copy, rename, zip and delete anything you can name ("the venv in
+  alpha", "all the pdfs in downloads"), several steps in one sentence with "it" and "its". A delete shows each path and size first
+  and goes to the Recycle Bin, nothing is ever replaced, and "undo your last change" works after a restart too.
+- Memory you can talk to: "remember that ...", "my thesis folder is ...", "when I say editor I mean ...", "what do you know about me", "forget my ...", "forget everything" and "stop learning". The first project you put somewhere of your own choosing becomes where projects go, and Cay says so. It is sealed on this PC and never sent.
 - Cloud speech, off by default: your commands can go to OpenAI on your own key, with far fewer mistakes than the PC's own speech, which
   still takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.

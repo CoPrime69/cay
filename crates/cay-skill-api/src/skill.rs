@@ -16,8 +16,8 @@ use crate::class::ActionClass;
 use crate::ids::{ElemId, ListVersion, ProfileId, TabId, TaskId, WindowId};
 use crate::lock::{HeldLocks, Lock};
 use crate::manifest::Manifest;
-use crate::memory::{MemoryId, MemoryRow};
 pub use crate::memory::MemoryView;
+use crate::memory::{MemoryId, MemoryRow};
 use crate::text::{Redacted, UserText, redacted};
 
 /// One skill. The executor calls `check`, then `preview`, shows the gate the manifest's class needs, then
@@ -561,8 +561,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::ids::AliasId;
     use crate::args::{Arg, ArgProvenance, ArgValue};
+    use crate::ids::AliasId;
     use crate::ids::ShortId;
 
     #[test]

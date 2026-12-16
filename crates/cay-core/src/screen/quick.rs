@@ -51,7 +51,13 @@ fn manifest(i: usize) -> &'static Manifest {
 /// The skills the model router may name: it was never taught this module's or any marked so.
 pub fn taught(set: &ManifestSet) -> Result<ManifestSet, ManifestError> {
     let quick = |m: &&Manifest| !(0..MANIFESTS.len()).any(|i| manifest(i).id == m.id);
-    ManifestSet::new(set.iter().filter(|m| m.taught).filter(quick).cloned().collect())
+    ManifestSet::new(
+        set.iter()
+            .filter(|m| m.taught)
+            .filter(quick)
+            .cloned()
+            .collect(),
+    )
 }
 
 pub fn quick_skills(screens: &Arc<Screens>) -> Vec<Arc<dyn Skill>> {

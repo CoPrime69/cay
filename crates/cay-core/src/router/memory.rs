@@ -66,7 +66,15 @@ fn read(words: &[&str]) -> Option<Found> {
         ["yaad", "rakhna" | "rakho", "ki" | "ke", _, _, ..] => save(3),
         ["yaad", "rakhna" | "rakho", _, _, ..] => save(2),
         ["when", "i", "say", _, _, _, ..] => save(0),
-        ["i", "keep" | "put" | "save" | "store", "my", _, "in" | "inside" | "on", _, ..] => save(0),
+        [
+            "i",
+            "keep" | "put" | "save" | "store",
+            "my",
+            _,
+            "in" | "inside" | "on",
+            _,
+            ..,
+        ] => save(0),
         ["mere", "baare", "mein", "kya", ..] => Some(("memory.recall", "", None)),
         ["my" | "our" | "mera" | "meri" | "mere", rest @ ..] => {
             let is = rest.iter().position(|w| ["is", "hai"].contains(w))?;
@@ -88,8 +96,7 @@ fn read(words: &[&str]) -> Option<Found> {
         }
         ["what", "do", "you", "know" | "remember"]
         | ["what", "do", "you", "know" | "remember", "about", "me"]
-        | ["what", "have", "you", "learned", ..]
- => Some(("memory.recall", "", None)),
+        | ["what", "have", "you", "learned", ..] => Some(("memory.recall", "", None)),
         ["what", "do", "you", "know" | "remember", "about", _, ..] => {
             Some(("memory.recall", "about", Some((5, n))))
         }
@@ -131,8 +138,14 @@ mod tests {
     fn what_is_said_to_memory_is_read_and_nothing_else_is() {
         for (text, want) in [
             ("Remember that I like tea.", "memory.save(I like tea.)"),
-            ("please remember my bus is at 8", "memory.save(my bus is at 8)"),
-            ("yaad rakhna ki mera bus 8 baje hai", "memory.save(mera bus 8 baje hai)"),
+            (
+                "please remember my bus is at 8",
+                "memory.save(my bus is at 8)",
+            ),
+            (
+                "yaad rakhna ki mera bus 8 baje hai",
+                "memory.save(mera bus 8 baje hai)",
+            ),
             (
                 "My thesis folder is documents/uni",
                 "memory.save(My thesis folder is documents/uni)",

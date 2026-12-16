@@ -409,10 +409,12 @@ fn moves(args: &Args, ctx: &Ctx) -> Result<Vec<(PathBuf, PathBuf)>, SkillError> 
     let copy = op(args) == "copy";
     let to = match said(args, "to")? {
         // A folder in the one being worked in comes first: "go to project A and move the notes to docs".
-        Some(text) => Some(match within(args, ctx)?.map(|w| folder(text, Some(&w), ctx)) {
-            Some(Ok(p)) => p,
-            _ => folder(text, None, ctx)?,
-        }),
+        Some(text) => Some(
+            match within(args, ctx)?.map(|w| folder(text, Some(&w), ctx)) {
+                Some(Ok(p)) => p,
+                _ => folder(text, None, ctx)?,
+            },
+        ),
         None if copy => None,
         None => return Err(fail("Say where it should go.".into())),
     };
@@ -564,7 +566,10 @@ impl Skill for Open {
                 if shows {
                     format!("Opened {}", name(one))
                 } else {
-                    format!("Opened the folder {} is in, since opening it would run it", name(one))
+                    format!(
+                        "Opened the folder {} is in, since opening it would run it",
+                        name(one)
+                    )
                 }
             }
             [one] => format!("It's at {}", one.display()),

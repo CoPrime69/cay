@@ -106,7 +106,9 @@ fn pour(from: &Path, to: &mut dyn Write, ctx: &Ctx) -> Result<(), SkillError> {
 
 fn cannot_write(e: &io::Error) -> SkillError {
     fail(match e.kind() {
-        io::ErrorKind::StorageFull => "There isn't enough space on that drive, so I stopped.".into(),
+        io::ErrorKind::StorageFull => {
+            "There isn't enough space on that drive, so I stopped.".into()
+        }
         _ => "I couldn't write there, so I stopped.".into(),
     })
 }

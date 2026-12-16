@@ -4,8 +4,8 @@ use std::fs;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cay_platform::disk::DiskFiles;
 use cay_platform::KnownFolder;
+use cay_platform::disk::DiskFiles;
 use cay_skill_api::args::ArgProvenance;
 use cay_skill_api::ids::AliasId;
 
@@ -40,7 +40,8 @@ impl Home {
     }
 
     fn at(&self, path: &str) -> PathBuf {
-        path.split('/').fold(self.root.clone(), |p, part| p.join(part))
+        path.split('/')
+            .fold(self.root.clone(), |p, part| p.join(part))
     }
 
     fn dir(&self, path: &str) -> PathBuf {
@@ -71,7 +72,9 @@ impl Home {
     }
 
     fn undo(&self, skill: &dyn Skill, out: &Outcome) {
-        skill.undo(out.undo.as_ref().unwrap(), &self.w.ctx()).unwrap();
+        skill
+            .undo(out.undo.as_ref().unwrap(), &self.w.ctx())
+            .unwrap();
     }
 
     fn found(&self, text: &str) -> Result<PathBuf, String> {
@@ -84,7 +87,12 @@ impl Home {
         fn below(dir: &Path, root: &Path, out: &mut Vec<String>) {
             for e in fs::read_dir(dir).unwrap().flatten() {
                 let path = e.path();
-                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                out.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
                 if path.is_dir() {
                     below(&path, root, out);
                 }
@@ -116,7 +124,12 @@ fn words(items: &[(&str, &str)]) -> Args {
         "op" => ArgValue::Enum(v.into()),
         _ => ArgValue::Text(v.into()),
     };
-    args(items.iter().map(|(n, v)| (*n, value(n, v), by_user())).collect())
+    args(
+        items
+            .iter()
+            .map(|(n, v)| (*n, value(n, v), by_user()))
+            .collect(),
+    )
 }
 
 const DELETE_ANY: Delete = Delete { general: true };
@@ -154,7 +167,11 @@ fn names_are_found_however_they_are_said() {
     ] {
         assert_eq!(h.found(text).as_ref(), Ok(want), "{text}");
     }
-    assert!(h.found("the resume folder").unwrap_err().contains("can't find"));
+    assert!(
+        h.found("the resume folder")
+            .unwrap_err()
+            .contains("can't find")
+    );
 }
 
 #[test]
@@ -188,7 +205,12 @@ fn a_name_the_user_taught_comes_first() {
     let mut h = Home::new();
     h.dir("Desktop/thesis");
     let real = h.dir("Documents/uni/msc-final");
-    h.w.memory.aliases = vec![(AliasId(1), "thesis".into(), real.display().to_string(), false)];
+    h.w.memory.aliases = vec![(
+        AliasId(1),
+        "thesis".into(),
+        real.display().to_string(),
+        false,
+    )];
     assert_eq!(h.found("my thesis folder"), Ok(real));
 }
 
@@ -220,11 +242,18 @@ fn a_list_and_a_kind_of_file_are_each_shown_and_deleted_whole() {
     h.dir("Downloads/pdf stuff");
     let a = words(&[("what", "all the pdfs in downloads")]);
     let p = DELETE_ANY.preview(&a, &h.ctx()).unwrap();
-    assert_eq!((p.title.0.as_str(), p.lines.len()), ("Move 2 items to the Recycle Bin", 2));
+    assert_eq!(
+        (p.title.0.as_str(), p.lines.len()),
+        ("Move 2 items to the Recycle Bin", 2)
+    );
     h.run(&DELETE_ANY, &a).unwrap();
     let a = words(&[("what", "c.txt and old.zip in downloads")]);
     h.run(&DELETE_ANY, &a).unwrap();
-    assert!(!h.all().iter().any(|p| p.ends_with(".txt") || p.ends_with(".zip")));
+    assert!(
+        !h.all()
+            .iter()
+            .any(|p| p.ends_with(".txt") || p.ends_with(".zip"))
+    );
     assert!(h.at("Downloads/pdf stuff").exists());
 }
 
@@ -251,11 +280,23 @@ fn a_folder_called_this_and_that_is_one_folder() {
 fn the_folders_everything_is_in_are_never_changed() {
     let h = Home::new();
     let up = h.root.display().to_string();
-    for what in ["desktop", "my documents", "the projects folder", "downloads", &up] {
+    for what in [
+        "desktop",
+        "my documents",
+        "the projects folder",
+        "downloads",
+        &up,
+    ] {
         let a = words(&[("what", what)]);
-        assert!(h.run(&DELETE_ANY, &a).unwrap_err().contains("so I won't"), "{what}");
+        assert!(
+            h.run(&DELETE_ANY, &a).unwrap_err().contains("so I won't"),
+            "{what}"
+        );
         let a = words(&[("op", "rename"), ("what", what), ("name", "x")]);
-        assert!(h.run(&Put, &a).unwrap_err().contains("so I won't"), "{what}");
+        assert!(
+            h.run(&Put, &a).unwrap_err().contains("so I won't"),
+            "{what}"
+        );
     }
 }
 
@@ -263,7 +304,11 @@ fn the_folders_everything_is_in_are_never_changed() {
 fn a_page_never_names_a_file() {
     let h = Home::new();
     h.dir("Downloads/x");
-    let a = args(vec![("what", ArgValue::Text("x".into()), ArgProvenance::Page)]);
+    let a = args(vec![(
+        "what",
+        ArgValue::Text("x".into()),
+        ArgProvenance::Page,
+    )]);
     assert!(h.run(&DELETE_ANY, &a).unwrap_err().contains("you named"));
 }
 
@@ -275,7 +320,9 @@ fn a_zip_holds_everything_takes_a_free_name_and_is_undone() {
     h.dir("Desktop/Projects/alpha/empty");
     let taken = h.file("Desktop/Projects/alpha.zip", "mine");
     let before = h.all();
-    let out = h.run(&ZIP_ANY, &words(&[("what", "project alpha")])).unwrap();
+    let out = h
+        .run(&ZIP_ANY, &words(&[("what", "project alpha")]))
+        .unwrap();
     let zip = h.at("Desktop/Projects/alpha (2).zip");
     assert_eq!(out.output.as_deref(), Some(&*zip.display().to_string()));
     assert_eq!(fs::read_to_string(taken).unwrap(), "mine");
@@ -317,7 +364,12 @@ fn moves_copies_and_renames_never_replace_and_are_undone() {
     assert_eq!(out.summary.0, "Moved report.pdf to Documents");
     h.undo(&Put, &out);
 
-    let out = put("copy", "the set folder in downloads", &[("to", "documents")]).unwrap();
+    let out = put(
+        "copy",
+        "the set folder in downloads",
+        &[("to", "documents")],
+    )
+    .unwrap();
     assert!(h.at("Documents/set (2)/one.txt").exists());
     h.undo(&Put, &out);
 
@@ -364,7 +416,8 @@ fn a_program_is_shown_in_its_folder_and_never_run() {
         ("notes.txt", h.at("Downloads/notes.txt")),
         ("downloads", h.at("Downloads")),
     ] {
-        h.run(&Open, &words(&[("op", "open"), ("what", what)])).unwrap();
+        h.run(&Open, &words(&[("op", "open"), ("what", what)]))
+            .unwrap();
         let call = format!("open({:?})", want.to_string_lossy());
         assert_eq!(h.fakes.shell.log.calls().last(), Some(&call), "{what}");
     }

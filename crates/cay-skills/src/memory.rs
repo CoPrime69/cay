@@ -189,7 +189,10 @@ fn meant(text: &str, ctx: &Ctx) -> Result<MemoryRow, SkillError> {
     });
     match &rows[..] {
         [one] => Ok(one.clone()),
-        [] => Err(fail(format!("I don't have anything about {}.", clean(text)))),
+        [] => Err(fail(format!(
+            "I don't have anything about {}.",
+            clean(text)
+        ))),
         many => Err(fail(format!("Which one: {}?", listed(many)))),
     }
 }
@@ -200,7 +203,12 @@ fn listed(rows: &[MemoryRow]) -> String {
 }
 
 fn short_list(all: &[String]) -> String {
-    let mut text = all.iter().take(LISTED).cloned().collect::<Vec<_>>().join("; ");
+    let mut text = all
+        .iter()
+        .take(LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
     if let Some(more) = all.len().checked_sub(LISTED).filter(|n| *n > 0) {
         text.push_str(&format!("; and {more} more"));
     }
@@ -371,8 +379,8 @@ impl Skill for Keeper {
 mod tests {
     use std::sync::Mutex;
 
-    use cay_platform::KnownFolder;
     use cay_platform::InstalledApp;
+    use cay_platform::KnownFolder;
     use cay_platform::disk::DiskFiles;
     use cay_skill_api::memory::{Kept, MemoryId, MemoryView};
 
@@ -386,8 +394,14 @@ mod tests {
         fn learn(&self, what: &Learn, _: bool) -> Result<Kept, NotKept> {
             let mut rows = self.0.lock().unwrap();
             let id = MemoryId::Name(rows.len() as i64 + 1);
-            rows.push(MemoryRow { id: id.clone(), what: what.clone() });
-            Ok(Kept { id, replaced: Vec::new() })
+            rows.push(MemoryRow {
+                id: id.clone(),
+                what: what.clone(),
+            });
+            Ok(Kept {
+                id,
+                replaced: Vec::new(),
+            })
         }
         fn rows(&self) -> Vec<MemoryRow> {
             self.0.lock().unwrap().clone()
@@ -430,7 +444,11 @@ mod tests {
             name: "Visual Studio Code".into(),
             exe: None,
         }];
-        T { root, w, book: Book::default() }
+        T {
+            root,
+            w,
+            book: Book::default(),
+        }
     }
 
     impl T {
@@ -438,10 +456,12 @@ mod tests {
             let mut ctx = self.w.ctx();
             ctx.memory = &self.book;
             let a = args(vec![("what", ArgValue::Text(what.into()), by_user())]);
-            k.check(&a, &ctx).and_then(|_| k.run(&a, &ctx)).map_err(|e| match e {
-                SkillError::Precondition(u) => u.0,
-                other => format!("{other:?}"),
-            })
+            k.check(&a, &ctx)
+                .and_then(|_| k.run(&a, &ctx))
+                .map_err(|e| match e {
+                    SkillError::Precondition(u) => u.0,
+                    other => format!("{other:?}"),
+                })
         }
         fn undo(&self, k: Keeper, out: &Outcome) {
             let mut ctx = self.w.ctx();
@@ -459,20 +479,49 @@ mod tests {
         let uni = t.root.join("Documents").join("uni").display().to_string();
         let downloads = t.root.join("Downloads").display().to_string();
         for (said, want) in [
-            ("my thesis folder is documents/uni", format!("your thesis folder is {uni}")),
-            ("my projects folder is uni in documents.", format!("your projects folder is {uni}")),
-            ("I keep my bills in downloads", format!("your bills folder is {downloads}")),
-            ("when I say vs I mean visual studio code", "your vs app is Visual Studio Code".into()),
-            ("when I say stuff I mean downloads", format!("your stuff folder is {downloads}")),
-            ("my college Chrome profile is a@b.in", "your college chrome profile is a@b.in".into()),
-            ("my main steam account is someone", "your main steam account is someone".into()),
-            ("I like dark mode everywhere", "I like dark mode everywhere".into()),
-            ("my sister's name is Asha", "my sister's name is Asha".into()),
+            (
+                "my thesis folder is documents/uni",
+                format!("your thesis folder is {uni}"),
+            ),
+            (
+                "my projects folder is uni in documents.",
+                format!("your projects folder is {uni}"),
+            ),
+            (
+                "I keep my bills in downloads",
+                format!("your bills folder is {downloads}"),
+            ),
+            (
+                "when I say vs I mean visual studio code",
+                "your vs app is Visual Studio Code".into(),
+            ),
+            (
+                "when I say stuff I mean downloads",
+                format!("your stuff folder is {downloads}"),
+            ),
+            (
+                "my college Chrome profile is a@b.in",
+                "your college chrome profile is a@b.in".into(),
+            ),
+            (
+                "my main steam account is someone",
+                "your main steam account is someone".into(),
+            ),
+            (
+                "I like dark mode everywhere",
+                "I like dark mode everywhere".into(),
+            ),
+            (
+                "my sister's name is Asha",
+                "my sister's name is Asha".into(),
+            ),
         ] {
             let out = t.run(Keeper::Save, said).unwrap();
             assert_eq!(out.summary.0, format!("I'll remember: {want}"), "{said}");
         }
-        let none = t.run(Keeper::Save, "my notes folder is nowhere at all").unwrap_err();
+        let none = t
+            .run(Keeper::Save, "my notes folder is nowhere at all")
+            .unwrap_err();
         assert!(none.contains("can't find"), "{none}");
     }
 
@@ -491,8 +540,16 @@ mod tests {
         let t = t("forget");
         t.run(Keeper::Save, "my bus is the 8 am one").unwrap();
         t.run(Keeper::Save, "my bus card is in the drawer").unwrap();
-        assert!(t.run(Keeper::Forget, "my bus").unwrap_err().starts_with("Which one"));
-        assert!(t.run(Keeper::Forget, "my car").unwrap_err().contains("anything about my car"));
+        assert!(
+            t.run(Keeper::Forget, "my bus")
+                .unwrap_err()
+                .starts_with("Which one")
+        );
+        assert!(
+            t.run(Keeper::Forget, "my car")
+                .unwrap_err()
+                .contains("anything about my car")
+        );
         let out = t.run(Keeper::Forget, "my bus card").unwrap();
         assert_eq!(t.shown(), ["my bus is the 8 am one"]);
         t.undo(Keeper::Forget, &out);

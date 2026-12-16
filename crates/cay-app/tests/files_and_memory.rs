@@ -24,6 +24,8 @@ struct Home {
     root: PathBuf,
     secrets: Arc<FakeSecrets>,
     files: Arc<DiskFiles>,
+    /// Use Windows' own Recycle Bin.
+    real_bin: bool,
 }
 
 impl Home {
@@ -34,6 +36,7 @@ impl Home {
         }
         Home {
             files: DiskFiles::new(&root),
+            real_bin: false,
             secrets: Arc::default(),
             root,
         }
@@ -52,6 +55,10 @@ impl Home {
     fn start(&self) -> App {
         let (mut platform, f) = fakes::platform();
         platform.files = Box::new(self.files.clone());
+        #[cfg(windows)]
+        if self.real_bin {
+            platform.files = Box::new(cay_platform_windows::files::WinFiles);
+        }
         for (k, name) in [
             (KnownFolder::Desktop, "Desktop"),
             (KnownFolder::Documents, "Documents"),
@@ -203,7 +210,10 @@ fn several_steps_ask_once_with_the_whole_plan_and_undo_after_a_restart() {
     let card = a.card("Go to project alpha, delete its venv, zip it");
     assert_eq!(card.title.0, "Move venv to the Recycle Bin");
     let plan = shown(&card);
-    assert!(plan.starts_with("venv | Then Zip") && plan.ends_with(": project alpha,"), "{plan}");
+    assert!(
+        plan.starts_with("venv | Then Zip") && plan.ends_with(": project alpha,"),
+        "{plan}"
+    );
     assert!(h.has("Desktop/Projects/alpha/venv"));
     assert_eq!(
         a.answer(&card, true),
@@ -239,10 +249,19 @@ fn files_go_where_they_are_told_in_any_words() {
     h.file("Downloads/b.png");
     let a = h.start();
     for (text, want) in [
-        ("make a folder called pics in documents and move all the pngs in downloads there", "Documents/pics/b.png"),
-        ("copy resume.pdf to documents and rename it to cv", "Documents/cv.pdf"),
+        (
+            "make a folder called pics in documents and move all the pngs in downloads there",
+            "Documents/pics/b.png",
+        ),
+        (
+            "copy resume.pdf to documents and rename it to cv",
+            "Documents/cv.pdf",
+        ),
         ("resume.pdf ko desktop pe daalo", "Desktop/resume.pdf"),
-        ("zip the pics folder and move it to the desktop", "Desktop/pics.zip"),
+        (
+            "zip the pics folder and move it to the desktop",
+            "Desktop/pics.zip",
+        ),
     ] {
         a.says(text).unwrap_or_else(|e| panic!("{text}: {e}"));
         assert!(h.has(want), "{text}");
@@ -250,8 +269,13 @@ fn files_go_where_they_are_told_in_any_words() {
     assert!(!h.has("Downloads/a.png") && !h.has("Downloads/resume.pdf"));
     a.says("undo").unwrap();
     assert!(!h.has("Desktop/pics.zip") && !h.has("Documents/pics.zip"));
-    let halfway = a.says("make a folder called x and move nothing.txt to it").unwrap_err();
-    assert!(halfway.starts_with("Created x. Then I stopped: "), "{halfway}");
+    let halfway = a
+        .says("make a folder called x and move nothing.txt to it")
+        .unwrap_err();
+    assert!(
+        halfway.starts_with("Created x. Then I stopped: "),
+        "{halfway}"
+    );
 }
 
 #[test]
@@ -262,7 +286,8 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
     let a = h.start();
     a.says("my thesis folder is documents/uni/final").unwrap();
     a.says("remember that I like window seats").unwrap();
-    a.says("when I say editor I mean visual studio code").unwrap();
+    a.says("when I say editor I mean visual studio code")
+        .unwrap();
     a.says("my projects folder is downloads/work").unwrap();
     a.says("create a project called bot").unwrap();
     assert!(h.has("Downloads/work/bot"));
@@ -270,19 +295,38 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
 
     let a = h.start();
     a.says("open editor").unwrap();
-    assert_eq!(a.f.shell.log.calls().last().unwrap(), "launch_app(\"code\")");
+    assert_eq!(
+        a.f.shell.log.calls().last().unwrap(),
+        "launch_app(\"code\")"
+    );
     a.says("zip my thesis folder").unwrap();
     assert!(h.has("Documents/uni/final.zip"));
     let all = a.says("what do you know about me?").unwrap();
-    for part in ["thesis folder", "window seats", "Visual Studio Code", "projects folder"] {
+    for part in [
+        "thesis folder",
+        "window seats",
+        "Visual Studio Code",
+        "projects folder",
+    ] {
         assert!(all.contains(part), "{all}");
     }
-    assert_eq!(a.says("what do you know about seats"), Ok("I like window seats".into()));
+    assert_eq!(
+        a.says("what do you know about seats"),
+        Ok("I like window seats".into())
+    );
     a.says("forget my thesis folder").unwrap();
-    assert!(!a.says("what do you know about me").unwrap().contains("thesis"));
+    assert!(
+        !a.says("what do you know about me")
+            .unwrap()
+            .contains("thesis")
+    );
     let card = a.card("forget everything");
     a.answer(&card, true).unwrap();
-    assert!(a.says("what do you know about me").unwrap().contains("don't know anything"));
+    assert!(
+        a.says("what do you know about me")
+            .unwrap()
+            .contains("don't know anything")
+    );
 }
 
 #[test]
@@ -290,11 +334,34 @@ fn the_first_place_a_project_is_put_becomes_the_place_for_projects() {
     let h = Home::new("learns");
     h.file("Documents/code/x.txt");
     let a = h.start();
-    let line = a.says("create a project called one in the code folder").unwrap();
-    assert!(line.starts_with("Created one. I'll put new projects in "), "{line}");
+    let line = a
+        .says("create a project called one in the code folder")
+        .unwrap();
+    assert!(
+        line.starts_with("Created one. I'll put new projects in "),
+        "{line}"
+    );
     a.says("create a project called two").unwrap();
     assert!(h.has("Documents/code/one") && h.has("Documents/code/two"));
     a.says("make a folder called three in downloads").unwrap();
     a.says("create a project called four").unwrap();
     assert!(h.has("Documents/code/four"));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "leaves a small zip in the user's Recycle Bin"]
+fn the_same_holds_with_the_real_recycle_bin() {
+    let mut h = Home::new("real");
+    h.real_bin = true;
+    h.file("Desktop/Projects/alpha/main.py");
+    h.file("Desktop/Projects/alpha/build/x.o");
+    let a = h.start();
+    let card =
+        a.card("in project alpha delete the build folder, then zip it and move it to documents");
+    a.answer(&card, true).unwrap();
+    assert!(!h.has("Desktop/Projects/alpha/build") && h.has("Documents/alpha.zip"));
+    drop(a);
+    h.start().says("restore what you deleted").unwrap();
+    assert!(h.has("Desktop/Projects/alpha/build/x.o") && !h.has("Documents/alpha.zip"));
 }

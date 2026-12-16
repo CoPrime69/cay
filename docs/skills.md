@@ -77,5 +77,8 @@ the change if it moved. A declared send with no chat is refused, and the conform
 that drives real input takes `Ctx::turns`: `give_back` before any read or wait, then `ensure` right before every
 press. `ensure` can wait as long as the user types, so a read before it that took more than 100 ms is done again.
 
+A skill the trained routers have not seen says `taught = false`, keeps `short = "0"` and sits beside its code too
+(`crates/cay-skills/src/files/`, `memory.*.toml`).
+
 `screen.send`'s manifest sits beside its code in `crates/cay-core/src/screen/`, not in `skills/`: everything in `skills/`
 is routed, and joining it needs training templates and a new data lock, which come with the router path.

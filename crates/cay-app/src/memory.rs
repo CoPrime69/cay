@@ -70,9 +70,8 @@ impl Store {
         crypto: Arc<dyn Crypto>,
         secrets: Arc<dyn Secrets>,
     ) -> (Store, Option<&'static str>) {
-        let opened = data.map(|d| {
-            Memory::open_sealed(&d.join("cay.db"), crypto.clone(), secrets, now())
-        });
+        let opened =
+            data.map(|d| Memory::open_sealed(&d.join("cay.db"), crypto.clone(), secrets, now()));
         let (inner, line) = match opened {
             Some(Ok(u)) => {
                 let line = u.started_fresh.is_some().then_some(MEMORY_KEY_MISSING);
@@ -427,14 +426,21 @@ mod tests {
             s
         };
         let s = open();
-        s.learn(&name("folder", "projects", r"D:\old"), true).unwrap();
-        let kept = s.learn(&name("folder", "projects", r"D:\code"), true).unwrap();
+        s.learn(&name("folder", "projects", r"D:\old"), true)
+            .unwrap();
+        let kept = s
+            .learn(&name("folder", "projects", r"D:\code"), true)
+            .unwrap();
         assert_eq!(kept.replaced.len(), 1);
-        s.learn(&name("steam_account", "main", "someone"), false).unwrap();
-        s.learn(&Learn::Note("I like tea in the evening".into()), true).unwrap();
+        s.learn(&name("steam_account", "main", "someone"), false)
+            .unwrap();
+        s.learn(&Learn::Note("I like tea in the evening".into()), true)
+            .unwrap();
         s.rest();
         let record = UndoRecord::CreatedPath(r"D:\code\x".into());
-        let step = s.log_step(TaskId(1), &SkillId("fs.mkdir".into()), &record).unwrap();
+        let step = s
+            .log_step(TaskId(1), &SkillId("fs.mkdir".into()), &record)
+            .unwrap();
         drop(s);
 
         let s = open();

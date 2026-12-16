@@ -47,7 +47,9 @@ never overwritten and a stopped or failed write leaves no half file under the re
 Cay deletes the `*.cay-partial` files its undo log recorded as in flight. Cay's own state files use
 the same staging and rename, with replace allowed because they are Cay's. `fs.mkdir` follows the
 rule for a folder: an empty `.<name>.cay-partial` folder, then the rename. An empty leftover is
-reused, and a cancel or a failed rename removes it.
+reused, and a cancel or a failed rename removes it. `file.put` and `file.zip` stage a copy or a zip the
+same way. `fs::rename` across drives is not possible, so a move there is a staged copy, then the original
+goes to the Recycle Bin.
 
 ## 4. Skill manifests
 
@@ -1408,7 +1410,20 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
 - **Keeping a display change.** A change of topology waits 15 s for "keep it", then goes back by
   itself, as does a Cancel or a stop, since the change may have left no screen to answer on. A second
   change in that time keeps the first way back, the last screen known to work.
-- **Undo** is a task of its own, so a stop ends it like any other.
+- **Undo** is a task of its own, so a stop ends it like any other. It takes back every step of the task, the
+  last first, also of one that stopped halfway. How to undo a change to files is also kept, sealed, in
+  `undo_log` for 30 days, so "undo your last change" works after a restart (`coord::memory`).
+- **Memory.** `cay_app::memory::Store` is the one owner of `cay.db`, behind `MemoryView`
+  (`cay_skill_api::memory`), so skills, the coordinator and any agent loop use the same calls: `learn` a name
+  (a kind, how it is said, what it is) or a note, `rows`, `about` for the lines that bear on some words,
+  `forget`. The keys are dropped whenever no task is left. The rules' alias table is filled from it at start
+  and again after a task that changed it. With `--projects`, or a folder called "projects", new projects go
+  there; otherwise the first one the user places by name teaches it, and the done line says so.
+- **Commands without a model.** When the rules miss, `router::memory` reads what is said to memory, only from
+  the user's own typed or spoken words, and `router::files` reads one or more steps about files. Each takes
+  the whole sentence or nothing, so anything else goes to the model unchanged. Their skills (`file.*`,
+  `memory.*`) have `taught = false` in their manifests, beside their code: callable like any other, and kept
+  out of the prompt the routers were trained on.
 - **Whose task.** `By` marks a task as the user's, a coding agent's or a running routine's. Words that aren't the
   user's own right now go through `route_quietly`: the same rules, model and gates, but they never answer a card,
   pick from a list, or repeat or undo the user's last step.
@@ -1422,7 +1437,7 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
-  what was running, including a step that may have acted. Memory and aliases are empty; a card's `Pick`,
+  what was running, including a step that may have acted. Tainted and learned statements that wait for a yes have no card yet; a card's `Pick`,
   "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
   (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,
   and most of `Platform` beyond the backends listed in "Windows backend", which refuse with `Unsupported`.

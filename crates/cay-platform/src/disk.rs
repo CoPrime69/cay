@@ -61,7 +61,9 @@ impl Files for Arc<DiskFiles> {
     fn restore(&self, r: &RecycleReceipt) -> Result<()> {
         let mut bin = self.bin.lock().expect("no test panicked holding it");
         for (path, _) in &r.items {
-            let at = bin.iter().rposition(|(from, to)| from == path && to.exists());
+            let at = bin
+                .iter()
+                .rposition(|(from, to)| from == path && to.exists());
             let (from, to) = &bin[at.ok_or(PlatformError::NotFound)?];
             if from.exists() {
                 return Err(PlatformError::Busy);

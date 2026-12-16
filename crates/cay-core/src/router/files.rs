@@ -104,8 +104,19 @@ const LAST: &[(&str, Act)] = &[
 ];
 
 const BEFORE: &[&str] = &[
-    "please", "hey", "ok", "cay", "now", "also", "just", "first", "can you", "could you", "zara",
-    "ab", "i want you to",
+    "please",
+    "hey",
+    "ok",
+    "cay",
+    "now",
+    "also",
+    "just",
+    "first",
+    "can you",
+    "could you",
+    "zara",
+    "ab",
+    "i want you to",
 ];
 const AFTER: &[&str] = &["please", "now", "for me", "abhi", "too", "as well"];
 
@@ -119,30 +130,103 @@ const NOT_HERE: &[&str] = &[
 
 /// Verbs of other commands. One in the words an act would take means the sentence goes on elsewhere.
 const OTHER_VERBS: &[&str] = &[
-    "paste", "type", "send", "play", "search", "click", "press", "turn", "launch", "read", "tell",
-    "ask", "email", "message", "whatsapp", "upload", "download", "submit", "run", "install",
-    "summarise", "summarize",
+    "paste",
+    "type",
+    "send",
+    "play",
+    "search",
+    "click",
+    "press",
+    "turn",
+    "launch",
+    "read",
+    "tell",
+    "ask",
+    "email",
+    "message",
+    "whatsapp",
+    "upload",
+    "download",
+    "submit",
+    "run",
+    "install",
+    "summarise",
+    "summarize",
 ];
 
 /// What is on the screen or on a site rather than on the disk.
 const NOT_FILES: &[&str] = &[
-    "window", "windows", "screen", "monitor", "display", "tab", "tabs", "link", "url", "text",
-    "description", "selection", "message", "chat", "email", "mail", "video", "song", "page",
-    "website", "site", "profile", "chrome", "browser", "youtube", "classroom", "claude", "gmail",
-    "github", "instagram", "steam", "game", "button", "settings",
+    "window",
+    "windows",
+    "screen",
+    "monitor",
+    "display",
+    "tab",
+    "tabs",
+    "link",
+    "url",
+    "text",
+    "description",
+    "selection",
+    "message",
+    "chat",
+    "email",
+    "mail",
+    "video",
+    "song",
+    "page",
+    "website",
+    "site",
+    "profile",
+    "chrome",
+    "browser",
+    "youtube",
+    "classroom",
+    "claude",
+    "gmail",
+    "github",
+    "instagram",
+    "steam",
+    "game",
+    "button",
+    "settings",
 ];
 
 /// Words that say a file or a folder is meant.
 const FILES: &[&str] = &[
-    "folder", "folders", "file", "files", "project", "directory", "dir", "repo", "pdf", "pdfs",
-    "zip", "venv", "desktop", "downloads", "documents", "projects", "screenshots", "document",
+    "folder",
+    "folders",
+    "file",
+    "files",
+    "project",
+    "directory",
+    "dir",
+    "repo",
+    "pdf",
+    "pdfs",
+    "zip",
+    "venv",
+    "desktop",
+    "downloads",
+    "documents",
+    "projects",
+    "screenshots",
+    "document",
 ];
 const PLACES: &[&str] = &["desktop", "downloads", "documents", "projects"];
 
-const IT: &[&str] = &["it", "them", "that", "this", "isko", "usko", "ise", "use", "isse"];
-const THERE: &[&str] = &["there", "here", "wahan", "yahan", "usme", "isme", "usmein", "ismein"];
-const ITS: &[&str] = &["its", "their", "iska", "iski", "iske", "uska", "uski", "uske"];
-const FILLER: &[&str] = &["the", "my", "a", "an", "new", "ek", "naya", "mera", "meri", "whole", "entire"];
+const IT: &[&str] = &[
+    "it", "them", "that", "this", "isko", "usko", "ise", "use", "isse",
+];
+const THERE: &[&str] = &[
+    "there", "here", "wahan", "yahan", "usme", "isme", "usmein", "ismein",
+];
+const ITS: &[&str] = &[
+    "its", "their", "iska", "iski", "iske", "uska", "uski", "uske",
+];
+const FILLER: &[&str] = &[
+    "the", "my", "a", "an", "new", "ek", "naya", "mera", "meri", "whole", "entire",
+];
 
 /// The plan for a transcript the rules missed, or `None` to leave it to the model. `missed` is what they
 /// said; a hit stands unless it took a folder's name for an app's.
@@ -225,12 +309,12 @@ impl<'t> Sentence<'t> {
     /// `at` without the words said around a command.
     fn bare(&self, mut at: Range<usize>) -> Range<usize> {
         let split = |p: &&str| p.split(' ').map(str::to_string).collect::<Vec<_>>();
-        while let Some(p) = BEFORE.iter().map(|p| split(&p)).find(|p| self.starts(&at, p)) {
+        while let Some(p) = BEFORE.iter().map(&split).find(|p| self.starts(&at, p)) {
             at.start += p.len();
         }
         while let Some(p) = AFTER
             .iter()
-            .map(|p| split(&p))
+            .map(&split)
             .find(|p| self.words[at.clone()].ends_with(p))
         {
             at.end -= p.len();
@@ -263,6 +347,7 @@ impl<'t> Sentence<'t> {
         }
         cuts.push(from..self.words.len());
         cuts.retain(|c| !c.is_empty());
+        let cuts = cuts.into_iter().flat_map(|c| self.go_then(c));
 
         let mut spans: Vec<(Range<usize>, Option<Clause>)> = Vec::new();
         for cut in cuts {
@@ -281,6 +366,29 @@ impl<'t> Sentence<'t> {
         ours.then_some(clauses)
     }
 
+    /// "In project A delete its venv" is two commands, and speech has no comma to say so.
+    fn go_then(&self, cut: Range<usize>) -> Vec<Range<usize>> {
+        let verb = |at: &Range<usize>| {
+            let mut first = self.verbs_first.iter();
+            first.find(|(v, _)| self.starts(at, v))
+        };
+        let Some((go, Act::Go)) = verb(&self.bare(cut.clone())) else {
+            return vec![cut];
+        };
+        let from = self.bare(cut.clone()).start + go.len() + 1;
+        // Not "go to the copy folder".
+        let begins = |i: &usize| {
+            verb(&(*i..cut.end)).is_some_and(|(v, act)| {
+                let next = i + v.len();
+                *act != Act::Go && next < cut.end && !self.has(&(next..next + 1), FILES)
+            })
+        };
+        match (from..cut.end).find(begins) {
+            Some(i) => vec![cut.start..i, i..cut.end],
+            None => vec![cut],
+        }
+    }
+
     fn clause(
         &self,
         at: Range<usize>,
@@ -291,8 +399,7 @@ impl<'t> Sentence<'t> {
         let at = self.bare(at);
         let act = self.act(at.clone());
         // "open notepad" is an app's unless a file is named.
-        let maybe_app =
-            |c: &Clause| c.act == Some(Act::Open) && !self.names_files(&c.what);
+        let maybe_app = |c: &Clause| c.act == Some(Act::Open) && !self.names_files(&c.what);
         if act.as_ref().is_some_and(|c| !maybe_app(c)) {
             return act;
         }
@@ -353,7 +460,9 @@ impl<'t> Sentence<'t> {
                     _ => &["to", "into"],
                 };
                 let joint = self.find(&c.what, joints).or_else(|| {
-                    (act == Act::Move).then(|| self.find(&c.what, &["in"])).flatten()
+                    (act == Act::Move)
+                        .then(|| self.find(&c.what, &["in"]))
+                        .flatten()
                 });
                 let last = c.what.end.wrapping_sub(1);
                 let there = act != Act::Rename
@@ -376,7 +485,8 @@ impl<'t> Sentence<'t> {
         }
         let needs_to = matches!(act, Act::Move | Act::Rename);
         // Hindi leaves "it" out: "venv hata do aur zip karo".
-        if (c.what.is_empty() && !hindi) || (needs_to && c.to.as_ref().is_none_or(Range::is_empty)) {
+        if (c.what.is_empty() && !hindi) || (needs_to && c.to.as_ref().is_none_or(Range::is_empty))
+        {
             return None;
         }
         let whole = c.what.start..c.to.as_ref().map_or(c.what.end, |t| t.end.max(c.what.end));
@@ -420,9 +530,15 @@ impl<'t> Sentence<'t> {
                 }
             }
         } else {
-            let kind = at.clone().take(1).find(|i| kinds.contains(&&*self.words[*i]))?;
+            let kind = at
+                .clone()
+                .take(1)
+                .find(|i| kinds.contains(&&*self.words[*i]))?;
             at.start = kind + 1;
-            if self.has(&(at.start..(at.start + 1).min(at.end)), &["called", "named"]) {
+            if self.has(
+                &(at.start..(at.start + 1).min(at.end)),
+                &["called", "named"],
+            ) {
                 at.start += 1;
             }
         }
@@ -661,7 +777,8 @@ impl<'t> Build<'t> {
         if let Some(i) = self.s.find(what, &["ka", "ki", "ke", "se", "mein"]) {
             return said(what.start..i);
         }
-        let owner = |i: &usize| self.t.words[*i].w.ends_with("'s") || self.t.words[*i].w.ends_with("’s");
+        let owner =
+            |i: &usize| self.t.words[*i].w.ends_with("'s") || self.t.words[*i].w.ends_with("’s");
         let i = what.clone().rev().skip(1).find(owner)?;
         said(what.start..i + 1)
     }
@@ -758,9 +875,10 @@ impl<'t> Build<'t> {
 
     /// The user's own words, which the executor checks against the transcript.
     fn said(&self, at: &Range<usize>) -> Option<Arg> {
-        let span = self
-            .t
-            .span(u16::try_from(at.start + 1).ok()?, u16::try_from(at.end).ok()?)?;
+        let span = self.t.span(
+            u16::try_from(at.start + 1).ok()?,
+            u16::try_from(at.end).ok()?,
+        )?;
         let words: Vec<&str> = self.t.words[at.clone()].iter().map(|w| &*w.w).collect();
         Arg::new(
             ArgValue::Text(words.join(" ")),
@@ -844,6 +962,15 @@ mod tests {
                 "file.delete(what=venv, | within=project A,); file.zip(what=project A,)",
             ),
             (
+                "in project alpha delete the build folder then zip it",
+                "file.delete(what=the build folder | within=project alpha); \
+                 file.zip(what=project alpha)",
+            ),
+            (
+                "go to the copy folder and zip it",
+                "file.zip(what=the copy folder)",
+            ),
+            (
                 "go to the weather bot folder and remove the venv and then compress it",
                 "file.delete(what=the venv | within=the weather bot folder); \
                  file.zip(what=the weather bot folder)",
@@ -914,25 +1041,34 @@ mod tests {
                 "rename the notes folder to old notes",
                 "file.put(name=old notes | op=rename | what=the notes folder)",
             ),
-            ("where is my tax file", "file.open(op=find | what=my tax file)"),
-            ("open the weather bot folder", "file.open(op=open | what=the weather bot folder)"),
+            (
+                "where is my tax file",
+                "file.open(op=find | what=my tax file)",
+            ),
+            (
+                "open the weather bot folder",
+                "file.open(op=open | what=the weather bot folder)",
+            ),
             ("open downloads", "file.open(op=open | what=downloads)"),
-            ("go to the weather bot folder", "file.open(op=open | what=the weather bot folder)"),
+            (
+                "go to the weather bot folder",
+                "file.open(op=open | what=the weather bot folder)",
+            ),
             (
                 "resume.pdf ko documents mein daalo",
                 "file.put(op=move | to=documents | what=resume.pdf)",
             ),
-            ("purana notes folder delete karo", "file.delete(what=purana notes folder)"),
+            (
+                "purana notes folder delete karo",
+                "file.delete(what=purana notes folder)",
+            ),
         ]);
     }
 
     #[test]
     fn another_command_joins_in_when_the_rules_know_it_alone() {
         check(&[
-            (
-                "zip the notes folder and turn off wifi",
-                "model",
-            ),
+            ("zip the notes folder and turn off wifi", "model"),
             (
                 "open notepad and zip the notes folder",
                 "app.launch(app=notepad); file.zip(what=the notes folder)",
@@ -957,7 +1093,10 @@ mod tests {
             ("don't delete the notes folder", "model"),
             ("delete the venv when the zip is done", "model"),
             ("zip the notes folder but not the venv", "model"),
-            ("go to classroom, open the assignment, copy the description and paste it into claude", "model"),
+            (
+                "go to classroom, open the assignment, copy the description and paste it into claude",
+                "model",
+            ),
             ("message mom on my way and delete the notes folder", "model"),
             ("delete karo", "model"),
             ("delete its venv", "rules"),

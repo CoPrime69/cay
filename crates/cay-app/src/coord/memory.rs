@@ -149,7 +149,12 @@ impl Coord {
 
     /// What a finished plan teaches. Returns a line that says what was learned, so it never happens
     /// unseen.
-    pub(super) fn learn_from(&mut self, job: Option<&Job>, undo: &[Undo]) -> Option<String> {
+    pub(super) fn learn_from(
+        &mut self,
+        job: Option<&Job>,
+        undo: &[Undo],
+        by_user: bool,
+    ) -> Option<String> {
         let touched = |id: &SkillId| id.0.starts_with("memory.");
         match job? {
             Job::Undo(all) => {
@@ -162,7 +167,10 @@ impl Coord {
                 if plan.lines.iter().any(|l| touched(&l.skill)) {
                     self.refresh_names();
                 }
-                self.learn_projects_folder(plan, undo)
+                // A coding agent's choice of folder says nothing about the user's.
+                by_user
+                    .then(|| self.learn_projects_folder(plan, undo))
+                    .flatten()
             }
         }
     }
@@ -180,7 +188,11 @@ impl Coord {
             return None;
         };
         let parent = made.parent()?;
-        let desktop = self.platform.shell.known_folder(KnownFolder::Desktop).ok()?;
+        let desktop = self
+            .platform
+            .shell
+            .known_folder(KnownFolder::Desktop)
+            .ok()?;
         let default = [desktop.clone(), desktop.join("Projects")];
         if default.iter().any(|d| d == parent) || self.memory.place("projects", None).is_some() {
             return None;

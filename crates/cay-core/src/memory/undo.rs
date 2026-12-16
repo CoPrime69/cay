@@ -28,9 +28,8 @@ impl Memory {
         record: &UndoRecord,
         now: i64,
     ) -> Result<i64, DbError> {
-        let json = serde_json::to_vec(record).map_err(|e| {
-            DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
-        })?;
+        let json = serde_json::to_vec(record)
+            .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM undo_log WHERE expires <= ?1", [now])?;
         tx.execute(
@@ -109,9 +108,11 @@ mod tests {
             items: vec![(PathBuf::from("venv"), SystemTime::now())],
             size: 5,
         };
-        mem.undo_add(&sealer, 1, "fs.mkdir", &made("old"), 10).unwrap();
+        mem.undo_add(&sealer, 1, "fs.mkdir", &made("old"), 10)
+            .unwrap();
         mem.undo_add(&sealer, 2, "fs.recycle", &binned, 20).unwrap();
-        mem.undo_add(&sealer, 2, "fs.zip", &made("a.zip"), 30).unwrap();
+        mem.undo_add(&sealer, 2, "fs.zip", &made("a.zip"), 30)
+            .unwrap();
         let latest = mem.undo_latest(&sealer, 40).unwrap();
         let got: Vec<_> = latest.iter().map(|u| (&*u.skill, &u.record)).collect();
         assert_eq!(got, [("fs.zip", &made("a.zip")), ("fs.recycle", &binned)]);
@@ -120,8 +121,11 @@ mod tests {
     #[test]
     fn a_step_undone_is_not_offered_again_and_the_task_before_it_is() {
         let (mem, sealer) = store();
-        mem.undo_add(&sealer, 1, "fs.mkdir", &made("a"), 10).unwrap();
-        let id = mem.undo_add(&sealer, 2, "fs.mkdir", &made("b"), 10).unwrap();
+        mem.undo_add(&sealer, 1, "fs.mkdir", &made("a"), 10)
+            .unwrap();
+        let id = mem
+            .undo_add(&sealer, 2, "fs.mkdir", &made("b"), 10)
+            .unwrap();
         mem.undo_done(id).unwrap();
         assert_eq!(mem.undo_latest(&sealer, 20).unwrap()[0].record, made("a"));
     }
@@ -129,9 +133,11 @@ mod tests {
     #[test]
     fn a_step_past_its_time_is_gone() {
         let (mem, sealer) = store();
-        mem.undo_add(&sealer, 1, "fs.mkdir", &made("a"), 10).unwrap();
+        mem.undo_add(&sealer, 1, "fs.mkdir", &made("a"), 10)
+            .unwrap();
         assert!(mem.undo_latest(&sealer, 10 + KEPT_MS).unwrap().is_empty());
-        mem.undo_add(&sealer, 2, "fs.mkdir", &made("b"), 10 + KEPT_MS).unwrap();
+        mem.undo_add(&sealer, 2, "fs.mkdir", &made("b"), 10 + KEPT_MS)
+            .unwrap();
         let n: i64 = mem
             .conn
             .query_row("SELECT count(*) FROM undo_log", [], |r| r.get(0))
@@ -142,7 +148,8 @@ mod tests {
     #[test]
     fn the_paths_are_sealed() {
         let (mem, sealer) = store();
-        mem.undo_add(&sealer, 1, "fs.mkdir", &made("secret plans"), 10).unwrap();
+        mem.undo_add(&sealer, 1, "fs.mkdir", &made("secret plans"), 10)
+            .unwrap();
         let blob: Vec<u8> = mem
             .conn
             .query_row("SELECT record_enc FROM undo_log", [], |r| r.get(0))

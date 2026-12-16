@@ -1401,13 +1401,7 @@ impl Coord {
             title: s(strings::UNDOING, &[]),
             steps: vec![s(strings::UNDOING, &[])],
         });
-        self.add_task(
-            new,
-            Job::Undo(steps),
-            self.target,
-            By::User(None),
-            now,
-        );
+        self.add_task(new, Job::Undo(steps), self.target, By::User(None), now);
     }
 
     /// A display change waits to be kept. With one already waiting, the way back stays the oldest:
@@ -1523,7 +1517,8 @@ impl Coord {
         match state {
             TaskState::Done => {
                 let undo = std::mem::take(&mut t.undo);
-                let learned = self.learn_from(t.job.as_ref(), &undo);
+                let by_user = matches!(t.by, By::User(_));
+                let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
                 let line = if t.would.is_empty() {
                     t.said.extend(t.unsure.take().map(|u| u.0));
                     if t.said.is_empty() {
@@ -1566,10 +1561,11 @@ impl Coord {
                         .map_or_else(|| s(strings::ERROR_TIMEOUT, &[]), |u| u.0),
                     FailWhy::StepTimedOut => s(strings::ERROR_TIMEOUT, &[]),
                 };
-                let line = self.stopped_halfway(task, &mut t, now).map_or(
-                    line.clone(),
-                    |did| s(strings::STOPPED_HALFWAY, &[("did", &did), ("why", &line)]),
-                );
+                let line = self
+                    .stopped_halfway(task, &mut t, now)
+                    .map_or(line.clone(), |did| {
+                        s(strings::STOPPED_HALFWAY, &[("did", &did), ("why", &line)])
+                    });
                 self.tell(UiEvent::Error { line: line.clone() });
                 self.ended(t.by, Stand::Failed(line), now);
             }

@@ -38,12 +38,29 @@ const CLOSED: &[&str] = &["node_modules", "appdata", "site-packages", "__pycache
 const THING_FIRST: &[&str] = &["in", "inside", "from", "within", "under", "on", "of"];
 const PLACE_FIRST: &[&str] = &["ka", "ki", "ke", "mein", "se", "wala", "wali", "wale"];
 
-const ALL_WORDS: &[&str] = &["all", "every", "everything", "saare", "saari", "sare", "sab"];
+const ALL_WORDS: &[&str] = &[
+    "all",
+    "every",
+    "everything",
+    "saare",
+    "saari",
+    "sare",
+    "sab",
+];
 const TYPES: &[(&[&str], &[&str])] = &[
     (&["pdf", "pdfs"], &["pdf"]),
     (&["zip", "zips"], &["zip", "7z", "rar"]),
     (
-        &["image", "images", "photo", "photos", "picture", "pictures", "screenshot", "screenshots"],
+        &[
+            "image",
+            "images",
+            "photo",
+            "photos",
+            "picture",
+            "pictures",
+            "screenshot",
+            "screenshots",
+        ],
         &["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic"],
     ),
     (&["video", "videos"], &["mp4", "mkv", "mov", "avi", "webm"]),
@@ -121,10 +138,15 @@ pub(crate) fn protected(path: &Path, ctx: &Ctx) -> bool {
     kept.extend(projects_folder(ctx));
     let path = plain(path);
     let holds_one = kept.iter().any(|k| plain(k).starts_with(&path));
-    let system = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .any(|s| path.starts_with(plain(Path::new(&s))));
+    let system = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .any(|s| path.starts_with(plain(Path::new(&s))));
     path.parent().is_none() || holds_one || system
 }
 
@@ -204,7 +226,9 @@ impl Search<'_, '_> {
                     }
                     self.left -= 1;
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    let Ok(kind) = entry.file_type() else { continue };
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
                     if kind.is_symlink() || name.ends_with(STAGING_SUFFIX) {
                         continue;
                     }
@@ -264,9 +288,16 @@ fn rank(
 
 /// The places searched when the user named none, each once and never below another.
 fn anywhere(text: &str, ctx: &Ctx) -> Vec<Vec<(PathBuf, usize)>> {
-    let projects: Vec<_> = projects_folder(ctx).map(|p| (p, DEPTH_ANYWHERE)).into_iter().collect();
+    let projects: Vec<_> = projects_folder(ctx)
+        .map(|p| (p, DEPTH_ANYWHERE))
+        .into_iter()
+        .collect();
     let mut all = projects.clone();
-    for k in [KnownFolder::Desktop, KnownFolder::Documents, KnownFolder::Downloads] {
+    for k in [
+        KnownFolder::Desktop,
+        KnownFolder::Documents,
+        KnownFolder::Downloads,
+    ] {
         if let Ok(p) = ctx.platform.shell.known_folder(k) {
             all.push((p, DEPTH_ANYWHERE));
         }
@@ -312,7 +343,9 @@ fn direct(text: &str, ctx: &Ctx) -> Option<PathBuf> {
         .filter(|(_, _, _, negative)| !negative)
         .find(|(_, spoken, _, _)| {
             let spoken = wanted(spoken);
-            names.iter().any(|(n, _)| spoken.iter().any(|(s, _)| s == n))
+            names
+                .iter()
+                .any(|(n, _)| spoken.iter().any(|(s, _)| s == n))
         })
         .map(|(_, _, target, _)| PathBuf::from(target))
         .filter(|p| p.exists());
@@ -471,7 +504,11 @@ fn all_of(text: &str, folder: Option<&Path>) -> Option<Result<Vec<PathBuf>, Skil
 }
 
 fn listed(paths: &[PathBuf]) -> String {
-    let shown: Vec<String> = paths.iter().take(NAMED).map(|p| p.display().to_string()).collect();
+    let shown: Vec<String> = paths
+        .iter()
+        .take(NAMED)
+        .map(|p| p.display().to_string())
+        .collect();
     shown.join(", ")
 }
 
@@ -512,7 +549,9 @@ pub(crate) fn things(
     }
     let found = matches(text, within, ctx)?;
     let names = names(text);
-    let bulk = with_place(text).iter().any(|(t, _)| all_of(t, None).is_some());
+    let bulk = with_place(text)
+        .iter()
+        .any(|(t, _)| all_of(t, None).is_some());
     if found.len() == 1 || names.len() == 1 || bulk {
         return if bulk {
             some(text, found)
