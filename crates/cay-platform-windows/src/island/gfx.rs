@@ -2,15 +2,17 @@
 //! on the window with real transparency, Direct2D and DirectWrite to draw. All of it lives on the UI
 //! thread, and a frame that fails drops the lot so the next one starts clean.
 
+use std::cell::Cell;
+
 use cay_platform::{PlatformError, Result};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
-    ID2D1DeviceContext, ID2D1Factory1,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -30,6 +32,9 @@ use windows::core::Interface;
 
 use crate::error::from_hresult;
 
+/// More than any canvas: a new buffer holds nothing yet, so all of it is cleared.
+const EVERYTHING: (f32, f32) = (4096.0, 4096.0);
+
 /// One window's drawing objects. The swap chain has the island's largest size at this DPI, so a
 /// height change only moves the window's edge.
 pub(super) struct Gfx {
@@ -39,6 +44,8 @@ pub(super) struct Gfx {
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     pub dpi: u32,
+    /// The half width and the height the last two frames drew in, one per buffer.
+    drawn: Cell<[(f32, f32); 2]>,
 }
 
 /// Windows' software rasterizer, on every PC. A hardware device on any adapter makes a hybrid laptop's
@@ -115,12 +122,28 @@ impl Gfx {
                 _target: target,
                 _visual: visual,
                 dpi,
+                drawn: Cell::new([EVERYTHING; 2]),
             })
         }
     }
 
-    /// Runs `paint` on the next buffer and shows it, without waiting for the display.
-    pub fn frame(&self, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+    /// Runs `paint` on the next buffer and shows it, without waiting for the display. It draws only
+    /// within `half` of `middle` and down to `height`, and clears only what this buffer had besides,
+    /// since the CPU pays for every pixel.
+    pub fn frame(
+        &self,
+        (middle, half, height): (f32, f32, f32),
+        paint: impl FnOnce(&ID2D1DeviceContext),
+    ) -> Result<()> {
+        let [older, newer] = self.drawn.get();
+        self.drawn.set([newer, (half, height)]);
+        let half = half.max(older.0).max(newer.0);
+        let clip = D2D_RECT_F {
+            left: (middle - half).floor(),
+            top: 0.0,
+            right: (middle + half).ceil(),
+            bottom: height.max(older.1).max(newer.1).ceil(),
+        };
         // SAFETY: the buffer and the bitmap over it live until the target is cleared below; the swap
         // chain's own format is what the bitmap's properties name.
         unsafe {
@@ -141,8 +164,11 @@ impl Gfx {
                 .map_err(from_hresult)?;
             self.dc.SetTarget(&bitmap);
             self.dc.BeginDraw();
+            self.dc
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             self.dc.Clear(Some(&D2D1_COLOR_F::default()));
             paint(&self.dc);
+            self.dc.PopAxisAlignedClip();
             let ended = self.dc.EndDraw(None, None);
             self.dc.SetTarget(None);
             ended.map_err(from_hresult)?;

@@ -4,9 +4,11 @@
 //! arrived; the loop acts on it afterwards, so nothing here runs re-entrantly when a call into
 //! Windows sends a message back.
 
+mod companion;
 mod draw;
 mod gfx;
 pub mod layout;
+mod motion;
 mod outline;
 mod tray;
 mod uia;
@@ -18,25 +20,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, PlatformError, Rect,
-    Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
+    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay,
+    PlatformError, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
-    WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow,
+    CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetSystemMetricsForDpi,
-    MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
@@ -46,20 +47,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-    GetMessageTime, GetMessageW, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, KillTimer,
-    MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SM_CYCAPTION, SW_HIDE,
+    GetMessageTime, GetMessageW, GetWindowLongPtrW, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
+    WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 
-use self::draw::{Palette, Type};
+use self::draw::{CANVAS_H, CANVAS_W, Content, Frame, Palette, Type};
 use self::gfx::Gfx;
-use self::layout::{HEIGHT_MAX, Layout, WIDTH};
+use self::layout::Layout;
+use self::motion::{Next, Stage};
 use self::uia::Shared;
 use crate::error::from_hresult;
 
@@ -74,10 +77,11 @@ const TIMER_WAKE: usize = 1;
 /// Hidden this long, the island is Dormant and gives its drawing device back.
 const TIMER_DORMANT: usize = 2;
 const DORMANT_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The next frame of something slow: a blink, breathing, a spinner.
+const TIMER_FRAME: usize = 3;
+/// Frames are never closer than this, also while no display is there to wait for.
+const FRAME_LEAST: Duration = Duration::from_millis(4);
 
-const TOP_MARGIN: f32 = 12.0;
-const TITLEBAR_ZONE: f32 = 48.0;
-const TITLEBAR_GAP: f32 = 8.0;
 const WHEEL_STEP: f32 = 48.0;
 const KEY_STEP: f32 = 40.0;
 const PAGE_STEP: f32 = 200.0;
@@ -113,7 +117,10 @@ enum Raw {
         at: Instant,
     },
     Wheel(i32),
-    Moved,
+    Moved {
+        x: i32,
+        y: i32,
+    },
     Left,
     Focus(bool),
     Tray(u32),
@@ -182,7 +189,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             at: input_time(),
         },
         WM_MOUSEWHEEL => Raw::Wheel(((wp.0 >> 16) & 0xffff) as i16 as i32),
-        WM_MOUSEMOVE => Raw::Moved,
+        WM_MOUSEMOVE => Raw::Moved { x: low, y: high },
         WM_MOUSELEAVE => Raw::Left,
         WM_SETFOCUS => Raw::Focus(true),
         WM_KILLFOCUS => Raw::Focus(false),
@@ -346,6 +353,21 @@ pub struct UiLoop {
     scene: Option<Scene>,
     layout: Layout,
     scroll: f32,
+    /// What showed before, while it fades out.
+    old: Option<(Layout, f32)>,
+    stage: Stage,
+    /// The next frame is due with the display's next refresh.
+    animating: bool,
+    framed: Instant,
+    frame_timer: bool,
+    dpi: u32,
+    /// The part of the window that takes clicks, in pixels.
+    region: [i32; 4],
+    visible: bool,
+    /// The control under the pointer.
+    hot: Option<ControlId>,
+    /// The last [`IslandInput::Viewed`] sent.
+    viewed: Option<(u64, bool)>,
     shown_at: Option<Instant>,
     /// A high surrogate from `WM_CHAR`, waiting for its low half.
     surrogate: Option<u16>,
@@ -420,6 +442,16 @@ impl UiLoop {
                 scene: None,
                 layout: Layout::default(),
                 scroll: 0.0,
+                old: None,
+                stage: Stage::new(Instant::now()),
+                animating: false,
+                framed: Instant::now(),
+                frame_timer: false,
+                dpi: 96,
+                region: [0; 4],
+                visible: false,
+                hot: None,
+                viewed: None,
                 shown_at: None,
                 surrogate: None,
                 tracking_mouse: false,
@@ -444,17 +476,14 @@ impl UiLoop {
         handler.on_wake(Instant::now());
         self.pump(handler);
         while !handler.done() {
-            // SAFETY: `msg` is a valid out-pointer; no filter takes every message for this thread.
-            let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-            if got.0 <= 0 {
+            if !self.take_message(&mut msg) {
                 break;
             }
-            // SAFETY: `msg` came from GetMessageW on this thread.
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
             self.pump(handler);
+            if self.animating {
+                self.frame(handler);
+                self.set_wake_timer(handler.next_wake());
+            }
         }
         self.tray.remove(self.hwnd);
         // The composition target goes while its window is still there.
@@ -464,6 +493,32 @@ impl UiLoop {
         // SAFETY: no preconditions; ends any later GetMessageW on this thread.
         unsafe { PostQuitMessage(0) };
         UIA.with(|u| *u.borrow_mut() = None);
+    }
+
+    /// Dispatches what Windows has for this thread: between two frames everything that is there, and
+    /// at rest it sleeps until something comes. False ends the loop.
+    fn take_message(&mut self, msg: &mut MSG) -> bool {
+        if !self.animating {
+            // SAFETY: `msg` is a valid out-pointer; no filter takes every message for this thread.
+            if unsafe { GetMessageW(msg, None, 0, 0) }.0 <= 0 {
+                return false;
+            }
+            dispatch(msg);
+            return true;
+        }
+        // SAFETY: waits for the display's next refresh, and takes no arguments.
+        unsafe { DwmFlush() };
+        if let Some(early) = FRAME_LEAST.checked_sub(self.framed.elapsed()) {
+            std::thread::sleep(early);
+        }
+        // SAFETY: as above.
+        while unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                return false;
+            }
+            dispatch(msg);
+        }
+        true
     }
 
     /// Acts on everything recorded and queued, until nothing is left.
@@ -522,7 +577,9 @@ impl UiLoop {
                 let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_DORMANT) };
                 self.gfx = None;
                 self.text = None;
+                self.colors = None;
             }
+            Raw::Timer(TIMER_FRAME) => self.animating = true,
             Raw::Timer(_) => return true,
             Raw::Key { vk, repeat, at } => {
                 if let Some(key) = key_of(vk) {
@@ -548,15 +605,19 @@ impl UiLoop {
                 }
             }
             Raw::Click { x, y, at } => {
-                let scale = self.dpi() as f32 / 96.0;
-                let hit = self
-                    .layout
-                    .hit(x as f32 / scale, y as f32 / scale, self.scroll);
-                let input = hit.map_or(IslandInput::ClickBody, IslandInput::Control);
-                h.on_input(input, at);
+                // On its way out there is nothing left to press.
+                if self.scene.is_some() {
+                    let hit = self.hit(x, y);
+                    h.on_input(hit.map_or(IslandInput::ClickBody, IslandInput::Control), at);
+                }
             }
             Raw::Wheel(delta) => self.scroll_by(-delta as f32 / 120.0 * WHEEL_STEP, h),
-            Raw::Moved => {
+            Raw::Moved { x, y } => {
+                let hot = self.hit(x, y);
+                if hot != self.hot {
+                    self.hot = hot;
+                    self.animating = true;
+                }
                 if !self.tracking_mouse {
                     self.tracking_mouse = true;
                     let mut t = TRACKMOUSEEVENT {
@@ -568,11 +629,15 @@ impl UiLoop {
                     // SAFETY: `t` is fully initialised and valid for the call.
                     let _ = unsafe { TrackMouseEvent(&mut t) };
                     h.on_input(IslandInput::Pointer(true), now);
+                    self.open_steps(h);
                 }
             }
             Raw::Left => {
                 self.tracking_mouse = false;
+                self.hot = None;
+                self.animating |= self.visible;
                 h.on_input(IslandInput::Pointer(false), now);
+                self.open_steps(h);
             }
             Raw::Focus(focused) => {
                 if !focused {
@@ -590,7 +655,7 @@ impl UiLoop {
                 self.colors = None;
                 self.gfx = None;
                 self.tray.add_again(self.hwnd);
-                self.draw(h, false);
+                self.draw(h, false, false);
             }
             Raw::Quit => {}
         }
@@ -610,30 +675,22 @@ impl UiLoop {
                     .scene
                     .as_ref()
                     .is_some_and(|old| cards_changed(&old.view, &scene.view));
-                if new_state || new_text {
-                    self.scroll = 0.0;
-                }
                 self.anchor = anchor;
                 self.shared.update(&scene, new_state);
                 self.scene = Some(scene);
                 self.shown_at = Some(sent);
                 // SAFETY: the window belongs to this thread.
                 let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_DORMANT) };
-                self.draw(h, true);
+                self.draw(h, new_state || new_text, true);
             }
             Cmd::Hide => {
                 self.scene = None;
+                self.viewed = None;
+                self.hot = None;
                 self.shared.update(&Scene::default(), false);
-                // SAFETY: the window belongs to this thread.
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                    SetTimer(
-                        Some(self.hwnd),
-                        TIMER_DORMANT,
-                        DORMANT_AFTER.as_millis() as u32,
-                        None,
-                    );
-                }
+                self.old = Some((std::mem::take(&mut self.layout), self.scroll));
+                self.stage.leave(Instant::now());
+                self.frame(h);
             }
             Cmd::TakeFocus => {
                 self.set_activatable(true);
@@ -686,15 +743,15 @@ impl UiLoop {
         }
     }
 
-    fn dpi(&self) -> u32 {
+    fn monitor_dpi(&self) -> u32 {
         let (mut x, mut y) = (96, 96);
         // SAFETY: both out-pointers are valid; on failure they stay at the default.
         let _ = unsafe { GetDpiForMonitor(self.monitor(), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
         x
     }
 
-    /// The window's top-left corner in pixels.
-    fn origin(&self, width: i32, scale: f32, dpi: u32) -> (i32, i32) {
+    /// The window's top-left corner in pixels: the middle of the top edge of the monitor's work area.
+    fn origin(&self, width: i32) -> (i32, i32) {
         if let Some(o) = self.options.fixed_origin {
             return o;
         }
@@ -705,47 +762,56 @@ impl UiLoop {
         // SAFETY: `info` is valid and its size is set.
         let _ = unsafe { GetMonitorInfoW(self.monitor(), &mut info) };
         let work = info.rcWork;
-        let x = work.left + (work.right - work.left - width) / 2;
-        let mut y = work.top + (TOP_MARGIN * scale) as i32;
-        if let Anchor::MonitorOf(w) = self.anchor {
-            let mut r = RECT::default();
-            // SAFETY: `r` is valid for writing; a dead window fails and is skipped.
-            if unsafe { GetWindowRect(HWND(w.0 as *mut _), &mut r) }.is_ok()
-                && r.top - work.top < (TITLEBAR_ZONE * scale) as i32
-            {
-                // SAFETY: only reads a system metric.
-                let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, dpi) };
-                y = y.max(r.top + caption + (TITLEBAR_GAP * scale) as i32);
-            }
-        }
-        (x, y)
+        (work.left + (work.right - work.left - width) / 2, work.top)
     }
 
-    /// Lays out and paints the current scene, and moves the window to fit it. `reassert`: a new frame
-    /// also puts the island back on top. Only the frame's report tells the app it was seen.
-    fn draw(&mut self, h: &mut dyn IslandHandler, reassert: bool) {
-        let Some(scene) = self.scene.clone() else {
+    /// The control at a point of the window, in pixels.
+    fn hit(&self, x: i32, y: i32) -> Option<ControlId> {
+        let scale = self.dpi as f32 / 96.0;
+        let left = (CANVAS_W - self.layout.width) / 2.0;
+        self.layout
+            .hit(x as f32 / scale - left, y as f32 / scale, self.scroll)
+    }
+
+    /// A running task is one line until the pointer is on it.
+    fn open_steps(&mut self, h: &mut dyn IslandHandler) {
+        if matches!(
+            self.scene.as_ref().map(|s| &s.view),
+            Some(View::Progress { .. })
+        ) {
+            self.draw(h, true, false);
+        }
+    }
+
+    /// Lays out the current scene and starts towards it. `fresh`: it is another view, so it starts at
+    /// its top and fades in where the old one fades out. `reassert` also puts the island back on top.
+    fn draw(&mut self, h: &mut dyn IslandHandler, fresh: bool, reassert: bool) {
+        let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let dpi = self.dpi();
-        let scale = dpi as f32 / 96.0;
-        let w = (WIDTH * scale).ceil() as i32;
-        if self.gfx.as_ref().is_some_and(|g| g.dpi != dpi) {
-            self.gfx = None;
-        }
         if self.text.is_none() {
             self.text = Type::new().ok();
         }
         let Some(text) = self.text.as_mut() else {
             return;
         };
-        self.layout = layout::layout(&scene, text);
+        let next = layout::layout(scene, self.tracking_mouse, text);
+        // The first words said bring a header with them.
+        let fresh = fresh || next.header.is_empty() != self.layout.header.is_empty();
+        let last = std::mem::replace(&mut self.layout, next);
+        if fresh {
+            if last.width > 0.0 {
+                self.old = Some((last, self.scroll));
+            }
+            self.scroll = 0.0;
+        }
         if self.layout.follow_end {
             self.scroll = self.layout.max_scroll();
         }
         self.scroll = self.scroll.clamp(0.0, self.layout.max_scroll());
-        let height = (self.layout.height * scale).ceil() as i32;
-        let (x, y) = self.origin(w, scale, dpi);
+        self.dpi = self.monitor_dpi();
+        let (w, height) = self.canvas();
+        let (x, y) = self.origin(w);
         // SAFETY: the window belongs to this thread, and this flag keeps it from activating.
         let _ = unsafe {
             SetWindowPos(
@@ -758,39 +824,170 @@ impl UiLoop {
                 SWP_NOACTIVATE,
             )
         };
-        if self.gfx.is_none() {
-            let full = (HEIGHT_MAX * scale).ceil() as u32;
-            self.gfx = Gfx::new(self.hwnd, w as u32, full, dpi).ok();
+        self.load_look();
+        self.stage.aim(&self.layout, fresh, Instant::now());
+        self.frame(h);
+    }
+
+    /// The window's size in pixels: room for the largest island, which moves inside it.
+    fn canvas(&self) -> (i32, i32) {
+        let scale = self.dpi as f32 / 96.0;
+        (
+            (CANVAS_W * scale).ceil() as i32,
+            (CANVAS_H * scale).ceil() as i32,
+        )
+    }
+
+    fn load_look(&mut self) -> Palette {
+        if self.colors.is_none() {
+            self.stage.set_reduced(draw::reduced_motion());
         }
-        let colors = *self.colors.get_or_insert_with(draw::palette);
-        let (Some(g), Some(t)) = (self.gfx.as_ref(), self.text.as_ref()) else {
+        *self.colors.get_or_insert_with(draw::palette)
+    }
+
+    /// Moves everything on to now, presents it and says when the next frame is due. Only a frame that
+    /// shows the whole view tells the app it was seen.
+    fn frame(&mut self, h: &mut dyn IslandHandler) {
+        let now = Instant::now();
+        self.framed = now;
+        self.animating = false;
+        self.stage.step(now);
+        if self.stage.gone(now) {
+            self.went_away();
             return;
-        };
-        let (l, scroll) = (&self.layout, self.scroll);
-        if g.frame(|dc| draw::paint(dc, t, l, scroll, &colors))
-            .is_err()
-        {
-            // A lost device: the next frame makes a new one.
+        }
+        if self.stage.old_gone(now) {
+            self.old = None;
+        }
+        if !self.present(now) {
+            // A lost device: the next thing to show makes a new one.
             self.gfx = None;
             return;
         }
-        // Up only now: before its frame the window would take clicks on nothing, or show the last
-        // card that was on it.
-        // SAFETY: the window belongs to this thread, and this show cannot activate it.
-        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+        match self.stage.next(now) {
+            Next::Now => self.animating = true,
+            Next::At(at) => {
+                let ms = at.saturating_duration_since(now).as_millis() as u32;
+                // SAFETY: the window belongs to this thread; no callback, so WM_TIMER is posted.
+                unsafe { SetTimer(Some(self.hwnd), TIMER_FRAME, ms.max(1), None) };
+                self.frame_timer = true;
+            }
+            Next::Never => self.stop_frames(),
+        }
+        let Some(version) = self.scene.as_ref().map(|s| s.version) else {
+            return;
+        };
+        let seen = (version, self.layout.at_end(self.scroll));
+        if self.stage.readable(now) && self.viewed != Some(seen) {
+            self.viewed = Some(seen);
+            let (version, at_end) = seen;
+            h.on_input(IslandInput::Viewed { version, at_end }, Instant::now());
+        }
+    }
+
+    fn stop_frames(&mut self) {
+        if self.frame_timer {
+            self.frame_timer = false;
+            // SAFETY: the window belongs to this thread.
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FRAME) };
+        }
+    }
+
+    fn went_away(&mut self) {
+        self.stop_frames();
+        self.old = None;
+        self.visible = false;
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            SetTimer(
+                Some(self.hwnd),
+                TIMER_DORMANT,
+                DORMANT_AFTER.as_millis() as u32,
+                None,
+            );
+        }
+    }
+
+    /// Whether a frame for `now` is on the window.
+    fn present(&mut self, now: Instant) -> bool {
+        let colors = self.load_look();
+        let pose = self.stage.pose(now);
+        if self.gfx.as_ref().is_some_and(|g| g.dpi != self.dpi) {
+            self.gfx = None;
+        }
+        if self.gfx.is_none() {
+            let (w, height) = self.canvas();
+            self.gfx = Gfx::new(self.hwnd, w as u32, height as u32, self.dpi).ok();
+        }
+        let (Some(g), Some(t)) = (self.gfx.as_ref(), self.text.as_ref()) else {
+            return false;
+        };
+        let frame = Frame {
+            now: Content {
+                layout: &self.layout,
+                scroll: self.scroll,
+            },
+            old: self.old.as_ref().map(|(layout, scroll)| Content {
+                layout,
+                scroll: *scroll,
+            }),
+            pose: &pose,
+            hot: self.hot,
+        };
+        if g.frame(
+            (CANVAS_W / 2.0, pose.width / 2.0 + 1.0, pose.height + 1.0),
+            |dc| draw::paint(dc, t, &frame, &colors),
+        )
+        .is_err()
+        {
+            return false;
+        }
         self.overlay.frames.fetch_add(1, Ordering::Relaxed);
+        self.set_region(pose.width, pose.height);
+        if !self.visible {
+            self.visible = true;
+            // Up only now: before its frame the window would show the last card that was on it.
+            // SAFETY: the window belongs to this thread, and this show cannot activate it.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+        }
         if let Some(sent) = self.shown_at.take() {
             self.overlay
                 .last_frame_us
                 .store(sent.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
-        h.on_input(
-            IslandInput::Viewed {
-                version: scene.version,
-                at_end: self.layout.at_end(self.scroll),
-            },
-            Instant::now(),
+        true
+    }
+
+    /// Cuts the window down to the island, so a click beside it reaches what is there: as large as it
+    /// is now or is going to be.
+    fn set_region(&mut self, width: f32, height: f32) {
+        let scale = self.dpi as f32 / 96.0;
+        let (w, h) = (
+            width.max(self.layout.width).min(CANVAS_W),
+            height.max(self.layout.height).min(CANVAS_H),
         );
+        let left = (CANVAS_W - w) / 2.0;
+        let region = [
+            (left * scale).floor() as i32,
+            0,
+            ((left + w) * scale).ceil() as i32,
+            (h * scale).ceil() as i32,
+        ];
+        if region == self.region {
+            return;
+        }
+        let [l, t, r, b] = region;
+        // SAFETY: the window belongs to this thread. It owns the region once set, and a region it did
+        // not take is still this function's to free.
+        unsafe {
+            let shape = CreateRectRgn(l, t, r, b);
+            if SetWindowRgn(self.hwnd, Some(shape), false) == 0 {
+                let _ = DeleteObject(shape.into());
+            } else {
+                self.region = region;
+            }
+        }
     }
 
     fn scroll_key(&mut self, key: Key, h: &mut dyn IslandHandler) {
@@ -813,7 +1010,7 @@ impl UiLoop {
         let to = (self.scroll + by).clamp(0.0, self.layout.max_scroll());
         if to != self.scroll {
             self.scroll = to;
-            self.draw(h, false);
+            self.frame(h);
         }
     }
 
@@ -833,6 +1030,14 @@ impl UiLoop {
                 char::from_u32(u32::from(unit)).filter(|c| !c.is_control())
             }
         }
+    }
+}
+
+fn dispatch(msg: &MSG) {
+    // SAFETY: `msg` came from this thread's own queue.
+    unsafe {
+        let _ = TranslateMessage(msg);
+        DispatchMessageW(msg);
     }
 }
 
