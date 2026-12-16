@@ -76,6 +76,8 @@ release may change behaviour when its entry says so.
 
 ### Changed
 
+- "Make it fullscreen" fills the screen with the video, not only with the window. "Second screen only", "laptop only" and
+  "set the volume to 30" work as said.
 - Cay won't type a command that could delete or change things into a terminal; that is refused, with no card to confirm.
 - The rules router leaves any double reading to the model instead of picking the pattern with more
   fixed words, and ignores carrier words such as "please" and "zara" around a command.

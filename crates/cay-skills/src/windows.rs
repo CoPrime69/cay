@@ -220,6 +220,13 @@ pub fn parse(text: &str) -> Option<Vec<Spot>> {
     for clause in all.split(|t| *t == Token::Break) {
         read_clause(clause, &mut spots)?;
     }
+    // "Make it fullscreen" is about what plays in the window; "maximise it" is about the window.
+    let unnamed = |s: &Spot| s.app.as_deref().is_none_or(|a| a == "this");
+    let fills = |s: &Spot| s.part == Some(FULL) && s.screen.is_none();
+    let lone = matches!(&spots[..], [s] if unnamed(s) && fills(s));
+    if lone && !lower.contains("window") && !lower.contains("maximi") {
+        return None;
+    }
     // One window cannot share by itself.
     let alone = shares && spots.len() == 1;
     (!spots.is_empty() && !alone).then_some(spots)

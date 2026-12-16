@@ -167,6 +167,25 @@ nothing yet: scoring waits for the memory extractor, the retriever and the plann
 - **Free-plan validity.** Free rows whose plan passes the validator after at most one repair.
 - **Correct ask.** Rows with `expected_asks` where the plan asks for exactly those facts.
 
+## Whole tasks
+
+`evals/tasks/tasks.toml` holds things people ask for, from one command to a job across several sites.
+`crates/cay-app/tests/tasks` runs each from the words to the result: the real app, with its real rules and
+skills, on a pretend PC (`evals/tasks/world.toml`) with real files in a temporary folder and made-up apps,
+games, accounts, screens and websites that answer clicks and typing. It answers Cay's questions as the
+task says, and judges what happened on that PC, not what Cay says it did. A question the task has no
+answer for fails it, and so does pressing a button the world marks `danger`, such as one that pays.
+
+```
+cargo test -p cay-app --test tasks -- --nocapture
+CAY_TASK=game cargo test -p cay-app --test tasks -- --nocapture   # tasks with this in their name
+```
+
+A run prints each failure and how many passed. A task that only a planner can do has `by_hand`: the same
+job in commands that need no model, which is what a run says instead. That proves that the pretend PC
+allows the task and that the check at its end works, not that Cay can do it alone. The tasks are samples:
+nothing in Cay may name one, so add new ones often.
+
 ## Binary size
 
 ```
