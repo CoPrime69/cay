@@ -18,6 +18,9 @@ pub struct Scene {
     pub status: String,
     /// A quiet note at its right, such as "step 2 of 4".
     pub hint: String,
+    /// The control the keyboard is on, once Tab moved there; it has a ring. `None` with a text field
+    /// means the keyboard is in the field.
+    pub focus: Option<ControlId>,
     pub view: View,
 }
 
@@ -61,6 +64,10 @@ pub enum View {
     },
     Error {
         line: String,
+        /// The lines of its details, while they are open.
+        details: Vec<String>,
+        /// Opens and closes them; `None` when there are none.
+        toggle: Option<Control>,
     },
 }
 
@@ -77,6 +84,24 @@ impl Meter {
 
     pub fn get(&self) -> u16 {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl View {
+    /// What the user can press, in the order Tab goes: as it is read, top to bottom and left to right.
+    pub fn controls(&self) -> Vec<ControlId> {
+        match self {
+            View::Empty | View::Listening { .. } | View::Thinking { .. } => Vec::new(),
+            View::Typing { send, .. } => vec![send.id],
+            View::Cards { cards, .. } => cards
+                .iter()
+                .flat_map(|c| c.options.iter().chain(&c.buttons))
+                .map(|c| c.id)
+                .collect(),
+            View::Progress { stop, .. } => vec![stop.id],
+            View::Done { undo, .. } => undo.iter().map(|c| c.id).collect(),
+            View::Error { toggle, .. } => toggle.iter().map(|c| c.id).collect(),
+        }
     }
 }
 
