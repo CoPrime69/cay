@@ -14,6 +14,8 @@ pub(super) enum Line {
         account: Option<String>,
     },
     Search(String),
+    /// A command Cay's own rules or another goal take.
+    Do(String),
     Here,
     Wait,
     Ask(String),
@@ -93,6 +95,7 @@ fn line(s: &str) -> Option<Line> {
             })
         }
         "search" => Some(Line::Search(text()?)),
+        "do" => Some(Line::Do(text()?)),
         "ask" => Some(Line::Ask(text()?)),
         "done" => Some(Line::Done(text()?)),
         _ => None,

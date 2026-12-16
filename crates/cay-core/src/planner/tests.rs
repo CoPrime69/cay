@@ -151,6 +151,43 @@ fn an_address_the_user_never_said_is_not_searched_for() {
 }
 
 #[test]
+fn commands_are_handed_back_before_a_screen_is_shown_and_never_after() {
+    let commands = [
+        "do \"volume 30\"\ndo \"mail me@example.test\"",
+        "ask \"which?\"",
+    ];
+    let goal = goal("make it quieter");
+    let go = |mind: &Scripted| {
+        drive(
+            &goal,
+            Setup::new(links(&["A"])),
+            TaskKind::Loop,
+            |e, r, _, s| {
+                let p = Planner::new(mind, mind, &goal.transcript, r.cancel.clone());
+                let mut p = p.handing(&["set volume to 30".into()]);
+                e.run_goal(r, s, &mut p);
+            },
+        )
+        .0
+    };
+    let mind = Scripted::new(&commands);
+    let r = go(&mind);
+    assert_eq!(r.told, ["volume 30"], "and no address the user never said");
+    assert_eq!(r.state, Some(TaskState::Done));
+    assert_eq!(mind.asked().len(), 1);
+
+    let mind = Scripted::new(&["here", commands[0], commands[0], commands[0]]);
+    let r = go(&mind);
+    assert!(r.told.is_empty(), "{:?}", r.told);
+    assert_eq!(r.asked, ["I couldn't work out the next step."]);
+
+    // One that may not hand back reads nothing in it.
+    let mind = Scripted::new(&commands);
+    let (r, ..) = run("make it quieter", links(&["A"]), &mind, &mind);
+    assert!(r.told.is_empty(), "{:?}", r.told);
+}
+
+#[test]
 fn a_page_cannot_choose_what_opens() {
     let evil = "open \"secret-42.evil.example\"";
     let planner = Scripted::new(&[

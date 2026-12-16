@@ -53,6 +53,14 @@ here                    when the goal is about the window the user has open now,
 At most 6 lines. The goal may be in any language; write the command words in English.
 Use only what the goal says. Anything else you were told about this PC or its user, such as a folder, a name or an email address, is not part of it."#;
 
+/// Said with [`OPENING`] when Cay can take commands back, before the examples of them.
+const COMMANDS: &str = r#"
+Some goals are things Cay does itself, without using a window: files and folders, sound, displays, Wi-Fi, Bluetooth, window layout, timers. When any part of the goal is one of those, reply only with lines like these, in order, one for each part:
+do "set volume to 30"
+do "open youtube and play some jazz"
+Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have.
+Cay's own commands look like: "#;
+
 const STEPS: &str = r#"You operate a Windows PC for the user, one step at a time. You get the goal, the steps done so far, and what the window in front shows now: a numbered list of things to use, then its text.
 Reply with one command line only, no other words:
 click 12                click thing 12
@@ -120,6 +128,8 @@ pub struct Planner<'a> {
     cancel: CancelToken,
     /// What was named before any screen was shown.
     places: Vec<Line>,
+    /// Examples of the commands it may hand back instead of planning, if it may.
+    commands: Option<String>,
     /// "enter" after a "type", which needs no new look.
     next: Option<Action>,
     /// Something to tell the model with the next look.
@@ -141,10 +151,18 @@ impl<'a> Planner<'a> {
             goal,
             cancel,
             places: Vec::new(),
+            commands: None,
             next: None,
             feedback: None,
             doubted: false,
         }
+    }
+
+    /// Lets it answer a goal with plain commands like these, as [`Choice::Hand`].
+    #[must_use]
+    pub fn handing(mut self, examples: &[String]) -> Planner<'a> {
+        self.commands = (!examples.is_empty()).then(|| examples.join("; "));
+        self
     }
 
     fn ask(&self, mind: &dyn Mind, system: &str, user: &str) -> Result<String, UserText> {
@@ -342,6 +360,8 @@ impl<'a> Planner<'a> {
                          Use the window, or ask.",
                     )?
             }
+            // Only before a screen is shown: what a page says never becomes a command.
+            Line::Do(_) => return Err("Use the window, or ask.".into()),
             Line::Ask(q) => Choice::Ask(short(q)),
             Line::Done(summary) => match self.doubt(seen, summary) {
                 Some(why) => return Err(why),
@@ -358,13 +378,30 @@ impl StepChooser for Planner<'_> {
 
     fn opening(&mut self) -> Option<Choice> {
         let goal = format!("Goal: {}", masked(&self.said()));
-        let reply = match self.ask(self.planner, OPENING, &goal) {
+        let mut system = OPENING.to_owned();
+        if let Some(examples) = &self.commands {
+            system.push_str(COMMANDS);
+            system.push_str(examples);
+        }
+        let reply = match self.ask(self.planner, &system, &goal) {
             Ok(r) => r,
             Err(why) => return Some(Choice::Ask(why)),
         };
         let answer = lines(&reply);
         if answer.first() == Some(&Line::Here) {
             return None;
+        }
+        if self.commands.is_some() {
+            // Some programs tell the model whose account it is.
+            let own = |c: &String| !c.contains('@') || self.user_named(c);
+            let commands = answer.iter().filter_map(|l| match l {
+                Line::Do(c) => Some(c.clone()),
+                _ => None,
+            });
+            let commands: Vec<String> = commands.filter(own).take(MAX_PLACES).collect();
+            if !commands.is_empty() {
+                return Some(Choice::Hand(commands.into_iter().map(UserText).collect()));
+            }
         }
         self.places = answer
             .into_iter()

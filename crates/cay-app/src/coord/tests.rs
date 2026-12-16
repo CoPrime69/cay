@@ -1763,6 +1763,18 @@ fn a_line_the_rules_miss_is_a_goal_that_ends_with_the_planners_summary() {
 }
 
 #[test]
+fn a_planner_hands_back_what_cay_does_itself_and_only_once() {
+    let hand = "do \"set volume to 30\"\ndo \"find my bill\"";
+    // The second command is no rule's, so it is planned, and may not be handed back again.
+    let (mut h, mind) = planning(&[hand, "do \"find my bill\"", "done \"Found it\"", "yes"]);
+    h.line("make it quieter and then find my bill for me please");
+    h.until("done", |e| done_line(e) == Some("Found it"));
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 4);
+    assert_eq!(h.f.audio.state().volume, 30);
+    assert!(h.c.tasks.is_empty());
+}
+
+#[test]
 fn only_the_users_own_words_reach_the_planner() {
     let (mut h, mind) = planning(&["here"]);
     let now = h.now;

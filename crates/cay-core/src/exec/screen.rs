@@ -83,6 +83,8 @@ pub enum Choice {
     Done,
     /// The same, with what to tell the user.
     Finished(UserText),
+    /// The goal is these commands, for Cay to run in order. Only ever an opening.
+    Hand(Vec<UserText>),
     /// It isn't sure, and says why.
     Ask(UserText),
 }
@@ -168,6 +170,13 @@ impl Executor<'_> {
                     continue;
                 }
                 Some(Choice::Ask(why)) => break End::Asked(why),
+                Some(Choice::Hand(commands)) => {
+                    self.send(TaskEvent::Commands {
+                        task: run.id,
+                        commands,
+                    });
+                    break End::Done;
+                }
                 _ => {}
             }
             let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
@@ -207,7 +216,7 @@ impl Executor<'_> {
                 },
             };
             let action = match chooser.choose(&seen) {
-                Choice::Done => break End::Done,
+                Choice::Done | Choice::Hand(_) => break End::Done,
                 Choice::Finished(line) => {
                     self.send(TaskEvent::Told { task: run.id, line });
                     break End::Done;

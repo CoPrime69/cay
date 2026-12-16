@@ -92,6 +92,11 @@ pub enum TaskEvent {
     },
     /// What a goal is about to do, for the island.
     Doing { task: TaskId, title: UserText },
+    /// The goal comes down to these commands, to run once this task is done.
+    Commands {
+        task: TaskId,
+        commands: Vec<UserText>,
+    },
     /// What a goal has to say at its end, such as the answer it was asked for.
     Told { task: TaskId, line: UserText },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.

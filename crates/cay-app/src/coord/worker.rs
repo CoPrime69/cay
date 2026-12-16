@@ -28,7 +28,8 @@ const UNDO_LIMIT: Duration = Duration::from_secs(30);
 pub(super) enum Job {
     Plan(Plan),
     /// What the user asked for, which a planner works out step by step.
-    Goal(Plan, Arc<Minds>),
+    /// With examples of the commands it may hand back; none, and it may not.
+    Goal(Plan, Arc<Minds>, Vec<String>),
     /// Steps to undo, from the last.
     Undo(Vec<Undo>),
 }
@@ -76,7 +77,7 @@ pub(super) fn spawn(s: Spawn) {
 
 fn run(s: Spawn) {
     match s.job {
-        Job::Plan(ref plan) | Job::Goal(ref plan, _) => {
+        Job::Plan(ref plan) | Job::Goal(ref plan, ..) => {
             let exec = Executor {
                 reg: &s.registry,
                 platform: &s.platform,
@@ -95,9 +96,10 @@ fn run(s: Spawn) {
                 cancel: s.cancel.clone(),
                 start: s.step,
             };
-            if let Job::Goal(_, minds) = &s.job {
+            if let Job::Goal(_, minds, examples) = &s.job {
                 let (goal, cancel) = (&plan.transcript, s.cancel.clone());
-                let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel);
+                let mut planner =
+                    Planner::new(&*minds.planner, &*minds.checker, goal, cancel).handing(examples);
                 return exec.run_goal(&run, &s.screens, &mut planner);
             }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());
