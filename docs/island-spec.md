@@ -543,6 +543,12 @@ through the rest, which can be skipped.
    {component}: {n} MB left" with its progress. Then the hotkey and the island start. Three example
    commands; the tray icon pointed out; a "Cay starts with Windows" toggle, on by default.
 
+**Built so far:** screens 1 to 5 and 9, at 640 × 520. Customise offers the graphics card's models and speech,
+each on or off. Screen 5 has the microphone, "I speak only English to Cay" and cloud speech, without the test.
+Speech isn't in Recommended on a PC without a usable GPU yet; Customise adds it, marked slower. Someone whose
+models are already here goes straight to Cay. The screen says when a shortcut is another app's. Settings, Models
+has a button for whatever is missing later on.
+
 First run never asks for a password, never pre-selects a paid or public action, and writes nothing
 until a screen is completed. Re-running it is a settings button.
 
@@ -751,7 +757,6 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_agents_on` | Let coding agents use Cay |
 | `set_agents_detail` | A coding agent on this PC can ask Cay to do a task. Cay still asks you before anything it would ask you about. Default: off |
 | `set_models_about` | What Cay runs on this PC to understand you. |
-| `set_models_fetch` | To download what is missing, run cay doctor --fetch-models in a terminal. |
 | `set_installed` | installed |
 | `set_missing` | not installed |
 | `part_small_router` | Small router |
@@ -769,6 +774,53 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_source_detail` | github.com/CoPrime69/cay |
 | `set_data` | Cay's data folder |
 | `set_data_detail` | Your settings, routines and models |
+| `tray_setup` | Finish setting up Cay |
+| `set_key_held` | Another app uses this shortcut. Change it here, or close that app. |
+| `set_download_button` | Download what is missing |
+| `setup_title` | Set up Cay |
+| `setup_welcome` | Meet Cay, your personal agent for Windows. |
+| `setup_what` | Press a key, say what you want done, and Cay does it on your PC. |
+| `setup_private` | Cay runs entirely on this PC. Nothing you say or see leaves it unless you turn on cloud speech. |
+| `setup_start` | Get started |
+| `setup_next` | Next |
+| `setup_back` | Back |
+| `setup_finish` | Finish |
+| `setup_pc` | Your PC |
+| `setup_gpu_detail` | {size} of video memory. Cay runs its models here, so it answers quickly. |
+| `setup_no_gpu` | No graphics card Cay can use |
+| `setup_no_gpu_detail` | Cay understands what you type with the processor, which is slower. To speak to it, add the speech model or turn on cloud speech in the next steps. |
+| `setup_size` | About {size} to download |
+| `setup_picked` | Picked for your PC. Downloads resume if the network drops, and every file is checked. |
+| `setup_customise` | Customise |
+| `setup_download` | Download |
+| `setup_retry` | Try again |
+| `setup_needed` | The basics |
+| `setup_needed_detail` | Understands commands on the processor, {size} |
+| `setup_needed_end` | needed |
+| `setup_graphics` | Faster on the graphics card |
+| `setup_graphics_detail` | A bigger model that understands more, {size} |
+| `setup_speech` | Speech |
+| `setup_speech_detail` | Turns English and Hinglish into text, {size} |
+| `setup_speech_slow` | Turns English and Hinglish into text, {size}. Slower on this PC, since it runs on the processor. |
+| `setup_cuda` | The graphics engine includes NVIDIA's CUDA runtime, under NVIDIA's CUDA EULA. |
+| `setup_downloading` | Downloading |
+| `setup_go_on` | You can go on while this runs. |
+| `setup_starting` | Looking at what is here |
+| `setup_progress` | {got} of {all} |
+| `setup_checking` | Checking and unpacking |
+| `setup_failed` | A download didn't finish |
+| `setup_here` | Everything is here |
+| `setup_here_detail` | Every file arrived and was checked. |
+| `setup_almost` | Almost there |
+| `setup_waiting` | Waiting for the download: {left} left |
+| `setup_waiting_detail` | The hotkey and the island start as soon as this finishes. You can keep using your PC. |
+| `setup_not_started` | The download has not started |
+| `setup_ready` | You're ready. |
+| `setup_try_say` | After you finish, hold the key and say "Mute Discord": |
+| `setup_try_type` | After you finish, tap the key and type "Mute Discord": |
+| `setup_tray` | Cay's icon is in the tray, at the right of the taskbar. Settings is there too. |
+| `setup_started` | Cay is ready. Hold {keys} to talk, tap it to type. |
+| `setup_autostart_detail` | Cay waits in the tray after you sign in. You can change this in Settings. |
 
 ### Strings still to be given a key
 
@@ -783,7 +835,7 @@ island's copy is checked.
   "Chrome not connected".
 - Elevation: "Cay is running as administrator; Chrome can't reach it and typing into normal apps may
   fail. Restart it normally?", shown once if `cay.exe` itself starts elevated, with an offer to relaunch.
-- First run and panels: their screen text, which is outside the table.
+- Panels, and the first run's screens that aren't built: their screen text, which is outside the table.
 
 ## Acceptance checklist
 

@@ -20,7 +20,7 @@ fn main() -> std::process::ExitCode {
     use cay_app::args::Options;
     use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
-    use cay_app::install::{Layout, Manifest};
+    use cay_app::install::{Installed, Layout, Manifest};
     use cay_app::island::UiEvent;
     use cay_app::memory::Store;
     use cay_app::prefs;
@@ -69,6 +69,12 @@ fn main() -> std::process::ExitCode {
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
     let layout = Layout::resolve(options.data_dir);
+    // Someone whose models are here already has nothing to set up.
+    let locked = match (options.setup_done, &layout) {
+        (Some(done), _) => !done,
+        (None, Some(l)) => !Installed::scan(l, &Manifest::shipped()).can_route(),
+        (None, None) => false,
+    };
     let (memory, line) = Store::open(
         layout.as_ref().map(|l| l.root.as_path()),
         options.projects.map(|p| p.display().to_string()),
@@ -94,6 +100,7 @@ fn main() -> std::process::ExitCode {
         stop: options.stop,
         mic: options.mic,
         switches: options.switches,
+        locked,
         data: layout.as_ref().map(|l| l.root.clone()),
         models: layout.map(|layout| ModelSetup {
             layout,

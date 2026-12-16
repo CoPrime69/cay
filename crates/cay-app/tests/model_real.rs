@@ -101,6 +101,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
             wake: Box::new(|| {}),
         },
         commands,
+        locked: false,
         own_windows: Vec::new(),
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,

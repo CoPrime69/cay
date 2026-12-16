@@ -1383,6 +1383,11 @@ The island is built in three layers, so its look can change without touching wha
   which writes one line of `settings.toml` and leaves the rest as the user wrote it; a flag counts over the
   file for that run, and a file that can't be read is neither used nor overwritten. The field is Windows' own
   edit control, and what is typed in it leaves as a `Secret`.
+- **First run.** `coord::setup` keeps Cay locked: no hotkey is registered, and the tray leads only to the
+  setup window, which is Settings' window with `settings::setup`'s screens. Locked means `setup_done = false` in
+  `settings.toml`, written when the download starts, or no such line and no model that can run. Downloads are
+  `doctor`'s own, on one thread that reports twice a second, so `cay doctor --fetch-models` and the window
+  resume each other's files.
 - **Not here yet.** A live waveform, sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
