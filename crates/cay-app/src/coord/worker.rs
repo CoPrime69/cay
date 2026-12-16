@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::TaskProvenance;
 use cay_core::exec::step::{Executor, TaskEvent, TaskRun, WorkerCmd};
+use cay_core::planner::Planner;
 use cay_core::sched::SchedCmd;
+use cay_core::screen::Screens;
 use cay_core::skills::SkillRegistry;
 use cay_platform::{Platform, WindowId};
 use cay_skill_api::ids::{SkillId, TaskId};
@@ -17,12 +19,16 @@ use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, SkillError, UndoRecord};
 use cay_skill_api::text::UserText;
 
+use crate::planner::Minds;
+
 /// How long an undo may take.
 const UNDO_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(super) enum Job {
     Plan(Plan),
+    /// What the user asked for, which a planner works out step by step.
+    Goal(Plan, Arc<Minds>),
     /// Steps to undo, from the last.
     Undo(Vec<Undo>),
 }
@@ -52,6 +58,7 @@ pub(super) struct Spawn {
     pub job: Job,
     pub platform: Arc<Platform>,
     pub registry: Arc<SkillRegistry>,
+    pub screens: Arc<Screens>,
     pub memory: Arc<dyn MemoryView>,
     pub preview: Arc<AtomicBool>,
     pub target: Option<WindowId>,
@@ -69,7 +76,7 @@ pub(super) fn spawn(s: Spawn) {
 
 fn run(s: Spawn) {
     match s.job {
-        Job::Plan(ref plan) => {
+        Job::Plan(ref plan) | Job::Goal(ref plan, _) => {
             let exec = Executor {
                 reg: &s.registry,
                 platform: &s.platform,
@@ -88,6 +95,11 @@ fn run(s: Spawn) {
                 cancel: s.cancel.clone(),
                 start: s.step,
             };
+            if let Job::Goal(_, minds) = &s.job {
+                let (goal, cancel) = (&plan.transcript, s.cancel.clone());
+                let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel);
+                return exec.run_goal(&run, &s.screens, &mut planner);
+            }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());
             exec.run_task(&run, &mut prov);
         }

@@ -7,7 +7,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cay_platform::{Element as RawElement, Key, Mods, PlatformError};
-use cay_skill_api::args::{ArgValue, Args};
+use cay_skill_api::args::{ArgProvenance, ArgValue, Args};
 use cay_skill_api::card::Fingerprint;
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{ElemId, ListVersion, ShortId, TabId};
@@ -289,7 +289,19 @@ impl Skill for ScreenStep {
                 return Ok(refuse("I never type into a password field."));
             }
         }
-        let seen = looked_at(ctx, &act, element.as_ref(), &read);
+        let mut seen = looked_at(ctx, &act, element.as_ref(), &read);
+        // The user's own words in a search box are as plain as Enter there. A page's, or a model's, are
+        // not: the box may be where another site reads them, so they are shown first.
+        let own_words = args.0.iter().any(|(name, a)| {
+            name.starts_with("text") && matches!(a.prov(), ArgProvenance::Transcript(_))
+        });
+        if matches!(act, Act::Type(_))
+            && own_words
+            && element.as_ref().is_some_and(|e| e.hints.search)
+            && let Some(form) = &mut seen.form
+        {
+            form.enter_lands_in = Some(EnterBox::Search);
+        }
         let class = classify(&seen.element, seen.form.as_ref());
         let chat = read_chat(&read.raw, None);
         let filled = filled_boxes(&read.raw);
@@ -390,6 +402,8 @@ impl Skill for ScreenStep {
         });
         let until = Instant::now() + READ_BACK;
         loop {
+            // Judged by when a read began: a long page's can take longer than all the waiting.
+            let last = Instant::now() >= until;
             let read = match self.screens.read(ctx) {
                 Ok(read) => read,
                 Err(_) if sent => {
@@ -404,7 +418,7 @@ impl Skill for ScreenStep {
             let box_gone = chat.is_none();
             let in_box = chat.is_some_and(|c| !c.compose_text.trim().is_empty());
             let settled = if sent { !in_box } else { changed };
-            if settled || Instant::now() >= until {
+            if settled || last {
                 self.screens.with(ctx.task, |s| {
                     s.current = Some(read);
                     s.fresh = true;

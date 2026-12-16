@@ -13,6 +13,7 @@ pub mod install;
 pub mod island;
 pub mod keys;
 pub mod memory;
+pub mod planner;
 pub mod prefs;
 pub mod routines;
 pub mod settings;

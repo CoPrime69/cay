@@ -9,6 +9,7 @@ side_effect = "runtime"
 locks       = ["input"]
 needs_foreground = true
 languages   = ["en", "hi-Latn"]
+timeout_ms  = 15000                 # a planner's reads of a long page are slow
 
 [verify]
 kind = "custom"   # a re-read of the list shows the change

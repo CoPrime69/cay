@@ -157,6 +157,7 @@ impl Coord {
     ) -> Option<String> {
         let touched = |id: &SkillId| id.0.starts_with("memory.");
         match job? {
+            Job::Goal(..) => None,
             Job::Undo(all) => {
                 if all.iter().any(|u| touched(&u.skill)) {
                     self.refresh_names();
