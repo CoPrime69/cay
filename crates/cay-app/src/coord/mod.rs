@@ -5,6 +5,7 @@
 
 mod agents;
 mod capture;
+mod chains;
 mod early;
 pub mod models;
 mod routines;
@@ -39,16 +40,18 @@ use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
 use cay_skill_api::plan::Plan;
-use cay_skill_api::skill::{CancelToken, MemoryView, PreviewLine, UndoRecord, Verified};
+use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
 use self::capture::{Capture, Captured, FromMic};
+use self::chains::{Chains, own_plan};
 use self::early::{Ahead, Early};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
 use crate::agents::{Asked, Server, Stand};
+use crate::chains::parse as chain_said;
 use crate::cloud::{self, Refused};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::routines::parse as routine_said;
@@ -107,6 +110,9 @@ enum By {
     Agent(u32),
     /// The routine that is running.
     Routine,
+    /// A step of this line of joined commands. `alone`: the line has waited for something, so the
+    /// user may not be looking.
+    Chain { id: u32, alone: bool },
 }
 
 /// A command the model thread is routing: the window it was given over, and who gave it.
@@ -135,6 +141,8 @@ struct Running {
     target: Option<WindowId>,
     /// The sentence for a failed step.
     why: Option<UserText>,
+    /// What it needs the user to pick, and the plan line that asked.
+    choice: Option<(usize, Choice)>,
     /// The line for a verify that could not confirm.
     unsure: Option<UserText>,
     undo: Option<(SkillId, UndoRecord)>,
@@ -178,6 +186,7 @@ pub struct Coord {
     asked: Receiver<Asked>,
     agent_tasks: agents::Tasks,
     routines: routines::Routines,
+    chains: Chains,
     /// The timing log, if it is on.
     timings: Option<PathBuf>,
     /// The outlines on the screen, and when they go.
@@ -287,6 +296,7 @@ impl Coord {
             asked,
             agent_tasks: agents::Tasks::default(),
             routines: routines::Routines::new(w.data.as_deref()),
+            chains: Chains::new(),
             timings: w
                 .data
                 .as_deref()
@@ -353,6 +363,7 @@ impl Coord {
         let tasks = self.task_events.clone();
         let captured = self.captured.clone();
         let asked = self.asked.clone();
+        let signals = self.chains.signals.clone();
         let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
             let timer = match self.next_wake() {
@@ -395,6 +406,11 @@ impl Coord {
                         self.on_asked(a, Instant::now());
                     }
                 },
+                recv(signals) -> e => {
+                    if let Ok(e) = e {
+                        self.on_signal(e, Instant::now());
+                    }
+                },
                 recv(timer) -> _ => self.on_timer(Instant::now()),
             }
         }
@@ -408,10 +424,15 @@ impl Coord {
     /// The soonest time anything here is waiting for; `None` when nothing is timed.
     pub fn next_wake(&self) -> Option<Instant> {
         let cards = self.cards.iter().filter_map(|c| c.expires).min();
-        [self.sched_wake, cards, self.outlines_until]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.sched_wake,
+            cards,
+            self.outlines_until,
+            self.chains.next_wake(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub fn on_timer(&mut self, now: Instant) {
@@ -427,6 +448,7 @@ impl Coord {
         for id in expired {
             self.answer_card(id, CardAnswer::Declined, now);
         }
+        self.chain_timers(now);
         if self.input_waiting() {
             self.note_user_input(now);
         }
@@ -467,12 +489,13 @@ impl Coord {
         self.sync_esc();
     }
 
-    pub fn on_window(&mut self, e: WindowEvent, _now: Instant) {
+    pub fn on_window(&mut self, e: WindowEvent, now: Instant) {
         if let WindowEvent::FocusChanged(w) = e
             && Some(w) != self.own_window
         {
             self.target = Some(w);
             self.tell(UiEvent::Anchor(Anchor::MonitorOf(w)));
+            self.notice_game(w, now);
         }
     }
 
@@ -814,7 +837,18 @@ impl Coord {
                     t.undo = Some((skill, undo));
                 }
             }
-            TaskEvent::Failed { task, why, .. } | TaskEvent::Asked { task, why, .. } => {
+            TaskEvent::Failed {
+                task,
+                why,
+                line,
+                choice,
+            } => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.why = Some(why);
+                    t.choice = choice.map(|c| (line, *c));
+                }
+            }
+            TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
                 }
@@ -978,6 +1012,7 @@ impl Coord {
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
         self.routines.stop();
+        let dropped = self.chains.stop();
         self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
         self.clear_outlines();
         self.routing.clear();
@@ -996,6 +1031,9 @@ impl Coord {
         self.cards.clear();
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
+        if !dropped.is_empty() {
+            self.say_dropped(&dropped);
+        }
         // A stop may be all a user with a blank screen can still do.
         if let Some((_, skill, record)) = self.keep.take() {
             self.run_undo(skill, record, now);
@@ -1120,6 +1158,16 @@ impl Coord {
         {
             return self.on_routine(said, now);
         }
+        if to_cards && self.pick_by_words(text, now) {
+            return;
+        }
+        if !to_cards && let Some(steps) = chain_said(text) {
+            return self.start_chain(steps, now);
+        }
+        if !to_cards && let Some(plan) = own_plan(text) {
+            let by = By::User(Some(text.to_owned()));
+            return self.submit_for(plan, self.target, by, now);
+        }
         match self.by_rules(text, to_cards, now) {
             L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
             L0Result::Plan(plan) => {
@@ -1212,8 +1260,8 @@ impl Coord {
                 self.tell(UiEvent::Note(s(strings::NO_CARD, &[("n", &n.to_string())])));
             }
             ReplyEffect::NotAReply => self.say_models_unavailable(),
-            // Nothing the executor shows yet takes a pick; a question's worker will.
-            ReplyEffect::Ignore | ReplyEffect::Pick(..) => {}
+            ReplyEffect::Pick(id, n) => self.picked(id, n, now),
+            ReplyEffect::Ignore => {}
         }
         self.sync_card_state(now);
     }
@@ -1230,6 +1278,9 @@ impl Coord {
             {
                 self.run_undo(skill, record, now);
             }
+            return;
+        }
+        if self.question_gone(id, now) {
             return;
         }
         let Some(t) = self.tasks.get_mut(&card.task) else {
@@ -1320,6 +1371,13 @@ impl Coord {
 
     fn submit_for(&mut self, plan: Plan, target: Option<WindowId>, by: By, now: Instant) {
         self.clear_outlines();
+        if let By::Chain { id, alone } = by
+            && !self.chain_allows(&plan, id, alone)
+        {
+            let line = s(strings::CHAIN_NOT_ALONE, &[]);
+            self.say(line.clone());
+            return self.ended(by, Stand::Failed(line), now);
+        }
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -1348,6 +1406,7 @@ impl Coord {
                 job: Some(job),
                 target,
                 why: None,
+                choice: None,
                 unsure: None,
                 undo: None,
                 declined: None,
@@ -1538,6 +1597,15 @@ impl Coord {
                 self.undoable_at = Some(now);
                 self.ended(t.by, Stand::Done(line), now);
             }
+            TaskState::Failed { .. }
+                if t.choice.is_some() && matches!(t.job, Some(Job::Plan(_))) =>
+            {
+                // The progress line goes; the question takes its place.
+                self.tell(UiEvent::Hide);
+                if let (Some((line, choice)), Some(Job::Plan(plan))) = (t.choice, t.job) {
+                    self.ask_choice(choice, line, plan, t.target, t.by, now);
+                }
+            }
             TaskState::Failed { why } => {
                 let line = match why {
                     FailWhy::StepFailed | FailWhy::MayHaveRun => t
@@ -1640,5 +1708,7 @@ fn chord_name(c: Chord) -> String {
     parts.join("+")
 }
 
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod tests;

@@ -309,6 +309,11 @@ pub struct WindowsState {
     pub list: Vec<WindowInfo>,
     /// What sits over every point, when it is not the foreground window.
     pub over_all: Option<WindowId>,
+    /// What `process` gives.
+    pub processes: HashMap<WindowId, ProcInfo>,
+    pub monitors: Vec<Monitor>,
+    /// Windows a person cannot resize.
+    pub fixed: Vec<WindowId>,
 }
 
 /// Fake [`Windows`]: `bring_forward` makes its window the foreground.
@@ -350,6 +355,59 @@ impl Windows for FakeWindows {
             .get(&w)
             .cloned()
             .ok_or(PlatformError::NotFound)
+    }
+
+    fn process(&self, w: WindowId) -> Result<ProcInfo> {
+        self.log.query("process")?;
+        let s = self.state();
+        s.processes.get(&w).cloned().ok_or(PlatformError::NotFound)
+    }
+
+    fn monitors(&self) -> Result<Vec<Monitor>> {
+        self.log.query("monitors")?;
+        Ok(self.state().monitors.clone())
+    }
+
+    /// A window's place is its rectangle in `list`.
+    fn placement(&self, w: WindowId) -> Result<Placement> {
+        self.log.query("placement")?;
+        let s = self.state();
+        if s.fixed.contains(&w) {
+            return Err(PlatformError::Unsupported);
+        }
+        let info = s.list.iter().find(|i| i.window == w);
+        let r = info.ok_or(PlatformError::NotFound)?.rect;
+        let sides = [r.x, r.y, r.w, r.h];
+        Ok(Placement(
+            sides.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ))
+    }
+
+    fn place(&self, w: WindowId, to: Rect) -> Result<()> {
+        self.log.act("place", format!("{w:?}, {to:?}"))?;
+        let mut s = self.state();
+        let info = s.list.iter_mut().find(|i| i.window == w);
+        let info = info.ok_or(PlatformError::NotFound)?;
+        (info.rect, info.on_screen) = (to, true);
+        Ok(())
+    }
+
+    fn put_back(&self, w: WindowId, p: &Placement) -> Result<()> {
+        self.log.act("put_back", format!("{w:?}"))?;
+        let side = |i: usize| {
+            let b = p.0.get(i * 4..i * 4 + 4).and_then(|b| b.try_into().ok());
+            b.map(i32::from_le_bytes).ok_or(PlatformError::Os(87))
+        };
+        let rect = Rect {
+            x: side(0)?,
+            y: side(1)?,
+            w: side(2)?,
+            h: side(3)?,
+        };
+        let mut s = self.state();
+        let info = s.list.iter_mut().find(|i| i.window == w);
+        info.ok_or(PlatformError::NotFound)?.rect = rect;
+        Ok(())
     }
 }
 
@@ -1358,6 +1416,8 @@ pub struct ShellState {
     pub folders: HashMap<KnownFolder, PathBuf>,
     pub integrity: Integrity,
     pub notif: NotifState,
+    /// Seconds into the day.
+    pub time: u32,
 }
 
 impl Default for ShellState {
@@ -1368,6 +1428,7 @@ impl Default for ShellState {
             folders: HashMap::new(),
             integrity: Integrity::Medium,
             notif: NotifState::AcceptsNotifications,
+            time: 0,
         }
     }
 }
@@ -1399,6 +1460,10 @@ impl Shell for FakeShell {
         Ok(self.state().notif)
     }
 
+    fn time_of_day(&self) -> u32 {
+        self.state().time
+    }
+
     fn installed_apps(&self) -> Result<Vec<InstalledApp>> {
         self.log.query("installed_apps")?;
         let mut s = self.state();
@@ -1408,6 +1473,51 @@ impl Shell for FakeShell {
 
     fn launch_app(&self, app: &InstalledApp) -> Result<()> {
         self.log.act("launch_app", format!("{:?}", app.id))
+    }
+}
+
+/// Scripted state of [`FakeLaunchers`].
+#[derive(Default)]
+pub struct LaunchersState {
+    pub titles: Vec<Title>,
+    /// Each launcher's accounts, by its name.
+    pub accounts: HashMap<String, Vec<LauncherAccount>>,
+}
+
+/// Fake [`Launchers`]: `use_account` makes that account the current one.
+pub type FakeLaunchers = Fake<LaunchersState>;
+
+impl Launchers for FakeLaunchers {
+    fn titles(&self) -> Result<Vec<Title>> {
+        self.log.query("titles")?;
+        Ok(self.state().titles.clone())
+    }
+
+    fn start(&self, t: &Title) -> Result<()> {
+        self.log.act("start", format!("{:?}", t.id))
+    }
+
+    fn accounts(&self, launcher: &str) -> Result<Vec<LauncherAccount>> {
+        self.log.query("accounts")?;
+        let s = self.state();
+        Ok(s.accounts.get(launcher).cloned().unwrap_or_default())
+    }
+
+    fn use_account(&self, launcher: &str, id: &str, stop: &mut dyn FnMut() -> bool) -> Result<()> {
+        if stop() {
+            return Err(PlatformError::Cancelled);
+        }
+        self.log.act("use_account", format!("{launcher}, {id}"))?;
+        let mut s = self.state();
+        let all = s.accounts.get_mut(launcher);
+        let all = all.ok_or(PlatformError::NotFound)?;
+        if !all.iter().any(|a| a.id == id) {
+            return Err(PlatformError::NotFound);
+        }
+        for a in all {
+            a.current = a.id == id;
+        }
+        Ok(())
     }
 }
 
@@ -1470,6 +1580,7 @@ pub struct Fakes {
     pub crypto: FakeCrypto,
     pub ipc: FakeIpc,
     pub shell: FakeShell,
+    pub launchers: FakeLaunchers,
     pub crash: FakeCrash,
     pub session: FakeSession,
 }
@@ -1510,6 +1621,7 @@ pub fn platform() -> (Platform, Fakes) {
         crypto: Box::new(f.crypto.clone()),
         ipc: Box::new(f.ipc.clone()),
         shell: Box::new(f.shell.clone()),
+        launchers: Box::new(f.launchers.clone()),
         crash: Box::new(f.crash.clone()),
         session: Box::new(f.session.clone()),
         caps,

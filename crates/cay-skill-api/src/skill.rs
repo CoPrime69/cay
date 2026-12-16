@@ -440,6 +440,35 @@ pub enum SkillError {
     Api { status: u16, body_len: usize },
     #[error("verify failed")]
     Verify(UserText),
+    /// More than one thing fits and only the user can say which. Nothing has been done: the command
+    /// runs again from the start with their pick.
+    #[error("needs a choice")]
+    Choose(Box<Choice>),
+}
+
+/// A question whose answer becomes one argument of the step that asked it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub question: UserText,
+    /// The argument the answer fills, with [`crate::args::PICKED`] as where it came from.
+    pub arg: &'static str,
+    /// At most nine.
+    pub options: Vec<ChoiceOption>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChoiceOption {
+    pub shown: String,
+    /// The names a person may answer with.
+    pub names: Vec<String>,
+    /// What the argument becomes.
+    pub value: String,
+}
+
+impl fmt::Debug for ChoiceOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChoiceOption")
+    }
 }
 
 impl From<PlatformError> for SkillError {
@@ -481,6 +510,8 @@ pub enum UndoRecord {
         repo: PathBuf,
         name: String,
     },
+    /// Where windows were: each one's handle and the platform's own record of its place.
+    Windows(Vec<(u64, Vec<u8>)>),
     /// Text typed into a window; Ctrl+Z that many times is offered, never run on its own.
     Typed {
         hwnd_hint: u64,
@@ -514,6 +545,7 @@ impl fmt::Debug for UndoRecord {
                 .field("kind", kind)
                 .field("was_on", was_on)
                 .finish(),
+            Self::Windows(all) => f.debug_tuple("Windows").field(&all.len()).finish(),
             Self::GitStash { .. } => f.debug_struct("GitStash").finish_non_exhaustive(),
             Self::Typed { hwnd_hint, chars } => f
                 .debug_struct("Typed")
@@ -528,6 +560,7 @@ impl fmt::Debug for UndoRecord {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum RadioKind {
     Wifi,
+    Bluetooth,
 }
 
 /// Asks a running skill to stop. Clones share one flag.

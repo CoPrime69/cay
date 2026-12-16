@@ -371,6 +371,49 @@ pub struct WindowInfo {
     pub terminal: bool,
 }
 
+/// One screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    /// Where windows go: the screen without the taskbar, in physical pixels.
+    pub work: Rect,
+    pub primary: bool,
+    /// The laptop's own panel.
+    pub built_in: bool,
+}
+
+/// Where a window was, as the backend needs it to put it back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Placement(pub Vec<u8>);
+
+impl fmt::Debug for Placement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Placement")
+    }
+}
+
+/// Something a store's launcher installed, such as a game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Title {
+    pub name: String,
+    /// The backend's own key for starting it.
+    pub id: String,
+    /// The launcher it belongs to, by the name a person uses.
+    pub launcher: String,
+    /// Where it is installed; its processes run from here.
+    pub folder: PathBuf,
+}
+
+/// An account a launcher can sign in to with no password typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherAccount {
+    /// The launcher's own key for it.
+    pub id: String,
+    /// The names a person may know it by, the one they chose first.
+    pub names: Vec<String>,
+    /// The one the launcher starts with.
+    pub current: bool,
+}
+
 /// A process's CPU priority class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcPriority {

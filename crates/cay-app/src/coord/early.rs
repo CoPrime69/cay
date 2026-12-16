@@ -10,7 +10,7 @@ use cay_skill_api::text::Transcript;
 
 use super::capture::{Captured, FromMic};
 use super::models::{Decoded, FromModels, RouteAsk, Routed, ToModels};
-use super::{By, Coord, L0Result, Pending, routine_said, transcript};
+use super::{By, Coord, L0Result, Pending, chain_said, own_plan, routine_said, transcript};
 use crate::timings;
 
 /// A decode begun in a pause. It can hold the user's words, so it has no `Debug`.
@@ -26,6 +26,11 @@ pub(super) struct Ahead {
     pub(super) transcript: Transcript,
     asked: Instant,
     result: Option<Routed>,
+}
+
+/// Whether one of Cay's own parsers reads this line, so that no router needs to.
+fn is_ours(text: &str) -> bool {
+    routine_said(text).is_some() || chain_said(text).is_some() || own_plan(text).is_some()
 }
 
 impl Coord {
@@ -82,7 +87,7 @@ impl Coord {
         early.text = Some(result);
         let to_cards = !self.cards.is_empty();
         if let Some(text) = text
-            && (to_cards || routine_said(&text).is_none())
+            && (to_cards || !is_ours(&text))
             && matches!(self.by_rules(&text, to_cards, now), L0Result::Miss)
         {
             self.drop_ahead();

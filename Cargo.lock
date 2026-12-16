@@ -162,6 +162,7 @@ dependencies = [
  "cay-platform",
  "crossbeam-channel",
  "proptest",
+ "serde_json",
  "windows",
  "windows-core",
  "windows-numerics",
