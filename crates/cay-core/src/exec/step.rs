@@ -16,8 +16,8 @@ use cay_skill_api::lock::{HeldLocks, Lock};
 use cay_skill_api::manifest::{ArgName, Manifest, SideEffect};
 use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{
-    CancelToken, Ctx, ExtensionApi, InputTurns, MemoryView, Precheck, Preview, PreviewLine, Skill,
-    SkillError, UndoRecord, Verified,
+    CancelToken, Choice, Ctx, ExtensionApi, InputTurns, MemoryView, Precheck, Preview, PreviewLine,
+    Skill, SkillError, UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
 
@@ -85,6 +85,12 @@ pub enum TaskEvent {
         /// Where on the screen it would act, in pixels.
         at: Option<Rect>,
     },
+    /// A step needs the user to pick one of these. The task ends, and a pick runs the plan again.
+    Choose {
+        task: TaskId,
+        line: usize,
+        choice: Box<Choice>,
+    },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
     Asked {
         task: TaskId,
@@ -149,6 +155,7 @@ pub(super) enum Stop {
     /// The coordinator stopped it, or the user declined; the scheduler already knows or is told.
     Quiet,
     Failed(UserText),
+    Choose(Box<Choice>),
 }
 
 impl From<SkillError> for Stop {
@@ -156,6 +163,7 @@ impl From<SkillError> for Stop {
         match e {
             SkillError::Cancelled => Stop::Quiet,
             SkillError::Precondition(u) | SkillError::Verify(u) => Stop::Failed(u),
+            SkillError::Choose(c) => Stop::Choose(c),
             SkillError::Timeout => {
                 Stop::Failed(UserText("That took too long, so I stopped.".into()))
             }
@@ -193,6 +201,17 @@ impl Executor<'_> {
                     break;
                 }
                 Err(Stop::Failed(why)) => return self.fail(run, i, why),
+                // Running the plan again would repeat the steps before this one.
+                Err(Stop::Choose(choice)) if i > 0 => return self.fail(run, i, choice.question),
+                Err(Stop::Choose(choice)) => {
+                    self.send(TaskEvent::Choose {
+                        task: run.id,
+                        line: i,
+                        choice,
+                    });
+                    self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
+                    return;
+                }
             }
         }
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));

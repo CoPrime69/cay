@@ -115,6 +115,11 @@ impl Display for WinDisplay {
     }
 }
 
+/// Where on the desktop the built-in panels are.
+pub(crate) fn panel_corners() -> Result<Vec<(i32, i32)>> {
+    Ok(query(QDC_ONLY_ACTIVE_PATHS)?.panel_corners())
+}
+
 fn remote_session() -> bool {
     // SAFETY: GetSystemMetrics only reads a system value.
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }

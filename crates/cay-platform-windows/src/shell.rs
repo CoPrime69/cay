@@ -69,7 +69,7 @@ fn take(p: PWSTR) -> Option<String> {
     }
 }
 
-fn run(target: &str, directory: Option<&str>) -> Result<()> {
+pub(crate) fn run(target: &str, directory: Option<&str>) -> Result<()> {
     let _sta = Sta::enter();
     let file = HSTRING::from(target);
     let dir = directory.map(HSTRING::from);

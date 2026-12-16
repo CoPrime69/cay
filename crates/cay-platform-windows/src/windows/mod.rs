@@ -1,6 +1,7 @@
 //! `Windows` on Win32 (docs/architecture.md, "Windows backend").
 
 mod list;
+mod place;
 mod tracker;
 
 use std::fmt;
@@ -10,7 +11,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    PlatformError, Point, Receiver, Rect, Result, WindowEvent, WindowId, WindowInfo, Windows,
+    Monitor, Placement, PlatformError, Point, ProcInfo, Receiver, Rect, Result, WindowEvent,
+    WindowId, WindowInfo, Windows,
 };
 use crossbeam_channel::{Sender, bounded, unbounded};
 use windows_sys::Win32::Foundation::POINT;
@@ -54,12 +56,13 @@ const GONE: PlatformError = PlatformError::Os(ERROR_INVALID_WINDOW_HANDLE as i64
 
 enum Request {
     BringForward(WindowId, Sender<Result<()>>),
+    Change(WindowId, place::Change, Sender<Result<()>>),
     Quit,
 }
 
 /// [`Windows`] on `SetWinEventHook`.
 ///
-/// One thread owns the hooks and runs `bring_forward`, so task workers never touch a window: they
+/// One thread owns the hooks and makes every change to a window, so task workers never touch a window: they
 /// wait on a channel for the answer. A hook callback only posts a message to that thread, which
 /// then reads the OS's own state, so a forged post can cause a look and nothing more. Foreground
 /// changes are hooked everywhere, rectangle changes only in the foreground process, and those
@@ -77,6 +80,7 @@ impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::BringForward(..) => "BringForward",
+            Self::Change(..) => "Change",
             Self::Quit => "Quit",
         })
     }
@@ -130,6 +134,14 @@ impl WinWindows {
         })
     }
 
+    /// Has the window thread do one thing and waits for its answer.
+    fn ask(&self, request: impl FnOnce(Sender<Result<()>>) -> Request) -> Result<()> {
+        let (reply, answer) = bounded(1);
+        self.requests.send(request(reply)).map_err(|_| GONE)?;
+        self.wake();
+        answer.recv().map_err(|_| GONE)?
+    }
+
     fn wake(&self) {
         // SAFETY: posting to a thread id takes no pointers; a thread that has gone just fails.
         unsafe { PostThreadMessageW(self.thread_id, WM_REQUEST, 0, 0) };
@@ -170,12 +182,31 @@ impl Windows for WinWindows {
     }
 
     fn bring_forward(&self, w: WindowId) -> Result<()> {
-        let (reply, answer) = bounded(1);
-        self.requests
-            .send(Request::BringForward(w, reply))
-            .map_err(|_| GONE)?;
-        self.wake();
-        answer.recv().map_err(|_| GONE)?
+        self.ask(|reply| Request::BringForward(w, reply))
+    }
+
+    fn process(&self, w: WindowId) -> Result<ProcInfo> {
+        list::process(hwnd(w)).ok_or(PlatformError::NotFound)
+    }
+
+    fn monitors(&self) -> Result<Vec<Monitor>> {
+        place::monitors()
+    }
+
+    fn placement(&self, w: WindowId) -> Result<Placement> {
+        place::placement(hwnd(w))
+    }
+
+    fn place(&self, w: WindowId, to: Rect) -> Result<()> {
+        place::place(hwnd(w), to, |c| {
+            self.ask(|reply| Request::Change(w, c, reply))
+        })
+    }
+
+    fn put_back(&self, w: WindowId, p: &Placement) -> Result<()> {
+        place::put_back(hwnd(w), p, |c| {
+            self.ask(|reply| Request::Change(w, c, reply))
+        })
     }
 
     fn title(&self, w: WindowId) -> Result<String> {
@@ -390,6 +421,9 @@ fn run(
                     match request {
                         Request::BringForward(w, reply) => {
                             let _ = reply.send(bring_forward(w));
+                        }
+                        Request::Change(w, change, reply) => {
+                            let _ = reply.send(place::apply(hwnd(w), change));
                         }
                         Request::Quit => {
                             // SAFETY: ends this thread's own loop.

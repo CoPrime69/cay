@@ -100,6 +100,33 @@ pub trait Windows: Send + Sync {
     fn title(&self, w: WindowId) -> Result<String>;
     /// The top-level window a click at this point would reach, if any.
     fn window_at(&self, p: Point) -> Option<WindowId>;
+    /// The process a window belongs to, in one quick read.
+    fn process(&self, w: WindowId) -> Result<ProcInfo>;
+    /// Every screen that is on.
+    fn monitors(&self) -> Result<Vec<Monitor>>;
+    /// Where a window is, for `put_back`; `Unsupported` for one a person cannot resize, such as the
+    /// desktop or a menu.
+    fn placement(&self, w: WindowId) -> Result<Placement>;
+    /// Moves a window so that what a person sees of it fills `to`, out of minimised or maximised first
+    /// and without giving it focus. `Busy` when its app is not answering, `Denied` when it runs as
+    /// administrator. An app with a least size may stay larger.
+    fn place(&self, w: WindowId, to: Rect) -> Result<()>;
+    /// Puts a window back where `placement` found it.
+    fn put_back(&self, w: WindowId, p: &Placement) -> Result<()>;
+}
+
+/// The launchers that install games and apps of their own, and their accounts.
+pub trait Launchers: Send + Sync {
+    /// What every launcher on this PC has installed. One that cannot be read is left out.
+    fn titles(&self) -> Result<Vec<Title>>;
+    /// Asks its launcher to start a title, outside Cay.
+    fn start(&self, t: &Title) -> Result<()>;
+    /// The accounts a launcher remembers; empty for one whose accounts Cay cannot read.
+    fn accounts(&self, launcher: &str) -> Result<Vec<LauncherAccount>>;
+    /// Restarts the launcher signed in to another account it remembers, and returns once it is:
+    /// `Busy` while a title it started runs, `Os` when it did not come up as that account. `stop` is asked
+    /// while it waits.
+    fn use_account(&self, launcher: &str, id: &str, stop: &mut dyn FnMut() -> bool) -> Result<()>;
 }
 
 /// The island and element badges, drawn by the backend.
