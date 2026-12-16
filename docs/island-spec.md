@@ -466,7 +466,7 @@ One settings window (Ctrl+, or the tray), grouped, 880 × 600 with Windows' own 
 Windows' apps are. Every setting has a one-line description and its default. Settings are stored in
 `%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential Manager. Every change applies at once.
 
-**Built so far:** General (start with Windows, off by default; Preview only, which ends when Cay closes);
+**Built so far:** General (start with Windows, which first run offers switched on; Preview only, which ends when Cay closes);
 Hotkeys, where a shortcut another app holds leaves the old one working; Voice (cloud speech with the OpenAI
 key, English only, microphone); Agents (let coding agents use Cay); Models (what is installed); About. The
 window lists only what works, so the rest of this table joins it as it is built.
@@ -773,12 +773,12 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_not_kept` | I couldn't write settings.toml in Cay's data folder, so this lasts until Cay closes. |
 | `set_not_opened` | Windows couldn't open that. |
 | `set_autostart` | Start with Windows |
-| `set_autostart_detail` | Cay waits in the tray after you sign in. Default: off |
+| `set_autostart_detail` | Cay waits in the tray after you sign in. |
 | `set_autostart_failed` | Windows didn't let me change what starts with it. |
 | `set_preview` | Preview only |
 | `set_preview_detail` | Cay says what it would do and does nothing. It turns off when Cay closes. |
 | `set_hotkey` | Command: {keys} |
-| `set_hotkey_detail` | Hold it to talk, tap it to type. Default: Ctrl+Space |
+| `set_hotkey_detail` | Press it and speak. To type instead, press Esc while Cay listens. Default: Ctrl+Space |
 | `set_stop` | Emergency stop: {keys} |
 | `set_stop_detail` | Stops everything Cay is doing at once. Default: Ctrl+Alt+Shift+Backspace |
 | `set_key_none` | none |
@@ -863,10 +863,10 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `setup_waiting_detail` | The hotkey and the island start as soon as this finishes. You can keep using your PC. |
 | `setup_not_started` | The download has not started |
 | `setup_ready` | You're ready. |
-| `setup_try_say` | After you finish, hold the key and say "Mute Discord": |
-| `setup_try_type` | After you finish, tap the key and type "Mute Discord": |
+| `setup_try_say` | After you finish, press these keys and say "Open Notepad": |
+| `setup_try_type` | After you finish, click Cay's icon in the tray and type "Open Notepad". |
 | `setup_tray` | Cay's icon is in the tray, at the right of the taskbar. Settings is there too. |
-| `setup_started` | Cay is ready. Hold {keys} to talk, tap it to type. |
+| `setup_started` | Cay is ready. Press {keys} to talk, or click its tray icon to type. |
 | `setup_autostart_detail` | Cay waits in the tray after you sign in. You can change this in Settings. |
 
 ### Strings still to be given a key
