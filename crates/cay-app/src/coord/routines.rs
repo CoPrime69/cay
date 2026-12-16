@@ -8,6 +8,7 @@ use cay_core::know::secret::looks_secret;
 use cay_core::router::l0::{Context, L0Result, route};
 use cay_platform::WindowId;
 
+use super::chains::own_plan;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
 use crate::island::UiEvent;
@@ -128,12 +129,18 @@ impl Coord {
             By::Agent(id) => self.agent_tasks.end(id, how),
             By::Routine if matches!(how, Stand::Done(_)) => self.next_in_routine(now),
             By::Routine => self.routines.stop(),
+            By::Chain { id, .. } => self.chain_step_ended(id, &how, now),
         }
     }
 
     /// The rules, then the model, for words the user isn't saying now. They never answer a card, pick from
     /// a list or repeat the user's last step: those come back `false`, with nothing done.
     pub(super) fn route_quietly(&mut self, text: &str, by: By, now: Instant) -> bool {
+        if let Some(plan) = own_plan(text) {
+            let target = self.window_now();
+            self.submit_for(plan, target, by, now);
+            return true;
+        }
         let found = route(
             &transcript(text),
             &self.rules,

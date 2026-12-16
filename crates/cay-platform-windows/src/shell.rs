@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{E_FAIL, PROPERTYKEY};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, IEnumShellItems, IShellItem, IShellItem2,
@@ -69,7 +70,7 @@ fn take(p: PWSTR) -> Option<String> {
     }
 }
 
-fn run(target: &str, directory: Option<&str>) -> Result<()> {
+pub(crate) fn run(target: &str, directory: Option<&str>) -> Result<()> {
     let _sta = Sta::enter();
     let file = HSTRING::from(target);
     let dir = directory.map(HSTRING::from);
@@ -137,6 +138,12 @@ impl Shell for WinShell {
             QUNS_NOT_PRESENT => NotifState::NotPresent,
             _ => NotifState::Busy,
         })
+    }
+
+    fn time_of_day(&self) -> u32 {
+        // SAFETY: only reads the clock.
+        let t = unsafe { GetLocalTime() };
+        (u32::from(t.wHour) * 60 + u32::from(t.wMinute)) * 60 + u32::from(t.wSecond)
     }
 
     fn installed_apps(&self) -> Result<Vec<InstalledApp>> {

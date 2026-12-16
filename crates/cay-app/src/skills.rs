@@ -10,11 +10,13 @@ use cay_core::screen::Screens;
 use cay_core::screen::quick::{quick_manifests, quick_skills};
 use cay_core::skills::SkillRegistry;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
-use cay_skill_api::skill::{MemoryView, Skill};
-use cay_skills::apps::Launch;
+use cay_skill_api::skill::{MemoryView, RadioKind, Skill};
+use cay_skills::apps::{Catalogue, Launch};
 use cay_skills::audio::{SetVolume, SwitchOutput};
 use cay_skills::display::Topology;
 use cay_skills::fs::Mkdir;
+use cay_skills::radio::Switch;
+use cay_skills::windows::Arrange;
 
 /// The manifests of the skills below; each skill reads the same file.
 const MANIFESTS: &[&str] = &[
@@ -23,6 +25,9 @@ const MANIFESTS: &[&str] = &[
     include_str!("../../../skills/display.topology.toml"),
     include_str!("../../../skills/audio.output.toml"),
     include_str!("../../../skills/audio.volume.toml"),
+    include_str!("../../../skills/net.wifi.toml"),
+    include_str!("../../../skills/net.bluetooth.toml"),
+    include_str!("../../cay-skills/window.arrange.toml"),
 ];
 
 const LEXICON: &str = include_str!("../../../evals/lexicon.tsv");
@@ -39,8 +44,12 @@ pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
     let lexicon = Lexicon::parse(LEXICON).expect("the built-in lexicon parses");
     let rules = Rules::new(&set, lexicon);
     let aliases = Aliases::new(Vec::new(), rules.lexicon());
+    let apps = Arc::new(Catalogue::default());
     let mut skills: Vec<Arc<dyn Skill>> = vec![
-        Arc::new(Launch::default()),
+        Arc::new(Launch::new(apps.clone())),
+        Arc::new(Arrange::new(apps)),
+        Arc::new(Switch(RadioKind::Wifi)),
+        Arc::new(Switch(RadioKind::Bluetooth)),
         Arc::new(Mkdir),
         Arc::new(Topology),
         Arc::new(SwitchOutput),

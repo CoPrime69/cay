@@ -8,12 +8,13 @@
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use cay_platform::{PlatformError, Receiver, WindowEvent, WindowId, Windows};
+use cay_platform::{PlatformError, Receiver, Rect, WindowEvent, WindowId, Windows};
 use cay_platform_windows::WinWindows;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_TOP, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GWL_STYLE, HWND_TOP, PM_REMOVE, PeekMessageW,
+    SW_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SetWindowLongW,
+    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 /// An unshown window of this test; "STATIC" is a system class, so nothing is registered.
@@ -147,4 +148,63 @@ fn a_minimized_window_of_a_hung_thread_does_not_stall_bring_forward() {
     let start = Instant::now();
     let _ = w.bring_forward(id);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// A window a person could resize, on a thread that answers its messages until `stop` is sent.
+fn resizable() -> (WindowId, std::sync::mpsc::Sender<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (stop, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let own = Own::new("Cay place test");
+        // SAFETY: `own` is a live window of this thread, and `msg` is a local written before use.
+        unsafe {
+            let style = WS_OVERLAPPEDWINDOW as i32;
+            SetWindowLongW(own.0, GWL_STYLE, style);
+            ShowWindow(own.0, SW_SHOWNOACTIVATE);
+            tx.send(own.id()).unwrap();
+            while stopped.try_recv() != Ok(()) {
+                let mut msg = std::mem::zeroed();
+                while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    (rx.recv().unwrap(), stop)
+}
+
+#[test]
+#[ignore = "shows its own window on every screen in turn"]
+fn its_own_window_goes_to_either_half_of_every_screen_and_back() {
+    cay_platform_windows::set_dpi_aware();
+    let w = WinWindows::new().unwrap();
+    let front = w.foreground();
+    let (id, stop) = resizable();
+    let before = w.placement(id).unwrap();
+    let monitors = w.monitors().unwrap();
+    assert_eq!(monitors.iter().filter(|m| m.primary).count(), 1);
+    for m in &monitors {
+        let half = m.work.w / 2;
+        for x in [m.work.x, m.work.x + half] {
+            let to = Rect {
+                x,
+                w: half,
+                ..m.work
+            };
+            w.place(id, to).unwrap();
+            let list = w.list().unwrap();
+            let at = list.iter().find(|i| i.window == id).expect("listed").rect;
+            let off = [at.x - to.x, at.y - to.y, at.w - to.w, at.h - to.h];
+            assert!(off.iter().all(|d| d.abs() <= 2), "{at:?}, not {to:?}");
+        }
+    }
+    w.put_back(id, &before).unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    while w.placement(id).unwrap() != before {
+        assert!(Instant::now() < end, "it did not go back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.foreground(), front);
+    stop.send(()).unwrap();
 }
