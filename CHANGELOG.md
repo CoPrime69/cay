@@ -38,6 +38,11 @@ release may change behaviour when its entry says so.
 - Coding agents on this PC can ask Cay for tasks through `cay.exe mcp`, once you turn it on in the tray or with
   `--agents on`. Only you answer what Cay asks, and they get program names but nothing from the screen
   ([how to set it up](docs/coding-agents.md)).
+- Routines: "save that as my morning routine", or "save the last three commands as my morning routine", then "run my
+  morning routine". They are your own words in `routines.toml` in Cay's data folder, checked and asked about again
+  each time.
+- `--timings on` writes how long each step took to a file on this PC, with no words from you in it, and `cay timings`
+  shows it as a table.
 
 ### Changed
 

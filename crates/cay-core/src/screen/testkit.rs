@@ -673,7 +673,7 @@ fn drive(
                 Ok(TaskEvent::Would {
                     title, asks, at, ..
                 }) => ran.would.push((title.0, asks, at)),
-                Ok(TaskEvent::Undo { .. }) => {}
+                Ok(TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();
                     sched

@@ -1173,6 +1173,12 @@ decides nothing here.
   window is still in front (`Denied` if not), and uses both as `type_text`'s `between`. A `Busy` before
   anything went out gives `input` back, waits for the modifier to go up, looks at the target again and
   presses; a `Busy` partway through a text fails the step, since part of it went out.
+- **Preview only.** While `Executor::preview` is on, a step looks and is gated as usual, then says what it would
+  do and whether it would ask (`TaskEvent::Would`), and no skill runs, reads included, since opening an app
+  counts as one. The switch is read again after a card or a lock, so turning it on also stops a task already
+  going. `Skill::place` gives the rectangle the island outlines.
+- **Timing.** Each step that ran reports how long it looked, waited, acted and checked (`TaskEvent::Timed`), with
+  its skill's id and no user text.
 - **Not here yet.** The action log, the file-based registry loader, model calls inside a step, and
   ending or folding a card when it expires
   (`on_reply` only stops counting it).
@@ -1229,6 +1235,21 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
 Measured on Chrome 156 with no accessibility flag (`cay-bench s28 local`, debug build): the first read has
 no page and the next, 100 ms later, has it; warm p95 145 ms with no rows, about 225 ms with 300 rows below
 the fold, 484 ms with 2,000.
+
+### Instant commands
+
+`cay-core::screen::quick` holds skills for scroll, volume, brightness, tabs, keys, typing into the focused box and
+clicking under the pointer. Their manifests sit beside the code and not in `skills/`, because the trained router's
+prefix is made from `skills/`, so only the rules reach them. "Again" and "a little more" repeat the last one for 15
+seconds (`L0Result::Repeat`), the second at half size. Enter is never pressed by one, and a key that deletes or
+closes gets a card.
+
+### Text into a terminal
+
+`screen::deny` reads text about to be typed into a terminal or a code editor's one, and the step is refused, with
+no card to confirm, if it would delete, format, shut down or run something fetched. It is a list of known forms, so
+it catches mistakes and not a determined author. `Console::write_input` has no check of its own: whoever
+calls it checks first.
 
 ## 16. GPU queue
 
@@ -1363,6 +1384,16 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   itself, as does a Cancel or a stop, since the change may have left no screen to answer on. A second
   change in that time keeps the first way back, the last screen known to work.
 - **Undo** is a task of its own, so a stop ends it like any other.
+- **Whose task.** `By` marks a task as the user's, a coding agent's or a running routine's. Words that aren't the
+  user's own right now go through `route_quietly`: the same rules, model and gates, but they never answer a card,
+  pick from a list, or repeat or undo the user's last step.
+- **Coding agents.** `cay.exe mcp` speaks the Model Context Protocol on stdin and stdout and passes each call over
+  the `cay-agents` pipe, one connection a call (`agents`). The pipe exists only while the tray switch is on, and each
+  end checks that the other's program is in its own folder. docs/coding-agents.md says what an agent may do.
+- **Routines.** `routines.toml` in the data folder holds command lines under a name. Running one routes each line
+  afresh after the one before it ended well, and stops at the first that doesn't. Only the user saves or runs one.
+- **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
+  `timings.jsonl`, which starts again past 1 MB.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told

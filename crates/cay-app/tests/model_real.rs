@@ -89,6 +89,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
         switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,

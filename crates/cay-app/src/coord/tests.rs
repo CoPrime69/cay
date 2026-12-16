@@ -270,6 +270,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
     let (_cmd, cmd_rx) = unbounded();
     let c = Coord::new(Wiring {
         switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(reg),
         rules,
@@ -467,6 +468,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
     let (_cmd, cmd_rx) = unbounded();
     let _c = Coord::new(Wiring {
         switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
         rules,
@@ -1451,6 +1453,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
     let count = woken.clone();
     let c = Coord::new(Wiring {
         switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
         rules,

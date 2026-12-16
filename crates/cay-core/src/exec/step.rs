@@ -59,6 +59,15 @@ pub enum TaskEvent {
         undo: UndoRecord,
         offer: bool,
     },
+    /// How long a step that ran took. `waited` is for the user and for locks.
+    Timed {
+        skill: cay_skill_api::ids::SkillId,
+        looked: Duration,
+        waited: Duration,
+        acted: Duration,
+        checked: Duration,
+        ok: bool,
+    },
     /// The line to show for a step that was dropped, handed back or failed.
     Failed {
         task: TaskId,
@@ -266,6 +275,7 @@ impl Executor<'_> {
         if self.previewing() {
             return self.preview_line(run, prov, i, m, &**skill, &args, timeout);
         }
+        let (began, waited) = (Instant::now(), self.waited.get());
         let Decided {
             locks,
             precheck,
@@ -291,8 +301,26 @@ impl Executor<'_> {
         if precheck.locks.contains(&Lock::Input) {
             ctx.turns = Some(&turns);
         }
+        let waited = self.waited.get().saturating_sub(waited);
+        let looked = began.elapsed().saturating_sub(waited);
+        let acting = Instant::now();
         // At most one call for this line: no path comes back here.
-        let outcome = skill.run(&args, &ctx)?;
+        let outcome = skill.run(&args, &ctx);
+        let acted = acting.elapsed();
+        let timed = |checked, ok| {
+            self.send(TaskEvent::Timed {
+                skill: line.skill.clone(),
+                looked,
+                waited,
+                acted,
+                checked,
+                ok,
+            });
+        };
+        if outcome.is_err() {
+            timed(Duration::ZERO, false);
+        }
+        let outcome = outcome?;
 
         // Only the target's own lock stays through verify.
         let release: Vec<Lock> = precheck
@@ -317,7 +345,13 @@ impl Executor<'_> {
         }
         let kept = locks.only(|l| matches!(l, Lock::Tab { .. } | Lock::Window { .. }));
         let ctx = self.ctx(run, &kept, Instant::now() + VERIFY_LIMIT);
-        let verified = skill.verify(&outcome, &ctx)?;
+        let checking = Instant::now();
+        let verified = skill.verify(&outcome, &ctx);
+        timed(
+            checking.elapsed(),
+            !matches!(verified, Err(_) | Ok(Verified::No(_))),
+        );
+        let verified = verified?;
         if let Verified::No(why) = &verified {
             return Err(Stop::Failed(why.clone()));
         }

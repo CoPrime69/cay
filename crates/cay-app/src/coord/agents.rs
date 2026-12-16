@@ -4,12 +4,11 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use cay_core::router::l0::{Context, L0Result, route};
 use cay_core::sched::SchedCmd;
 use cay_skill_api::ids::TaskId;
 
 use super::models::ToModels;
-use super::{Coord, transcript};
+use super::{By, Coord};
 use crate::agents::{Answer, Ask, Asked, Stand, serve};
 use crate::install::own_folder;
 use crate::island::{Switches, tray_menu};
@@ -35,8 +34,8 @@ impl Tasks {
         self.last
     }
 
-    pub(super) fn end(&mut self, id: Option<u32>, how: Stand) {
-        if let Some((_, stand)) = self.stands.iter_mut().find(|(n, _)| Some(*n) == id) {
+    pub(super) fn end(&mut self, id: u32, how: Stand) {
+        if let Some((_, stand)) = self.stands.iter_mut().find(|(n, _)| *n == id) {
             *stand = how;
         }
     }
@@ -50,11 +49,20 @@ impl Tasks {
     }
 }
 
+/// A title that says an agent asked, so the user knows it wasn't them.
+pub(super) fn titled(title: String, by: &By) -> String {
+    match by {
+        By::Agent(_) => s(strings::AGENT_ASKS, &[("title", &title)]),
+        _ => title,
+    }
+}
+
 impl Coord {
     pub(super) fn show_switches(&self) {
         self.platform.tray.menu(&tray_menu(Switches {
             preview: self.preview.load(Ordering::SeqCst),
             agents: self.agents.is_some(),
+            ..Switches::default()
         }));
     }
 
@@ -65,14 +73,6 @@ impl Coord {
         self.agents = serve(self.platform.clone(), own_folder(), self.asked_tx.clone());
         if self.agents.is_none() {
             self.say(s(strings::AGENTS_BUSY, &[]));
-        }
-    }
-
-    /// A title that says an agent asked, so the user knows it wasn't them.
-    pub(super) fn titled(&self, title: String, agent: Option<u32>) -> String {
-        match agent {
-            Some(_) => s(strings::AGENT_ASKS, &[("title", &title)]),
-            None => title,
         }
     }
 
@@ -96,30 +96,14 @@ impl Coord {
         let _ = a.reply.send(answer);
     }
 
-    /// The rules, then the model, as for the user's words, except that an agent's text never answers a
-    /// card, picks from a list or repeats the user's last step.
     fn run_for_agent(&mut self, text: &str, now: Instant) -> Answer {
-        let found = route(
-            &transcript(text),
-            &self.rules,
-            &self.aliases,
-            &Context::default(),
-        );
-        match found {
-            L0Result::Plan(plan) => {
-                let id = self.agent_tasks.start();
-                self.submit_for(plan, self.target, Some(id), now);
-                self.stand(id)
-            }
-            L0Result::Miss => {
-                let id = self.agent_tasks.start();
-                self.route_model(text, Some(id));
-                self.stand(id)
-            }
-            L0Result::Reply(_)
-            | L0Result::ListPick(_)
-            | L0Result::Badge(_)
-            | L0Result::Repeat(_) => Answer::No("That answers Cay, and only the user can do that."),
+        const NOT_YOURS: &str = "That answers Cay, and only the user can do that.";
+        let id = self.agent_tasks.start();
+        if self.route_quietly(text, By::Agent(id), now) {
+            self.stand(id)
+        } else {
+            self.agent_tasks.end(id, Stand::Failed(NOT_YOURS.into()));
+            Answer::No(NOT_YOURS)
         }
     }
 
@@ -127,10 +111,11 @@ impl Coord {
         let Some((_, stand)) = self.agent_tasks.stands.iter().find(|(n, _)| *n == id) else {
             return Answer::No("I don't know that task.");
         };
-        let asks = self
-            .cards
-            .iter()
-            .any(|c| self.tasks.get(&c.task).is_some_and(|t| t.agent == Some(id)));
+        let asks = self.cards.iter().any(|c| {
+            self.tasks
+                .get(&c.task)
+                .is_some_and(|t| matches!(t.by, By::Agent(n) if n == id))
+        });
         Answer::Task(id, if asks { Stand::AsksUser } else { stand.clone() })
     }
 
@@ -138,14 +123,16 @@ impl Coord {
         let tasks: Vec<TaskId> = self
             .tasks
             .iter()
-            .filter(|(_, t)| t.agent.is_some())
+            .filter(|(_, t)| matches!(t.by, By::Agent(_)))
             .map(|(id, _)| *id)
             .collect();
-        let routes: Vec<(u64, Option<u32>)> = self
+        let routes: Vec<(u64, u32)> = self
             .routing
             .iter()
-            .filter(|(_, p)| p.agent.is_some())
-            .map(|(id, p)| (*id, p.agent))
+            .filter_map(|(id, p)| match p.by {
+                By::Agent(n) => Some((*id, n)),
+                _ => None,
+            })
             .collect();
         for task in &tasks {
             if let Some(t) = self.tasks.get_mut(task) {

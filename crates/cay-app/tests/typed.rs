@@ -1,6 +1,6 @@
 //! Typed commands from the text box to the skills' real code, against the platform fakes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,8 +9,9 @@ use cay_app::agents::mcp;
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::own_folder;
-use cay_app::island::{UiCommand, UiEvent};
+use cay_app::island::{Switches, UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
+use cay_app::timings;
 use cay_platform::fakes::{self, Fakes};
 use cay_platform::{
     AppInstance, AudioDevice, DeviceId, DisplayMode, InstalledApp, KnownFolder, ProcInfo, Rect,
@@ -26,13 +27,22 @@ struct App {
 }
 
 fn app(prepare: impl FnOnce(&Fakes)) -> App {
+    app_in(None, prepare)
+}
+
+fn app_in(data: Option<PathBuf>, prepare: impl FnOnce(&Fakes)) -> App {
+    app_with(data, Switches::default(), prepare)
+}
+
+fn app_with(data: Option<PathBuf>, switches: Switches, prepare: impl FnOnce(&Fakes)) -> App {
     let (platform, f) = fakes::platform();
     prepare(&f);
     let (registry, rules, aliases) = builtin();
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
-        switches: Default::default(),
+        switches,
+        data,
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,
@@ -342,4 +352,103 @@ fn anything_else_says_models_are_unavailable() {
     let a = app(|_| {});
     a.typed("git status");
     assert!(a.result().unwrap_err().contains("Models aren't available"));
+}
+
+/// A data folder of its own, gone with the test.
+struct Data(PathBuf);
+
+impl Data {
+    fn new(name: &str) -> Data {
+        let dir = std::env::temp_dir().join(format!("cay-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Data(dir)
+    }
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_saved_routine_runs_its_commands_in_order() {
+    let d = Data::new("routine");
+    let a = app_in(Some(d.0.clone()), |_| {});
+    a.typed("save that as my evening routine");
+    assert!(a.result().is_err(), "nothing to save yet");
+    for text in ["volume up", "open nothing here", "set volume to 30"] {
+        a.typed(text);
+        let _ = a.result();
+    }
+    a.typed("save the last two commands as my evening routine");
+    let saved = a.result().unwrap();
+    assert!(saved.contains("volume up; set volume to 30"), "{saved}");
+    a.typed("save that as my evening routine");
+    assert!(a.result().unwrap_err().contains("already"));
+
+    a.f.audio.state().volume = 80;
+    a.typed("run my evening routine");
+    assert_eq!(a.result(), Ok("Done".into()));
+    assert_eq!(a.result(), Ok("Done".into()));
+    assert_eq!(a.f.audio.state().volume, 30);
+
+    a.typed("forget my evening routine");
+    assert!(a.result().is_ok());
+    a.typed("run my evening routine");
+    assert!(a.result().unwrap_err().contains("don't know"));
+}
+
+#[test]
+fn a_routine_stops_at_the_first_step_that_fails_or_answers_cay() {
+    let d = Data::new("routine-stops");
+    std::fs::create_dir_all(&d.0).unwrap();
+    std::fs::write(
+        d.0.join("routines.toml"),
+        "a = [\"open nothing here\", \"volume up\"]\nb = [\"yes\", \"volume up\"]\n",
+    )
+    .unwrap();
+    let a = app_in(Some(d.0.clone()), |_| {});
+    for name in ["a", "b"] {
+        a.typed(&format!("run my {name} routine"));
+        assert!(a.result().is_err());
+    }
+    // The next command shows nothing else was waiting to run.
+    a.typed("volume down");
+    assert!(a.result().is_ok());
+    assert_eq!(a.f.audio.state().volume, 40);
+}
+
+#[test]
+fn an_agent_cannot_save_or_run_a_routine() {
+    let d = Data::new("routine-agent");
+    let a = app_in(Some(d.0.clone()), |_| {});
+    a.cmd.send(UiCommand::ToggleAgents).unwrap();
+    a.typed("volume up");
+    assert!(a.result().is_ok());
+    let (error, _) = agent(&a, "run_task", run("save that as my x routine"));
+    assert!(error);
+    assert!(!d.0.join("routines.toml").exists());
+}
+
+#[test]
+fn the_timing_log_is_written_only_when_on_and_holds_no_words() {
+    let d = Data::new("timings-on");
+    let log = timings::file(&d.0);
+    for on in [false, true] {
+        let switches = Switches {
+            timings: on,
+            ..Switches::default()
+        };
+        let a = app_with(Some(d.0.clone()), switches, |_| {});
+        a.typed("set volume to 30");
+        assert!(a.result().is_ok());
+        a.typed("open nothing here");
+        assert!(a.result().is_err());
+        drop(a);
+        assert_eq!(log.exists(), on);
+    }
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("\"audio.volume\""), "{text}");
+    assert!(!text.contains("nothing"), "{text}");
 }

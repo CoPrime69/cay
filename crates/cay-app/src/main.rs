@@ -32,6 +32,9 @@ fn main() -> std::process::ExitCode {
     if argv.peek().is_some_and(|a| a == "mcp") {
         return mcp();
     }
+    if argv.peek().is_some_and(|a| a == "timings") {
+        return timings(argv.skip(1));
+    }
     let Some(options) = cay_app::args::parse(argv) else {
         return ExitCode::from(2);
     };
@@ -49,6 +52,7 @@ fn main() -> std::process::ExitCode {
     let (registry, rules, aliases) = builtin();
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
+    let layout = Layout::resolve(options.data_dir);
     let coord = Coord::new(Wiring {
         platform: Arc::new(platform),
         registry: Arc::new(registry),
@@ -67,7 +71,8 @@ fn main() -> std::process::ExitCode {
         stop: options.stop,
         mic: options.mic,
         switches: options.switches,
-        models: Layout::resolve(options.data_dir).map(|layout| ModelSetup {
+        data: layout.as_ref().map(|l| l.root.clone()),
+        models: layout.map(|layout| ModelSetup {
             layout,
             manifest: Manifest::shipped(),
             cfg: Default::default(),
@@ -104,6 +109,29 @@ fn mcp() -> std::process::ExitCode {
     match mcp::run(input, output, |p| mcp::relay(&ipc, &folder, p)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// `cay timings`: the timing log as a table, in the console of whatever started it.
+#[cfg(windows)]
+fn timings(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::install::Layout;
+    use cay_app::timings;
+
+    cay_platform_windows::attach_parent_console();
+    let options = cay_app::args::parse(args);
+    let Some(layout) = options.and_then(|o| Layout::resolve(o.data_dir)) else {
+        println!("usage: cay timings [--data-dir <folder>]");
+        return ExitCode::from(2);
+    };
+    match timings::table(&timings::file(&layout.root), &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("cay timings stopped: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

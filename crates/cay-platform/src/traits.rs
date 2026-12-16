@@ -181,7 +181,8 @@ pub trait Processes: Send + Sync {
 
 /// Writing into another process's console, through the helper.
 pub trait Console: Send + Sync {
-    /// Writes `text` as console input of `pid`.
+    /// Writes `text` as console input of `pid`. It checks nothing: the caller runs the terminal rules
+    /// (`cay_core::screen::deny`) on `text` first.
     fn write_input(&self, pid: u32, text: &str) -> Result<()>;
 }
 

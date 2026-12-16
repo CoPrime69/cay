@@ -6,9 +6,11 @@
 mod agents;
 mod capture;
 pub mod models;
+mod routines;
 mod worker;
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -39,12 +41,15 @@ use cay_skill_api::skill::{CancelToken, MemoryView, PreviewLine, UndoRecord, Ver
 use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
+use self::agents::titled;
 use self::capture::{Capture, Captured};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
 use crate::agents::{Asked, Server, Stand};
 use crate::island::{Switches, UiCommand, UiEvent};
+use crate::routines::parse as routine_said;
 use crate::strings::{self, s};
+use crate::timings::{self, Row, ms};
 
 /// Input this soon after the island's own or the hotkey's is the same gesture, such as Enter coming
 /// up, not the user typing elsewhere (est.).
@@ -85,13 +90,26 @@ pub struct Wiring {
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
     pub switches: Switches,
+    /// Cay's data folder, for the routines and the timing log.
+    pub data: Option<PathBuf>,
 }
 
-/// A command the model thread is routing: the window it was given over, and the agent's number for it.
-#[derive(Clone, Copy)]
+/// Who a task is for. It can hold the user's text, so it has no `Debug`.
+#[derive(Clone)]
+enum By {
+    /// The user, with the line they gave if a routine can be made of it.
+    User(Option<String>),
+    /// A coding agent, which knows the task by this number.
+    Agent(u32),
+    /// The routine that is running.
+    Routine,
+}
+
+/// A command the model thread is routing: the window it was given over, and who gave it.
 struct Pending {
     target: Option<WindowId>,
-    agent: Option<u32>,
+    by: By,
+    asked: Instant,
 }
 
 /// When and over which window a press began. A reply begun before a card armed never counts, and the
@@ -119,8 +137,7 @@ struct Running {
     declined: Option<String>,
     /// Preview only: what each step would have done.
     would: Vec<String>,
-    /// The number a coding agent knows it by, if one asked for it.
-    agent: Option<u32>,
+    by: By,
 }
 
 pub struct Coord {
@@ -155,6 +172,9 @@ pub struct Coord {
     asked_tx: Sender<Asked>,
     asked: Receiver<Asked>,
     agent_tasks: agents::Tasks,
+    routines: routines::Routines,
+    /// The timing log, if it is on.
+    timings: Option<PathBuf>,
     /// The outlines on the screen, and when they go.
     outlines: Vec<Badge>,
     outlines_until: Option<Instant>,
@@ -252,6 +272,12 @@ impl Coord {
             asked_tx,
             asked,
             agent_tasks: agents::Tasks::default(),
+            routines: routines::Routines::new(w.data.as_deref()),
+            timings: w
+                .data
+                .as_deref()
+                .filter(|_| w.switches.timings)
+                .map(timings::file),
             outlines: Vec::new(),
             outlines_until: None,
             undoable_at: None,
@@ -472,9 +498,8 @@ impl Coord {
             }
             UiCommand::ListeningToTyping => self.machine_step(Input::Esc, now),
             UiCommand::CancelThinking => {
-                for (id, p) in self.routing.drain() {
-                    self.agent_tasks
-                        .end(p.agent, Stand::Failed(s(strings::STOPPED, &[])));
+                for (id, p) in std::mem::take(&mut self.routing) {
+                    self.ended(p.by, Stand::Failed(s(strings::STOPPED, &[])), now);
                     if let Some(link) = &self.models {
                         let _ = link.tx.send(ToModels::Cancel(id));
                     }
@@ -519,23 +544,25 @@ impl Coord {
     pub fn on_models(&mut self, m: FromModels, now: Instant) {
         match m {
             FromModels::Routed { id, result } => {
-                let Some(Pending { target, agent }) = self.routing.remove(&id) else {
+                let Some(Pending { target, by, asked }) = self.routing.remove(&id) else {
                     return;
                 };
+                if let Some(file) = &self.timings {
+                    let ok = matches!(result, Routed::Plan(_));
+                    timings::log_route(file, now.saturating_duration_since(asked), ok);
+                }
                 let line = match result {
                     // Focus may have moved while it was routed; the command meant the window it began over.
-                    Routed::Plan(plan) => return self.submit_for(plan, target, agent, now),
+                    Routed::Plan(plan) => return self.submit_for(plan, target, by, now),
                     Routed::Cancelled => {
-                        self.agent_tasks
-                            .end(agent, Stand::Failed(s(strings::STOPPED, &[])));
-                        return;
+                        return self.ended(by, Stand::Failed(s(strings::STOPPED, &[])), now);
                     }
                     Routed::NoSkill => strings::ERROR_NO_SKILL,
                     Routed::NotUnderstood => strings::MISHEARD,
                     Routed::TooSlow => strings::ERROR_TIMEOUT,
                     Routed::Unavailable => strings::ERROR_MODELS_UNAVAILABLE,
                 };
-                self.agent_tasks.end(agent, Stand::Failed(s(line, &[])));
+                self.ended(by, Stand::Failed(s(line, &[])), now);
                 self.say(s(line, &[]));
             }
             FromModels::Heard { id, result } => {
@@ -629,12 +656,34 @@ impl Coord {
                 }
                 self.sched_do(cmd, now);
             }
+            TaskEvent::Timed {
+                skill,
+                looked,
+                waited,
+                acted,
+                checked,
+                ok,
+            } => {
+                if let Some(file) = &self.timings {
+                    let row = Row {
+                        skill: skill.0.to_string(),
+                        look: ms(looked),
+                        wait: ms(waited),
+                        act: ms(acted),
+                        check: ms(checked),
+                        ok,
+                        ..Row::default()
+                    };
+                    timings::log(file, row);
+                }
+            }
             TaskEvent::Card(mut card) => {
                 if self.stopping_task(card.task) {
                     return;
                 }
-                let agent = self.tasks.get(&card.task).and_then(|t| t.agent);
-                card.title.0 = self.titled(card.title.0, agent);
+                if let Some(t) = self.tasks.get(&card.task) {
+                    card.title.0 = titled(card.title.0, &t.by);
+                }
                 self.show_card(*card, now);
             }
             TaskEvent::Would {
@@ -840,6 +889,7 @@ impl Coord {
     /// Every worker is told first, since both calls after it can wait: `release_all` behind a
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
+        self.routines.stop();
         self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
         self.clear_outlines();
         self.routing.clear();
@@ -884,10 +934,10 @@ impl Coord {
 
     /// The rules missed: the router child takes the command, under the scheduler's grant for a request
     /// with no step. The result arrives through `on_models`.
-    fn route_model(&mut self, text: &str, agent: Option<u32>) {
+    fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
         let Some(link) = &self.models else {
-            self.agent_tasks.end(agent, unavailable);
+            self.ended(by, unavailable, now);
             self.say_models_unavailable();
             return;
         };
@@ -899,10 +949,16 @@ impl Coord {
         };
         if link.tx.send(ToModels::Route(ask)).is_ok() {
             self.next_route += 1;
-            let target = self.target;
-            self.routing.insert(id, Pending { target, agent });
+            self.routing.insert(
+                id,
+                Pending {
+                    target,
+                    by,
+                    asked: now,
+                },
+            );
         } else {
-            self.agent_tasks.end(agent, unavailable);
+            self.ended(by, unavailable, now);
             self.say_models_unavailable();
         }
     }
@@ -959,6 +1015,11 @@ impl Coord {
 
     /// One command's words, typed or said: the rules, then the model router.
     fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
+        if self.cards.is_empty()
+            && let Some(said) = routine_said(text)
+        {
+            return self.on_routine(said, now);
+        }
         let transcript = transcript(text);
         let ctx = Context {
             list_pending: self
@@ -973,7 +1034,7 @@ impl Coord {
             L0Result::Plan(plan) => {
                 // Whatever comes between a step and "again" makes it mean something else.
                 self.last_step = quick::is_step(&plan).then(|| (plan.clone(), now));
-                self.submit(plan, self.target, now);
+                self.submit_for(plan, self.target, By::User(Some(text.to_owned())), now);
             }
             L0Result::Repeat(how) => self.repeat(how, now),
             L0Result::Reply(reply) => self.on_reply_line(text, reply, started, to_cards, now),
@@ -985,7 +1046,7 @@ impl Coord {
                 if !to_cards && !self.cards.is_empty() {
                     self.tell(UiEvent::Hide);
                 }
-                self.route_model(text, None);
+                self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
             }
         }
     }
@@ -1001,7 +1062,7 @@ impl Coord {
         if !to_cards {
             // From the text box, where no card shows: not a reply, whatever it says.
             if self.cards.is_empty() {
-                self.route_model(text, None);
+                self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
             } else {
                 self.tell(UiEvent::Hide);
             }
@@ -1163,16 +1224,10 @@ impl Coord {
     }
 
     fn submit(&mut self, plan: Plan, target: Option<WindowId>, now: Instant) {
-        self.submit_for(plan, target, None, now);
+        self.submit_for(plan, target, By::User(None), now);
     }
 
-    fn submit_for(
-        &mut self,
-        plan: Plan,
-        target: Option<WindowId>,
-        agent: Option<u32>,
-        now: Instant,
-    ) {
+    fn submit_for(&mut self, plan: Plan, target: Option<WindowId>, by: By, now: Instant) {
         self.clear_outlines();
         let task = self.new_task();
         let titles: Vec<String> = plan
@@ -1187,20 +1242,13 @@ impl Coord {
             .collect();
         self.tell(UiEvent::Progress {
             task,
-            title: self.titled(titles.first().cloned().unwrap_or_default(), agent),
+            title: titled(titles.first().cloned().unwrap_or_default(), &by),
             steps: titles,
         });
-        self.add_task(task, Job::Plan(plan), target, agent, now);
+        self.add_task(task, Job::Plan(plan), target, by, now);
     }
 
-    fn add_task(
-        &mut self,
-        task: TaskId,
-        job: Job,
-        target: Option<WindowId>,
-        agent: Option<u32>,
-        now: Instant,
-    ) {
+    fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, by: By, now: Instant) {
         self.tasks.insert(
             task,
             Running {
@@ -1213,7 +1261,7 @@ impl Coord {
                 undo: None,
                 declined: None,
                 would: Vec::new(),
-                agent,
+                by,
             },
         );
         self.sched_do(
@@ -1250,7 +1298,13 @@ impl Coord {
             title: s(strings::UNDOING, &[]),
             steps: vec![s(strings::UNDOING, &[])],
         });
-        self.add_task(new, Job::Undo(skill, record), self.target, None, now);
+        self.add_task(
+            new,
+            Job::Undo(skill, record),
+            self.target,
+            By::User(None),
+            now,
+        );
     }
 
     /// A display change waits to be kept. With one already waiting, the way back stays the oldest:
@@ -1377,10 +1431,13 @@ impl Coord {
                 {
                     self.outlines_until = Some(now + OUTLINE_SHOWS);
                 }
-                self.agent_tasks.end(t.agent, Stand::Done(line.clone()));
+                if !t.would.is_empty() && matches!(t.by, By::User(_)) {
+                    // Only a command that did something can go in a routine.
+                    t.by = By::User(None);
+                }
                 self.tell(UiEvent::Done {
                     task,
-                    line,
+                    line: line.clone(),
                     undo: undo.is_some(),
                 });
                 if let Some((skill, record @ UndoRecord::Topology(_))) = &undo {
@@ -1388,6 +1445,7 @@ impl Coord {
                 }
                 self.undoable = undo.map(|(skill, record)| (task, skill, record));
                 self.undoable_at = Some(now);
+                self.ended(t.by, Stand::Done(line), now);
             }
             TaskState::Failed { why } => {
                 let line = match why {
@@ -1397,12 +1455,11 @@ impl Coord {
                         .map_or_else(|| s(strings::ERROR_TIMEOUT, &[]), |u| u.0),
                     FailWhy::StepTimedOut => s(strings::ERROR_TIMEOUT, &[]),
                 };
-                self.agent_tasks.end(t.agent, Stand::Failed(line.clone()));
-                self.tell(UiEvent::Error { line });
+                self.tell(UiEvent::Error { line: line.clone() });
+                self.ended(t.by, Stand::Failed(line), now);
             }
             TaskState::Stopped if !self.stopping => {
-                self.agent_tasks
-                    .end(t.agent, Stand::Failed(s(strings::NOT_DONE, &[])));
+                self.ended(t.by, Stand::Failed(s(strings::NOT_DONE, &[])), now);
                 if let Some(line) = t.declined.take() {
                     self.tell(UiEvent::Done {
                         task,

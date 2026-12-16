@@ -47,6 +47,8 @@ pub struct Switches {
     pub preview: bool,
     /// Let coding agents on this PC ask for tasks.
     pub agents: bool,
+    /// Write the timing log. It has no tray item.
+    pub timings: bool,
 }
 
 pub fn tray_menu(on: Switches) -> Vec<MenuItem> {

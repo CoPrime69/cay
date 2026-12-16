@@ -8,6 +8,8 @@ pub mod doctor;
 pub mod fetch;
 pub mod install;
 pub mod island;
+pub mod routines;
 pub mod skills;
 pub mod strings;
+pub mod timings;
 pub mod ui;

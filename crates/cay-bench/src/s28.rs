@@ -662,7 +662,7 @@ fn coordinate(
             Ok(TaskEvent::Verified { verified, .. }) => {
                 ran.verified.push(short_verified(&format!("{verified:?}")));
             }
-            Ok(TaskEvent::Undo { .. } | TaskEvent::Would { .. }) => {}
+            Ok(TaskEvent::Undo { .. } | TaskEvent::Would { .. } | TaskEvent::Timed { .. }) => {}
             Err(RecvTimeoutError::Timeout) => {
                 step(&mut sched, SchedCmd::Tick, &mut ran, &mut wake);
             }
