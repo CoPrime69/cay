@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
+  clear on light and on dark windows. Neither takes a click or slows Cay down.
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
   watch, resumes after a break, and lets you pick your hotkeys and microphone meanwhile. Settings, Models fetches anything missing later.
 - A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove

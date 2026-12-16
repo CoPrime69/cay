@@ -84,6 +84,9 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `chip_slide` | Chips slide in from the left, staggered 30 ms | 120 ms (est.) |
 | `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s |
 | `waveform_rate` | The 12 bars redraw at 60 fps on AC, 30 on battery, 15 with reduced motion | 60 / 30 / 15 fps (est.) |
+| `pointer_glide` | Cay's pointer reaches its target, however far | 280 ms (est.) |
+| `pointer_stay` | It stays after a click, then fades over 180 ms; an outline keeps it as long as it shows | 900 ms (est.) |
+| `outline_in` | An outline fades in | 160 ms (est.) |
 | `tick_draw` | Stroke-draw of a verified step's tick | 160 ms (est.) |
 | `reduced_fade` | The fade that replaces every spring with reduced motion | 120 ms |
 | `first_run_total` | First run, without downloads, under | 4 min (est.) |
@@ -127,6 +130,11 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 - **Overlay badges.** Rounded squares of `badge` size, each with one symbol, in a separate
   click-through window spanning the target window's monitor; at most `badges_max`, nearest the
   focus first; hidden on any key or click outside the island.
+- **Pointer and outline.** What Cay points out gets a Lagoon outline between two thin navy lines, with
+  round corners. Cay's own pointer, a Lagoon arrow with a navy edge, glides there from the island, or from
+  the user's pointer while the island is hidden. It glides to a click's target too. Both are pictures in
+  click-through windows of their own: the click never waits for them, and with reduced motion the arrow
+  appears in place.
 
 ## States
 

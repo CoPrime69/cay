@@ -1399,6 +1399,9 @@ The island is built in three layers, so its look can change without touching wha
   `settings.toml`, written when the download starts, or no such line and no model that can run. Downloads are
   `doctor`'s own, on one thread that reports twice a second, so `cay doctor --fetch-models` and the window
   resume each other's files.
+- **Pointer.** `Overlay::point` sends Cay's own pointer, a layered click-through window, to where a click is about
+  to land or an outline is. The caller only queues it. It asks for frames while it glides or fades, for one
+  timer while it stays, and for nothing once its window is gone.
 - **Not here yet.** A live waveform, sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
