@@ -1,0 +1,83 @@
+# Builds the installer and the zip, tries the installer on a clean runner, and keeps both as an artifact.
+# Publishes nothing: docs/release.md says how a release is made from them.
+name: package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to name the files with; VERSION if empty
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/package.yml
+      - tools/installer/**
+      - tools/ci/portable_zip.py
+      - tools/ci/licences.py
+      - VERSION
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  CARGO_TERM_COLOR: always
+  INNO_VERSION: 7.1.1
+  INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+  MAX_INSTALLER_MB: 65
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Version
+        env:
+          ASKED: ${{ inputs.version }}
+        run: |
+          $v = if ($env:ASKED) { $env:ASKED } else { (Get-Content VERSION -Raw).Trim() }
+          if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "not a version: $v" }
+          "VERSION_NAME=$v" >> $env:GITHUB_ENV
+      - name: Inno Setup
+        run: |
+          $v = $env:INNO_VERSION
+          $exe = "$env:RUNNER_TEMP\inno.exe"
+          curl.exe -sSfL -o $exe "https://github.com/jrsoftware/issrc/releases/download/is-$($v.Replace('.', '_'))/innosetup-$v-x64.exe"
+          if ($LASTEXITCODE) { throw 'download failed' }
+          if ((Get-FileHash $exe).Hash -ne $env:INNO_SHA256) { throw 'Inno Setup does not match its hash' }
+          Start-Process $exe -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$env:RUNNER_TEMP\inno`""
+      - name: Zip
+        run: python tools/ci/portable_zip.py --version $env:VERSION_NAME --out dist
+      - name: Installer
+        run: |
+          Expand-Archive "dist\cay-$env:VERSION_NAME-windows-x64-portable.zip" "$env:RUNNER_TEMP\unzipped"
+          $source = "$env:RUNNER_TEMP\unzipped\cay-$env:VERSION_NAME-windows-x64-portable"
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Qp "/DVersion=$env:VERSION_NAME" "/DSource=$source" "/O$PWD\dist" tools\installer\cay.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+      - name: Sizes and hashes
+        run: |
+          $files = Get-ChildItem dist -File
+          $files | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_).Hash.ToLower(), $_.Name } | Set-Content dist\SHA256SUMS.txt
+          $files | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1e6) } | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $big = $files | Where-Object Length -gt ([int]$env:MAX_INSTALLER_MB * 1e6)
+          if ($big) { throw "over $env:MAX_INSTALLER_MB MB: $($big.Name)" }
+      - name: Install, start, uninstall
+        run: tools\installer\check.ps1 -Setup "dist\cay-$env:VERSION_NAME-windows-x64-setup.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cay-${{ env.VERSION_NAME }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 7

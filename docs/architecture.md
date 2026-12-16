@@ -797,7 +797,7 @@ another folder, by its full path): `models\<file>`, `llama\<cpu|cuda|vulkan>\lla
 holds its zips' hashes; a file reaches its final name only after its hash passed. The folder is stat'ed
 again at each press and each command the rules miss, so a download finished while Cay runs counts at the
 next command. A component counts only with a build to run it on: the big router needs a GPU build, and
-the small one any build. The speech models are left out until the speech path uses them.
+the small one any build. Speech counts when all of its files are there.
 
 **Cay never runs an unverified file.** A child starts only if its model passes its pinned hash and its
 build's folder holds exactly what the marker recorded when the zips' hashes had just passed: no file
@@ -824,12 +824,13 @@ with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulk
 - **Resume.** Bytes collect in `<file>.part`, a run resumes it with `Range`, and a server that answers
   200 starts the file over. The whole file is hashed at the end, so a tampered part file fails too.
 - **Builds.** A build's zips unpack through the system's `tar` into a temporary folder, which must hold
-  `llama-server.exe`; its files are recorded in its marker, and only then does it take the build's name.
+  `llama-server.exe`; the Visual C++ runtime that ships beside `cay.exe` is copied in, its files are recorded
+  in its marker, and only then does it take the build's name.
   The zips are deleted then. `tar` refuses a `..` entry, strips a drive letter and, without the privilege,
   a link (checked on Windows 11's bsdtar 3.8.9), and its failure stops the swap.
-- **The merged router.** `Manifest::merged_router` is `None` until the fine-tuned file is built and
-  published. While it is, the unmodified router is fetched and `cay doctor` says so; once pinned, it is
-  fetched instead, and a PC that has it uses it.
+- **The merged router.** `Manifest::merged_router` pins the fine-tuned file, which is fetched instead of the
+  unmodified router and used wherever it is there. A manifest without it fetches the unmodified one, and
+  `cay doctor` says so.
 
 ## 11. Hotkey
 
@@ -1542,7 +1543,7 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   They are deleted for good, not to the Recycle Bin. Each is kept whatever was said, with no
   transcript beside it, since a cloud model's words may not be used to train or pick (ADR-0026); sentences read
   aloud on that page give the exact text. A hotkey press ends a reading, so a command is never kept as a sentence. A command taken back before its words come is not kept. Nothing is uploaded.
-- **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
+- **Not here yet.** A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls one of Cay's own models yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
   what was running, including a step that may have acted. Tainted and learned statements that wait for a yes have no card yet;
