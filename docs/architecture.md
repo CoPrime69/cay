@@ -863,7 +863,8 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
 - **End of speech.** The capture thread in `cay-app` (`coord/capture.rs`) judges each 20 ms frame's RMS.
   The median of the first 12 frames, about 240 ms, is the room's noise, lowered if the room later gets
   quieter; speech is at least 3 times that and at least RMS 150, the level `is_silent` calls sound, for
-  5 frames in a row, so the click of the hotkey is not speech. Someone already speaking at the press
+  5 frames in a row, so the click of the hotkey is not speech. The microphone also hears the Listen cue, so
+  a run that begins in the first 500 ms (est.) has to last 10 frames (est.). Someone already speaking at the press
   counts from their first pause, when the floor falls and the earlier frames are judged again. After
   speech, 50 quiet frames end the capture; with no speech, 300 frames do, and it hands over no audio.
   The 30 s cap and a lost microphone end it too. The island stays on Listening until the audio is on
@@ -1417,7 +1418,14 @@ The island is built in three layers, so its look can change without touching wha
   starts, only with a frame where its text has faded in and the island has room for all of it.
 - **Idle.** Nothing is timed while hidden except one timer at Dormant's 5 minutes, which gives the
   drawing device back; the next frame makes a new one. A settled island draws nothing but a blink every
-  few seconds, or about 30 frames a second while it listens, thinks or shows a spinner.
+  few seconds, or about 30 frames a second while it thinks or shows a spinner.
+- **Waveform** (`island::waveform`). `Overlay::meter` hands out a `Meter`, one shared atomic number. The
+  capture thread writes each 20 ms frame's RMS to it, which it works out anyway to find the end of speech,
+  and 0 when it closes; the UI thread reads it with each frame it draws. No audio crosses, nothing is
+  queued and neither thread waits or wakes the other. On AC the frames keep to a 60 a second schedule on
+  whatever refresh comes next, so a 165 Hz display draws no more; on battery or with reduced motion the
+  loop sleeps on a timer between frames, whose 15.6 ms ticks make that 32 and 16 a second. The power
+  source is read again when Windows says it changed. The waveform exists only while the view is Listening.
 - **Accessibility.** `uia::nodes` turns a scene into the element tree as plain data, and a test
   compares it for every state. The provider serves that tree: the island is a `Pane` named "Cay",
   and buttons and options have `Invoke`, the text field `Value`. A change of state raises one
@@ -1441,7 +1449,7 @@ The island is built in three layers, so its look can change without touching wha
 - **Pointer.** `Overlay::point` sends Cay's own pointer, a layered click-through window, to where a click is about
   to land or an outline is. The caller only queues it. It asks for frames while it glides or fades, for one
   timer while it stays, and for nothing once its window is gone.
-- **Not here yet.** A live waveform, sound cues, task chips,
+- **Not here yet.** Task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
   list lands. A focused control has no ring, so Tab and Space do nothing yet.
@@ -1483,6 +1491,9 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
 - **Stop.** The stop hotkey or button stops every task in one scheduler call and cancels each worker
   first, since what follows can wait: it then lets go of held keys and plays the cue. It never waits
   for a worker or the UI thread.
+- **Sound cues** (`coord::cues`). The coordinator plays each when the island has been told what it goes
+  with. Needs you is for a new card while neither of Cay's windows has the foreground; the newest such card
+  keeps one timer for its second and last time, dropped once it is answered.
 - **Keeping a display change.** A change of topology waits 15 s for "keep it", then goes back by
   itself, as does a Cancel or a stop, since the change may have left no screen to answer on. A second
   change in that time keeps the first way back, the last screen known to work.

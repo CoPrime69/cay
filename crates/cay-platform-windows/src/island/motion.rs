@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::companion::Face;
 use super::layout::{Layout, Side};
+use super::waveform::{Pace, SIDE, Waveform};
 
 /// The springs are stepped this often whatever the display's rate, so they feel the same on any.
 const STEP: f32 = 1.0 / 240.0;
@@ -114,6 +115,8 @@ pub struct Pose {
     pub old: f32,
     /// Where the light band of the Thinking island is, 0 to 1 across.
     pub shimmer: Option<f32>,
+    /// How tall the waveform's bars are, 0 to 1, from the middle outwards.
+    pub wave: [f32; SIDE],
     /// Seconds, for a spinner.
     pub clock: f32,
 }
@@ -123,6 +126,8 @@ pub struct Pose {
 pub enum Next {
     /// With the display's next refresh.
     Now,
+    /// With the display's first refresh from then on.
+    From(Instant),
     At(Instant),
     Never,
 }
@@ -150,6 +155,11 @@ pub struct Stage {
     blink: Instant,
     seed: u32,
     reduced: bool,
+    on_battery: bool,
+    /// How loud the microphone is.
+    heard: u16,
+    /// Only while the island listens.
+    wave: Option<Waveform>,
 }
 
 impl Stage {
@@ -177,12 +187,32 @@ impl Stage {
             blink: now,
             seed: 0x9E37_79B9,
             reduced: false,
+            on_battery: false,
+            heard: 0,
+            wave: None,
         }
     }
 
     /// Windows' "Animation effects" is off: every spring becomes a short fade.
     pub fn set_reduced(&mut self, on: bool) {
         self.reduced = on;
+    }
+
+    pub fn set_on_battery(&mut self, on: bool) {
+        self.on_battery = on;
+    }
+
+    /// How loud the microphone is now, as an RMS.
+    pub fn hear(&mut self, rms: u16) {
+        self.heard = rms;
+    }
+
+    fn pace(&self) -> Pace {
+        match (self.reduced, self.on_battery) {
+            (true, _) => Pace::Reduced,
+            (false, true) => Pace::Battery,
+            (false, false) => Pace::Mains,
+        }
     }
 
     /// Aims at a laid-out view. `fresh`: its content is another one, so the old fades out.
@@ -209,6 +239,11 @@ impl Stage {
             self.faced = now;
         }
         self.breathes = l.breathes;
+        if !l.waves {
+            self.wave = None;
+        } else if self.wave.is_none() {
+            self.wave = Some(Waveform::new(now));
+        }
         self.shimmers = l.shimmers;
         self.spins = l.spins;
         if l.blinks && !self.blinks {
@@ -234,6 +269,7 @@ impl Stage {
         self.y.aim(-BOX, GO);
         self.scale.aim(GONE_SCALE, GO);
         (self.breathes, self.blinks, self.shimmers, self.spins) = (false, false, false, false);
+        self.wave = None;
     }
 
     fn snap(&mut self) {
@@ -265,6 +301,10 @@ impl Stage {
         }
         if self.springs().iter().all(|s| s.settled()) {
             self.snap();
+        }
+        let pace = self.pace();
+        if let Some(w) = &mut self.wave {
+            w.step(self.heard, pace, now);
         }
         if self.blinks && now >= self.blink + blink_length() {
             self.blink = now + self.next_blink();
@@ -319,6 +359,9 @@ impl Stage {
             || !self.old_gone(now);
         if settling {
             return Next::Now;
+        }
+        if let Some(w) = &self.wave {
+            return w.next(self.pace(), now);
         }
         if self.reduced {
             return Next::Never;
@@ -392,6 +435,7 @@ impl Stage {
             },
             old,
             shimmer: (self.shimmers && !self.reduced).then(|| (clock / SHIMMER).fract()),
+            wave: self.wave.as_ref().map_or([0.0; SIDE], Waveform::bars),
             clock,
         }
     }
@@ -555,6 +599,68 @@ mod tests {
         assert_eq!(s.pose(now).scale, l.scale);
         assert_eq!(s.pose(now).shimmer, None);
         assert_eq!(s.next(now), Next::Never);
+    }
+
+    /// An island that has listened to a voice for a second and a half.
+    fn listening(now: &mut Instant) -> (Stage, Layout) {
+        let mut s = Stage::new(*now);
+        let l = Layout {
+            breathes: true,
+            waves: true,
+            ..size(200.0, 76.0)
+        };
+        s.aim(&l, true, *now);
+        s.hear(3000);
+        run(&mut s, now, 1500);
+        (s, l)
+    }
+
+    #[test]
+    fn while_it_listens_the_bars_move_and_each_power_source_has_its_rate() {
+        let mut now = Instant::now();
+        let (mut s, l) = listening(&mut now);
+        assert!(s.pose(now).wave[0] > 0.5, "{:?}", s.pose(now).wave);
+        assert!(matches!(s.next(now), Next::From(at) if at <= now + FRAME * 2));
+        s.set_on_battery(true);
+        assert!(matches!(s.next(now), Next::At(at) if at >= now + FRAME));
+        let Next::At(battery) = s.next(now) else {
+            panic!();
+        };
+        s.set_reduced(true);
+        s.aim(&l, false, now);
+        assert!(matches!(s.next(now), Next::At(at) if at >= now + (battery - now) * 2));
+        s.set_on_battery(false);
+        assert!(matches!(s.next(now), Next::At(at) if at >= now + (battery - now) * 2));
+        assert!(s.pose(now).wave[0] > 0.5, "reduced, it still follows");
+    }
+
+    #[test]
+    fn once_listening_ends_the_waveform_asks_for_nothing() {
+        for reduced in [false, true] {
+            let mut now = Instant::now();
+            let (mut s, _) = listening(&mut now);
+            s.set_reduced(reduced);
+            s.aim(&size(340.0, 44.0), true, now);
+            assert_eq!(s.pose(now).wave, [0.0; SIDE]);
+            run(&mut s, &mut now, 1500);
+            assert_eq!(s.next(now), Next::Never);
+
+            let (mut s, _) = listening(&mut now);
+            s.set_reduced(reduced);
+            s.leave(now);
+            run(&mut s, &mut now, 1500);
+            assert_eq!(s.next(now), Next::Never);
+        }
+    }
+
+    #[test]
+    fn listening_again_starts_from_bars_at_rest() {
+        let mut now = Instant::now();
+        let (mut s, l) = listening(&mut now);
+        s.leave(now);
+        run(&mut s, &mut now, 1500);
+        s.aim(&l, true, now);
+        assert_eq!(s.pose(now).wave, [0.0; SIDE]);
     }
 
     #[test]

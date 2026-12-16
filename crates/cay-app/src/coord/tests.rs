@@ -1908,3 +1908,157 @@ fn cay_is_only_its_setup_until_the_models_arrive_and_the_user_finishes() {
     assert_eq!(h.f.hotkeys.state().registered.len(), 2);
     assert_eq!(saved(), Some(true));
 }
+
+// Sound cues.
+
+fn cues(h: &H) -> Vec<String> {
+    let calls = h.f.audio.log.calls();
+    let cues = calls.iter().filter_map(|c| c.strip_prefix("play_cue("));
+    cues.map(|c| c.trim_end_matches(')').to_owned()).collect()
+}
+
+/// What the microphone heard, all at this level, as the capture hands it over.
+fn captured(h: &mut H, level: i16) {
+    let utt = h.c.capture.as_ref().unwrap().0.utt;
+    let now = h.now;
+    let c = Captured {
+        utt,
+        audio: Some(vec![level; 16_000]),
+        as_paused: false,
+    };
+    h.c.on_captured(c, now);
+    h.collect();
+}
+
+#[test]
+fn a_press_sounds_listen_once_the_microphone_opens_and_speech_ending_sounds_heard() {
+    let mut h = start(vec![]);
+    h.down(h.main);
+    assert_eq!(cues(&h), [""; 0], "nothing can hear it");
+    let mut h = start(vec![]);
+    let (tx, _models) = unbounded();
+    h.c.models = Some(Link {
+        tx,
+        rx: crossbeam_channel::never(),
+        thread: std::thread::spawn(|| {}),
+    });
+    h.down(h.main);
+    h.up(h.main);
+    assert_eq!(cues(&h), ["Listen"]);
+    captured(&mut h, 3000);
+    assert_eq!(cues(&h), ["Listen", "Heard"]);
+}
+
+#[test]
+fn silence_and_esc_after_a_press_make_no_sound_of_their_own() {
+    let mut h = start(vec![]);
+    h.hearing();
+    h.down(h.main);
+    captured(&mut h, 0);
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Error { .. })));
+    assert_eq!(cues(&h), ["Listen"]);
+    let mut h = start(vec![]);
+    h.go_typing();
+    assert_eq!(cues(&h), ["Listen"]);
+}
+
+#[test]
+fn only_a_task_whose_last_step_was_verified_sounds_done() {
+    let run = |change: fn(&mut Probe)| {
+        let mut p = Probe::new(READ, ActionClass::Navigate);
+        change(&mut p);
+        let mut h = start(vec![p]);
+        h.line("read now");
+        h.until("end", |e| {
+            e.iter()
+                .any(|x| matches!(x, UiEvent::Done { .. } | UiEvent::Error { .. }))
+        });
+        cues(&h)
+    };
+    assert_eq!(run(|_| {}), ["Done"]);
+    assert!(run(|p| p.fail = Some("That can't be done.")).is_empty());
+    assert!(run(|p| p.verified = Verified::Unknown(UserText("Maybe.".into()))).is_empty());
+}
+
+#[test]
+fn a_card_asks_with_a_sound_and_once_more_after_ten_seconds() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    let card = h.card();
+    assert_eq!(cues(&h), ["NeedsYou"]);
+    let again = h.c.next_nudge().unwrap();
+    assert!(h.c.next_wake().is_some_and(|w| w <= again));
+    h.now = again - Duration::from_millis(1);
+    h.timer();
+    assert_eq!(cues(&h).len(), 1);
+    h.now = again;
+    h.timer();
+    assert_eq!(cues(&h), ["NeedsYou", "NeedsYou"]);
+    assert_eq!(h.c.next_nudge(), None);
+    h.tick(Duration::from_secs(20));
+    h.timer();
+    assert!(h.c.has_card(card.id));
+    assert_eq!(cues(&h).len(), 2, "never more");
+}
+
+#[test]
+fn a_card_answered_in_time_does_not_ask_again() {
+    let mut h = start(vec![delete_probe()]);
+    h.line("delete now");
+    let card = h.card();
+    let again = h.c.next_nudge().unwrap();
+    h.now = card.armed_at + ARM;
+    h.press(card.id, false);
+    assert_eq!(h.c.next_nudge(), None);
+    h.now = again;
+    h.timer();
+    assert_eq!(cues(&h), ["NeedsYou"]);
+}
+
+#[test]
+fn a_card_makes_no_sound_for_someone_already_at_the_island() {
+    let mut h = start(vec![delete_probe()]);
+    h.f.windows.state().foreground = Some(WindowId(99));
+    h.line("delete now");
+    h.card();
+    assert!(cues(&h).is_empty());
+    assert_eq!(h.c.next_nudge(), None);
+}
+
+#[test]
+fn in_front_of_a_fullscreen_game_only_a_card_makes_a_sound() {
+    let mut h = start(vec![
+        delete_probe(),
+        Probe::new(READ, ActionClass::Navigate),
+    ]);
+    h.f.shell.state().notif = cay_platform::NotifState::FullscreenD3d;
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(cues(&h).is_empty());
+    h.line("delete now");
+    h.card();
+    h.down(h.stop);
+    assert_eq!(cues(&h), ["NeedsYou"]);
+}
+
+#[test]
+fn the_sounds_setting_keeps_the_two_safety_cues_or_none() {
+    for (sounds, left) in [
+        (Sounds::Safety, &["NeedsYou", "Stop"][..]),
+        (Sounds::None, &[]),
+    ] {
+        let mut h = start(vec![
+            delete_probe(),
+            Probe::new(READ, ActionClass::Navigate),
+        ]);
+        h.c.sounds = sounds;
+        h.hearing();
+        h.line("read now");
+        h.until("done", |e| done_line(e).is_some());
+        h.line("delete now");
+        h.card();
+        h.down(h.main);
+        h.down(h.stop);
+        assert_eq!(cues(&h), left);
+    }
+}

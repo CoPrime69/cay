@@ -14,6 +14,8 @@ release may change behaviour when its entry says so.
   with `--planner` or in `settings.toml` ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
+- While Cay listens, 12 bars beside its face move with your voice, and soft sounds say it is listening, heard you, finished, needs
+  you or stopped. `sounds = "safety"` in `settings.toml` keeps only the last two, `"none"` mutes them all.
 - Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
   clear on light and on dark windows. Neither takes a click or slows Cay down.
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
