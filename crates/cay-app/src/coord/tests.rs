@@ -2026,19 +2026,42 @@ fn a_card_makes_no_sound_for_someone_already_at_the_island() {
 }
 
 #[test]
-fn in_front_of_a_fullscreen_game_only_a_card_makes_a_sound() {
-    let mut h = start(vec![
-        delete_probe(),
-        Probe::new(READ, ActionClass::Navigate),
-    ]);
-    h.f.shell.state().notif = cay_platform::NotifState::FullscreenD3d;
-    h.line("read now");
-    h.until("done", |e| done_line(e).is_some());
-    assert!(cues(&h).is_empty());
+fn in_front_of_a_fullscreen_game_only_a_card_makes_a_sound_and_only_once() {
+    for (sounds, left) in [(Sounds::All, &["NeedsYou"][..]), (Sounds::None, &[])] {
+        let mut h = with_game(vec![
+            delete_probe(),
+            Probe::new(READ, ActionClass::Navigate),
+        ]);
+        h.c.sounds = sounds;
+        h.front(GAME);
+        h.line("read now");
+        h.until("quiet", |e| {
+            e.iter().any(|x| matches!(x, UiEvent::Quiet(_)))
+        });
+        assert!(cues(&h).is_empty());
+        h.line("delete now");
+        h.card();
+        assert_eq!(h.c.next_nudge(), None);
+        h.down(h.stop);
+        assert_eq!(cues(&h), left);
+    }
+}
+
+#[test]
+fn a_card_from_before_a_game_does_not_nag_behind_it() {
+    let mut h = with_game(vec![delete_probe()]);
     h.line("delete now");
     h.card();
-    h.down(h.stop);
-    assert_eq!(cues(&h), ["NeedsYou"]);
+    let again = h.c.next_nudge().unwrap();
+    h.front(GAME);
+    assert_eq!(
+        cues(&h),
+        ["NeedsYou", "NeedsYou"],
+        "the card, then the game"
+    );
+    h.now = again;
+    h.timer();
+    assert_eq!(cues(&h).len(), 2);
 }
 
 #[test]
@@ -2061,4 +2084,191 @@ fn the_sounds_setting_keeps_the_two_safety_cues_or_none() {
         h.down(h.stop);
         assert_eq!(cues(&h), left);
     }
+}
+
+// A game with the whole screen.
+
+const GAME: WindowId = WindowId(7);
+const DESK: WindowId = WindowId(8);
+
+impl H {
+    /// A window comes to the front. The game is whatever has the screen to itself.
+    fn front(&mut self, w: WindowId) {
+        let state = if w == GAME {
+            cay_platform::NotifState::FullscreenD3d
+        } else {
+            cay_platform::NotifState::AcceptsNotifications
+        };
+        self.f.shell.state().notif = state;
+        self.f.windows.state().foreground = Some(w);
+        let now = self.now;
+        self.c.on_window(WindowEvent::FocusChanged(w), now);
+        self.collect();
+    }
+
+    fn cues(&self) -> usize {
+        let all = self.f.audio.log.calls();
+        all.iter().filter(|c| c.contains("NeedsYou")).count()
+    }
+}
+
+fn with_game(skills: Vec<Probe>) -> H {
+    let h = start(skills);
+    for (w, pid) in [(GAME, 70), (DESK, 80)] {
+        let p = cay_platform::ProcInfo {
+            pid,
+            exe: format!(r"C:\Apps\{pid}.exe").into(),
+        };
+        h.f.processes.state().procs.push(p.clone());
+        h.f.windows.state().processes.insert(w, p);
+    }
+    h
+}
+
+fn withheld(ev: &[UiEvent]) -> Vec<bool> {
+    let each = |e: &UiEvent| match e {
+        UiEvent::Withhold(on) => Some(*on),
+        _ => None,
+    };
+    ev.iter().filter_map(each).collect()
+}
+
+#[test]
+fn the_island_goes_for_a_game_and_is_back_with_the_next_window() {
+    let mut h = with_game(vec![]);
+    h.front(DESK);
+    h.front(GAME);
+    h.front(GAME);
+    h.front(DESK);
+    h.front(GAME);
+    // Cay's own window is not the game.
+    h.front(WindowId(99));
+    assert_eq!(withheld(&h.events), [true, false, true, false]);
+    let icons = h.f.tray.log.calls();
+    let icons: Vec<_> = icons.iter().filter(|c| c.contains("set_icon")).collect();
+    assert_eq!(icons.len(), 4);
+    assert!(icons[0].contains("Dot") && icons[3].contains("Idle"));
+    assert_eq!(h.cues(), 0, "nothing waited");
+}
+
+#[test]
+fn a_game_that_takes_the_screen_later_is_seen_without_a_change_of_window() {
+    let mut h = with_game(vec![]);
+    h.front(GAME);
+    h.front(DESK);
+    h.events.clear();
+    // Its process is known now; this time it starts in a window.
+    h.f.windows.state().foreground = Some(GAME);
+    h.c.chains.seen_folder(r"C:\Apps".into(), h.now);
+    h.f.shell.state().notif = cay_platform::NotifState::AcceptsNotifications;
+    h.c.on_window(WindowEvent::FocusChanged(GAME), h.now);
+    h.collect();
+    assert!(withheld(&h.events).is_empty());
+    h.f.windows.state().full.push(GAME);
+    h.c.on_ui(UiCommand::LookAtFront, h.now);
+    h.collect();
+    assert_eq!(withheld(&h.events), [true]);
+    h.f.windows.state().full.clear();
+    h.c.on_ui(UiCommand::LookAtFront, h.now);
+    h.collect();
+    assert_eq!(withheld(&h.events), [true, false]);
+}
+
+#[test]
+fn a_game_that_ends_gives_the_island_back() {
+    let mut h = with_game(vec![]);
+    h.front(GAME);
+    h.f.processes.exit(70);
+    let signals = h.c.chains.signals.clone();
+    h.c.on_signal(signals.recv_timeout(WAIT).unwrap(), h.now);
+    h.collect();
+    assert_eq!(withheld(&h.events), [true, false]);
+}
+
+#[test]
+fn a_card_behind_a_game_cues_once_and_a_spoken_yes_never_answers_it() {
+    let p = delete_probe();
+    let runs = p.runs.clone();
+    let mut h = with_game(vec![p]);
+    h.hearing();
+    h.front(GAME);
+    h.line("delete now");
+    let card = h.card();
+    assert_eq!(h.cues(), 1);
+    h.c.tell(UiEvent::Card(Box::new(card.clone())));
+    assert_eq!(h.cues(), 1);
+
+    let yes = |h: &mut H, utt: u64, at: Instant| {
+        let press = Held {
+            utt,
+            at,
+            target: None,
+        };
+        h.c.finals.insert(utt, ("delete it".into(), press));
+        let u = Utterance {
+            utt,
+            clarification: false,
+        };
+        let now = h.now;
+        h.c.route_utterance(u, now);
+        h.collect();
+    };
+    h.tick(ARM);
+    let over_the_game = h.now;
+    yes(&mut h, 1, over_the_game);
+    h.front(DESK);
+    h.tick(ARM);
+    // Begun over the game, heard after it.
+    yes(&mut h, 2, over_the_game);
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    let now = h.now;
+    yes(&mut h, 3, now);
+    h.until("done", |ev| done_line(ev).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn over_a_game_a_rule_command_runs_and_says_nothing() {
+    let p = Probe::new(READ, ActionClass::Navigate);
+    let runs = p.runs.clone();
+    let mut h = with_game(vec![p]);
+    h.front(GAME);
+    h.line("read now");
+    h.until("end", |ev| {
+        ev.iter().any(|e| matches!(e, UiEvent::Quiet(_)))
+    });
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(done_line(&h.events), None);
+    assert_eq!(h.cues(), 0);
+}
+
+#[test]
+fn esc_over_a_game_only_drops_the_capture() {
+    let mut h = with_game(vec![]);
+    h.hearing();
+    h.front(GAME);
+    h.down(h.main);
+    assert_eq!(h.c.machine_phase(), Phase::Listening);
+    h.down(h.esc_id().unwrap());
+    assert_eq!(h.c.machine_phase(), Phase::Idle);
+    let opens = |e: &UiEvent| matches!(e, UiEvent::OpenTextBox);
+    assert!(!h.events.iter().any(opens));
+}
+
+#[test]
+fn what_a_model_worked_out_over_a_game_waits_with_one_cue() {
+    let (mut h, _) = planning(&["here", "done \"The bill is 42 rupees\"", "yes"]);
+    h.f.shell.state().notif = cay_platform::NotifState::FullscreenD3d;
+    let p = cay_platform::ProcInfo {
+        pid: 70,
+        exe: r"C:\Apps\70.exe".into(),
+    };
+    h.f.processes.state().procs.push(p.clone());
+    h.f.windows.state().processes.insert(WindowId(1), p);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(1)), h.now);
+    h.line("how much is my bill");
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(withheld(&h.events), [true]);
+    assert_eq!(h.cues(), 1);
 }

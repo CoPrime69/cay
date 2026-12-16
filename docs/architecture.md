@@ -1450,10 +1450,20 @@ The island is built in three layers, so its look can change without touching wha
 - **Pointer.** `Overlay::point` sends Cay's own pointer, a layered click-through window, to where a click is about
   to land or an outline is. The caller only queues it. It asks for frames while it glides or fades, for one
   timer while it stays, and for nothing once its window is gone.
+- **App icons.** `coord::icons` works out a card's app: the one the command names, the channel a message goes
+  through, or the program of the window the step acts on. A thread of its own looks the name up in the app index
+  and has `Shell::icon` read the app's list entry, then its program file; a launcher's title has only its own
+  shortcut's icon. The card never waits: the icon follows it as `UiEvent::Icon`, which changes neither arming
+  nor what counts as read. The coordinator keeps the last 8 (est.) and drops them when the island
+  goes Dormant. Reading one took 40 to 950 ms on the laptop.
+- **Over a game.** `Overlay::withhold` takes the island, the outlines and the pointer off the screen at once and
+  draws nothing until it is given back. The island keeps its cards and arms them again when they
+  return, and what ended meanwhile shows then, one line after the other. The undo window, a question's wait and
+  a card's expiry keep running.
 - **Not here yet.** Task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
-  toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
-  list lands. A focused control has no ring, so Tab and Space do nothing yet.
+  toasts, and the status chip's "game mode" and "this isn't a game". A website's card has a letter tile until the extension
+  can give the site's icon. A focused control has no ring, so Tab and Space do nothing yet.
 
 ## 18. Coordinator
 
@@ -1534,7 +1544,11 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   its process. Waiting steps are kept in memory only, so quitting Cay drops them.
 - **Games.** When a window comes to the front, Cay asks whether its program sits in a launcher title's folder or has the
   screen to itself through Direct3D. If so the models are unloaded and the scheduler treats a game as running, until
-  the process exits.
+  the process exits. `coord::front` withholds the island while a game in front covers its monitor or has the screen
+  to itself. It looks when a window comes to the front, when the game exits, at a press, before a card, and when
+  Explorer tells the island's window, registered as an app bar, that a program took or gave back the whole
+  screen; nothing polls. Meanwhile the tray icon has its dot, a rule command says nothing, anything else that waits
+  plays the Needs you cue once, and a spoken reply counts only if it began once the cards were back and armed.
 - **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
   `timings.jsonl`, which starts again past 1 MB.
 - **Voice donation.** `donate` keeps the audio of spoken commands to train Srota, only for a user who agreed to

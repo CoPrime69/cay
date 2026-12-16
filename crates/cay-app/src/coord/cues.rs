@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use cay_platform::{Cue, NotifState};
+use cay_platform::Cue;
 use cay_skill_api::ids::CardId;
 
 use super::Coord;
@@ -26,19 +26,9 @@ impl Coord {
     /// Plays a cue if it may. The island has been told first, since the audio device can be slow.
     pub(super) fn cue(&self, cue: Cue) {
         let listening = self.capture.is_some() || self.reading.is_some();
-        // Whether a game has the screen is asked only for a cue that could play.
-        if plays(self.sounds, cue, false, listening)
-            && plays(self.sounds, cue, self.game_in_front(), listening)
-        {
+        if plays(self.sounds, cue, self.front.withheld, listening) {
             self.platform.audio.play_cue(cue);
         }
-    }
-
-    fn game_in_front(&self) -> bool {
-        let windows = &self.platform.windows;
-        let front = || windows.process(windows.foreground()?).ok();
-        self.platform.shell.notification_state() == Ok(NotifState::FullscreenD3d)
-            || front().is_some_and(|p| self.chains.is_game(p.pid))
     }
 
     /// Whether the user is at the island already.
@@ -47,9 +37,10 @@ impl Coord {
         front.is_some_and(|w| self.own_windows.contains(&w))
     }
 
-    /// A new card waits: says so if the user is elsewhere, and once more later if it still does.
+    /// A new card waits: says so if the user is elsewhere, and once more later if it still does. Behind
+    /// a game, `cue_waiting` says it once for all that waits there.
     pub(super) fn needs_you(&mut self, card: CardId, now: Instant) {
-        if self.in_front() || self.sounds == Sounds::None {
+        if self.front.withheld || self.in_front() || self.sounds == Sounds::None {
             return;
         }
         self.cue(Cue::NeedsYou);
@@ -65,6 +56,7 @@ impl Coord {
         if let Some((card, _)) = self.nudge.take_if(|(_, at)| now >= *at)
             && self.has_card(card)
             && !self.in_front()
+            && !self.front.withheld
         {
             self.cue(Cue::NeedsYou);
         }

@@ -435,3 +435,36 @@ fn an_accessibility_client_reads_fills_and_presses_the_field() {
     client.lock().unwrap().take().unwrap().join().unwrap();
     assert!(inputs.contains(&IslandInput::SetText("open notepad".into())));
 }
+
+#[test]
+fn withheld_it_goes_at_once_and_draws_nothing_until_it_is_given_back() {
+    run(|overlay, hwnd, waker| {
+        overlay.show(Anchor::Primary, typing(1, "")).unwrap();
+        let (overlay, waker) = (overlay.clone(), waker.clone());
+        let mut stage = 0;
+        let mut asked = Instant::now();
+        Box::new(move |inputs| {
+            // SAFETY: only reads.
+            let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+            match stage {
+                0 if viewed(inputs, 1).is_some() => {
+                    overlay.withhold(true);
+                    overlay.show(Anchor::Primary, typing(2, "x")).unwrap();
+                    asked = Instant::now();
+                    waker.wake();
+                    stage = 1;
+                }
+                1 if asked.elapsed() > Duration::from_millis(100) => {
+                    assert!(!visible, "still there");
+                    assert!(viewed(inputs, 2).is_none());
+                    overlay.withhold(false);
+                    overlay.show(Anchor::Primary, typing(3, "y")).unwrap();
+                    stage = 2;
+                }
+                2 if viewed(inputs, 3).is_some() => return visible,
+                _ => {}
+            }
+            false
+        })
+    });
+}

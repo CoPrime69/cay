@@ -1617,3 +1617,163 @@ proptest! {
         }
     }
 }
+
+// App icons.
+
+fn icons(v: &View) -> Vec<Icon> {
+    let View::Cards { cards, .. } = v else {
+        panic!("no cards: {v:?}");
+    };
+    cards.iter().map(|c| c.icon.clone()).collect()
+}
+
+#[test]
+fn a_card_shows_its_letter_until_the_icon_comes_and_stays_armed_and_read() {
+    let mut t = T::new();
+    let pixels = Icon::Pixels {
+        size: 1,
+        bgra: std::sync::Arc::new([9, 9, 9, 255]),
+    };
+    let out = t.ev(UiEvent::Card(send(1, t.now)));
+    assert!(icons(&shown(&out).unwrap().view) == [Icon::Letter('W')]);
+    let version = shown(&out).unwrap().version;
+    t.input(IslandInput::Viewed {
+        version,
+        at_end: true,
+    });
+    t.focus();
+    t.tick(ARM);
+    let out = t.ev(UiEvent::Icon(CardId(1), pixels.clone()));
+    assert!(icons(&shown(&out).unwrap().view) == [pixels.clone()]);
+    let out = t.key(Key::Enter);
+    let pressed = matches!(
+        commands(&out)[..],
+        [UiCommand::Press {
+            full_text_shown: true,
+            ..
+        }]
+    );
+    assert!(pressed, "{out:?}");
+    // Shown again, as with a number, it keeps the icon.
+    t.ev(UiEvent::Card(send(1, t.now)));
+    assert!(icons(&t.view()) == [pixels]);
+}
+
+#[test]
+fn an_icon_for_a_card_that_has_gone_changes_nothing() {
+    let mut t = T::new();
+    t.ev(UiEvent::Card(send(1, t.now)));
+    t.ev(UiEvent::CardGone(CardId(1)));
+    let out = t.ev(UiEvent::Icon(CardId(1), Icon::Letter('X')));
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_dormant_island_says_so() {
+    let mut t = T::new();
+    let out = t.input(IslandInput::Dormant);
+    assert_eq!(commands(&out), [&UiCommand::Dormant]);
+}
+
+// A game with the whole screen.
+
+#[test]
+fn over_a_game_nothing_shows_and_the_card_comes_back_unarmed() {
+    let mut t = T::new();
+    t.ev(UiEvent::Card(delete(1, t.now)));
+    t.focus();
+    t.tick(ARM);
+    t.input(IslandInput::Focus {
+        focused: false,
+        held: Vec::new(),
+    });
+    // The window has gone at once, so there is no hiding to animate.
+    let out = t.ev(UiEvent::Withhold(true));
+    assert!(!hides(&out) && shown(&out).is_none(), "{out:?}");
+    assert!(t.i.shown_cards().is_empty());
+    for e in [
+        UiEvent::Card(send(2, t.now)),
+        UiEvent::Listening { session: false },
+        UiEvent::ListeningEnded,
+        UiEvent::CardGone(CardId(2)),
+    ] {
+        let out = t.ev(e);
+        assert!(shown(&out).is_none() && !takes_focus(&out), "{out:?}");
+    }
+    t.focus();
+    let out = t.key(Key::Enter);
+    assert!(commands(&out).is_empty(), "a game's Enter: {out:?}");
+    t.input(IslandInput::Focus {
+        focused: false,
+        held: Vec::new(),
+    });
+
+    let out = t.ev(UiEvent::Withhold(false));
+    assert!(shown(&out).is_some() && !takes_focus(&out), "{out:?}");
+    t.focus();
+    assert!(commands(&t.key(Key::Enter)).is_empty(), "not armed yet");
+    t.tick(ARM);
+    let out = t.key(Key::Enter);
+    assert!(matches!(commands(&out)[..], [UiCommand::Press { .. }]));
+}
+
+#[test]
+fn what_ended_behind_a_game_shows_one_after_the_other() {
+    let mut t = T::new();
+    let done = |n: u32, line: &str| UiEvent::Done {
+        task: TaskId(n),
+        line: line.into(),
+        undo: true,
+    };
+    let line = |t: &T| match t.view() {
+        View::Done { line, undo, .. } => (line, undo.is_some()),
+        View::Error { line } => (line, false),
+        other => panic!("{other:?}"),
+    };
+    t.ev(UiEvent::Withhold(true));
+    t.ev(done(1, "One"));
+    for _ in 0..2 {
+        t.ev(UiEvent::Error { line: "No".into() });
+    }
+    t.ev(done(2, "Two"));
+    assert_eq!(t.i.next_wake(), None, "nothing is timed behind a game");
+    t.tick(Duration::from_secs(10));
+    let out = t.ev(UiEvent::Withhold(false));
+    assert!(shown(&out).is_some());
+    // Only the newest can still be undone.
+    assert_eq!(line(&t), ("One".into(), false));
+    t.tick(DONE_HIDE);
+    t.fired();
+    assert_eq!(line(&t), ("No".into(), false));
+    t.tick(ERROR_HIDE);
+    t.fired();
+    assert_eq!(line(&t), ("Two".into(), true));
+    t.tick(UNDO_WINDOW);
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn a_rule_command_over_a_game_leaves_nothing_behind() {
+    let mut t = T::new();
+    t.ev(UiEvent::Withhold(true));
+    t.ev(UiEvent::Progress {
+        task: TaskId(1),
+        title: "Mute".into(),
+        steps: vec!["Mute".into()],
+    });
+    t.ev(UiEvent::Quiet(TaskId(1)));
+    let out = t.ev(UiEvent::Withhold(false));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(t.view(), View::Empty);
+}
+
+#[test]
+fn a_tray_click_that_takes_the_game_away_still_gets_its_text_box() {
+    let mut t = T::new();
+    t.ev(UiEvent::Withhold(true));
+    let out = t.input(IslandInput::Tray(TRAY_OPEN));
+    assert!(!takes_focus(&out) && shown(&out).is_none(), "{out:?}");
+    let out = t.ev(UiEvent::Withhold(false));
+    assert!(takes_focus(&out));
+    assert!(matches!(shown(&out).unwrap().view, View::Typing { .. }));
+}
