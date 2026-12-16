@@ -1463,6 +1463,10 @@ fn what_a_chooser_sees_prints_nothing_in_debug() {
     let seen = Seen {
         goal: "private goal",
         recent: &[],
+        did: &[],
+        unchanged: 0,
+        ids: Vec::new(),
+        text: String::new(),
         title: "private title".into(),
         list: "private list".into(),
     };

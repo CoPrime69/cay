@@ -15,6 +15,9 @@ use cay_skill_api::skill::ElementList;
 /// The ids' alphabet leaves room for this many.
 pub const MAX_ELEMS: usize = 60;
 pub const MAX_TOKENS: u32 = 250;
+/// The list for a planner that can read a long one. Its ids are numbers, not symbols.
+const WIDE_ELEMS: usize = 200;
+const WIDE_TOKENS: u32 = 5000;
 /// How long a name may be in the list.
 pub const NAME_CHARS: usize = 40;
 /// The longest name a card shows.
@@ -126,6 +129,22 @@ impl ScreenRead {
         raw: Vec<Element>,
         rank: impl Fn(&ListElem) -> usize,
     ) -> ScreenRead {
+        ScreenRead::listed(window, title, raw, rank, cut)
+    }
+
+    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`].
+    pub fn from_uia_wide(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
+        let in_order = |e: &ListElem| e.raw.unwrap_or_default();
+        ScreenRead::listed(window, title, raw, in_order, cut_wide)
+    }
+
+    fn listed(
+        window: WindowId,
+        title: PageText,
+        raw: Vec<Element>,
+        rank: impl Fn(&ListElem) -> usize,
+        cut: fn(Vec<ListElem>) -> Vec<ListElem>,
+    ) -> ScreenRead {
         let area = content_rect(&raw);
         let mut kept: Vec<(usize, &Element)> = raw
             .iter()
@@ -155,7 +174,7 @@ impl ScreenRead {
             version: version_of(&raw),
             source: ListSource::Uia(window),
             title,
-            list: cut(elems.into_iter()),
+            list: cut(elems),
             raw,
         }
     }
@@ -221,6 +240,19 @@ impl ScreenRead {
     pub fn render(&self) -> String {
         self.list.iter().map(line_of).collect::<Vec<_>>().join("\n")
     }
+
+    /// The same for a planner: `<number> <role> "<name>" = "<what a box holds>" [<state>] [@<hint>]`.
+    pub fn render_wide(&self) -> String {
+        let line = |e: &ListElem| {
+            let held = self.raw_of(e).filter(|r| !r.password);
+            let held = held.and_then(|r| r.value.as_deref()).map(clean);
+            match held.filter(|v| !v.is_empty() && e.role != "link") {
+                Some(v) => format!("{} = \"{v}\"", wide_line_of(e)),
+                None => wide_line_of(e),
+            }
+        };
+        self.list.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// A name as a card shows it and a re-check compares it: spaces collapsed, cut to length, and without
@@ -260,9 +292,17 @@ pub fn estimate_tokens(s: &str) -> u32 {
 }
 
 fn line_of(e: &ListElem) -> String {
+    format!("{} {}", e.id.0.symbol(), described(e))
+}
+
+/// The same with the id as a number, since a long list has more than there are symbols.
+fn wide_line_of(e: &ListElem) -> String {
+    format!("{} {}", e.id.0.0, described(e))
+}
+
+fn described(e: &ListElem) -> String {
     let mut line = format!(
-        "{} {} \"{}\"",
-        e.id.0.symbol(),
+        "{} \"{}\"",
         clean(&e.role),
         // A password's hint forces its name out here too, whatever built the element.
         if e.hints.password {
@@ -315,13 +355,26 @@ pub fn clean(s: &str) -> String {
 }
 
 /// Nearest the focus first, as many as fit, numbered in that order.
-fn cut(elems: impl Iterator<Item = ListElem>) -> Vec<ListElem> {
+fn cut(elems: Vec<ListElem>) -> Vec<ListElem> {
+    cut_to(elems, MAX_ELEMS, MAX_TOKENS, line_of)
+}
+
+fn cut_wide(elems: Vec<ListElem>) -> Vec<ListElem> {
+    cut_to(elems, WIDE_ELEMS, WIDE_TOKENS, wide_line_of)
+}
+
+fn cut_to(
+    elems: Vec<ListElem>,
+    max: usize,
+    max_tokens: u32,
+    line_of: fn(&ListElem) -> String,
+) -> Vec<ListElem> {
     let mut out = Vec::new();
     let mut tokens = 0;
-    for (i, mut e) in elems.take(MAX_ELEMS).enumerate() {
+    for (i, mut e) in elems.into_iter().take(max).enumerate() {
         e.id = ElemId(ShortId(i as u8));
         tokens += estimate_tokens(&line_of(&e));
-        if tokens > MAX_TOKENS {
+        if tokens > max_tokens {
             break;
         }
         out.push(e);

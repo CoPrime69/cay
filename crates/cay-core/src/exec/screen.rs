@@ -1,23 +1,26 @@
 //! The screen loop for an app with no adapter: read, choose one action, gate and act through the same
-//! step as every other skill, read back, repeat. It stops at 15 steps or 60 s, after two steps in a row
+//! step as every other skill, read back, repeat. It stops at 25 steps or 4 minutes, after two steps in a row
 //! that changed nothing, or when an element it was told to use is gone after one more read
 //! (docs/architecture.md, "Screen path"). Who chooses is behind [`StepChooser`]; a chooser only ever
 //! gets the list, and the gate decides what a choice may do, whatever the page says.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
-use cay_skill_api::ids::{ElemId, SkillId};
+use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::plan::PlanLine;
+use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
 
 use super::TaskProvenance;
 use super::composite::Step;
 use super::step::{Executor, Stop, TaskEvent, TaskRun};
 use crate::perception::{ScreenRead, clean};
+use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT, SchedCmd};
 use crate::screen::{SCREEN_LIST, Screens};
 
@@ -27,13 +30,26 @@ const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
+/// How long "wait" waits.
+const WAIT: Duration = Duration::from_secs(1);
+/// How much of a window's text a planner gets, in characters (est.).
+const MAX_TEXT: usize = 6000;
+
 /// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
 /// what came from the screen has had control characters and the grammar's symbols taken out.
 pub struct Seen<'a> {
     pub goal: &'a str,
     pub recent: &'a [UserText],
+    /// Every step so far.
+    pub did: &'a [UserText],
+    /// Steps in a row that changed nothing.
+    pub unchanged: u32,
     pub title: String,
     pub list: String,
+    /// The ids on the list.
+    pub ids: Vec<ElemId>,
+    /// What the window says, for a chooser that asked for a wide read; empty otherwise.
+    pub text: String,
 }
 
 // All of it is what the user said or the screen showed.
@@ -54,6 +70,10 @@ pub enum Action {
     Enter,
     ScrollUp,
     ScrollDown,
+    /// Opens an app or a page with its own skill, and works there from then on. With the name to say.
+    Open(PlanLine, UserText),
+    /// Gives the screen a moment.
+    Wait,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +81,8 @@ pub enum Choice {
     Act(Action),
     /// The goal is met.
     Done,
+    /// The same, with what to tell the user.
+    Finished(UserText),
     /// It isn't sure, and says why.
     Ask(UserText),
 }
@@ -69,6 +91,16 @@ pub enum Choice {
 /// lock held.
 pub trait StepChooser {
     fn choose(&mut self, seen: &Seen) -> Choice;
+
+    /// A first step chosen before any screen is read. `None`: start with the window in front.
+    fn opening(&mut self) -> Option<Choice> {
+        None
+    }
+
+    /// Whether it can use a longer list, with numbers for ids, and the window's text.
+    fn wide(&self) -> bool {
+        false
+    }
 }
 
 /// How a loop ended, once its events are out.
@@ -79,6 +111,12 @@ enum End {
 }
 
 impl Executor<'_> {
+    /// Runs a goal a planner works out as it goes, which may open apps and pages on the way.
+    pub fn run_goal(&self, run: &TaskRun, screens: &Screens, chooser: &mut dyn StepChooser) {
+        let mut prov = TaskProvenance::for_goal(run.plan);
+        self.run_screen_task(run, &mut prov, screens, chooser);
+    }
+
     /// Runs a screen task: the plan's one `t16.step` line with its goal in the transcript. Every action
     /// is its own step of the executor, so its gate, re-check and locks are the same as any skill's.
     pub fn run_screen_task(
@@ -103,9 +141,34 @@ impl Executor<'_> {
                 .saturating_sub(self.waited.get() - waited_before)
         };
         let far_enough = || End::Asked(UserText("I got this far. Keep going?".into()));
+        // An "open" moves the task to the window that comes up.
+        let mut target = run.target;
+        let wide = chooser.wide();
+        if wide {
+            screens.moved(run.id, wide);
+        }
+        let mut opening = chooser.opening();
         let end = loop {
+            let run = &at(run, target);
             if run.cancel.is_cancelled() {
                 break End::Quiet;
+            }
+            match opening.take() {
+                Some(Choice::Act(Action::Open(line, name))) => {
+                    self.doing(run, format!("Opening {}", clean(&name.0)));
+                    match self.open(run, prov, steps as usize, line) {
+                        Ok(_) if self.previewing() => break End::Done,
+                        Ok(window) => target = window,
+                        Err(stop) => break end_of(stop),
+                    }
+                    steps += 1;
+                    still = 0;
+                    screens.moved(run.id, wide);
+                    did.push(UserText(format!("Opened {}", clean(&name.0))));
+                    continue;
+                }
+                Some(Choice::Ask(why)) => break End::Asked(why),
+                _ => {}
             }
             let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
             if over_limit(steps, spent()) {
@@ -115,21 +178,56 @@ impl Executor<'_> {
                 Ok(r) => r,
                 Err(e) => break end_of(e.into()),
             };
-            if read.list.is_empty() {
+            if wide && read.secret_on_screen() {
+                // Nothing of a screen with a password box goes to a planner.
+                break End::Asked(UserText(
+                    "There's a password box here. Sign in yourself, then ask me again.".into(),
+                ));
+            }
+            if read.list.is_empty() && !wide {
                 break End::Asked(UserText("I can't see anything clickable here.".into()));
             }
             let recent = &did[did.len().saturating_sub(3)..];
             let seen = Seen {
                 goal: &goal,
                 recent,
+                did: &did,
+                unchanged: still,
                 title: clean(read.title.as_str()),
-                list: read.render(),
+                list: if wide {
+                    read.render_wide()
+                } else {
+                    read.render()
+                },
+                ids: read.list.iter().map(|e| e.id).collect(),
+                text: if wide {
+                    text_of(&ctx, &read)
+                } else {
+                    String::new()
+                },
             };
             let action = match chooser.choose(&seen) {
                 Choice::Done => break End::Done,
+                Choice::Finished(line) => {
+                    self.send(TaskEvent::Told { task: run.id, line });
+                    break End::Done;
+                }
                 Choice::Ask(why) => break End::Asked(why),
                 // A chooser that used up the time does not get to act on what it read back then.
                 Choice::Act(_) if over_limit(steps, spent()) => break far_enough(),
+                Choice::Act(open @ Action::Open(..)) => {
+                    opening = Some(Choice::Act(open));
+                    continue;
+                }
+                Choice::Act(Action::Wait) => {
+                    sleep(WAIT);
+                    steps += 1;
+                    did.push(UserText("Waited".into()));
+                    if let Err(e) = screens.reread(&ctx) {
+                        break end_of(e.into());
+                    }
+                    continue;
+                }
                 Choice::Act(a) => a,
             };
             let Some(line) = line_for(run, &action, &read) else {
@@ -144,6 +242,9 @@ impl Executor<'_> {
             };
             looked_again = false;
             screens.choose(run.id, chosen(&action, &read));
+            if wide {
+                self.doing(run, doing(&action, &read));
+            }
             let step = Step {
                 line,
                 fields: BTreeMap::new(),
@@ -182,6 +283,79 @@ impl Executor<'_> {
     }
 }
 
+impl Executor<'_> {
+    fn doing(&self, run: &TaskRun, title: String) {
+        self.send(TaskEvent::Doing {
+            task: run.id,
+            title: UserText(title),
+        });
+    }
+
+    /// Runs one opening step, and returns the window that is in front after it.
+    fn open(
+        &self,
+        run: &TaskRun,
+        prov: &mut TaskProvenance,
+        i: usize,
+        mut line: PlanLine,
+    ) -> Result<Option<WindowId>, Stop> {
+        // It needs no window of its own, and the one worked in may have closed.
+        let run = &at(run, None);
+        // A name no app here has is a site's.
+        if &*line.skill.0 == LAUNCH
+            && let Some(skill) = self.reg.get(&line.skill)
+        {
+            let none = HeldLocks::none();
+            let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
+            if let Err(SkillError::Precondition(_)) = skill.check(&line.args, &ctx)
+                && let Some(name) = line.args.0.remove("app")
+            {
+                line.args.0.insert("site".into(), name);
+                line.skill = SkillId(BROWSE.into());
+            }
+        }
+        let step = Step {
+            line,
+            fields: BTreeMap::new(),
+        };
+        self.run_line(run, prov, i, &step, &[])?;
+        Ok(self.platform.windows.foreground())
+    }
+}
+
+/// The same task, working in `target`.
+fn at<'a>(run: &TaskRun<'a>, target: Option<WindowId>) -> TaskRun<'a> {
+    TaskRun {
+        id: run.id,
+        plan: run.plan,
+        profile: run.profile.clone(),
+        target,
+        cancel: run.cancel.clone(),
+        start: run.start,
+    }
+}
+
+/// What the window says, cut to what a planner needs: a page's own text, or the text on show.
+fn text_of(ctx: &Ctx, read: &ScreenRead) -> String {
+    let page = read
+        .raw
+        .iter()
+        .filter(|e| e.role == "document")
+        .max_by_key(|e| i64::from(e.rect.w) * i64::from(e.rect.h))
+        .and_then(|e| ctx.platform.a11y.document_text(e).ok())
+        .filter(|t| !t.trim().is_empty());
+    let text = page.unwrap_or_else(|| {
+        let texts = read.raw.iter().filter(|e| e.role == "text");
+        texts
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let text = lines.collect::<Vec<_>>().join("\n");
+    text.chars().take(MAX_TEXT).collect()
+}
+
 /// Whether a loop has used its steps or its own time, which leaves out waits on cards and locks.
 pub(crate) fn over_limit(steps: u32, active: Duration) -> bool {
     steps >= LOOP_STEP_LIMIT || active >= LOOP_TIME_LIMIT
@@ -197,7 +371,25 @@ fn end_of(stop: Stop) -> End {
 fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListElem> {
     match action {
         Action::Click(id) | Action::Type(id, _) => read.find(*id).cloned(),
-        Action::Enter | Action::ScrollUp | Action::ScrollDown => None,
+        Action::Enter | Action::ScrollUp | Action::ScrollDown | Action::Open(..) | Action::Wait => {
+            None
+        }
+    }
+}
+
+/// What the island shows while a step runs.
+fn doing(action: &Action, read: &ScreenRead) -> String {
+    let name = |id: &ElemId| {
+        read.find(*id)
+            .map_or(String::new(), |e| clean(e.name.as_str()))
+    };
+    match action {
+        Action::Click(id) => format!("Clicking {}", name(id)),
+        Action::Type(id, _) => format!("Typing into {}", name(id)),
+        Action::Enter => "Pressing Enter".into(),
+        Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
+        Action::Open(_, n) => format!("Opening {}", clean(&n.0)),
+        Action::Wait => "Waiting".into(),
     }
 }
 
@@ -211,6 +403,8 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
         Action::Type(id, _) => format!("Typed into {}", name(id)),
         Action::Enter => "Pressed Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolled".into(),
+        Action::Open(_, n) => format!("Opened {}", clean(&n.0)),
+        Action::Wait => "Waited".into(),
     }
 }
 
@@ -254,6 +448,7 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
         Action::ScrollDown => {
             args.insert("act1".into(), act("scroll_down")?);
         }
+        Action::Open(..) | Action::Wait => return None,
     }
     Some(PlanLine {
         skill: SkillId(STEP_SKILL.into()),

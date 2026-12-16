@@ -102,6 +102,8 @@ struct Session {
     fresh: bool,
     /// The first read of a window has run, and woken its tree if it had one to wake.
     woken: bool,
+    /// Reads list more, for a planner.
+    wide: bool,
     /// The element the step acts on, as it was when it was picked.
     chosen: Option<ListElem>,
     /// What the step's latest look found.
@@ -201,6 +203,9 @@ impl Screens {
         let title = PageText::new(title);
         Ok(match self.with(ctx.task, |s| s.want.clone()) {
             Some(want) => ScreenRead::from_uia_by(window, title, raw, |e| want.rank(e)),
+            None if self.with(ctx.task, |s| s.wide) => {
+                ScreenRead::from_uia_wide(window, title, raw)
+            }
             None => ScreenRead::from_uia(window, title, raw),
         })
     }
@@ -222,6 +227,16 @@ impl Screens {
             s.fresh = true;
         });
         Ok(r)
+    }
+
+    /// The task works in another window from now on, so nothing read before counts.
+    pub fn moved(&self, task: TaskId, wide: bool) {
+        self.with(task, |s| {
+            *s = Session {
+                wide,
+                ..Session::default()
+            };
+        });
     }
 
     /// The step about to run acts on this element.
