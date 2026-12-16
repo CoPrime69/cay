@@ -1,0 +1,8 @@
+# Credential Manager can lose a write or answer "not found" while another process writes, and nextest runs
+# each test in a process of its own. So the tests that use the real one take turns.
+[test-groups]
+credentials = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(sealed_store) | (package(cay-platform-windows) & binary(crypto))'
+test-group = 'credentials'

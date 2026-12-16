@@ -121,6 +121,11 @@ impl Chains {
         !self.playing.is_empty()
     }
 
+    /// Whether this process is a game Cay has noticed.
+    pub(super) fn is_game(&self, pid: u32) -> bool {
+        self.playing.contains(&pid)
+    }
+
     pub(super) fn next_wake(&self) -> Option<Instant> {
         self.all.iter().filter_map(|c| c.at).min()
     }

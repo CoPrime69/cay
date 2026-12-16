@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Instant;
 
 use crate::page::PageInput;
@@ -61,6 +62,22 @@ pub enum View {
     Error {
         line: String,
     },
+}
+
+/// How loud the microphone is, shared by the thread that hears it and the one that draws it. One
+/// number, so neither waits for the other, and no audio is in it.
+#[derive(Clone, Debug, Default)]
+pub struct Meter(Arc<AtomicU16>);
+
+impl Meter {
+    /// The RMS of the last few milliseconds of samples; 0 once nothing is heard any more.
+    pub fn set(&self, rms: u16) {
+        self.0.store(rms, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> u16 {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// One card of a [`View::Cards`].

@@ -21,6 +21,7 @@ use self::field::TextField;
 use crate::doctor::Picks;
 use crate::donate::Wish;
 use crate::keys::Provider;
+use crate::prefs::Sounds;
 use crate::settings::{Download, Link, State, Which};
 use crate::strings::{self, s};
 
@@ -60,6 +61,8 @@ pub struct Switches {
     pub cloud: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
+    /// Which cues play. It has no tray item.
+    pub sounds: Sounds,
 }
 
 pub fn tray_menu(on: Switches) -> Vec<MenuItem> {

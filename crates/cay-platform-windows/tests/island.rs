@@ -339,6 +339,50 @@ fn a_frame_is_presented_and_timed() {
 }
 
 #[test]
+fn the_waveform_keeps_drawing_while_it_listens_and_nothing_does_once_it_is_over() {
+    let counted = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
+    let keep = counted.clone();
+    run(move |overlay, _, _| {
+        let listening = Scene {
+            version: 1,
+            view: View::Listening {
+                session: false,
+                transcript: String::new(),
+            },
+            ..Scene::default()
+        };
+        overlay.show(Anchor::Primary, listening).unwrap();
+        let overlay = overlay.clone();
+        let start = Instant::now();
+        let (mut settled, mut heard, mut after) = (None, None, None);
+        Box::new(move |_| {
+            let (t, n) = (start.elapsed().as_millis(), overlay.frames());
+            // Grown to its size by now, so only the waveform asks for frames.
+            if t > 1500 && settled.is_none() {
+                settled = Some(n);
+            }
+            if t > 2500 && heard.is_none() {
+                heard = Some(n);
+                overlay.hide();
+            }
+            if t > 4000 && after.is_none() {
+                after = Some(n);
+            }
+            if t > 4500 {
+                let (a, b, c) = (settled.unwrap(), heard.unwrap(), after.unwrap());
+                *keep.lock().unwrap() = (b - a, n - c);
+                return true;
+            }
+            false
+        })
+    });
+    let (listening, over) = *counted.lock().unwrap();
+    println!("{listening} frames in a second of listening");
+    assert!((5..=70).contains(&listening), "{listening}");
+    assert_eq!(over, 0);
+}
+
+#[test]
 fn an_accessibility_client_reads_fills_and_presses_the_field() {
     let client = std::sync::Arc::new(std::sync::Mutex::new(None));
     let keep = client.clone();

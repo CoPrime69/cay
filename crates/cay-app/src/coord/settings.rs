@@ -23,6 +23,7 @@ impl Coord {
             english: self.spoken == Spoken::English,
             cloud: self.cloud,
             timings: self.timings.is_some(),
+            sounds: self.sounds,
         }
     }
 

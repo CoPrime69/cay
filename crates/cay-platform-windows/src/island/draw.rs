@@ -43,6 +43,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::companion::Face;
 use super::layout::{Ink, Item, Kind, Layout, Measure, Rc, Style};
 use super::motion::{BOX, Pose};
+use super::waveform;
 use crate::error::from_hresult;
 
 /// The canvas the island moves in: its largest size and a little over, for a spring that overshoots.
@@ -826,6 +827,10 @@ impl<'a> Painter<'a> {
                 self.round(small, 3.0, &c.faint, o);
             }
             Kind::Caret => self.round(rect(r), 0.0, &c.accent, o),
+            Kind::Bar(from_middle) => {
+                let bar = waveform::bar(r, self.frame.pose.wave[*from_middle]);
+                self.round(rect(&bar), bar.w / 2.0, &c.accent, o);
+            }
         }
     }
 
