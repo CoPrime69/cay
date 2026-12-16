@@ -26,6 +26,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay works out a command while you pause, so it acts about 0.6 s sooner on the test laptop. Nothing happens until you have
   finished ([benchmarks](docs/benchmarks.md)).
 - "I speak only English to Cay", a switch in the tray: fewer mistakes if you never mix in Hindi.
+- Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
+  You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Many commands follow fixed rules and need no model. Others go to a small model on your PC, which loads when you press the hotkey and unloads when idle.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
