@@ -297,14 +297,13 @@ impl Window {
             return;
         }
         let speaks = flow.picks.speech || self.state.switches.cloud;
-        page.blocks = vec![
-            heading(k::SETUP_READY, &[]),
-            text(if speaks {
-                k::SETUP_TRY_SAY
-            } else {
-                k::SETUP_TRY_TYPE
-            }),
-            self.keys(),
+        page.blocks = vec![heading(k::SETUP_READY, &[])];
+        if speaks {
+            page.blocks.extend([text(k::SETUP_TRY_SAY), self.keys()]);
+        } else {
+            page.blocks.push(text(k::SETUP_TRY_TYPE));
+        }
+        page.blocks.extend([
             switch(
                 AT_SIGN_IN,
                 k::SET_AUTOSTART,
@@ -312,7 +311,7 @@ impl Window {
                 flow.autostart,
             ),
             text(k::SETUP_TRAY),
-        ];
+        ]);
         page.footer.push(control(FINISH, k::SETUP_FINISH, true));
     }
 }
@@ -499,6 +498,21 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn the_last_screen_shows_the_hotkey_only_to_someone_who_can_speak_to_it() {
+        for speech in [true, false] {
+            let mut w = window(speech);
+            arrive(&mut w);
+            for _ in 0..SCREENS.len() {
+                press(&mut w, NEXT);
+            }
+            assert_eq!(title(&w), s(k::SETUP_READY, &[]));
+            let page = w.page();
+            let keys = page.blocks.iter().any(|b| matches!(b, Block::Keys(_)));
+            assert_eq!(keys, speech);
+        }
     }
 
     #[test]
