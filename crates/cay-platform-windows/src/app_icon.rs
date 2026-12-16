@@ -10,10 +10,14 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, ReleaseDC,
 };
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_PIDL,
+    SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetIDListFromObject,
+    SIIGBF_ICONONLY,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::error::from_hresult;
 use crate::shell::{APPS_FOLDER, Sta};
@@ -40,6 +44,9 @@ pub(crate) fn read(of: &IconOf, size: u32) -> Result<Icon> {
     unsafe {
         let item: IShellItemImageFactory =
             SHCreateItemFromParsingName(&name, None).map_err(from_hresult)?;
+        if matches!(of, IconOf::App(_)) && is_blank(&item) {
+            return Err(PlatformError::NotFound);
+        }
         let bitmap = item
             .GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY)
             .map_err(from_hresult)?;
@@ -47,6 +54,37 @@ pub(crate) fn read(of: &IconOf, size: u32) -> Result<Icon> {
         let _ = DeleteObject(bitmap.into());
         icon.ok_or(PlatformError::NotFound)
     }
+}
+
+/// Whether the shell has only its blank page for this, as it does for an app whose list entry has lost
+/// its icon. The program itself can still have one.
+fn is_blank(item: &IShellItemImageFactory) -> bool {
+    let index = |path: PCWSTR, flags| {
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: `path` is what `flags` says it is and lives for the call, and `info` is valid for
+        // the size given.
+        let got = unsafe {
+            SHGetFileInfoW(
+                path,
+                FILE_ATTRIBUTE_NORMAL,
+                Some(&mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | flags,
+            )
+        };
+        (got != 0).then_some(info.iIcon)
+    };
+    // SAFETY: the list is this call's to free, and is not used after.
+    let its = unsafe {
+        let Ok(list) = SHGetIDListFromObject(item) else {
+            return false;
+        };
+        let its = index(PCWSTR(list.cast_const().cast()), SHGFI_PIDL);
+        CoTaskMemFree(Some(list.cast_const().cast()));
+        its
+    };
+    // A name is enough for the second: no such file is looked for.
+    its.is_some() && its == index(w!("a.no-such-type"), SHGFI_USEFILEATTRIBUTES)
 }
 
 /// The bitmap's pixels from the top row down. The caller keeps the bitmap.
