@@ -450,7 +450,7 @@ impl PageWords {
 
     /// The button or link a site shows in place of its search box until it is pressed: its whole name
     /// is the word.
-    fn opener<'a>(read: &'a ScreenRead) -> Option<&'a ListElem> {
+    fn opener(read: &ScreenRead) -> Option<&ListElem> {
         let mut named = read.list.iter().filter(|e| {
             matches!(e.role.as_str(), "button" | "link")
                 && !e.disabled
