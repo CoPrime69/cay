@@ -410,6 +410,8 @@ fn any_launchers_game_in_front_frees_the_models_until_it_ends() {
 impl H {
     /// The words of press 1 so far, all but the last `open` of them settled.
     fn hears(&mut self, text: &str, open: usize) {
+        // They speak, so they don't type.
+        self.f.input.state().last_input_age = TYPING_QUIET * 2;
         let settled = text.split_whitespace().count() - open;
         self.c.begin_early(1, text, settled, self.now);
     }
@@ -517,7 +519,7 @@ impl cay_core::planner::Mind for Told {
 fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     let mut h = start();
     let mind = Told::default();
-    let says = ["open \"painter\"", "ask \"which one?\""];
+    let says = ["open \"painter\"", "here", "ask \"which one?\""];
     mind.0.lock().unwrap().0.extend(says);
     h.c.planner = Some(crate::planner::Picked {
         choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
@@ -531,12 +533,21 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     h.hears("make my painter drawing look", 0);
     h.until("launch", |h| h.launches("Painter") == 1);
     h.opens(4, r"C:\Apps\Painter.exe", 14);
+    let mut a11y = h.f.a11y.state();
+    a11y.tree.insert(WindowId(14), Vec::new());
+    a11y.integrity
+        .insert(WindowId(14), cay_platform::Integrity::Medium);
+    drop(a11y);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(14)), h.now);
     h.ends("Make my painter drawing look old");
     h.until("question", |h| h.told("which one?"));
     let asked = mind.0.lock().unwrap().1.clone();
-    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked.len(), 3, "{asked:?}");
     assert_eq!(asked[0], "Goal: make my painter drawing");
     assert!(asked[1].contains("look old"), "{asked:?}");
-    assert!(asked[1].contains("already did this much of it: open painter"));
+    for later in &asked[1..] {
+        let done = "already did this much of it: open painter";
+        assert!(later.contains(done), "{later}");
+    }
     assert_eq!(h.launches("Painter"), 1);
 }
