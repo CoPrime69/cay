@@ -41,6 +41,8 @@ pub use step::{SCREEN_LIST, ScreenStep};
 const READ_DEPTH: u8 = 32;
 /// What one read may take. The walk stops here and keeps what it has, nearest the window first.
 const READ_BUDGET: Duration = Duration::from_millis(400);
+/// The same for a planner, whose answer takes seconds: a long page on a busy PC needs more. (est.)
+const WIDE_BUDGET: Duration = Duration::from_millis(1500);
 /// How long Chromium needs to turn its tree on after the first query (measured about 100 ms).
 const WAKE_WAIT: Duration = Duration::from_millis(150);
 /// How long a browser's page may take to appear in its tree after the first query. Four public pages
@@ -176,9 +178,11 @@ impl Screens {
                 ));
             }
         }
+        let wide = self.with(ctx.task, |s| s.wide);
+        let budget = if wide { WIDE_BUDGET } else { READ_BUDGET };
         let tree = || {
             p.a11y
-                .tree(window, READ_DEPTH, READ_BUDGET)
+                .tree(window, READ_DEPTH, budget)
                 .map_err(|e| match e {
                     PlatformError::Busy => said("That app isn't answering."),
                     PlatformError::NotFound => said("That window has gone."),
@@ -187,7 +191,6 @@ impl Screens {
         };
         let mut raw = tree()?;
         let woken = self.with(ctx.task, |s| std::mem::replace(&mut s.woken, true));
-        let wide = self.with(ctx.task, |s| s.wide);
         let page_up = |raw: &[cay_platform::Element]| content_rect(raw).is_some();
         // A step may have just opened a page, so a planner's read waits for one every time.
         if (!woken || wide) && !page_up(&raw) {

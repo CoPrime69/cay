@@ -35,6 +35,9 @@ rules miss, in place of the router model, and these hold:
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
   more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
   user's files or contacts. If the window worked in shows some of those, they are part of its text.
+- **What the command-line program adds.** It tells its model the folder it runs in and the account's email on its
+  own. Cay runs it from the drive's root, tells the model to use neither, and never searches for an email address
+  the goal doesn't hold.
 - **Where it may go.** The places to open first are asked for from the user's words alone, before any screen is
   shown to the model. After that only those can be opened, or ones the goal names. So a page can't choose an
   address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on

@@ -394,9 +394,14 @@ impl Program {
             .env_remove("ANTHROPIC_AUTH_TOKEN")
             // Nor may one send what the screen shows to another host.
             .env_remove("ANTHROPIC_BASE_URL")
+            // It tells the model the folder it runs in, and that is nobody's business.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // It tells the model the folder it runs in, so it runs in one that says nothing: the drive's root.
+        if let Some(root) = exe.ancestors().last().filter(|r| r.has_root()) {
+            c.current_dir(root);
+        }
         if let Some(folder) = &self.folder {
             c.env("CLAUDE_CONFIG_DIR", folder);
         }

@@ -402,6 +402,8 @@ impl Skill for ScreenStep {
         });
         let until = Instant::now() + READ_BACK;
         loop {
+            // Judged by when a read began: a long page's can take longer than all the waiting.
+            let last = Instant::now() >= until;
             let read = match self.screens.read(ctx) {
                 Ok(read) => read,
                 Err(_) if sent => {
@@ -416,7 +418,7 @@ impl Skill for ScreenStep {
             let box_gone = chat.is_none();
             let in_box = chat.is_some_and(|c| !c.compose_text.trim().is_empty());
             let settled = if sent { !in_box } else { changed };
-            if settled || Instant::now() >= until {
+            if settled || last {
                 self.screens.with(ctx.task, |s| {
                     s.current = Some(read);
                     s.fresh = true;
