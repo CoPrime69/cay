@@ -31,6 +31,10 @@ pub trait Skill: Send + Sync {
     /// Checks in the real world that `run` did what it said.
     fn verify(&self, out: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError>;
     fn undo(&self, rec: &UndoRecord, ctx: &Ctx) -> Result<(), SkillError>;
+    /// Where on the screen `run` would act, in pixels, to outline it in a preview. Called after `preview`.
+    fn place(&self, _: &Args, _: &Ctx) -> Option<cay_platform::Rect> {
+        None
+    }
 }
 
 /// What a skill may use while it runs.

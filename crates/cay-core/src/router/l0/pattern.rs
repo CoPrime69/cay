@@ -57,6 +57,12 @@ const POINTING_WORDS: &[&str] = &[
     "toggle", "button", "tab", "link", "account",
 ];
 
+/// Words that make what follows "type" a task rather than the words to type: "a reply to Anna".
+const TASK_STARTS: &[&str] = &["a", "an", "the", "my", "some", "this", "that", "new"];
+const TASK_WORDS: &[&str] = &[
+    "to", "in", "into", "on", "onto", "with", "for", "from", "so", "which", "if",
+];
+
 /// Words a message that asks Cay to write it holds ("something about the rent"), and words any free
 /// text about a topic holds ("rent ke baare mein"). The rules never draft, so these words must not be sent as the message. A
 /// name holding one is the same wording split at another word, so a name refuses them too.
@@ -122,6 +128,49 @@ const VALUE_WORDS: &[(&str, &str)] = &[
     ("mirror", "clone"),
     ("laptop only", "internal"),
     ("second screen", "external"),
+    ("increase", "up"),
+    ("raise", "up"),
+    ("badhao", "up"),
+    ("badha do", "up"),
+    ("upar", "up"),
+    ("decrease", "down"),
+    ("reduce", "down"),
+    ("lower", "down"),
+    ("kam", "down"),
+    ("ghatao", "down"),
+    ("neeche", "down"),
+    ("niche", "down"),
+    ("awaaz", "volume"),
+    ("awaz", "volume"),
+    ("sound", "volume"),
+    ("a bit", "a little"),
+    ("a little bit", "a little"),
+    ("thoda", "a little"),
+    ("bahut", "a lot"),
+    ("one page", "a page"),
+    ("a full page", "a page"),
+    ("half page", "half a page"),
+    ("back", "go back"),
+    ("wapas jao", "go back"),
+    ("peeche jao", "go back"),
+    ("aage jao", "go forward"),
+    ("refresh", "reload"),
+    ("refresh the page", "reload"),
+    ("refresh this page", "reload"),
+    ("reload the page", "reload"),
+    ("reload this page", "reload"),
+    ("find", "find on page"),
+    ("find bar", "find on page"),
+    ("find on this page", "find on page"),
+    ("find in page", "find on page"),
+    ("search this page", "find on page"),
+    ("naya tab", "new tab"),
+    ("agla tab", "next tab"),
+    ("pichla tab", "previous tab"),
+    ("undo that", "undo"),
+    ("undo it", "undo"),
+    ("esc", "escape"),
+    ("control enter", "ctrl enter"),
 ];
 
 enum Piece {
@@ -221,7 +270,7 @@ impl Pattern {
         let trailing_recipient = names(pieces.last());
         let ends_in_text = matches!(
             pieces.last(),
-            Some(Piece::Slot(s)) if s.kind == ArgKind::Span && &*s.name == "text"
+            Some(Piece::Slot(s)) if s.kind == ArgKind::Span && matches!(&*s.name, "text" | "literal")
         );
         Some(Pattern {
             skill: m.id.clone(),
@@ -389,6 +438,9 @@ impl Pattern {
 fn describes_instead(spec: &Slot, words: &[&str]) -> bool {
     spec.kind == ArgKind::Span
         && (words.iter().any(|w| TOPIC_WORDS.contains(w))
+            || (&*spec.name == "literal"
+                && (TASK_STARTS.contains(&words[0])
+                    || words.iter().any(|w| TASK_WORDS.contains(w))))
             || (&*spec.name == "text" && words.iter().any(|w| ABOUT_WORDS.contains(w)))
             || [words[0], words[words.len() - 1]]
                 .iter()

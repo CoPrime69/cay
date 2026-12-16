@@ -3,10 +3,11 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use cay_platform::{Platform, PlatformError};
+use cay_platform::{Platform, PlatformError, Rect};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::card::{Card, Fingerprint};
 use cay_skill_api::class::ActionClass;
@@ -58,11 +59,31 @@ pub enum TaskEvent {
         undo: UndoRecord,
         offer: bool,
     },
+    /// How long a step that ran took. `waited` is for the user and for locks.
+    Timed {
+        skill: cay_skill_api::ids::SkillId,
+        looked: Duration,
+        waited: Duration,
+        acted: Duration,
+        checked: Duration,
+        ok: bool,
+    },
     /// The line to show for a step that was dropped, handed back or failed.
     Failed {
         task: TaskId,
         line: usize,
         why: UserText,
+    },
+    /// Preview only: what the step would have done. It did nothing.
+    Would {
+        task: TaskId,
+        line: usize,
+        /// Empty when the steps before it leave nothing to look at.
+        title: UserText,
+        /// Whether it would have shown a card first.
+        asks: bool,
+        /// Where on the screen it would act, in pixels.
+        at: Option<Rect>,
     },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
     Asked {
@@ -118,6 +139,9 @@ pub struct Executor<'a> {
     pub from_coord: Receiver<WorkerCmd>,
     /// Time spent waiting on locks and cards so far, which a screen task's clock leaves out.
     pub waited: Cell<Duration>,
+    /// While true, no skill runs: each step only says what it would do, opening an app included. Read
+    /// again just before each action, so turning it on also stops a task already going.
+    pub preview: &'a AtomicBool,
 }
 
 /// Why a task stopped early.
@@ -163,10 +187,56 @@ impl Executor<'_> {
             match self.run_line(run, prov, i, step, &outputs) {
                 Ok(output) => outputs.push(output),
                 Err(Stop::Quiet) => return,
+                // The steps before it did nothing, so this says nothing about the real run.
+                Err(Stop::Failed(_)) if i > run.start && self.previewing() => {
+                    self.would(run, i, String::new(), false, None);
+                    break;
+                }
                 Err(Stop::Failed(why)) => return self.fail(run, i, why),
             }
         }
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));
+    }
+
+    pub(super) fn previewing(&self) -> bool {
+        self.preview.load(Ordering::SeqCst)
+    }
+
+    fn would(&self, run: &TaskRun, line: usize, title: String, asks: bool, at: Option<Rect>) {
+        self.send(TaskEvent::Would {
+            task: run.id,
+            line,
+            title: UserText(title),
+            asks,
+            at,
+        });
+        self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
+    }
+
+    /// Looks and gates as a real run would, then only says what it would do.
+    #[allow(clippy::too_many_arguments)]
+    fn preview_line(
+        &self,
+        run: &TaskRun,
+        prov: &TaskProvenance,
+        i: usize,
+        m: &Manifest,
+        skill: &dyn Skill,
+        args: &Args,
+        timeout: Duration,
+    ) -> Result<Option<String>, Stop> {
+        let none = HeldLocks::none();
+        let ctx = self.ctx(run, &none, Instant::now() + timeout);
+        let (precheck, preview) = look(skill, args, &ctx)?;
+        let print = self.fingerprint(&precheck, &preview);
+        let asks = match judge(run, prov, i, m, args, &precheck, &preview, print)? {
+            Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
+            Gate::Run { .. } => false,
+            Gate::Card(_) => true,
+        };
+        let at = skill.place(args, &ctx);
+        self.would(run, i, preview.title.0, asks, at);
+        Ok(None)
     }
 
     pub(super) fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
@@ -202,11 +272,19 @@ impl Executor<'_> {
             side_effect: m.side_effect != Some(SideEffect::Read),
         }));
 
+        if self.previewing() {
+            return self.preview_line(run, prov, i, m, &**skill, &args, timeout);
+        }
+        let (began, waited) = (Instant::now(), self.waited.get());
         let Decided {
             locks,
             precheck,
             offer_undo,
         } = self.decide(run, prov, i, m, &**skill, &args, timeout)?;
+        // Turned on while this waited for a card or a lock.
+        if self.previewing() {
+            return self.preview_line(run, prov, i, m, &**skill, &args, timeout);
+        }
 
         if run.cancel.is_cancelled() {
             return Err(Stop::Quiet);
@@ -223,8 +301,26 @@ impl Executor<'_> {
         if precheck.locks.contains(&Lock::Input) {
             ctx.turns = Some(&turns);
         }
+        let waited = self.waited.get().saturating_sub(waited);
+        let looked = began.elapsed().saturating_sub(waited);
+        let acting = Instant::now();
         // At most one call for this line: no path comes back here.
-        let outcome = skill.run(&args, &ctx)?;
+        let outcome = skill.run(&args, &ctx);
+        let acted = acting.elapsed();
+        let timed = |checked, ok| {
+            self.send(TaskEvent::Timed {
+                skill: line.skill.clone(),
+                looked,
+                waited,
+                acted,
+                checked,
+                ok,
+            });
+        };
+        if outcome.is_err() {
+            timed(Duration::ZERO, false);
+        }
+        let outcome = outcome?;
 
         // Only the target's own lock stays through verify.
         let release: Vec<Lock> = precheck
@@ -249,7 +345,13 @@ impl Executor<'_> {
         }
         let kept = locks.only(|l| matches!(l, Lock::Tab { .. } | Lock::Window { .. }));
         let ctx = self.ctx(run, &kept, Instant::now() + VERIFY_LIMIT);
-        let verified = skill.verify(&outcome, &ctx)?;
+        let checking = Instant::now();
+        let verified = skill.verify(&outcome, &ctx);
+        timed(
+            checking.elapsed(),
+            !matches!(verified, Err(_) | Ok(Verified::No(_))),
+        );
+        let verified = verified?;
         if let Verified::No(why) = &verified {
             return Err(Stop::Failed(why.clone()));
         }
@@ -282,27 +384,18 @@ impl Executor<'_> {
         loop {
             let (precheck, preview) =
                 look(skill, args, &self.ctx(run, &none, Instant::now() + timeout))?;
-            let classified = precheck
-                .looked_at
-                .as_ref()
-                .map(|l| classify(&l.element, l.form.as_ref()));
-            let step = StepPlan::new(m, args.clone(), classified, false);
-            let sc = StepContext {
-                task: run.id,
-                prov,
-                step: &step,
-                manifest: m,
-                preview: &preview,
-            };
-            // Nothing marked this step as one that may act, so a crash would run it again.
-            if m.side_effect == Some(SideEffect::Read) && sc.class() != ActionClass::Navigate {
-                return Err(Stop::Failed(UserText(
-                    "This should only read, but it would change something, so I stopped.".into(),
-                )));
-            }
             let fingerprint = self.fingerprint(&precheck, &preview);
-            let id = card_id(run.id, i);
-            match gate_for(&sc, fingerprint.clone(), id, Instant::now()) {
+            let gate = judge(
+                run,
+                prov,
+                i,
+                m,
+                args,
+                &precheck,
+                &preview,
+                fingerprint.clone(),
+            )?;
+            match gate {
                 Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
                 Gate::Run { offer_undo } => {
                     let needs_ask =
@@ -342,7 +435,7 @@ impl Executor<'_> {
                     } else {
                         SchedCmd::CardWait {
                             task: run.id,
-                            card: id,
+                            card: card.id,
                         }
                     };
                     self.send(TaskEvent::Sched(cmd));
@@ -682,6 +775,44 @@ fn line_text(l: &PreviewLine) -> String {
         PreviewLine::Warning(w) => format!("{w}\n"),
         PreviewLine::Diff { before, after } => format!("{before}\n{after}\n"),
     }
+}
+
+/// The gate's answer for a step as it was just read.
+#[allow(clippy::too_many_arguments)]
+fn judge(
+    run: &TaskRun,
+    prov: &TaskProvenance,
+    i: usize,
+    m: &Manifest,
+    args: &Args,
+    precheck: &Precheck,
+    preview: &Preview,
+    fingerprint: Fingerprint,
+) -> Result<Gate, Stop> {
+    let classified = precheck
+        .looked_at
+        .as_ref()
+        .map(|l| classify(&l.element, l.form.as_ref()));
+    let step = StepPlan::new(m, args.clone(), classified, false);
+    let sc = StepContext {
+        task: run.id,
+        prov,
+        step: &step,
+        manifest: m,
+        preview,
+    };
+    // Nothing marked this step as one that may act, so a crash would run it again.
+    if m.side_effect == Some(SideEffect::Read) && sc.class() != ActionClass::Navigate {
+        return Err(Stop::Failed(UserText(
+            "This should only read, but it would change something, so I stopped.".into(),
+        )));
+    }
+    Ok(gate_for(
+        &sc,
+        fingerprint,
+        card_id(run.id, i),
+        Instant::now(),
+    ))
 }
 
 fn look(skill: &dyn Skill, args: &Args, ctx: &Ctx) -> Result<(Precheck, Preview), Stop> {

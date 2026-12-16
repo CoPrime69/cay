@@ -132,6 +132,8 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let coord = Coord::new(Wiring {
+        switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,

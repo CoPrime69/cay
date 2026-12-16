@@ -47,6 +47,10 @@ pub trait Input: Send + Sync {
     fn key(&self, locks: &HeldLocks, k: Key, mods: Mods) -> Result<()>;
     /// Clicks at a screen point.
     fn click(&self, locks: &HeldLocks, p: Point, b: Button) -> Result<()>;
+    /// Turns the wheel `notches` over a screen point, up if positive, moving the pointer there first.
+    fn scroll(&self, locks: &HeldLocks, p: Point, notches: i32) -> Result<()>;
+    /// Where the mouse pointer is.
+    fn pointer(&self) -> Option<Point>;
     /// Releases every key and button Cay holds. Needs no lock, so a stop can always do it.
     fn release_all(&self);
     /// Time since the user's last keyboard or mouse input, not counting Cay's own.
@@ -83,6 +87,9 @@ pub trait A11y: Send + Sync {
 pub trait Windows: Send + Sync {
     /// The foreground window, if any.
     fn foreground(&self) -> Option<WindowId>;
+    /// The visible top-level windows, topmost first, each with the app a person would say it is. One
+    /// whose process can't be told apart from another run of it is left out.
+    fn list(&self) -> Result<Vec<WindowInfo>>;
     /// Focus, fullscreen and resize changes.
     fn events(&self) -> Receiver<WindowEvent>;
     /// Lets a process take the foreground.
@@ -119,6 +126,10 @@ pub trait Audio: Send + Sync {
     fn devices(&self) -> Result<Vec<AudioDevice>>;
     /// Makes a device the default for the given roles.
     fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()>;
+    /// The default output's volume, 0 to 100; `NotFound` with no output.
+    fn volume(&self) -> Result<u8>;
+    /// Sets it; above 100 is 100.
+    fn set_volume(&self, percent: u8) -> Result<()>;
     /// Stops Windows ducking other audio while Cay listens.
     fn set_ducking_opt_out(&self) -> Result<()>;
     /// Plays a sound cue without waiting.
@@ -136,6 +147,10 @@ pub trait Display: Send + Sync {
     fn mode(&self) -> Result<DisplayMode>;
     /// Switches to a mode, as Win+P does; `NotFound` when a display the mode needs is not connected.
     fn set_mode(&self, m: DisplayMode) -> Result<()>;
+    /// The built-in panel's brightness, 0 to 100; `Unsupported` when there is none to change.
+    fn brightness(&self) -> Result<u8>;
+    /// Sets it; above 100 is 100.
+    fn set_brightness(&self, percent: u8) -> Result<()>;
 }
 
 /// GPU adapters, VRAM budget and game signals.
@@ -166,7 +181,8 @@ pub trait Processes: Send + Sync {
 
 /// Writing into another process's console, through the helper.
 pub trait Console: Send + Sync {
-    /// Writes `text` as console input of `pid`.
+    /// Writes `text` as console input of `pid`. It checks nothing: the caller runs the terminal rules
+    /// (`cay_core::screen::deny`) on `text` first.
     fn write_input(&self, pid: u32, text: &str) -> Result<()>;
 }
 

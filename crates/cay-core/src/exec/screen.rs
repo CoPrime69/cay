@@ -149,6 +149,8 @@ impl Executor<'_> {
                 fields: BTreeMap::new(),
             };
             match self.run_line(run, prov, steps as usize, &step, &[]) {
+                // It did nothing, so the next look would see the same screen and choose the same step.
+                Ok(_) if self.previewing() => break End::Done,
                 Ok(_) => {}
                 Err(stop) => break end_of(stop),
             }

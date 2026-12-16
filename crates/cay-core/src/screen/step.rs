@@ -169,6 +169,11 @@ fn looked_at(ctx: &Ctx, act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> 
     }
 }
 
+/// What the classifier reads about a click on `e`.
+pub(super) fn element_looked_at(ctx: &Ctx, e: &ListElem, read: &ScreenRead) -> LookedAt {
+    looked_at(ctx, &Act::Click, Some(e), read)
+}
+
 impl ScreenStep {
     /// The read to look at: the one the element was picked from on the step's first look, else a new
     /// one. The next read-back or look then needs its own.
@@ -426,6 +431,11 @@ impl Skill for ScreenStep {
 
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Ok(())
+    }
+
+    fn place(&self, _: &Args, ctx: &Ctx) -> Option<cay_platform::Rect> {
+        self.screens
+            .with(ctx.task, |s| s.target.as_ref()?.element.as_ref()?.rect)
     }
 }
 

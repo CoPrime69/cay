@@ -1,0 +1,23 @@
+# A read: it outlines the element and clicks nothing. The patterns name a control, because "where is my file" is
+# another question.
+id          = "screen.show"
+short       = "J"
+summary     = "Show where something is on the screen"
+examples    = ["where is the export button", "point to settings"]
+patterns    = [
+  "where is the {thing} button", "where is the {thing} tab", "where is the {thing} menu",
+  "show me the {thing} button", "show me where the {thing} button is", "show me where to click for {thing}",
+  "where do i click for {thing}", "point to {thing}", "point to the {thing}", "highlight the {thing} button",
+  "{thing} button kahan hai", "{thing} kahan hai button",
+]
+side_effect = "read"
+timeout_ms  = 15000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+thing = { kind = "span", description = "its name as the screen shows it" }
+
+[verify]
+kind = "custom"

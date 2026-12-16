@@ -40,6 +40,7 @@ const BRIDGE: Context = Context {
     list_pending: false,
     badges_shown: false,
     bridge: true,
+    repeatable: false,
 };
 
 const ALIASES: &[(i64, &str, &str)] = &[
@@ -1017,16 +1018,19 @@ const LIST: Context = Context {
     list_pending: true,
     badges_shown: false,
     bridge: false,
+    repeatable: false,
 };
 const BADGES: Context = Context {
     list_pending: false,
     badges_shown: true,
     bridge: false,
+    repeatable: false,
 };
 const BOTH: Context = Context {
     list_pending: true,
     badges_shown: true,
     bridge: false,
+    repeatable: false,
 };
 
 #[test]
@@ -1087,6 +1091,7 @@ fn any_context() -> impl Strategy<Value = Context> {
             list_pending,
             badges_shown,
             bridge,
+            repeatable: false,
         },
     )
 }

@@ -1,0 +1,19 @@
+# Keys that delete or close ask first, and Enter is never pressed: it can send. A key not listed is a miss.
+id          = "keys.press"
+short       = "j"
+summary     = "Press a key"
+examples    = ["press escape", "press ctrl+t", "press the f5 key"]
+patterns    = ["press {key}", "press the {key} key", "press {key} key", "{key} dabao"]
+side_effect = "local_write"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 8000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+key = { kind = "enum", values = ["enter", "ctrl enter", "space", "escape", "tab", "shift tab", "up", "down", "left", "right", "home", "end", "page up", "page down", "backspace", "delete", "f5", "f11", "alt left", "alt right", "ctrl tab", "ctrl shift tab", "ctrl a", "ctrl c", "ctrl f", "ctrl l", "ctrl n", "ctrl s", "ctrl t", "ctrl y", "ctrl z", "ctrl shift t", "ctrl x", "ctrl w", "alt f4"], description = "the key" }
+
+[verify]
+kind = "custom"

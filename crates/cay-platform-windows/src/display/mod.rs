@@ -1,5 +1,6 @@
 //! `Display` on the Win32 display configuration API (docs/architecture.md, "Windows backend").
 
+mod brightness;
 mod config;
 
 use std::ptr;
@@ -101,6 +102,16 @@ impl Display for WinDisplay {
             DisplayMode::External => SDC_TOPOLOGY_EXTERNAL,
         };
         apply(&[], &[], SDC_APPLY | topology)
+    }
+
+    fn brightness(&self) -> Result<u8> {
+        self.local()?;
+        brightness::get()
+    }
+
+    fn set_brightness(&self, percent: u8) -> Result<()> {
+        self.local()?;
+        brightness::set(percent.min(100))
     }
 }
 

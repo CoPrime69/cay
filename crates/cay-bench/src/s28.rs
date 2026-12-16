@@ -556,6 +556,7 @@ fn run_send(
     let platform = real_platform()?;
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
+    let preview = std::sync::atomic::AtomicBool::new(false);
     let exec = Executor {
         reg: &reg,
         platform: &platform,
@@ -564,6 +565,7 @@ fn run_send(
         to_coord,
         from_coord,
         waited: Default::default(),
+        preview: &preview,
     };
     let run = TaskRun {
         id: TASK,
@@ -660,7 +662,7 @@ fn coordinate(
             Ok(TaskEvent::Verified { verified, .. }) => {
                 ran.verified.push(short_verified(&format!("{verified:?}")));
             }
-            Ok(TaskEvent::Undo { .. }) => {}
+            Ok(TaskEvent::Undo { .. } | TaskEvent::Would { .. } | TaskEvent::Timed { .. }) => {}
             Err(RecvTimeoutError::Timeout) => {
                 step(&mut sched, SchedCmd::Tick, &mut ran, &mut wake);
             }

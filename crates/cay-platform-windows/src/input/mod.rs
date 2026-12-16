@@ -9,19 +9,19 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use cay_platform::{Button, HeldLocks, Input, Key, Mods, Point, Rect, Result};
-use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+use windows_sys::Win32::Foundation::{GetLastError, POINT, SetLastError};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, MAPVK_VK_TO_VSC,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, MapVirtualKeyW, SendInput,
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW,
+    SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 
 use crate::hotkeys::key_down;
@@ -78,6 +78,16 @@ impl Input for WinInput {
 
     fn click(&self, locks: &HeldLocks, p: Point, b: Button) -> Result<()> {
         self.engine.click(locks, p, b)
+    }
+
+    fn scroll(&self, locks: &HeldLocks, p: Point, notches: i32) -> Result<()> {
+        self.engine.scroll(locks, p, notches)
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        let mut p = POINT::default();
+        // SAFETY: `p` is a live POINT; the call fails on a desktop that isn't ours.
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some(Point { x: p.x, y: p.y })
     }
 
     fn release_all(&self) {
@@ -164,12 +174,20 @@ fn to_input(event: &Event) -> INPUT {
         Event::Up(Press::Key { vk, extended }) => key_input(vk, extended, true),
         Event::Down(Press::Unit(unit)) => keyboard(0, unit, KEYEVENTF_UNICODE),
         Event::Up(Press::Unit(unit)) => keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-        Event::Down(Press::Button(b)) => mouse(0, 0, button_flag(b, false)),
-        Event::Up(Press::Button(b)) => mouse(0, 0, button_flag(b, true)),
+        Event::Down(Press::Button(b)) => mouse(0, 0, 0, button_flag(b, false)),
+        Event::Up(Press::Button(b)) => mouse(0, 0, 0, button_flag(b, true)),
         Event::MoveTo { x, y } => mouse(
             x,
             y,
+            0,
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ),
+        // A negative turn is the same 32 bits read as signed.
+        Event::Wheel(n) => mouse(
+            0,
+            0,
+            n.saturating_mul(WHEEL_DELTA as i32) as u32,
+            MOUSEEVENTF_WHEEL,
         ),
     }
 }
@@ -203,14 +221,14 @@ fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn mouse(x: i32, y: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+fn mouse(x: i32, y: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dx: x,
                 dy: y,
-                mouseData: 0,
+                mouseData: data,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,

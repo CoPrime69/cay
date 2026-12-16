@@ -20,16 +20,20 @@ fn main() -> std::process::ExitCode {
     use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
     use cay_app::install::{Layout, Manifest};
-    use cay_app::island::{TRAY_OPEN, TRAY_QUIT};
     use cay_app::skills::{Places, builtin};
     use cay_app::ui::UiDriver;
-    use cay_platform::{MenuItem, Tray};
     use cay_platform_windows::build_platform;
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
 
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().is_some_and(|a| a == "doctor") {
         return doctor(argv.skip(1));
+    }
+    if argv.peek().is_some_and(|a| a == "mcp") {
+        return mcp();
+    }
+    if argv.peek().is_some_and(|a| a == "timings") {
+        return timings(argv.skip(1));
     }
     let Some(options) = cay_app::args::parse(argv) else {
         return ExitCode::from(2);
@@ -42,24 +46,13 @@ fn main() -> std::process::ExitCode {
         return ExitCode::FAILURE;
     };
     let own_window = Some(ui.window_id());
-    tray.menu(&[
-        MenuItem {
-            id: TRAY_OPEN,
-            label: "Open Cay".into(),
-            checked: false,
-        },
-        MenuItem {
-            id: TRAY_QUIT,
-            label: "Quit".into(),
-            checked: false,
-        },
-    ]);
     let Ok(platform) = build_platform(Box::new(overlay.clone()), Box::new(tray)) else {
         return ExitCode::FAILURE;
     };
     let (registry, rules, aliases) = builtin();
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
+    let layout = Layout::resolve(options.data_dir);
     let coord = Coord::new(Wiring {
         platform: Arc::new(platform),
         registry: Arc::new(registry),
@@ -77,7 +70,9 @@ fn main() -> std::process::ExitCode {
         hotkey: options.hotkey,
         stop: options.stop,
         mic: options.mic,
-        models: Layout::resolve(options.data_dir).map(|layout| ModelSetup {
+        switches: options.switches,
+        data: layout.as_ref().map(|l| l.root.clone()),
+        models: layout.map(|layout| ModelSetup {
             layout,
             manifest: Manifest::shipped(),
             cfg: Default::default(),
@@ -98,6 +93,46 @@ fn main() -> std::process::ExitCode {
     // The hotkeys are freed before the process ends, so none is left behind.
     let _ = thread.join();
     ExitCode::SUCCESS
+}
+
+/// `cay mcp`: a coding agent starts it and talks to it over stdin and stdout.
+#[cfg(windows)]
+fn mcp() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::agents::mcp;
+    use cay_platform_windows::WinIpc;
+
+    let folder = cay_app::install::own_folder();
+    let ipc = WinIpc::default();
+    let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+    match mcp::run(input, output, |p| mcp::relay(&ipc, &folder, p)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// `cay timings`: the timing log as a table, in the console of whatever started it.
+#[cfg(windows)]
+fn timings(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::install::Layout;
+    use cay_app::timings;
+
+    cay_platform_windows::attach_parent_console();
+    let options = cay_app::args::parse(args);
+    let Some(layout) = options.and_then(|o| Layout::resolve(o.data_dir)) else {
+        println!("usage: cay timings [--data-dir <folder>]");
+        return ExitCode::from(2);
+    };
+    match timings::table(&timings::file(&layout.root), &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("cay timings stopped: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `cay doctor`: runs in the console of whatever started it, and needs no second copy's permission.

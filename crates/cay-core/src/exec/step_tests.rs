@@ -257,6 +257,7 @@ struct Opts {
     slow_input: Option<std::time::Duration>,
     /// Manifests other than the shipped ones.
     manifests_in: Option<std::path::PathBuf>,
+    preview: bool,
 }
 
 impl Default for Opts {
@@ -269,6 +270,7 @@ impl Default for Opts {
             short_grant: false,
             slow_input: None,
             manifests_in: None,
+            preview: false,
         }
     }
 }
@@ -301,6 +303,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
     let (platform, _fakes) = cay_platform::fakes::platform();
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
+    let preview = std::sync::atomic::AtomicBool::new(o.preview);
     let exec = Executor {
         reg: &reg,
         platform: &platform,
@@ -309,6 +312,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         to_coord,
         from_coord,
         waited: Default::default(),
+        preview: &preview,
     };
     let (after_grant, sent, mut short_grant) = (o.after_grant, o.sent.clone(), o.short_grant);
     let mut slow_input = o.slow_input;
@@ -414,9 +418,13 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                     held_at_verify = sched.held_by(ID);
                     log.push(format!("{verified:?}"));
                 }
+                TaskEvent::Timed { .. } => {}
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),
                 TaskEvent::Failed { why, .. } => log.push(format!("failed: {}", why.0)),
                 TaskEvent::Changed { why, .. } => log.push(format!("changed: {}", why.0)),
+                TaskEvent::Would { title, asks, .. } => {
+                    log.push(format!("would asks={asks}: {}", title.0))
+                }
                 TaskEvent::Asked { why, .. } => log.push(format!("asked: {}", why.0)),
             }
         }
@@ -487,6 +495,33 @@ fn a_read_runs_without_a_card_or_a_lock() {
     assert_eq!(logged(&log), ["check", "preview", "run", "verify"]);
     assert_eq!(r.cards, 0);
     assert_eq!(r.state, TaskState::Done);
+}
+
+#[test]
+fn a_preview_runs_nothing_not_even_a_read() {
+    let log = new_log();
+    let f = Fake::new("git.status", &log, plain_preview(C::Navigate));
+    let o = Opts {
+        preview: true,
+        ..Opts::default()
+    };
+    let r = drive_with(&read_plan(), vec![Arc::new(f)], vec![], o);
+    assert_eq!(logged(&log), ["check", "preview"]);
+    assert_eq!((r.state, r.grants), (TaskState::Done, 0));
+    assert!(r.events[0].starts_with("would asks=false"));
+}
+
+#[test]
+fn a_previewed_send_says_it_would_ask() {
+    let log = new_log();
+    let o = Opts {
+        preview: true,
+        ..Opts::default()
+    };
+    let r = drive_with(&good_plan(), vec![Arc::new(sender(&log))], vec![], o);
+    assert_eq!(logged(&log), ["check", "preview"]);
+    assert_eq!((r.cards, r.grants), (0, 0));
+    assert!(r.events[0].starts_with("would asks=true"), "{:?}", r.events);
 }
 
 #[test]

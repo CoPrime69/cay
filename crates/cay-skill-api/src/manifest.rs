@@ -31,7 +31,7 @@ fn default_timeout_ms() -> u32 {
     8000
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub id: SkillId,
@@ -146,7 +146,7 @@ impl TryFrom<String> for LockTemplate {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgSpec {
     pub kind: ArgKind,
@@ -173,7 +173,7 @@ pub enum ArgKind {
     Flag,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifySpec {
     pub kind: VerifyKind,
@@ -196,7 +196,7 @@ pub enum VerifyKind {
 
 /// One step of a composite. Values are `$arg` (the composite's own argument), `$n` or `$n.field` (the output of
 /// earlier step `n`, counted from 0), `alias:<name>`, or a literal.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeStep {
     pub skill: SkillId,

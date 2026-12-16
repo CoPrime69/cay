@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use cay_platform::{Chord, Key, Mods};
 
+use crate::island::Switches;
+
 pub const DEFAULT_HOTKEY: Chord = Chord {
     mods: Mods {
         ctrl: true,
@@ -34,6 +36,8 @@ pub struct Options {
     pub projects: Option<PathBuf>,
     /// Where models live, instead of `%LOCALAPPDATA%\Cay`.
     pub data_dir: Option<PathBuf>,
+    /// What the tray's switches start as.
+    pub switches: Switches,
 }
 
 /// `cay doctor [--fetch-models] [--data-dir <folder>]`.
@@ -51,6 +55,7 @@ impl Default for Options {
             stop: DEFAULT_STOP,
             projects: None,
             data_dir: None,
+            switches: Switches::default(),
         }
     }
 }
@@ -69,7 +74,8 @@ pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOpti
     Some(o)
 }
 
-/// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>` and `--data-dir <folder>`. `None` for anything else, so a
+/// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>`, `--data-dir <folder>`,
+/// `--mic <name>`, and `--preview`, `--agents` and `--timings`, each `on` or `off`. `None` for anything else, so a
 /// mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
     let mut o = Options::default();
@@ -82,10 +88,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
             "--mic" => o.mic = Some(value),
             "--projects" => o.projects = Some(value.into()),
             "--data-dir" => o.data_dir = Some(value.into()),
+            "--preview" => o.switches.preview = on(&value)?,
+            "--agents" => o.switches.agents = on(&value)?,
+            "--timings" => o.switches.timings = on(&value)?,
             _ => return None,
         }
     }
     (o.hotkey != o.stop).then_some(o)
+}
+
+fn on(value: &str) -> Option<bool> {
+    match value {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// A chord such as `ctrl+alt+f23`. It needs a modifier or a function key, so a plain letter can never
@@ -132,6 +149,13 @@ mod tests {
     #[test]
     fn no_arguments_give_the_shipped_hotkeys() {
         assert_eq!(parsed(&[]), Some(Options::default()));
+    }
+
+    #[test]
+    fn preview_is_on_or_off_and_nothing_else() {
+        assert!(parsed(&["--preview", "on"]).unwrap().switches.preview);
+        assert!(!parsed(&["--preview", "off"]).unwrap().switches.preview);
+        assert_eq!(parsed(&["--preview", "yes"]), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! `Windows` on Win32 (docs/architecture.md, "Windows backend").
 
+mod list;
 mod tracker;
 
 use std::fmt;
@@ -8,7 +9,9 @@ use std::ptr;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use cay_platform::{PlatformError, Point, Receiver, Rect, Result, WindowEvent, WindowId, Windows};
+use cay_platform::{
+    PlatformError, Point, Receiver, Rect, Result, WindowEvent, WindowId, WindowInfo, Windows,
+};
 use crossbeam_channel::{Sender, bounded, unbounded};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::{
@@ -24,11 +27,11 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindowAsync,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER, WindowFromPoint,
+    EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, KillTimer,
+    MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_RESTORE,
+    SetForegroundWindow, SetTimer, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
+    WM_TIMER, WindowFromPoint,
 };
 
 use crate::error::{INVALID, last_error};
@@ -86,33 +89,14 @@ pub fn set_dpi_aware() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
-/// The visible top-level windows of one process.
+/// The windows of one process a person can see now. A Store app's window counts as the app's, not as
+/// the host's that draws its frame.
 pub fn top_windows_of(pid: u32) -> Vec<WindowId> {
-    struct Found {
-        pid: u32,
-        windows: Vec<WindowId>,
-    }
-    unsafe extern "system" fn each(h: HWND, data: isize) -> i32 {
-        // SAFETY: `data` is the `Found` below, alive and unshared for the whole enumeration.
-        let found = unsafe { &mut *(data as *mut Found) };
-        let mut owner = 0;
-        // SAFETY: reads only; `owner` is a live out-parameter, and a dead handle leaves it 0.
-        let visible = unsafe {
-            GetWindowThreadProcessId(h, &mut owner);
-            IsWindowVisible(h) != 0
-        };
-        if owner == found.pid && visible {
-            found.windows.push(id(h));
-        }
-        1
-    }
-    let mut found = Found {
-        pid,
-        windows: Vec::new(),
-    };
-    // SAFETY: the callback runs only during this call, and `found` outlives it.
-    unsafe { EnumWindows(Some(each), &raw mut found as isize) };
-    found.windows
+    list::visible()
+        .into_iter()
+        .filter(|w| w.app.pid == pid && w.on_screen)
+        .map(|w| w.window)
+        .collect()
 }
 
 impl WinWindows {
@@ -164,6 +148,10 @@ impl Windows for WinWindows {
         // SAFETY: both only read, and a null or dead handle gives null.
         let top = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
         (!top.is_null()).then(|| id(top))
+    }
+
+    fn list(&self) -> Result<Vec<WindowInfo>> {
+        Ok(list::visible())
     }
 
     fn events(&self) -> Receiver<WindowEvent> {
@@ -276,12 +264,9 @@ fn unhook(h: HWINEVENTHOOK) {
 
 /// A window's rectangle and that of its monitor.
 fn rects(w: HWND) -> Option<(Rect, Rect)> {
-    // SAFETY: both structs are live, sized and written by the calls; a dead window fails them.
+    // SAFETY: `info` is live, sized and written by the call; a dead window fails it.
     unsafe {
-        let mut r: RECT = zeroed();
-        if GetWindowRect(w, &mut r) == 0 {
-            return None;
-        }
+        let r = list::bounds(w)?;
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         let monitor = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);

@@ -158,6 +158,7 @@ impl Hotkeys for FakeHotkeys {
 /// Scripted state of [`FakeInput`].
 #[derive(Default)]
 pub struct InputState {
+    pub pointer: Option<Point>,
     pub last_input_age: Duration,
     /// Calls of `modifier_held` that say true before it says false.
     pub modifier_polls: u32,
@@ -207,6 +208,15 @@ impl Input for FakeInput {
     fn click(&self, locks: &HeldLocks, p: Point, b: Button) -> Result<()> {
         need_input(locks)?;
         self.log.act("click", format!("{p:?}, {b:?}"))
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        self.state().pointer
+    }
+
+    fn scroll(&self, locks: &HeldLocks, p: Point, notches: i32) -> Result<()> {
+        need_input(locks)?;
+        self.log.act("scroll", format!("{p:?}, {notches}"))
     }
 
     fn release_all(&self) {
@@ -296,6 +306,7 @@ pub struct WindowsState {
     pub foreground: Option<WindowId>,
     pub titles: HashMap<WindowId, String>,
     pub events: Channel<WindowEvent>,
+    pub list: Vec<WindowInfo>,
     /// What sits over every point, when it is not the foreground window.
     pub over_all: Option<WindowId>,
 }
@@ -306,6 +317,11 @@ pub type FakeWindows = Fake<WindowsState>;
 impl Windows for FakeWindows {
     fn foreground(&self) -> Option<WindowId> {
         self.state().foreground
+    }
+
+    fn list(&self) -> Result<Vec<WindowInfo>> {
+        self.log.query("list")?;
+        Ok(self.state().list.clone())
     }
 
     fn window_at(&self, _: Point) -> Option<WindowId> {
@@ -379,6 +395,7 @@ pub struct AudioState {
     pub mic: Channel<Frame>,
     /// Sends here reach `device_changes` receivers.
     pub changes: Channel<()>,
+    pub volume: u8,
     open_mics: usize,
 }
 
@@ -389,6 +406,7 @@ impl Default for AudioState {
             aec: AecStatus::On,
             mic: Channel::default(),
             changes: Channel::default(),
+            volume: 50,
             open_mics: 0,
         }
     }
@@ -439,6 +457,17 @@ impl Audio for FakeAudio {
         Ok(self.state().devices.clone())
     }
 
+    fn volume(&self) -> Result<u8> {
+        self.log.query("volume")?;
+        Ok(self.state().volume)
+    }
+
+    fn set_volume(&self, percent: u8) -> Result<()> {
+        self.log.act("set_volume", percent.to_string())?;
+        self.state().volume = percent.min(100);
+        Ok(())
+    }
+
     fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()> {
         self.log.act("set_default", format!("{id:?}, {roles:?}"))?;
         let mut s = self.state();
@@ -480,12 +509,14 @@ impl Audio for FakeAudio {
 /// Scripted state of [`FakeDisplay`].
 pub struct DisplayState {
     pub mode: DisplayMode,
+    pub brightness: u8,
 }
 
 impl Default for DisplayState {
     fn default() -> Self {
         Self {
             mode: DisplayMode::Internal,
+            brightness: 50,
         }
     }
 }
@@ -528,6 +559,17 @@ impl Display for FakeDisplay {
     fn set_mode(&self, m: DisplayMode) -> Result<()> {
         self.log.act("set_mode", format!("{m:?}"))?;
         self.state().mode = m;
+        Ok(())
+    }
+
+    fn brightness(&self) -> Result<u8> {
+        self.log.query("brightness")?;
+        Ok(self.state().brightness)
+    }
+
+    fn set_brightness(&self, percent: u8) -> Result<()> {
+        self.log.act("set_brightness", percent.to_string())?;
+        self.state().brightness = percent.min(100);
         Ok(())
     }
 }

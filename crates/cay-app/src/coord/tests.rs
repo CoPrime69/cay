@@ -269,6 +269,8 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
     let (ui_tx, ui) = unbounded();
     let (_cmd, cmd_rx) = unbounded();
     let c = Coord::new(Wiring {
+        switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(reg),
         rules,
@@ -465,6 +467,8 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
     let (ui_tx, ui) = unbounded();
     let (_cmd, cmd_rx) = unbounded();
     let _c = Coord::new(Wiring {
+        switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
         rules,
@@ -1100,6 +1104,17 @@ impl cay_platform::Input for ReleaseSpy {
     ) -> cay_platform::Result<()> {
         Ok(())
     }
+    fn scroll(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: cay_platform::Point,
+        _: i32,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn pointer(&self) -> Option<cay_platform::Point> {
+        None
+    }
     fn release_all(&self) {
         let cancelled = self
             .token
@@ -1437,6 +1452,8 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
     let (cmd, cmd_rx) = unbounded();
     let count = woken.clone();
     let c = Coord::new(Wiring {
+        switches: Default::default(),
+        data: None,
         platform: Arc::new(platform),
         registry: Arc::new(SkillRegistry::new(vec![], set).ok().unwrap()),
         rules,

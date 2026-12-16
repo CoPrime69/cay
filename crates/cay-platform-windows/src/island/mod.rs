@@ -7,6 +7,7 @@
 mod draw;
 mod gfx;
 pub mod layout;
+mod outline;
 mod tray;
 mod uia;
 
@@ -17,8 +18,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, PlatformError, Result,
-    Scene, Toast, Tray, TrayIcon, View, WindowId,
+    Anchor, Badge, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, PlatformError, Rect,
+    Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
@@ -88,6 +89,7 @@ enum Cmd {
     TakeFocus,
     Icon(TrayIcon),
     Menu(Vec<MenuItem>),
+    Outlines(Vec<Rect>),
 }
 
 /// What the window procedure recorded.
@@ -260,13 +262,13 @@ impl Overlay for WinOverlay {
         self.send(Cmd::TakeFocus);
     }
 
-    /// The numbered overlay comes with element clicking.
+    /// Outlines only: a label's text comes with the numbered overlay.
     fn badges(&self, items: &[Badge]) -> Result<()> {
-        if items.is_empty() {
-            Ok(())
-        } else {
-            Err(PlatformError::Unsupported)
+        if items.iter().any(|b| !b.label.is_empty()) {
+            return Err(PlatformError::Unsupported);
         }
+        self.send(Cmd::Outlines(items.iter().map(|b| b.rect).collect()));
+        Ok(())
     }
 }
 
@@ -349,6 +351,7 @@ pub struct UiLoop {
     surrogate: Option<u16>,
     tracking_mouse: bool,
     tray: tray::TrayIconState,
+    outlines: outline::Outlines,
     timer_set: bool,
 }
 
@@ -421,6 +424,7 @@ impl UiLoop {
                 surrogate: None,
                 tracking_mouse: false,
                 tray: tray::TrayIconState::default(),
+                outlines: outline::Outlines::default(),
                 timer_set: false,
             },
             overlay,
@@ -651,6 +655,7 @@ impl UiLoop {
                 }
             }
             Cmd::Icon(i) => self.tray.set_look(self.hwnd, i),
+            Cmd::Outlines(around) => self.outlines.show(&around),
             Cmd::Menu(items) => self.tray.set_menu(self.hwnd, items),
         }
     }

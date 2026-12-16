@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use cay_platform::{AudioDevice, DeviceId, Roles};
+use cay_platform::{AudioDevice, DeviceId, PlatformError, Roles};
 use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::manifest::Manifest;
@@ -221,9 +221,91 @@ impl Skill for SwitchOutput {
     }
 }
 
+/// Sets the volume of the default playback device.
+pub struct SetVolume;
+
+fn level(args: &Args) -> Result<u8, SkillError> {
+    match args.get("level").map(|a| a.value()) {
+        Some(ArgValue::Int(n @ 0..=100)) => Ok(*n as u8),
+        _ => Err(fail("Say a volume from 0 to 100.".into())),
+    }
+}
+
+fn no_speaker(e: PlatformError) -> SkillError {
+    match e {
+        PlatformError::NotFound => {
+            fail("There's no speaker or headphones to turn up or down.".into())
+        }
+        other => other.into(),
+    }
+}
+
+impl Skill for SetVolume {
+    fn manifest(&self) -> &Manifest {
+        static M: OnceLock<Manifest> = OnceLock::new();
+        crate::manifest(&M, include_str!("../../../skills/audio.volume.toml"))
+    }
+
+    fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
+        level(args)?;
+        ctx.platform.audio.volume().map_err(no_speaker)?;
+        Ok(Precheck {
+            target: None,
+            ok: true,
+            warnings: Vec::new(),
+            locks: Vec::new(),
+            sizes: None,
+            needs_foreground: false,
+            looked_at: None,
+        })
+    }
+
+    fn preview(&self, args: &Args, _: &Ctx) -> Result<Preview, SkillError> {
+        let to = level(args)?;
+        Ok(Preview {
+            title: UserText(format!("Set the volume to {to}")),
+            lines: vec![PreviewLine::Kv("Volume".into(), to.to_string())],
+            full_text: None,
+            target: None,
+            class: ActionClass::LocalUndoable,
+        })
+    }
+
+    fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
+        let to = level(args)?;
+        if ctx.cancel.is_cancelled() {
+            return Err(SkillError::Cancelled);
+        }
+        ctx.platform.audio.set_volume(to).map_err(no_speaker)?;
+        Ok(Outcome {
+            summary: UserText(format!("Volume is {to}")),
+            output: None,
+            undo: None,
+            verify_hint: Some(to.to_string()),
+        })
+    }
+
+    /// Sound cards round to steps of their own.
+    fn verify(&self, out: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
+        let want = out
+            .verify_hint
+            .as_deref()
+            .and_then(|h| h.parse::<u8>().ok());
+        let now = ctx.platform.audio.volume()?;
+        Ok(if want.is_some_and(|w| now.abs_diff(w) <= 2) {
+            Verified::Yes
+        } else {
+            Verified::No(UserText("The volume didn't change.".into()))
+        })
+    }
+
+    fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use cay_platform::PlatformError;
     use cay_skill_api::args::ArgProvenance;
     use cay_skill_api::ids::AliasId;
 
@@ -258,6 +340,22 @@ mod tests {
     fn defaults(w: &World, id: &str) -> Roles {
         let s = w.fakes.audio.state();
         s.devices.iter().find(|d| d.id.0 == id).unwrap().default_for
+    }
+
+    #[test]
+    fn a_volume_is_set_and_read_back() {
+        let w = World::new();
+        let to = |n| args(vec![("level", ArgValue::Int(n), said())]);
+        let out = SetVolume.run(&to(30), &w.ctx()).unwrap();
+        assert_eq!(w.fakes.audio.state().volume, 30);
+        let seen = SetVolume.verify(&out, &w.ctx()).unwrap();
+        assert!(matches!(seen, Verified::Yes));
+        w.fakes.audio.state().volume = 80;
+        assert!(matches!(
+            SetVolume.verify(&out, &w.ctx()).unwrap(),
+            Verified::No(_)
+        ));
+        assert!(SetVolume.check(&to(101), &w.ctx()).is_err());
     }
 
     #[test]

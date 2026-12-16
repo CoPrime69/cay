@@ -4,6 +4,10 @@
 //! `exec::screen` runs the steps. Nothing here knows any app, and app notes are optional data.
 
 mod act;
+mod deny;
+pub mod quick;
+#[cfg(test)]
+mod quick_tests;
 mod send;
 mod step;
 #[cfg(test)]
@@ -65,6 +69,10 @@ struct Session {
     shown_before: usize,
     /// Whether the last step's read-back saw a change.
     changed: bool,
+    /// Where the pointer was at the latest look, which is where the click goes.
+    point: Option<cay_platform::Point>,
+    /// The box of what is under it.
+    under: Option<cay_platform::Rect>,
 }
 
 impl Screens {
