@@ -355,7 +355,16 @@ impl<'t> Sentence<'t> {
                 let joint = self.find(&c.what, joints).or_else(|| {
                     (act == Act::Move).then(|| self.find(&c.what, &["in"])).flatten()
                 });
-                if let Some(i) = joint {
+                let last = c.what.end.wrapping_sub(1);
+                let there = act != Act::Rename
+                    && c.what.len() > 1
+                    && THERE.contains(&&*self.words[last])
+                    && !["in", "from", "to"].contains(&&*self.words[last - 1]);
+                if there {
+                    // "move the pngs in downloads there"
+                    c.to = Some(last..last + 1);
+                    c.what.end = last;
+                } else if let Some(i) = joint {
                     c.to = Some(i + 1..c.what.end);
                     c.what.end = i;
                 }

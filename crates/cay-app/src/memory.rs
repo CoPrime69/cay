@@ -319,7 +319,11 @@ impl MemoryView for Store {
                     now: now(),
                 };
                 let lines = index.context(&q, path.budget_tokens()).lines;
-                out.extend(lines.iter().map(|l| l.text.clone()));
+                out.extend(lines.iter().map(|l| {
+                    // A prompt's lines are numbered: "m1 ...".
+                    let (_, text) = l.text.split_once(' ').unwrap_or_default();
+                    text.to_string()
+                }));
             }
             Ok(out)
         });
@@ -356,7 +360,7 @@ impl MemoryView for Store {
         let found = self.with(|mem, sealer| mem.undo_latest(sealer, now()));
         let step = |u: cay_core::memory::Undoable| PastStep {
             id: u.id,
-            skill: u.skill,
+            skill: SkillId(u.skill.into()),
             record: u.record,
         };
         found.unwrap_or_default().into_iter().map(step).collect()

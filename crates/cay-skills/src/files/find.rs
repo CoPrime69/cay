@@ -409,6 +409,9 @@ fn read_as(
     Ok(Vec::new())
 }
 
+/// Longer words after "all the" are part of a name.
+const MAX_EXT: usize = 4;
+
 /// "all the pdfs" of a folder: what is in it, not below it. `None` if the words are a name.
 fn all_of(text: &str, folder: Option<&Path>) -> Option<Result<Vec<PathBuf>, SkillError>> {
     let words: Vec<String> = text
@@ -432,7 +435,13 @@ fn all_of(text: &str, folder: Option<&Path>) -> Option<Result<Vec<PathBuf>, Skil
         } else if FOLDER_WORDS.contains(&&**w) {
             dirs = Some(true);
         } else {
-            return None;
+            // "pngs", ".py files": any other short word is an extension.
+            let ext = w.trim_start_matches('.');
+            let ext = ext.strip_suffix('s').unwrap_or(ext);
+            if !(2..=MAX_EXT).contains(&ext.len()) {
+                return None;
+            }
+            types.push(ext);
         }
     }
     let Some(folder) = folder else {

@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use crate::{Files, PlatformError, RecycleError, RecycleReceipt, Result, STAGING_SUFFIX};
@@ -18,12 +18,12 @@ pub struct DiskFiles {
 
 impl DiskFiles {
     /// `root` must be a folder the test made for itself.
-    pub fn new(root: &Path) -> DiskFiles {
+    pub fn new(root: &Path) -> Arc<DiskFiles> {
         fs::create_dir_all(root.join("bin")).expect("the test's folder can be written");
-        DiskFiles {
+        Arc::new(DiskFiles {
             root: root.to_path_buf(),
             bin: Mutex::default(),
-        }
+        })
     }
 
     fn ours<'a>(&self, path: &'a Path) -> &'a Path {
@@ -40,7 +40,8 @@ fn error(e: std::io::Error) -> PlatformError {
     }
 }
 
-impl Files for DiskFiles {
+/// Shared, so a test can start the app twice over one disk.
+impl Files for Arc<DiskFiles> {
     fn recycle(
         &self,
         paths: &[PathBuf],

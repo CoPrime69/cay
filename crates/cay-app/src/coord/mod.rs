@@ -6,6 +6,7 @@
 mod agents;
 mod capture;
 mod early;
+mod memory;
 pub mod models;
 mod routines;
 mod worker;
@@ -47,7 +48,7 @@ use self::agents::titled;
 use self::capture::{Capture, Captured, FromMic};
 use self::early::{Ahead, Early};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
-use self::worker::Job;
+use self::worker::{Job, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::cloud::{self, Refused};
 use crate::island::{Switches, UiCommand, UiEvent};
@@ -137,7 +138,12 @@ struct Running {
     why: Option<UserText>,
     /// The line for a verify that could not confirm.
     unsure: Option<UserText>,
-    undo: Option<(SkillId, UndoRecord)>,
+    /// What its steps left to undo, the first first.
+    undo: Vec<Undo>,
+    /// What its steps said they did, for those worth saying.
+    said: Vec<String>,
+    /// The line it is on.
+    step: usize,
     /// The line to show if the task ends stopped: set when the user declined its card.
     declined: Option<String>,
     /// Preview only: what each step would have done.
@@ -169,7 +175,7 @@ pub struct Coord {
     task_events: Receiver<TaskEvent>,
     tasks: HashMap<TaskId, Running>,
     /// The finished task the island may still offer Undo for.
-    undoable: Option<(TaskId, SkillId, UndoRecord)>,
+    undoable: Option<(TaskId, Vec<Undo>)>,
     /// Preview only, which every worker reads.
     preview: Arc<AtomicBool>,
     /// The pipe for coding agents, while that is on.
@@ -329,6 +335,8 @@ impl Coord {
             c.toggle_agents();
         }
         c.show_switches();
+        c.refresh_names();
+        c.memory.rest();
         c
     }
 
@@ -765,6 +773,7 @@ impl Coord {
                 if let Some(t) = self.tasks.get(&card.task) {
                     card.title.0 = titled(card.title.0, &t.by);
                 }
+                self.add_what_follows(&mut card);
                 self.show_card(*card, now);
             }
             TaskEvent::Would {
@@ -792,7 +801,12 @@ impl Coord {
                 task,
                 line,
                 verified,
+                said,
             } => {
+                self.step_said(task, line, said);
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.step = line + 1;
+                }
                 if let Verified::Unknown(why) = verified
                     && let Some(t) = self.tasks.get_mut(&task)
                 {
@@ -805,15 +819,7 @@ impl Coord {
                 undo,
                 offer,
                 line,
-            } => {
-                let skill = self.tasks.get(&task).and_then(|t| match &t.job {
-                    Some(Job::Plan(plan)) => plan.lines.get(line).map(|l| l.skill.clone()),
-                    _ => None,
-                });
-                if let (true, Some(skill), Some(t)) = (offer, skill, self.tasks.get_mut(&task)) {
-                    t.undo = Some((skill, undo));
-                }
-            }
+            } => self.step_left(task, line, undo, offer),
             TaskEvent::Failed { task, why, .. } | TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
@@ -998,7 +1004,7 @@ impl Coord {
         self.tell(UiEvent::Stopped);
         // A stop may be all a user with a blank screen can still do.
         if let Some((_, skill, record)) = self.keep.take() {
-            self.run_undo(skill, record, now);
+            self.run_undo(vec![Undo::now(skill, record)], now);
         }
     }
 
@@ -1090,8 +1096,8 @@ impl Coord {
         let recent = self
             .undoable_at
             .is_some_and(|at| now.saturating_duration_since(at) < REPEAT_WINDOW);
-        if let Some((_, skill, record)) = self.undoable.take_if(|_| recent) {
-            self.run_undo(skill, record, now);
+        if let Some((_, steps)) = self.undoable.take_if(|_| recent) {
+            self.run_undo(steps, now);
         } else if let Some(mut back) = self.recent_step(now).cloned() {
             self.last_step = None;
             quick::reverse(&mut back);
@@ -1110,7 +1116,8 @@ impl Coord {
             repeatable: !to_cards && self.recent_step(now).is_some(),
             ..Context::default()
         };
-        route(&transcript(text), &self.rules, &self.aliases, &ctx)
+        let found = route(&transcript(text), &self.rules, &self.aliases, &ctx);
+        self.without_model(text, found, true)
     }
 
     /// One command's words, typed or said: the rules, then the model router.
@@ -1119,6 +1126,9 @@ impl Coord {
             && let Some(said) = routine_said(text)
         {
             return self.on_routine(said, now);
+        }
+        if self.cards.is_empty() && self.undo_last_change(text, now) {
+            return;
         }
         match self.by_rules(text, to_cards, now) {
             L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
@@ -1228,7 +1238,7 @@ impl Coord {
             if let Some((_, skill, record)) = self.keep.take()
                 && answer == CardAnswer::Declined
             {
-                self.run_undo(skill, record, now);
+                self.run_undo(vec![Undo::now(skill, record)], now);
             }
             return;
         }
@@ -1349,7 +1359,9 @@ impl Coord {
                 target,
                 why: None,
                 unsure: None,
-                undo: None,
+                undo: Vec::new(),
+                said: Vec::new(),
+                step: 0,
                 declined: None,
                 would: Vec::new(),
                 by,
@@ -1373,16 +1385,16 @@ impl Coord {
             self.say(s(strings::PREVIEW_NO_UNDO, &[]));
             return;
         }
-        let Some((id, skill, record)) = self.undoable.take() else {
+        let Some((id, steps)) = self.undoable.take() else {
             return;
         };
         if id != task {
             return;
         }
-        self.run_undo(skill, record, now);
+        self.run_undo(steps, now);
     }
 
-    fn run_undo(&mut self, skill: SkillId, record: UndoRecord, now: Instant) {
+    fn run_undo(&mut self, steps: Vec<Undo>, now: Instant) {
         let new = self.new_task();
         self.tell(UiEvent::Progress {
             task: new,
@@ -1391,7 +1403,7 @@ impl Coord {
         });
         self.add_task(
             new,
-            Job::Undo(skill, record),
+            Job::Undo(steps),
             self.target,
             By::User(None),
             now,
@@ -1499,7 +1511,8 @@ impl Coord {
         if let Some(w) = &t.to_worker {
             let _ = w.send(WorkerCmd::Cancel);
         }
-        if self.tasks.is_empty() {
+        let idle = self.tasks.is_empty();
+        if idle {
             self.platform.a11y.release();
         }
         if let Some(i) = self.cards.iter().position(|c| c.task == task) {
@@ -1509,11 +1522,15 @@ impl Coord {
         }
         match state {
             TaskState::Done => {
-                let undo = t.undo.take();
+                let undo = std::mem::take(&mut t.undo);
+                let learned = self.learn_from(t.job.as_ref(), &undo);
                 let line = if t.would.is_empty() {
-                    t.unsure
-                        .take()
-                        .map_or_else(|| s(strings::DONE_GENERIC, &[]), |u| u.0)
+                    t.said.extend(t.unsure.take().map(|u| u.0));
+                    if t.said.is_empty() {
+                        t.said.push(s(strings::DONE_GENERIC, &[]));
+                    }
+                    t.said.extend(learned);
+                    t.said.join(". ")
                 } else {
                     s(strings::PREVIEWED, &[("steps", &t.would.join("; "))])
                 };
@@ -1529,12 +1546,15 @@ impl Coord {
                 self.tell(UiEvent::Done {
                     task,
                     line: line.clone(),
-                    undo: undo.is_some(),
+                    undo: !undo.is_empty(),
                 });
-                if let Some((skill, record @ UndoRecord::Topology(_))) = &undo {
+                if let Some(Undo { skill, record, .. }) = undo
+                    .iter()
+                    .find(|u| matches!(u.record, UndoRecord::Topology(_)))
+                {
                     self.ask_to_keep(task, skill.clone(), record.clone(), now);
                 }
-                self.undoable = undo.map(|(skill, record)| (task, skill, record));
+                self.undoable = (!undo.is_empty()).then_some((task, undo));
                 self.undoable_at = Some(now);
                 self.ended(t.by, Stand::Done(line), now);
             }
@@ -1546,12 +1566,18 @@ impl Coord {
                         .map_or_else(|| s(strings::ERROR_TIMEOUT, &[]), |u| u.0),
                     FailWhy::StepTimedOut => s(strings::ERROR_TIMEOUT, &[]),
                 };
+                let line = self.stopped_halfway(task, &mut t, now).map_or(
+                    line.clone(),
+                    |did| s(strings::STOPPED_HALFWAY, &[("did", &did), ("why", &line)]),
+                );
                 self.tell(UiEvent::Error { line: line.clone() });
                 self.ended(t.by, Stand::Failed(line), now);
             }
             TaskState::Stopped if !self.stopping => {
+                let did = self.stopped_halfway(task, &mut t, now);
                 self.ended(t.by, Stand::Failed(s(strings::NOT_DONE, &[])), now);
                 if let Some(line) = t.declined.take() {
+                    let line = did.map_or(line.clone(), |did| format!("{did}. {line}"));
                     self.tell(UiEvent::Done {
                         task,
                         line,
@@ -1561,6 +1587,18 @@ impl Coord {
             }
             _ => {}
         }
+        if idle {
+            self.memory.rest();
+        }
+    }
+
+    /// What a task that stopped early had done, which can be undone like a finished one's steps.
+    fn stopped_halfway(&mut self, task: TaskId, t: &mut Running, now: Instant) -> Option<String> {
+        if !t.undo.is_empty() {
+            self.undoable = Some((task, std::mem::take(&mut t.undo)));
+            self.undoable_at = Some(now);
+        }
+        (!t.said.is_empty()).then(|| t.said.join(". "))
     }
 
     fn spawn(&mut self, task: TaskId, step: usize) {
