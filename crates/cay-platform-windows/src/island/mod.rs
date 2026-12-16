@@ -14,6 +14,7 @@ mod page;
 mod pointer;
 mod tray;
 mod uia;
+mod waveform;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -22,8 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, Page,
-    PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
+    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Meter, Mods, Overlay,
+    Page, PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon, View,
+    WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
@@ -241,6 +243,7 @@ pub struct WinOverlay {
     hwnd: usize,
     last_frame_us: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
+    meter: Meter,
 }
 
 impl WinOverlay {
@@ -292,6 +295,10 @@ impl Overlay for WinOverlay {
     fn point(&self, to: Point) -> Result<()> {
         self.send(Cmd::Point(to));
         Ok(())
+    }
+
+    fn meter(&self) -> Meter {
+        self.meter.clone()
     }
 
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {
@@ -379,6 +386,8 @@ pub struct UiLoop {
     stage: Stage,
     /// The next frame is due with the display's next refresh.
     animating: bool,
+    /// ...and not before this.
+    due: Instant,
     framed: Instant,
     frame_timer: bool,
     dpi: u32,
@@ -446,6 +455,7 @@ impl UiLoop {
             hwnd: hwnd.0 as usize,
             last_frame_us: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(AtomicU64::new(0)),
+            meter: Meter::default(),
         };
         let tray = WinTray {
             overlay: overlay.clone(),
@@ -471,6 +481,7 @@ impl UiLoop {
                 old: None,
                 stage: Stage::new(Instant::now()),
                 animating: false,
+                due: Instant::now(),
                 framed: Instant::now(),
                 frame_timer: false,
                 dpi: 96,
@@ -510,8 +521,13 @@ impl UiLoop {
             }
             self.pump(handler);
             if self.animating {
-                self.frame(handler);
-                self.set_wake_timer(handler.next_wake());
+                let now = Instant::now();
+                if now >= self.due {
+                    self.frame(handler);
+                    self.set_wake_timer(handler.next_wake());
+                } else {
+                    self.framed = now;
+                }
             }
             self.marks();
         }
@@ -907,6 +923,7 @@ impl UiLoop {
     fn load_look(&mut self) -> Palette {
         if self.colors.is_none() {
             self.stage.set_reduced(draw::reduced_motion());
+            self.stage.set_on_battery(waveform::on_battery());
         }
         *self.colors.get_or_insert_with(draw::palette)
     }
@@ -917,6 +934,8 @@ impl UiLoop {
         let now = Instant::now();
         self.framed = now;
         self.animating = false;
+        self.due = now;
+        self.stage.hear(self.overlay.meter.get());
         self.stage.step(now);
         if self.stage.gone(now) {
             self.went_away();
@@ -932,6 +951,10 @@ impl UiLoop {
         }
         match self.stage.next(now) {
             Next::Now => self.animating = true,
+            Next::From(at) => {
+                self.animating = true;
+                self.due = at;
+            }
             Next::At(at) => {
                 let ms = at.saturating_duration_since(now).as_millis() as u32;
                 // SAFETY: the window belongs to this thread; no callback, so WM_TIMER is posted.

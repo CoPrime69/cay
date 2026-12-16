@@ -6,8 +6,8 @@ call over a local named pipe to the running Cay. Nothing listens on the network.
 
 ## Setting it up
 
-1. Turn on "Let coding agents use Cay" in Cay's tray menu, or start Cay with `--agents on`. It is off each
-   time Cay starts unless you pass the flag.
+1. Turn on "Let coding agents use Cay" in Cay's tray menu, or start Cay with `--agents on`. It is off
+   until you do; the tray choice is kept between starts.
 2. Tell the agent where `cay.exe` is, with the full path.
 
 Claude Code:
