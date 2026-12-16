@@ -10,7 +10,8 @@ release may change behaviour when its entry says so.
 ### Added
 
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
-  on this page". It gets your words and what the window shows, but never a window with a password box. Pick one in Settings,
+  on this page". It can carry text from one window
+  to another, and hands Cay what Cay does itself, such as the volume or files. It gets your words and what the window shows, but never a window with a password box. Pick one in Settings,
   with `--planner` or in `settings.toml` ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
   You can play and delete them. They stay on your PC; sending them isn't built yet.

@@ -140,7 +140,6 @@ impl Executor<'_> {
         let mut looked_again = false;
         // An "open" failed once already.
         let mut missed = 0;
-        let mut on_the_web = false;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
         let spent = || {
@@ -164,6 +163,7 @@ impl Executor<'_> {
             match opening.take() {
                 Some(Choice::Act(Action::Open(line, name))) => {
                     self.doing(run, format!("Opening {}", clean(&name.0)));
+                    let on_the_web;
                     match self.open(run, prov, steps as usize, line) {
                         Ok(_) if self.previewing() => break End::Done,
                         Ok((window, no_app)) => {

@@ -319,7 +319,11 @@ fn an_app_the_user_never_named_is_not_looked_for_on_the_web() {
 
     let planner = Scripted::new(&["open \"painter\"", "ask \"which?\""]);
     let (r, ..) = run("open painter", links(&["A"]), &planner, &planner);
-    assert!(r.did[0].starts_with("No app is called painter"), "{:?}", r.did);
+    assert!(
+        r.did[0].starts_with("No app is called painter"),
+        "{:?}",
+        r.did
+    );
 }
 
 #[test]
@@ -383,6 +387,15 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     let mut sent = seen("Chat");
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
     assert!(p.take(&sent, "enter").unwrap_err().contains("is empty"));
+    assert!(
+        p.take(&sent, "click 3")
+            .unwrap_err()
+            .contains("without clicking")
+    );
+    sent.ids.push(ElemId(ShortId(4)));
+    sent.list = "3 textbox \"Ask\" @compose\n4 button \"Send prompt\"".into();
+    assert!(p.take(&sent, "click 4").unwrap_err().contains("is empty"));
+    sent.list = "3 textbox \"Ask\" @focused @compose".into();
     sent.list.push_str(" = \"Do this\"");
     assert!(p.take(&sent, "enter").is_ok());
 }

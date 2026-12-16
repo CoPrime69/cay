@@ -6,12 +6,14 @@
 //! can't choose an address. After that only those places, and ones the user's words name, can be opened.
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
+use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{ElemId, ShortId, SkillId};
 use cay_skill_api::plan::PlanLine;
-use cay_skill_api::skill::CancelToken;
+use cay_skill_api::skill::{CancelToken, Element};
 use cay_skill_api::text::{Transcript, UserText, WordSpan};
 use cay_skill_api::web;
 
+use crate::classifier::classify;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
 use crate::sched::LOOP_STEP_LIMIT;
 
@@ -43,6 +45,8 @@ const SAID_CHARS: usize = 400;
 const MAX_PLACES: usize = 6;
 /// How much text it keeps from one window to use in another, in characters (est.).
 const MAX_KEPT: usize = 12_000;
+/// Why a second "send" is refused.
+const SENT: &str = "The message box is empty: anything you typed there has been sent.";
 pub(crate) const LAUNCH: &str = "app.launch";
 pub(crate) const BROWSE: &str = "browser.open";
 
@@ -349,7 +353,26 @@ impl<'a> Planner<'a> {
                 .ok_or_else(|| format!("There is no thing {n} in the list."))
         };
         Ok(match first {
-            Line::Click(n) => Choice::Act(Action::Click(on_list(*n)?)),
+            Line::Click(n) => {
+                let id = on_list(*n)?;
+                let start = format!("{n} ");
+                let item = seen.list.lines().find_map(|l| l.strip_prefix(&start));
+                let (role, name) = item.and_then(|l| l.split_once(' ')).unwrap_or_default();
+                if matches!(role, "textbox" | "searchbox" | "edit") {
+                    return Err("Type into a box without clicking it first.".into());
+                }
+                let el = Element {
+                    id,
+                    role: role.into(),
+                    name: name.into(),
+                };
+                let unsent = |l: &str| l.contains(" @compose") && !l.contains(" = ");
+                if classify(&el, None) == ActionClass::ExternalSend && seen.list.lines().any(unsent)
+                {
+                    return Err(SENT.into());
+                }
+                Choice::Act(Action::Click(id))
+            }
             Line::Type { at, text, kept } => {
                 let id = on_list(*at)?;
                 let mut text = text.clone();
@@ -387,7 +410,7 @@ impl<'a> Planner<'a> {
             Line::Enter => {
                 let here = |l: &str| l.contains(" @focused") && l.contains(" @compose");
                 if seen.list.lines().any(|l| here(l) && !l.contains(" = ")) {
-                    return Err("That box is empty. What you typed there has been sent.".into());
+                    return Err(SENT.into());
                 }
                 Choice::Act(Action::Enter)
             }
@@ -493,7 +516,9 @@ impl StepChooser for Planner<'_> {
             return Choice::Act(next);
         }
         // A second and a third try, told what was wrong with the one before.
-        for _ in 0..3 {
+        let mut tries = 0;
+        while tries < 3 {
+            let kept = self.kept.len();
             let reply = match self.ask(self.planner, STEPS, &self.prompt(seen)) {
                 Ok(r) => r,
                 Err(why) => return Choice::Ask(why),
@@ -508,6 +533,8 @@ impl StepChooser for Planner<'_> {
                 }
                 Err(why) => self.feedback = Some(why),
             }
+            // Keeping something new is no mistake.
+            tries += u32::from(self.kept.len() == kept);
             if self.cancel.is_cancelled() {
                 break;
             }
