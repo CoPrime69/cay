@@ -1542,7 +1542,9 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   Recordings are sealed with DPAPI in `donation/` in the data folder for 30 days, and can be played and deleted.
   They are deleted for good, not to the Recycle Bin. Each is kept whatever was said, with no
   transcript beside it, since a cloud model's words may not be used to train or pick (ADR-0026); sentences read
-  aloud on that page give the exact text. A hotkey press ends a reading, so a command is never kept as a sentence. A command taken back before its words come is not kept. Nothing is uploaded.
+  aloud on that page give the exact text. A hotkey press ends a reading, so a command is never kept as a sentence.
+  A command taken back before its words come is not kept. Nothing is uploaded: `donate::send` can send recordings
+  to the maintainer's store a day after they are made, and delete them there, but it has no address yet (ADR-0028).
 - **Not here yet.** A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls one of Cay's own models yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told

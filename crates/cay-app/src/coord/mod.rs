@@ -414,6 +414,7 @@ impl Coord {
         };
         if let Some(d) = &c.donations {
             let _ = d.tidy(SystemTime::now());
+            d.send_soon(false);
         }
         if locked {
             c.show_switches();
@@ -857,6 +858,9 @@ impl Coord {
             .as_ref()
             .and_then(|d| d.keep(samples, SystemTime::now()).ok()?);
         if kept.is_some() {
+            if let Some(d) = &self.donations {
+                d.send_soon(false);
+            }
             self.show_settings(None);
         }
         if let Some(id) = kept
@@ -870,7 +874,7 @@ impl Coord {
     fn undonate(&mut self) {
         for (_, id) in self.donated.drain() {
             if let Some(d) = &self.donations {
-                let _ = d.delete(&id);
+                let _ = d.delete(&id, SystemTime::now());
             }
         }
     }
