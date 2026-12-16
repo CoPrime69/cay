@@ -11,7 +11,7 @@ use cay_platform::{Adapter, Crypto};
 use crate::fetch::{self, Client, FetchError};
 use crate::install::{
     Build, Layout, Manifest, Pinned, Verified, build_intact, build_ready, builds_for, mark_build,
-    whole,
+    own_folder, whole,
 };
 
 const NO_MERGED: &str = "Note: the fine-tuned router isn't ready yet, so Cay uses the unmodified \
@@ -315,6 +315,7 @@ fn get_build(
     if !unpacking.join("llama-server.exe").is_file() {
         return Err(io::Error::other("the build has no llama-server.exe").into());
     }
+    add_runtime(&own_folder(), unpacking)?;
     mark_build(unpacking, manifest, build, crypto)?;
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
@@ -322,6 +323,21 @@ fn get_build(
     fs::rename(unpacking, &dir)?;
     for zip in &paths {
         fs::remove_file(zip)?;
+    }
+    Ok(())
+}
+
+/// The Visual C++ runtime, which llama.cpp's zips need and don't carry. It ships beside `cay.exe`.
+const RUNTIME: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
+/// Puts the runtime next to the build, where Windows looks for it first. A build of Cay from source has
+/// none beside it and counts on the one in System32.
+fn add_runtime(from: &Path, into: &Path) -> io::Result<()> {
+    for name in RUNTIME {
+        let dll = from.join(name);
+        if dll.is_file() {
+            fs::copy(dll, into.join(name))?;
+        }
     }
     Ok(())
 }
@@ -442,6 +458,22 @@ pub(crate) mod tests {
         assert!(text.contains("from github.com"), "{text}");
         assert!(text.contains("To fetch: 3.05 GB"), "{text}");
         assert!(text.contains("NVIDIA's CUDA EULA"), "{text}");
+    }
+
+    #[test]
+    fn a_build_gets_the_runtime_that_ships_with_cay() {
+        let (from, into) = (temp("runtime-from"), temp("runtime-into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        add_runtime(&from, &into).unwrap();
+        assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+        for name in RUNTIME {
+            fs::write(from.join(name), name).unwrap();
+        }
+        add_runtime(&from, &into).unwrap();
+        for name in RUNTIME {
+            assert_eq!(fs::read_to_string(into.join(name)).unwrap(), name);
+        }
     }
 
     #[test]
