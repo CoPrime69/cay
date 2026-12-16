@@ -179,7 +179,9 @@ impl<'a> Planner<'a> {
             user,
             max_tokens: REPLY_TOKENS,
         };
-        mind.ask(&ask, &self.cancel)
+        let r = mind.ask(&ask, &self.cancel);
+        eprintln!("TRACE {}\n>>> {}", user, r.as_ref().map_or("ERR", |s| s.as_str()));
+        r
     }
 
     fn said(&self) -> String {
