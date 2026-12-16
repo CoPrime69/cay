@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crossbeam_channel::Receiver;
 
-use crate::error::Result;
+use crate::error::{PlatformError, Result};
 use crate::island::Scene;
 use crate::lock::HeldLocks;
 use crate::page::Page;
@@ -73,6 +73,11 @@ pub trait A11y: Send + Sync {
     fn refresh(&self, e: &Element) -> Result<Element>;
     /// The text inside an element, which is what a person reads on it: its name can say otherwise.
     fn inner_text(&self, e: &Element) -> Result<String>;
+    /// All the text of a document, the part scrolled out of view too. `Unsupported` where the app has no
+    /// such reading.
+    fn document_text(&self, _: &Element) -> Result<String> {
+        Err(PlatformError::Unsupported)
+    }
     /// Invokes an element's default action; `Unsupported` when it has none. A `Busy` may have acted.
     fn invoke(&self, e: &Element) -> Result<()>;
     /// Sets an element's value; `Denied` on a password field, `Unsupported` when it has no value.
@@ -374,6 +379,9 @@ pub trait Shell: Send + Sync {
     fn installed_apps(&self) -> Result<Vec<InstalledApp>>;
     /// Starts one of those apps, outside Cay: it outlives Cay and is never bound to it.
     fn launch_app(&self, app: &InstalledApp) -> Result<()>;
+    /// Opens an https address, or a new window with none, in one of a browser's profiles, named by its
+    /// folder. `Denied` for a folder or an address [`browser_args`](crate::browser_args) refuses.
+    fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()>;
 }
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.

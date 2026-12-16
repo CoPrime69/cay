@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use cay_platform::{
-    InstalledApp, Integrity, KnownFolder, NotifState, PlatformError, Result, Shell,
+    Browser, InstalledApp, Integrity, KnownFolder, NotifState, PlatformError, Result, Shell,
+    browser_args,
 };
 use windows::Win32::Foundation::{E_FAIL, PROPERTYKEY};
 use windows::Win32::System::Com::{
@@ -70,15 +71,17 @@ fn take(p: PWSTR) -> Option<String> {
     }
 }
 
-pub(crate) fn run(target: &str, directory: Option<&str>) -> Result<()> {
+pub(crate) fn run(target: &str, args: Option<&str>, directory: Option<&str>) -> Result<()> {
     let _sta = Sta::enter();
     let file = HSTRING::from(target);
+    let args = args.map(HSTRING::from);
     let dir = directory.map(HSTRING::from);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
         lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
@@ -118,7 +121,7 @@ impl Shell for WinShell {
     }
 
     fn open(&self, target: &str) -> Result<()> {
-        run(target, None)
+        run(target, None, None)
     }
 
     /// Not read by anything shipped yet.
@@ -170,6 +173,13 @@ impl Shell for WinShell {
     }
 
     fn launch_app(&self, app: &InstalledApp) -> Result<()> {
-        run(&format!("{APPS_FOLDER}\\{}", app.id), None)
+        run(&format!("{APPS_FOLDER}\\{}", app.id), None, None)
+    }
+
+    /// Windows finds the program by its App Paths entry. A browser already running takes the request and
+    /// this process ends, and one that was not starts outside Cay's job, so it outlives Cay.
+    fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()> {
+        let args = browser_args(profile, url).ok_or(PlatformError::Denied)?;
+        run(&format!("{}.exe", browser.program()), Some(&args), None)
     }
 }

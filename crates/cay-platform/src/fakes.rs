@@ -1501,6 +1501,12 @@ impl Shell for FakeShell {
     fn launch_app(&self, app: &InstalledApp) -> Result<()> {
         self.log.act("launch_app", format!("{:?}", app.id))
     }
+
+    fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()> {
+        let args = crate::browser_args(profile, url).ok_or(PlatformError::Denied)?;
+        self.log
+            .act("open_in_browser", format!("{} {args}", browser.program()))
+    }
 }
 
 /// Scripted state of [`FakeLaunchers`].

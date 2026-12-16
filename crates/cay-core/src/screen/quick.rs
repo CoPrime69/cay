@@ -19,6 +19,8 @@ use cay_skill_api::skill::{
 use cay_skill_api::text::UserText;
 
 use super::act::{press, put_text, times_in_box, wait_for_one_more};
+use super::browse::Open;
+use super::page::{Media, PageWords, PressNamed};
 use super::step::element_looked_at;
 use super::{Screens, said, target_window};
 use cay_skill_api::notes::Entry;
@@ -33,6 +35,10 @@ const MANIFESTS: &[&str] = &[
     include_str!("quick.type.toml"),
     include_str!("quick.click.toml"),
     include_str!("quick.show.toml"),
+    include_str!("browser.open.toml"),
+    include_str!("page.press.toml"),
+    include_str!("page.media.toml"),
+    include_str!("page.text.toml"),
 ];
 
 /// Every manifest of this module, for a coordinator to add to the shipped ones.
@@ -46,6 +52,14 @@ pub fn quick_manifests() -> Vec<Manifest> {
 fn manifest(i: usize) -> &'static Manifest {
     static ALL: OnceLock<Vec<Manifest>> = OnceLock::new();
     &ALL.get_or_init(quick_manifests)[i]
+}
+
+/// The manifest of one of these skills.
+pub(super) fn manifest_of(id: &str) -> &'static Manifest {
+    (0..MANIFESTS.len())
+        .map(manifest)
+        .find(|m| &*m.id.0 == id)
+        .expect("a built-in skill has its manifest")
 }
 
 /// The skills the model router may name: it was never taught this module's or any marked so.
@@ -72,17 +86,21 @@ pub fn quick_skills(screens: &Arc<Screens>) -> Vec<Arc<dyn Skill>> {
         Arc::new(Show {
             screens: screens.clone(),
         }),
+        Arc::new(Open),
+        Arc::new(PressNamed::new(screens)),
+        Arc::new(Media::new(screens)),
+        Arc::new(PageWords::new(screens)),
     ]
 }
 
-fn word<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
+pub(super) fn word<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
     match args.get(name).map(Arg::value) {
         Some(ArgValue::Enum(w)) => Some(w),
         _ => None,
     }
 }
 
-fn ready(locks: Vec<Lock>) -> Precheck {
+pub(super) fn ready(locks: Vec<Lock>) -> Precheck {
     Precheck {
         ok: true,
         warnings: Vec::new(),
@@ -94,11 +112,11 @@ fn ready(locks: Vec<Lock>) -> Precheck {
     }
 }
 
-fn input_in(window: WindowId) -> Vec<Lock> {
+pub(super) fn input_in(window: WindowId) -> Vec<Lock> {
     vec![Lock::Window { hwnd: window }, Lock::Input]
 }
 
-fn shown(title: String, class: ActionClass) -> Preview {
+pub(super) fn shown(title: String, class: ActionClass) -> Preview {
     Preview {
         lines: vec![PreviewLine::Kv("Do".into(), title.clone())],
         title: UserText(title),
@@ -108,7 +126,7 @@ fn shown(title: String, class: ActionClass) -> Preview {
     }
 }
 
-fn finished(ctx: &Ctx, summary: String, hint: Option<String>) -> Outcome {
+pub(super) fn finished(ctx: &Ctx, summary: String, hint: Option<String>) -> Outcome {
     if let Some(t) = ctx.turns {
         t.give_back();
     }
@@ -124,6 +142,10 @@ fn finished(ctx: &Ctx, summary: String, hint: Option<String>) -> Outcome {
 fn listed(ctx: &Ctx, window: WindowId) -> Option<WindowInfo> {
     let all = ctx.platform.windows.list().ok()?;
     all.into_iter().find(|w| w.window == window)
+}
+
+pub(super) fn in_browser(ctx: &Ctx, window: WindowId) -> bool {
+    listed(ctx, window).is_some_and(|w| BROWSERS.contains(&w.program.as_str()))
 }
 
 /// Where the wheel turns or a step lands: under the pointer if it is over the window, so nothing
@@ -369,6 +391,8 @@ enum When {
     InBrowser,
     /// Removes or closes something, so it waits for a "yes".
     Asks,
+    /// Pastes, so it needs a text box, and not a terminal, where a pasted line runs.
+    IntoBox,
     /// Space presses whatever has the focus, which may be a button.
     AsClick,
     Never,
@@ -403,6 +427,7 @@ const APP: &[(&str, Key, Mods, When)] = &[
     ("zoom in", Key::Char('='), CTRL, When::Always),
     ("zoom out", Key::Char('-'), CTRL, When::Always),
     ("undo", Key::Char('z'), CTRL, When::Always),
+    ("paste", Key::Char('v'), CTRL, When::IntoBox),
 ];
 
 /// Everything `keys.press` does.
@@ -444,7 +469,7 @@ const KEYS: &[(&str, Key, Mods, When)] = &[
     ("alt f4", Key::F(4), ALT, When::Asks),
 ];
 
-const BROWSERS: &[&str] = &[
+pub(super) const BROWSERS: &[&str] = &[
     "chrome",
     "msedge",
     "firefox",
@@ -509,10 +534,17 @@ impl Skill for Press {
                     "Enter can send or submit something, so press that one yourself.",
                 ));
             }
-            When::InBrowser
-                if !listed(ctx, window).is_some_and(|w| BROWSERS.contains(&w.program.as_str())) =>
-            {
+            When::InBrowser if !in_browser(ctx, window) => {
                 return Err(said("That works in a browser window. Click on one first."));
+            }
+            When::IntoBox => {
+                let on = cursor_box(ctx)?;
+                let terminal = listed(ctx, window).is_none_or(|w| w.terminal);
+                if terminal || on.name.to_lowercase().contains("terminal") {
+                    return Err(said(
+                        "Pasting into a terminal can run things, so do that yourself.",
+                    ));
+                }
             }
             When::AsClick => {
                 let on = ctx.platform.a11y.focused().map_err(|_| {

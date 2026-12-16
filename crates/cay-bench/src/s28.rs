@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -136,9 +136,15 @@ fn time_reads(a11y: &dyn A11y, w: WindowId, reads: usize) -> Result<Timing, Stri
 
 /// A Chrome this run started, on a profile folder this run created. Dropping it ends that process tree
 /// and removes that folder, and nothing else.
-struct OwnChrome {
+pub(crate) struct OwnChrome {
     child: Child,
     profile: PathBuf,
+}
+
+impl OwnChrome {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
 }
 
 impl Drop for OwnChrome {
@@ -157,7 +163,7 @@ impl Drop for OwnChrome {
     }
 }
 
-fn find_chrome(args: &[String]) -> Result<PathBuf, String> {
+pub(crate) fn find_chrome(args: &[String]) -> Result<PathBuf, String> {
     if let Some(p) = flag(args, "--chrome") {
         return Ok(p.into());
     }
@@ -168,6 +174,26 @@ fn find_chrome(args: &[String]) -> Result<PathBuf, String> {
         .map(|base| PathBuf::from(base).join(tail))
         .find(|p| p.exists())
         .ok_or_else(|| "Chrome not found; pass --chrome PATH".to_string())
+}
+
+/// A new Chrome at `url`, on a temporary profile of its own.
+pub(crate) fn own_chrome(chrome: &Path, url: &str) -> Result<OwnChrome, String> {
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+    let profile = std::env::temp_dir().join(format!("cay-bench-{}-{now:x}", std::process::id()));
+    std::fs::create_dir(&profile).map_err(|e| format!("temp profile: {e}"))?;
+    let child = Command::new(chrome)
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+        ])
+        .arg("--window-size=1000,760")
+        .arg(url)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("starting Chrome: {e}"))?;
+    Ok(OwnChrome { child, profile })
 }
 
 fn serve(page: String) -> Result<u16, String> {
@@ -209,22 +235,8 @@ fn local(args: &[String]) -> Result<Report, String> {
         .replace("NONCE", &nonce)
         .replace("<!--ROWS-->", &filler);
     let port = serve(page)?;
-    let profile = std::env::temp_dir().join(format!("cay-s28-{nonce}"));
-    std::fs::create_dir(&profile).map_err(|e| format!("temp profile: {e}"))?;
-    let child = Command::new(&chrome)
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--new-window",
-        ])
-        .arg("--window-size=1000,760")
-        .arg(format!("http://127.0.0.1:{port}/"))
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("starting Chrome: {e}"))?;
-    let pid = child.id();
-    let own = OwnChrome { child, profile };
+    let own = own_chrome(&chrome, &format!("http://127.0.0.1:{port}/"))?;
+    let pid = own.pid();
 
     let windows = WinWindows::new().map_err(|e| format!("{e:?}"))?;
     let window = wait_for_window(&windows, pid, &nonce)?;
@@ -279,7 +291,11 @@ fn wait_for_window(windows: &WinWindows, pid: u32, nonce: &str) -> Result<Window
 
 /// The window this run made is in front, verified, with the person not typing. Waits for quiet first,
 /// since taking focus while someone types would take their keys.
-fn focus_ours(windows: &WinWindows, window: WindowId, input: &WinInput) -> Result<(), String> {
+pub(crate) fn focus_ours(
+    windows: &WinWindows,
+    window: WindowId,
+    input: &WinInput,
+) -> Result<(), String> {
     let until = Instant::now() + IDLE_WAIT;
     while input.last_input_age() < TYPING_QUIET {
         if Instant::now() >= until {
@@ -527,11 +543,11 @@ fn real_platform() -> Result<Platform, String> {
 }
 
 #[derive(Debug, Default)]
-struct Ran {
-    state: Option<TaskState>,
-    titles: Vec<String>,
-    verified: Vec<String>,
-    failed: Vec<String>,
+pub(crate) struct Ran {
+    pub state: Option<TaskState>,
+    pub titles: Vec<String>,
+    pub verified: Vec<String>,
+    pub failed: Vec<String>,
     changed: Vec<String>,
 }
 
@@ -553,12 +569,22 @@ fn run_send(
     let skills: Vec<Arc<dyn Skill>> = vec![Arc::new(ScreenSend::new(screens.clone()))];
     let reg =
         SkillRegistry::new(skills, load()?).map_err(|id| format!("no manifest for {id:?}"))?;
+    run_plan(plan, window, &reg, answer)
+}
+
+/// One plan on real windows, with the skills of `reg`.
+pub(crate) fn run_plan(
+    plan: &Plan,
+    window: WindowId,
+    reg: &SkillRegistry,
+    answer: impl FnMut(&Card) -> CardAnswer + Send,
+) -> Result<Ran, String> {
     let platform = real_platform()?;
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
     let preview = std::sync::atomic::AtomicBool::new(false);
     let exec = Executor {
-        reg: &reg,
+        reg,
         platform: &platform,
         memory: &NoMemory,
         ext: None,

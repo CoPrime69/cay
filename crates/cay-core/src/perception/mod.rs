@@ -25,6 +25,12 @@ const HEADER_BAND: i32 = 64;
 const SEARCH_FIRST_WORDS: &[&str] = &["search", "khoj", "khojo", "खोज", "खोजें"];
 /// Hindi puts the verb last.
 const SEARCH_LAST_WORDS: &[&str] = &["खोज", "खोजें"];
+/// Whole names of search boxes that start with another word.
+const SEARCH_NAMES: &[&[&str]] = &[
+    &["quick", "search"],
+    &["site", "search"],
+    &["web", "search"],
+];
 
 /// Text an app or a page wrote. It can be shown, or become an argument labelled as page text, which
 /// the executor never lets name a skill or a recipient. Its `Debug` hides it.
@@ -109,6 +115,17 @@ impl ScreenRead {
     }
 
     pub fn from_uia(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
+        ScreenRead::from_uia_by(window, title, raw, |_| 0)
+    }
+
+    /// The same, with the elements `rank` puts lowest first, so they are in the list however long the
+    /// page is.
+    pub fn from_uia_by(
+        window: WindowId,
+        title: PageText,
+        raw: Vec<Element>,
+        rank: impl Fn(&ListElem) -> usize,
+    ) -> ScreenRead {
         let area = content_rect(&raw);
         let mut kept: Vec<(usize, &Element)> = raw
             .iter()
@@ -132,11 +149,13 @@ impl ScreenRead {
             rect: Some(e.rect),
             raw: Some(i),
         });
+        let mut elems: Vec<ListElem> = elems.collect();
+        elems.sort_by_key(|e| rank(e));
         ScreenRead {
             version: version_of(&raw),
             source: ListSource::Uia(window),
             title,
-            list: cut(elems),
+            list: cut(elems.into_iter()),
             raw,
         }
     }
@@ -353,6 +372,7 @@ fn names_search(name: &str) -> bool {
         .first()
         .is_some_and(|w| SEARCH_FIRST_WORDS.contains(w))
         || words.last().is_some_and(|w| SEARCH_LAST_WORDS.contains(w))
+        || SEARCH_NAMES.contains(&words.as_slice())
 }
 
 /// The page's box in a browser, whose own tabs and toolbars are not the app being worked: the largest
@@ -540,6 +560,34 @@ pub fn names(shown: &str, wanted: &str) -> bool {
     };
     let (shown, wanted) = (words(shown), words(wanted));
     !wanted.is_empty() && shown.windows(wanted.len()).any(|w| w == wanted.as_slice())
+}
+
+/// A name's words, lowercase, with nothing between them.
+pub fn name_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// How well a control's name fits the nearest of `phrases`, lowest best: the same, the phrase in it as
+/// said, or all its words in any order. `None` if none of them.
+pub fn name_rank(name: &str, phrases: &[String]) -> Option<usize> {
+    let has = name_words(name);
+    let fits = |p: &String| {
+        let want = name_words(p);
+        if want.is_empty() {
+            None
+        } else if has == want {
+            Some(0)
+        } else if has.windows(want.len()).any(|w| w == want.as_slice()) {
+            Some(1)
+        } else {
+            want.iter().all(|w| has.contains(w)).then_some(2)
+        }
+    };
+    phrases.iter().filter_map(fits).min()
 }
 
 /// Whitespace aside, so a read-back of an editor's text compares equal.

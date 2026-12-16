@@ -12,3 +12,4 @@ pub mod plan;
 pub mod predicates;
 pub mod skill;
 pub mod text;
+pub mod web;

@@ -20,12 +20,13 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
-    IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationValuePattern,
-    TreeScope_Children, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_ControlTypePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
-    UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
+    IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationTextPattern,
+    IUIAutomationValuePattern, TreeScope_Children, TreeScope_Descendants,
+    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_HasKeyboardFocusPropertyId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_TextPatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
 };
 use windows::core::{BSTR, HRESULT};
@@ -46,6 +47,9 @@ use walk::{Node, Props, cut_text, role_name, walk};
 const GRACE: Duration = Duration::from_millis(250);
 /// The wait of a call with no budget of its own.
 const CALL_LIMIT: Duration = Duration::from_secs(2);
+/// The wait for a whole document's text, and how much of one is read.
+const DOCUMENT_LIMIT: Duration = Duration::from_secs(5);
+const MAX_DOCUMENT_CHARS: i32 = 200_000;
 /// UIA's own limits on one call to an app. The defaults are 2 s and 20 s, too long for a step.
 const CONNECTION_TIMEOUT_MS: u32 = 1000;
 const TRANSACTION_TIMEOUT_MS: u32 = 2000;
@@ -70,6 +74,7 @@ enum Call {
     },
     Refresh(u64),
     InnerText(u64),
+    DocumentText(u64),
     Invoke(u64),
     SetValue(u64, String),
 }
@@ -186,6 +191,16 @@ impl A11y for WinA11y {
 
     fn inner_text(&self, e: &Element) -> Result<String> {
         match self.ask(Call::InnerText(e.key), CALL_LIMIT)? {
+            Answer::Text(t) => Ok(t),
+            _ => Err(PlatformError::NotFound),
+        }
+    }
+
+    fn document_text(&self, e: &Element) -> Result<String> {
+        if e.password {
+            return Err(PlatformError::Denied);
+        }
+        match self.ask(Call::DocumentText(e.key), DOCUMENT_LIMIT)? {
             Answer::Text(t) => Ok(t),
             _ => Err(PlatformError::NotFound),
         }
@@ -366,6 +381,9 @@ impl Reader {
                 }
                 let mut e = props.element(key, 0);
                 e.value = read_value(&fresh, &e);
+                if holds_state(&e.role) {
+                    e.state = read_state(&fresh, &e.role);
+                }
                 self.elements.insert(key, (root, fresh));
                 Ok(Answer::One(e))
             }
@@ -385,6 +403,18 @@ impl Reader {
                         .collect::<Vec<_>>()
                 };
                 Ok(Answer::Text(cut_text(names.join(" "))))
+            }
+            Call::DocumentText(key) => {
+                let (_, el) = self.element(key)?;
+                // SAFETY: as above. The pattern and the range are released on drop.
+                let text = unsafe {
+                    let p: IUIAutomationTextPattern = el
+                        .GetCurrentPatternAs(UIA_TextPatternId)
+                        .map_err(|_| PlatformError::Unsupported)?;
+                    let all = p.DocumentRange().map_err(map)?;
+                    all.GetText(MAX_DOCUMENT_CHARS).map_err(map)?
+                };
+                Ok(Answer::Text(text.to_string()))
             }
             Call::Invoke(key) => {
                 let (_, el) = self.element(key)?;

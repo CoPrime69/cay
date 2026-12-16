@@ -1,0 +1,27 @@
+# One of the three is given: words to find, words to search the site for, or the page to copy.
+id          = "page.text"
+short       = "0"
+taught      = false
+summary     = "Find on the page, use the site's search box, or copy the page's text"
+examples    = ["find pricing on this page", "search for shoes here", "copy this page"]
+patterns    = [
+  "find {find} on this page", "find {find} on the page", "look for {find} on this page", "is page pe {find} dhundo",
+  "search for {query} here", "search for {query} on this page", "search for {query} on this site",
+  "search {query} here", "search this site for {query}", "yahan {query} search karo",
+  "{copy}", "{copy} karo",
+]
+route       = "skill"
+side_effect = "local_write"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+find  = { kind = "span", optional = true, description = "the words to find" }
+query = { kind = "span", optional = true, description = "the words to search for" }
+copy  = { kind = "enum", values = ["copy this page", "copy the page", "copy the whole page", "copy everything on this page", "copy the text on this page"], optional = true, description = "the page to copy" }
+
+[verify]
+kind = "custom"

@@ -135,7 +135,7 @@ impl Launchers for WinLaunchers {
     }
 
     fn start(&self, t: &Title) -> Result<()> {
-        crate::shell::run(&t.id, None)
+        crate::shell::run(&t.id, None, None)
     }
 
     fn accounts(&self, launcher: &str) -> Result<Vec<LauncherAccount>> {

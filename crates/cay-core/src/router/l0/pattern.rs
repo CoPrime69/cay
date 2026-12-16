@@ -7,6 +7,7 @@ use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::SkillId;
 use cay_skill_api::manifest::{ArgKind, ArgName, Manifest, SideEffect};
 use cay_skill_api::text::Transcript;
+use cay_skill_api::web::is_address;
 
 use super::Token;
 use crate::grammar::{int_bounds, natural};
@@ -167,6 +168,18 @@ const VALUE_WORDS: &[(&str, &str)] = &[
     ("naya tab", "new tab"),
     ("agla tab", "next tab"),
     ("pichla tab", "previous tab"),
+    ("paste it", "paste"),
+    ("paste it here", "paste"),
+    ("paste here", "paste"),
+    ("paste that", "paste"),
+    ("resume", "play"),
+    ("play it", "play"),
+    ("pause it", "pause"),
+    ("fullscreen", "full screen"),
+    ("fullscreen mode", "full screen"),
+    ("exit fullscreen", "exit full screen"),
+    ("leave full screen", "exit full screen"),
+    ("leave fullscreen", "exit full screen"),
     ("undo that", "undo"),
     ("undo it", "undo"),
     ("esc", "escape"),
@@ -368,7 +381,7 @@ impl Pattern {
             }
             let caught = &tokens[from..=to];
             let words: Vec<&str> = caught.iter().map(|k| k.norm.as_str()).collect();
-            if words.iter().any(|w| CLAUSE_WORDS.contains(w)) || describes_instead(spec, &words) {
+            if words.iter().any(|w| CLAUSE_WORDS.contains(w)) {
                 return Fill::Unfit;
             }
             let Some(span) = t.span(caught[0].word, caught[caught.len() - 1].word) else {
@@ -381,6 +394,11 @@ impl Pattern {
                     .collect::<Vec<_>>()
                     .join(" ")
             };
+            let lower = said().to_lowercase();
+            let whole: Vec<&str> = lower.split_whitespace().collect();
+            if describes_instead(spec, &words, &whole) || misplaced(spec, &whole) {
+                return Fill::Unfit;
+            }
             let heard = ArgProvenance::Transcript(span);
             let arg = match spec.kind {
                 ArgKind::Span => Arg::new(ArgValue::Text(said()), heard),
@@ -434,17 +452,47 @@ impl Pattern {
 /// Whether free text is not the thing itself: it holds a word that says what it is about ("the rent
 /// ke baare mein", "gang something about the rent", where a message is what Cay is asked to write), or
 /// it starts or ends on a joining word, so the pattern cut a wording it was not written for ("google
-/// mein cricket score dekho").
-fn describes_instead(spec: &Slot, words: &[&str]) -> bool {
+/// mein cricket score dekho"). `whole` is the words as said, so the "in" that ends an address is not one.
+fn describes_instead(spec: &Slot, words: &[&str], whole: &[&str]) -> bool {
     spec.kind == ArgKind::Span
         && (words.iter().any(|w| TOPIC_WORDS.contains(w))
             || (&*spec.name == "literal"
                 && (TASK_STARTS.contains(&words[0])
                     || words.iter().any(|w| TASK_WORDS.contains(w))))
             || (&*spec.name == "text" && words.iter().any(|w| ABOUT_WORDS.contains(w)))
-            || [words[0], words[words.len() - 1]]
-                .iter()
-                .any(|w| JOINING_WORDS.contains(w)))
+            || JOINING_WORDS.contains(&whole[0])
+            // "Log in" and "Sign in" are what a control is called.
+            || (&*spec.name != "thing" && JOINING_WORDS.contains(&whole[whole.len() - 1])))
+}
+
+/// The most words a site or an account is called by (est.).
+const MAX_SITE_WORDS: usize = 4;
+
+/// Apps whose own name reads as an address.
+const APPS_LIKE_ADDRESSES: &[&str] = &["battle.net", "paint.net"];
+
+/// Whether the words are a wording this slot was not written for. A control is named, not pointed at; a
+/// site's name is short and joined to nothing; an address looks like one, and an app does not.
+fn misplaced(spec: &Slot, words: &[&str]) -> bool {
+    const POINTED: &[&str] = &[
+        "here", "there", "it", "this", "that", "yahan", "wahan", "me", "ye", "wo",
+    ];
+    const NOT_SITES: &[&str] = &[
+        "file", "folder", "project", "app", "profile", "account", "window", "this", "it",
+    ];
+    let said = words.join(" ");
+    let app = APPS_LIKE_ADDRESSES.contains(&said.as_str());
+    let joined = || words.iter().any(|w| JOINING_WORDS.contains(w));
+    match (&*spec.name, spec.kind) {
+        ("thing", ArgKind::Span) => POINTED.contains(&words[0]),
+        ("address", ArgKind::Span) => app || !is_address(&said),
+        ("site", ArgKind::Span) => {
+            words.len() > MAX_SITE_WORDS || joined() || words.iter().any(|w| NOT_SITES.contains(w))
+        }
+        ("account", ArgKind::Span) => words.len() > MAX_SITE_WORDS || joined(),
+        ("app", ArgKind::Name) => is_address(&said) && !app,
+        _ => false,
+    }
 }
 
 /// Whether words no alias matched can stand as a name: short, and holding nothing that says it is

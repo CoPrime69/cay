@@ -1,0 +1,36 @@
+# Opens a page in one of the browser's own profiles, so the sign-ins already there are used. A name that is no
+# address, nor a bookmark in that profile, becomes a web search.
+id          = "browser.open"
+short       = "0"
+taught      = false
+summary     = "Open or search a site in one of the browser's profiles"
+examples    = ["open classroom in my college profile", "college profile pe classroom kholo", "go to github.com", "search youtube for lofi"]
+patterns    = [
+  "open {site} in my {account} profile", "open {site} on my {account} profile", "open {site} in my {account} account",
+  "open {site} in the {account} profile", "open {site} in {account} profile", "open {site} in {browser}",
+  "open my {account} profile", "open the {account} profile", "open {account} profile",
+  "{account} profile pe {site} kholo", "mere {account} profile pe {site} kholo", "{account} profile kholo",
+  "{site} {account} profile mein kholo",
+  "open {address}", "go to {address}", "visit {address}", "{address} kholo",
+  "open the {site} website", "open the {site} site", "go to the {site} website",
+  "search {site} for {query}", "search for {query} on {site}", "{site} pe {query} search karo",
+  "search {site} for {query} in my {account} profile", "search for {query} in my {account} profile",
+  "search the web for {query}", "google {query}", "{query} google karo",
+]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+site    = { kind = "span", optional = true, description = "the site's name" }
+address = { kind = "span", optional = true, description = "an address such as github.com" }
+query   = { kind = "span", optional = true, description = "what to search for" }
+account = { kind = "span", optional = true, description = "which profile: a word for it, its name or its email" }
+browser = { kind = "enum", values = ["chrome", "edge"], optional = true, description = "which browser" }
+
+[verify]
+kind = "custom"
