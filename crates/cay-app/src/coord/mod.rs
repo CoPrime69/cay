@@ -10,6 +10,7 @@ pub mod models;
 mod routines;
 mod worker;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,7 @@ use self::early::{Ahead, Early};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
 use crate::agents::{Asked, Server, Stand};
+use crate::cloud::{self, Refused};
 use crate::island::{Switches, UiCommand, UiEvent};
 use crate::routines::parse as routine_said;
 use crate::strings::{self, s};
@@ -209,6 +211,11 @@ pub struct Coord {
     early: Option<Early>,
     ahead: Option<Ahead>,
     spoken: Spoken,
+    /// OpenAI hears the audio first (`crate::cloud`).
+    cloud: bool,
+    /// What went wrong with it, to say with the line the command ends on: the PC's own speech took over,
+    /// so there is no moment of its own to say it in.
+    aside: Cell<Option<&'static str>>,
     /// Presses released, whose audio is on its way here.
     awaiting_audio: HashMap<u64, Held>,
     /// Presses whose audio the model thread is decoding, by its request id.
@@ -310,6 +317,8 @@ impl Coord {
             } else {
                 Spoken::default()
             },
+            cloud: w.switches.cloud,
+            aside: Cell::new(None),
             awaiting_audio: HashMap::new(),
             hearing: HashMap::new(),
             finals: HashMap::new(),
@@ -541,6 +550,14 @@ impl Coord {
                 };
                 self.show_switches();
             }
+            UiCommand::ToggleCloud => {
+                self.cloud = !self.cloud;
+                if self.cloud && cloud::key(&*self.platform.secrets).is_none() {
+                    self.cloud = false;
+                    self.say(s(strings::CLOUD_NO_KEY, &[]));
+                }
+                self.show_switches();
+            }
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
@@ -605,6 +622,23 @@ impl Coord {
                     self.say(s(line, &[]));
                 }
                 self.machine_step(Input::FinalTranscript(press.utt), now);
+            }
+            FromModels::Refused(why) => {
+                // Another command may have said so already.
+                if !self.cloud {
+                    return;
+                }
+                let line = match why {
+                    Refused::NoKey => strings::CLOUD_NO_KEY,
+                    Refused::Key => strings::CLOUD_BAD_KEY,
+                    Refused::Credit => strings::CLOUD_NO_CREDIT,
+                    Refused::Unreachable => strings::CLOUD_UNREACHABLE,
+                };
+                if why != Refused::Unreachable {
+                    self.cloud = false;
+                    self.show_switches();
+                }
+                self.aside.set(Some(line));
             }
             FromModels::Show(line) => {
                 let key = match line {
@@ -679,6 +713,7 @@ impl Coord {
             samples,
             spoken: self.spoken,
             early,
+            cloud: self.cloud,
         };
         self.models.as_ref()?.tx.send(ToModels::Hear(ask)).ok()?;
         self.next_route += 1;
@@ -792,7 +827,12 @@ impl Coord {
         !self.tasks.contains_key(&task)
     }
 
-    fn tell(&self, e: UiEvent) {
+    fn tell(&self, mut e: UiEvent) {
+        if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &mut e
+            && let Some(aside) = self.aside.take()
+        {
+            *line = format!("{line} {}", s(aside, &[]));
+        }
         // The UI thread gone means the app is ending.
         if self.ui.events.send(e).is_ok() {
             (self.ui.wake)();

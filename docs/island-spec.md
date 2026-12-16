@@ -4,10 +4,9 @@ The island is the small window at the top of the screen that Cay shows on every 
 document is what a builder of the Direct2D island works from: its anatomy, states, transitions,
 sizes, timings, cards, copy, panels, settings, tray and first run.
 
-**A pre-version.** The look is provisional: UI requirements develop through testing, so island code
-doesn't wait for a design sign-off. It starts plain and keeps its look behind a thin drawing layer, so
-a later redesign doesn't touch behaviour. The safety behaviour (send gate, `arm_delay`, typing through
-a card, the Esc rule) is not provisional.
+**Look and behaviour are apart.** The look is behind a thin drawing layer, so a redesign doesn't touch
+behaviour. The safety behaviour (send gate, `arm_delay`, typing through
+a card, the Esc rule) doesn't change with the look.
 
 **One home per number.** Every size is in [Sizes](#sizes) and every timing in [Timings](#timings);
 the rest of this document uses their names. Type and border sizes are in [Type and colour](#type-and-colour). Sound lengths are in [Sounds](#sounds) and setting
@@ -30,11 +29,11 @@ with the screen's resolution.
 
 | Name | What | Value |
 | --- | --- | --- |
-| `top_margin` | Gap between the screen's top edge (or a top-docked taskbar) and the island | 12 px (est.) |
-| `titlebar_zone` | The foreground window's top edge within this of the screen top moves the island | 48 px (est.) |
-| `titlebar_gap` | Gap below that window's top strip when the island moves | 8 px (est.) |
-| `island_width` | The island's one width, in every state | 420 px (est.) |
-| `island_height_max` | The height the island grows to with its content | 360 px (est.) |
+| `island_listening` | Listening before the first word: the companion alone | 200 × 76 px |
+| `island_heard` | Listening with words; the height grows to three lines | 380 px wide |
+| `island_row` | Thinking, Progress, Typing, Done and Error on one line | 220–360 × 44 px |
+| `island_card` | A card: Question, Confirm, open Progress, Done with Undo | 360 px wide |
+| `island_height_max` | The height the island grows to with its content | 360 px |
 | `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
 | `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
 | `mic_menu_width` | Mic menu width | 280 px (est.) |
@@ -51,7 +50,7 @@ with the screen's resolution.
 | `hc_border` | Border in a high-contrast theme | 2 px (est.) |
 
 Text scaling applies to type and to whatever holds one line of it: a chip's height and width
-limits grow with the text scale. `island_width` and `island_height_max` do not grow; past
+limits grow with the text scale. The island's widths and `island_height_max` do not grow; past
 `island_height_max`, the text scrolls inside the island.
 
 ## Timings
@@ -74,15 +73,19 @@ limits grow with the text scale. `island_width` and `island_height_max` do not g
 | `mic_using_line` | "Using {name}" shows for | 2 s (est.) |
 | `mic_menu_open` | Opening the mic menu takes under | 50 ms (est.) |
 | `mic_reopen` | The capture stream reopens on a new device in | 150 ms (est.) |
-| `show_spring` | The island popping up and its height changing: spring, damping 0.8, from scale 0.92 to 1.0 with a fade | 180–220 ms (est.) |
-| `hide_fade` | Hide fades out over | 120 ms (est.) |
-| `content_delay` | A card's content fades in after the height starts | 60 ms (est.) |
+| `wake_spring` | The island dropping out of the screen's edge, and its companion: how long it seems to take, and its bounce | 350 ms, 0.25 |
+| `morph_spring` | One state growing into another | 500 ms, 0.15 |
+| `card_spring` | Growing into a card | 550 ms, 0.12 |
+| `collapse_spring` | Anything that shrinks; it never passes its target | 450 ms, 0 |
+| `hide` | Back into the edge: it shrinks, and fades over the last 420 ms | 700 ms |
+| `content_out` / `content_in` | What showed fades out, then the new fades in and rises 4 px, 60 ms later | 90 / 180 ms |
+| `mood` | The companion's face changes shape / colour | 160 / 240 ms |
+| `blink` | The companion blinks at a random time in | 4–7 s |
 | `chip_slide` | Chips slide in from the left, staggered 30 ms | 120 ms (est.) |
-| `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s (est.) |
+| `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s |
 | `waveform_rate` | The 12 bars redraw at 60 fps on AC, 30 on battery, 15 with reduced motion | 60 / 30 / 15 fps (est.) |
 | `tick_draw` | Stroke-draw of a verified step's tick | 160 ms (est.) |
-| `reduced_fade` | The cross-fade that replaces every spring with reduced motion | 90 ms (est.) |
-| `reduced_dots` | The "…" that replaces the shimmer with reduced motion cycles every | 500 ms (est.) |
+| `reduced_fade` | The fade that replaces every spring with reduced motion | 120 ms |
 | `first_run_total` | First run, without downloads, under | 4 min (est.) |
 
 ## Anatomy
@@ -91,19 +94,25 @@ limits grow with the text scale. `island_width` and `island_height_max` do not g
   WS_EX_NOACTIVATE` by default, with a DirectComposition visual tree and a Direct2D surface
   (`WS_EX_NOREDIRECTIONBITMAP`, not `UpdateLayeredWindow`, so Cay draws its own translucent fill).
   No caption, no taskbar button.
-- **Placement.** Top centre of the foreground window's monitor, `top_margin` below the top edge or
-  a top-docked taskbar. It never covers the foreground window's title bar controls: if that
-  window's top edge is within `titlebar_zone` of the screen top, the island shifts to `titlebar_gap`
-  below the window's top strip. Settings can move it to top right.
+- **Placement.** Top centre of the foreground window's monitor, flush with the top edge or with a
+  top-docked taskbar, so it looks like part of the screen's edge. The window has one size, with room
+  for the largest island, and the island moves inside it; a window region keeps clicks beside the
+  island with the app below. Settings can move it to top right.
 - **Monitors.** The island follows the foreground window's monitor at hotkey-down and stays there
   for the task. A display change or a resume re-anchors it within one frame.
 - **Z-order.** Above everything but a fullscreen game and Windows' own flyouts; badges below the
   island; both below a UAC prompt, by Windows' rule. While visible, the island re-asserts
   `HWND_TOPMOST` with `SWP_NOACTIVATE` when another topmost window goes above it, never during a
   fullscreen game.
-- **Island.** One window, `island_width` wide in every state, that pops up. Its height follows its
-  content, growing as speech gets longer, up to `island_height_max`; past that the text scrolls inside
-  it. A live transcript keeps its newest words in view and is never cut with "…".
+- **Island.** One black shape, square at the screen's edge with round bottom corners, that grows from
+  one state into the next. Its height follows its content up to `island_height_max`; past that the text
+  scrolls inside it. A live transcript keeps its newest words in view and is never cut with "…".
+- **Companion.** A small face that is always in the island and shows the state before any word is read:
+  in the middle while it wakes, at the left while Cay does what you asked, at the right when Cay needs
+  you or tells you something. It looks up and breathes while listening, looks aside while thinking,
+  turns amber when it needs you, green when done and coral on an error, and blinks now and then.
+- **Top row of a card.** A few words say what the card is ("Check this before I send it"), with the
+  companion at the right.
 - **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
   left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). While listening it shows the
   glyph without the chevron.
@@ -131,7 +140,7 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | Thinking | A final transcript, or Enter | Island with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
-| Progress | A step runs | Card: one line per step, a tick as each verifies, a spinner on the current one, lock waits named ("waiting: you're typing"), a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
+| Progress | A step runs | One line with the running step and "step 2 of 4"; with the pointer on it, a card: one line per step, a tick as each verifies, a spinner on the current one, lock waits named ("waiting: you're typing"), a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
 | Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; Esc; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
 | Error | A step failed, a precondition failed, a platform refusal | Card: one plain sentence, at most one action, "Show details" expanding to the error code and the step | The action; Esc; a new command | `error_hide` with no pointer over it: Hidden; the chip stays "failed" until dismissed |
 
@@ -339,13 +348,15 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
 
 ## Motion
 
-Animations are DirectComposition animations on the visual tree (transform, opacity, clip), and run
-on the composition thread, so the UI thread never waits on one. Direct2D redraws only on content
-change, never per animation frame. The values are in [Timings](#timings).
+The island's size and the companion's place are springs the UI thread steps with each refresh of the
+display, between messages, so it never misses a key or a click for one. A new state changes where a
+running spring is going and keeps its speed, so nothing jumps. The shape springs; text never scales.
+At rest nothing is drawn: a blink is one timer, and only Listening, Thinking and open Progress keep a
+slow frame rate. The values are in [Timings](#timings).
 
 **Reduced motion.** When Windows' "Animation effects" is off (`SPI_GETCLIENTAREAANIMATION`), every
-spring becomes `reduced_fade`, the shimmer becomes a static "…" cycling at `reduced_dots`, the
-waveform drops to its reduced rate, and chips appear without sliding. A setting overrides this in
+spring becomes `reduced_fade`, the shimmer, breathing and blinking stop, the waveform drops to its
+reduced rate, and chips appear without sliding. A setting overrides this in
 either direction.
 
 ## Sounds
@@ -367,17 +378,14 @@ game is in front.
 
 ## Type and colour
 
-- **Type.** Segoe UI Variable through DirectWrite: Text 14 px for body and transcripts, Small 12 px
-  for grey metadata, Display 16 px semibold for card titles, Small semibold 11 px for overlay ids.
-  Nirmala UI is the fallback if a page name contains Devanagari. The uncommitted tail of a transcript
-  is at 60% opacity and is also told apart by weight.
-- **Colour.** Windows' light or dark mode and accent colour (`UISettings.GetColorValue`), re-read on
-  `WM_SETTINGCHANGE`. The island is the system's background colour at 92% opacity with a 1 px border at
-  12% contrast, and text is the system's foreground colour. The recommended option's dot, the Send
-  button and ticks use the accent. "Needs you" is amber (#C8A000 light, #E6C14A dark), and failed is
-  red (#C42B1C light, #FF99A4 dark). Every text and background pair meets 4.5:1 and the dimmed tail
-  meets 3:1, so amber and red colour dots, never text: #C8A000 on the light background reaches only
-  about 2.2:1. Each dot also has a text label.
+- **Type.** Urbanist through DirectWrite, from the executable: 14 px for body and transcripts, 12 px
+  for grey metadata, 16 px semibold for card titles, 18 px semibold for what you are saying. Windows'
+  own fonts cover what it doesn't have, such as Devanagari (Nirmala UI) and emoji. The uncommitted tail of
+  a transcript is at 60% opacity and is also told apart by weight.
+- **Colour.** The island is black (#0E0D0C) in light and dark mode, with a 1 px edge of white at 8%.
+  Text is #F3F3F3 and grey metadata #A8A8A8. The primary button, ticks and caret use Cay's accent
+  (#00DACE) with near-black text on it. "Needs you" is amber (#E6C14A), done is green (#5BD68A) and an
+  error is coral (#F07A6E). Every text and background pair meets 4.5:1.
 - **High contrast.** When a high-contrast theme is active (`SPI_GETHIGHCONTRAST`), the island uses
   only the theme's system colours, drops transparency and the shimmer, and draws an `hc_border`
   border. Badges use highlight on highlight text.
@@ -481,10 +489,11 @@ and the target is re-checked just before acting. During a pause the task chip sh
 
 Right-click: Open Cay (Typing); Start a session; What Cay knows; Activity; Goals; Agenda; Timing;
 Settings; Pause Cay (hotkeys off, children unloaded, icon dimmed; "Resume"); About (version, SHAs,
-licences); Quit. Left-click: Open Cay. When an update is found, the menu gains "Update to {version}".
+licences); Quit. "I speak only English to Cay" is a switch, off by
+default, for anyone who never mixes in Hindi. Left-click: Open Cay. When an update is found, the menu gains "Update to {version}".
 
-The icon has four looks, all solid, since outlines break up at 16 px: idle (muted colour), active
-(accent colour), game mode (controller glyph), paused (reduced opacity). Hovering shows the state
+The icon is Cay's mark in four looks, all solid, since outlines break up at 16 px: idle (dark on a light
+taskbar, white on a dark one), active (accent colour), game mode (a dot), paused (reduced opacity). Hovering shows the state
 and tier ("Cay · active · tier 1").
 
 The island is the only notification for anything that can wait for it. Windows toasts are used for
@@ -602,6 +611,16 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `error_site_changed` | {site} looks different from what I know. I've stopped; nothing was sent. |
 | `error_not_found` | I can't find {name} on this account. |
 | `error_timeout` | That took too long, so I stopped. Nothing was changed. |
+| `status_listening` | Listening |
+| `status_session` | Listening · session |
+| `status_working` | Working on it |
+| `status_question` | Quick question |
+| `status_send` | Check this before I send it |
+| `status_delete` | Check this before I delete it |
+| `status_confirm` | Check this first |
+| `status_undo` | Done · you can undo |
+| `say_something` | Say something… |
+| `step_of` | step {n} of {m} |
 | `status_gpu_busy` | GPU busy: slower mode |
 | `status_gpu_tier2` | GPU busy |
 | `status_memory_limit` | memory limit: slower mode |
@@ -686,7 +705,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 This document uses these strings, which have no key in the table above yet. Each needs one before the
 island's copy is checked.
 
-- Island: "finishing the current file"; "I'll leave this one with you"; "undoing"; "session"; "Show details";
+- Island: "finishing the current file"; "I'll leave this one with you"; "undoing"; "Show details";
   "Cancel all".
 - Cards: "Make it shorter"; "More formal"; the verb buttons other than Delete, Yes and Click ("Like it",
   "Post it", "Make it public"); "goes to the Recycle Bin; Undo for {`undo_window`}"; To; Subject; the total's label.

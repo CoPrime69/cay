@@ -5,7 +5,8 @@
 //! router (`CAY_VOICE_ROUTER`), the IndicXlit folder under its shipped names (`CAY_VOICE_XLIT`), the
 //! worker (`CAY_VOICE_STT`), clips of 16 kHz mono 16-bit WAV (`CAY_VOICE_CLIPS`, split by `;`), and an
 //! empty folder on the same volume as the build and the models (`CAY_VOICE_DATA`), which gets hard links
-//! to them.
+//! to them. With `CAY_VOICE_CLOUD` set, OpenAI hears the clips instead of Srota, and bills the key in
+//! `OPENAI_API_KEY`.
 #![cfg(windows)]
 
 use std::env;
@@ -16,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
+use cay_app::cloud::{self, Cloud};
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Build, Layout, Manifest, mark_build};
@@ -160,6 +162,7 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
             cfg: ModelCfg::default(),
             own_pid: std::process::id(),
             stt_exe: var("CAY_VOICE_STT"),
+            cloud: Cloud::openai(),
         }),
     });
     let main = {
@@ -167,6 +170,13 @@ fn a_clip_runs_as_a_command_on_the_real_models() {
         reg.iter().find(|(_, c)| *c == DEFAULT_HOTKEY).unwrap().0
     };
     let run = thread::spawn(move || coord.run());
+
+    // Sends the clips to OpenAI, on the key in the usual variable, and is billed for them.
+    if env::var_os("CAY_VOICE_CLOUD").is_some() {
+        let key = env::var(cloud::KEY_VARIABLE).expect("a key");
+        cloud::save_key(&f.secrets, &key).unwrap();
+        cmd.send(UiCommand::ToggleCloud).unwrap();
+    }
 
     let clips = var("CAY_VOICE_CLIPS");
     // The first also waits for the children to load; the rest are what a user feels. A second of quiet

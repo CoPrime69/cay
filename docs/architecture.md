@@ -866,6 +866,13 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   it would gain almost nothing ([benchmarks](benchmarks.md)), and the end of a plan can change what it does.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
   Srota's instructions, from the next press. It is off at every start, as the other switches are.
+- **Cloud speech** (ADR-0026). Off unless the user turns it on in the tray or with `--cloud-speech on`. The
+  model thread then gives the audio to `crate::cloud` instead of Srota, at the pause as well, on a thread of
+  its own outside the GPU queue. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
+  gives up after 6 s (est.). A missing or refused key, or an empty account, turns the switch off; any failure
+  hands the same audio to Srota, and the command's last line says why. `speech::names` then puts app names
+  and command words written in Devanagari back into English, the speech worker romanises what is left, and
+  the closing full stop goes, since it would end up in a name.
 - **Clarifications.** An utterance whose press began while the island had a question open is
   routed as the answer to that question, even if the question closes before its transcript is ready.
 - **Games.** While a fullscreen game is in front, a press captures without warming the models (the
@@ -1319,8 +1326,9 @@ The island is built in three layers, so its look can change without touching wha
 - **Scene.** `cay_platform::Scene` is what is drawn, in plain types. A control in it is an id and a
   label; the backend reports the id and never knows what the control does.
 - **Window.** `cay-platform-windows::island` owns the window, the message loop, DirectComposition,
-  Direct2D, DirectWrite, the tray icon and the UI Automation provider. `layout` and `draw` hold the
-  whole look, with text measured through a trait so layout is tested without a window. The window
+  Direct2D, DirectWrite, the tray icon and the UI Automation provider. `layout`, `draw`, `motion` and
+  `companion` hold the whole look, with text measured through a trait and time passed in, so layout and
+  motion are tested without a window. The window
   procedure only records what arrived and the loop acts on it afterwards, so a call into Windows that
   sends a message back cannot re-enter anything. `WinOverlay` and `WinTray` only queue a command and
   post a message, so they work from any thread.
@@ -1347,11 +1355,18 @@ The island is built in three layers, so its look can change without touching wha
   whether all of its body has been in view. Only a report for a frame of the cards themselves counts,
   and the state machine keeps it until the card changes or goes behind something. A card with new text
   starts scrolled to its top.
-- **Size.** One width. The window's height follows the content up to the maximum, and past that the
-  body scrolls by wheel or the arrow and page keys while the buttons stay put. A live transcript and
-  the text field keep their end in view.
+- **Size.** The window has one size, the swap chain's, and never moves while the island changes shape
+  inside it. A window region as large as the island now or at its target keeps clicks beside it with the
+  app below. The island's height follows the content up to the maximum, and past that the body scrolls
+  by wheel or the arrow and page keys while the buttons stay put. A live transcript and the text field
+  keep their end in view.
+- **Motion.** `motion::Stage` steps springs for the size and the companion and says when the next frame
+  is due: with the display's next refresh, at a time, or never. While one is due the loop waits on
+  `DwmFlush` and takes every queued message between frames. A card counts as seen, so its arm delay
+  starts, only with a frame where its text has faded in and the island has room for all of it.
 - **Idle.** Nothing is timed while hidden except one timer at Dormant's 5 minutes, which gives the
-  drawing device back; the next frame makes a new one. Direct2D draws only when the scene changes.
+  drawing device back; the next frame makes a new one. A settled island draws nothing but a blink every
+  few seconds, or about 30 frames a second while it listens, thinks or shows a spinner.
 - **Accessibility.** `uia::nodes` turns a scene into the element tree as plain data, and a test
   compares it for every state. The provider serves that tree: the island is a `Pane` named "Cay",
   and buttons and options have `Invoke`, the text field `Value`. A change of state raises one
@@ -1359,7 +1374,7 @@ The island is built in three layers, so its look can change without touching wha
   thread, since UI Automation may call it on any thread. Its three main interfaces are declared by
   hand, because a provider must answer "none" with `S_OK` and a null out-pointer and the bindings'
   traits cannot write one. The window tells UI Automation when it is destroyed.
-- **Not here yet.** Motion (show and hide springs, shimmer, a live waveform), sound cues, task chips,
+- **Not here yet.** A live waveform, sound cues, task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
   toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
   list lands. A focused control has no ring, so Tab and Space do nothing yet.

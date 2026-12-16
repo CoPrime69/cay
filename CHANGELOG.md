@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Cloud speech, off by default: your commands can go to OpenAI on your own key, with far fewer mistakes than the PC's own speech, which
+  still takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.
 - Cay works out a spoken command while you pause, so on the test laptop it acts about 0.6 s sooner. Nothing
   happens until you have finished, and if you go on speaking it starts over ([benchmarks](docs/benchmarks.md)).
@@ -21,7 +23,10 @@ release may change behaviour when its entry says so.
 - `cay doctor` lists what the models need, and `cay doctor --fetch-models` downloads it: resumable, hash-checked, from named hosts only.
 - Cay starts a model or `llama-server` only if its files still pass their hashes, and `cay doctor` lists one that doesn't as missing and fetches it again.
 - A script that builds the portable test-release zip with notes on what to try.
-- The island: a plain window at the top of the screen with a tray icon, text input and question, confirm, progress, done and error views.
+- The island: a black shape that hangs from the top edge of the screen and grows from one state into the
+  next, with a companion whose face shows the state, text input, and question, confirm, progress, done
+  and error views. A running task is one line that opens into its steps under the pointer. It follows
+  Windows' animation and high-contrast settings. The tray icon is Cay's mark.
 - Typed commands run end to end: "open notepad", "make a folder called X", display and audio switching, with the emergency stop hotkey. A display change goes back by itself after 15 seconds unless you keep it.
 - Cay can read and use any app's screen: UI Automation on Windows, one action on one element at a time,
   read back after each. A message in any app goes to the chat the screen shows, only if that is who you

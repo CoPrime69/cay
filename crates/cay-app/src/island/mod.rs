@@ -40,6 +40,7 @@ pub const TRAY_QUIT: u32 = 2;
 pub const TRAY_PREVIEW: u32 = 3;
 pub const TRAY_AGENTS: u32 = 4;
 pub const TRAY_ENGLISH: u32 = 5;
+pub const TRAY_CLOUD: u32 = 6;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub struct Switches {
     pub agents: bool,
     /// The user speaks only English to Cay, never Hinglish.
     pub english: bool,
+    /// OpenAI hears the user's commands, on the user's own key.
+    pub cloud: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
 }
@@ -65,6 +68,7 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
         item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
         item(TRAY_ENGLISH, strings::TRAY_ENGLISH, on.english),
+        item(TRAY_CLOUD, strings::TRAY_CLOUD, on.cloud),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ]
 }
@@ -189,6 +193,7 @@ pub enum UiCommand {
     ToggleAgents,
     /// The tray's English only item.
     ToggleEnglish,
+    ToggleCloud,
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -210,6 +215,7 @@ impl fmt::Debug for UiCommand {
             Self::TogglePreview => "TogglePreview",
             Self::ToggleAgents => "ToggleAgents",
             Self::ToggleEnglish => "ToggleEnglish",
+            Self::ToggleCloud => "ToggleCloud",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -322,10 +328,7 @@ impl Island {
 
     /// What shows now, drawn or not.
     pub fn scene(&self) -> Scene {
-        Scene {
-            version: self.version,
-            view: self.view(),
-        }
+        self.scene_of(self.view())
     }
 
     /// When `on_wake` must next run; `None` means nothing is timed.
@@ -559,6 +562,7 @@ impl Island {
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
             IslandInput::Tray(TRAY_ENGLISH) => out.push(Effect::Send(UiCommand::ToggleEnglish)),
+            IslandInput::Tray(TRAY_CLOUD) => out.push(Effect::Send(UiCommand::ToggleCloud)),
             IslandInput::Tray(_) => {}
         }
         self.settle(now, &mut out);
@@ -875,20 +879,50 @@ impl Island {
             if self.on_screen.as_ref() != Some(&view) || needs_frame {
                 self.version += 1;
                 self.on_screen = Some(view.clone());
-                out.insert(
-                    0,
-                    Effect::Show(
-                        self.anchor,
-                        Scene {
-                            version: self.version,
-                            view,
-                        },
-                    ),
-                );
+                out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
         } else if self.on_screen.is_some() && !key_down {
             self.on_screen = None;
             out.push(Effect::Hide);
+        }
+    }
+
+    /// The view with the few words over it and beside it.
+    fn scene_of(&self, view: View) -> Scene {
+        let word = |key| s(key, &[]);
+        let status = match &view {
+            View::Listening { session: true, .. } => word(strings::STATUS_SESSION),
+            View::Listening { .. } => word(strings::STATUS_LISTENING),
+            View::Progress { .. } => word(strings::STATUS_WORKING),
+            View::Done { undo: Some(_), .. } => word(strings::STATUS_UNDO),
+            View::Cards {
+                header: Some(header),
+                ..
+            } => header.clone(),
+            View::Cards { .. } => self
+                .cards
+                .first()
+                .map(|c| word(status_of(c.card.kind)))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let hint = match &view {
+            View::Listening { session: true, .. } => word(strings::SAY_SOMETHING),
+            View::Progress { steps, .. } if steps.len() > 1 => {
+                let done = steps.iter().filter(|s| s.state == StepState::Done).count();
+                let n = (done + 1).min(steps.len()).to_string();
+                s(
+                    strings::STEP_OF,
+                    &[("n", &n), ("m", &steps.len().to_string())],
+                )
+            }
+            _ => String::new(),
+        };
+        Scene {
+            version: self.version,
+            status,
+            hint,
+            view,
         }
     }
 
@@ -983,6 +1017,16 @@ fn control(index: usize, offset: u32, label: String, primary: bool) -> Control {
         id: ControlId(CARD_BASE + index as u32 * CARD_CONTROLS + offset),
         label,
         primary,
+    }
+}
+
+/// What the top row of a card says it is.
+fn status_of(kind: CardKind) -> &'static str {
+    match kind {
+        CardKind::Send | CardKind::Email | CardKind::Public => strings::STATUS_SEND,
+        CardKind::Delete => strings::STATUS_DELETE,
+        CardKind::Question | CardKind::Guesses => strings::STATUS_QUESTION,
+        CardKind::Preview | CardKind::Unknown => strings::STATUS_CONFIRM,
     }
 }
 
