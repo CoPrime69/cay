@@ -1,5 +1,4 @@
-//! `cay.exe`'s command line. Settings have no file yet, so the hotkeys, the projects folder and the data
-//! folder can be set here; the defaults are the shipped ones.
+//! `cay.exe`'s command line. A flag counts for one run and over what Settings saved (`crate::prefs`).
 
 use std::path::PathBuf;
 
@@ -78,7 +77,11 @@ pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOpti
 /// `--mic <name>`, `--speech <hinglish or english>`, and `--cloud-speech`, `--preview`, `--agents` and `--timings`, each `on` or
 /// `off`. `None` for anything else, so a mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
-    let mut o = Options::default();
+    parse_over(Options::default(), args)
+}
+
+/// The same, over options other than the shipped ones.
+pub fn parse_over(mut o: Options, args: impl IntoIterator<Item = String>) -> Option<Options> {
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -146,6 +149,27 @@ pub fn chord(text: &str) -> Option<Chord> {
     (modified || matches!(key, Key::F(_))).then_some(Chord { mods, key })
 }
 
+/// A chord as [`chord`] reads it.
+pub fn chord_text(c: Chord) -> String {
+    let mut parts = Vec::new();
+    for (on, name) in [
+        (c.mods.ctrl, "ctrl"),
+        (c.mods.alt, "alt"),
+        (c.mods.shift, "shift"),
+        (c.mods.win, "win"),
+    ] {
+        if on {
+            parts.push(name.to_string());
+        }
+    }
+    parts.push(match c.key {
+        Key::Char(k) => k.to_string(),
+        Key::F(n) => format!("f{n}"),
+        other => format!("{other:?}").to_lowercase(),
+    });
+    parts.join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +213,9 @@ mod tests {
         assert_eq!(o.hotkey.key, Key::F(23));
         assert!(o.hotkey.mods.ctrl && o.hotkey.mods.alt && o.hotkey.mods.shift);
         assert_eq!(chord("ctrl+space"), Some(DEFAULT_HOTKEY));
+        for c in [o.hotkey, o.stop, DEFAULT_HOTKEY, DEFAULT_STOP] {
+            assert_eq!(chord(&chord_text(c)), Some(c));
+        }
         assert_eq!(o.stop.key, Key::F(24));
         assert_eq!(o.projects, Some("C:/t".into()));
     }

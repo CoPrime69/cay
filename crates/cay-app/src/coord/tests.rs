@@ -8,7 +8,9 @@ use cay_core::router::normalise::Lexicon;
 use cay_core::sched::TYPING_QUIET;
 use cay_core::skills::SkillRegistry;
 use cay_platform::fakes::{self, Fakes};
-use cay_platform::{Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId};
+use cay_platform::{
+    Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Secret, WindowEvent, WindowId,
+};
 use cay_skill_api::args::Args;
 use cay_skill_api::card::{CardKind, Fingerprint, Reply};
 use cay_skill_api::class::ActionClass;
@@ -24,6 +26,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use super::*;
 use crate::island::{UiCommand, UiEvent};
+use crate::settings::Which;
 
 const ARM: Duration = cay_core::exec::gate::ARM_DELAY;
 const WAIT: Duration = Duration::from_secs(10);
@@ -281,7 +284,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
             wake: Box::new(|| {}),
         },
         commands: cmd_rx,
-        own_window: Some(WindowId(99)),
+        own_windows: vec![WindowId(99)],
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
@@ -479,7 +482,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
             wake: Box::new(|| {}),
         },
         commands: cmd_rx,
-        own_window: None,
+        own_windows: Vec::new(),
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
@@ -1466,7 +1469,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
             }),
         },
         commands: cmd_rx,
-        own_window: None,
+        own_windows: Vec::new(),
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
@@ -1577,4 +1580,110 @@ fn a_plan_already_on_its_way_when_the_stop_comes_runs_nothing() {
     h.c.on_ui(UiCommand::Stop, h.now);
     returned_plan(&mut h, ask);
     assert!(h.c.tasks.is_empty());
+}
+
+impl H {
+    fn ui(&mut self, c: UiCommand) {
+        self.c.on_ui(c, self.now);
+        self.collect();
+    }
+
+    /// What the open Settings window was last told.
+    fn settings(&self) -> Option<&crate::settings::State> {
+        self.events.iter().rev().find_map(|e| match e {
+            UiEvent::OpenSettings(s) | UiEvent::Settings(s) => Some(&**s),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn settings_hear_of_every_change_only_while_open() {
+    let mut h = start(Vec::new());
+    h.ui(UiCommand::TogglePreview);
+    assert_eq!(h.settings(), None);
+    h.ui(UiCommand::OpenSettings);
+    assert!(h.settings().unwrap().switches.preview);
+    h.ui(UiCommand::TogglePreview);
+    assert!(!h.settings().unwrap().switches.preview);
+    h.ui(UiCommand::ToggleAutostart);
+    assert_eq!(h.settings().unwrap().autostart, Some(true));
+    h.ui(UiCommand::SettingsClosed);
+    h.events.clear();
+    h.ui(UiCommand::TogglePreview);
+    assert_eq!(h.settings(), None);
+}
+
+#[test]
+fn a_shortcut_another_app_holds_leaves_the_old_one_working() {
+    let mut h = start(Vec::new());
+    h.ui(UiCommand::OpenSettings);
+    h.f.hotkeys
+        .log
+        .fail_next("register", cay_platform::PlatformError::Busy);
+    let new = Chord {
+        key: Key::Char('k'),
+        ..HOTKEY
+    };
+    h.ui(UiCommand::SetHotkey(Which::Command, new));
+    let state = h.settings().unwrap();
+    assert!(state.trouble.is_some());
+    assert_eq!(state.hotkey, Some(HOTKEY));
+    let held = |h: &H| -> Vec<Chord> {
+        let state = h.f.hotkeys.state();
+        state.registered.iter().map(|(_, c)| *c).collect()
+    };
+    assert!(held(&h).contains(&HOTKEY));
+    h.ui(UiCommand::SetHotkey(Which::Command, new));
+    assert_eq!(h.settings().unwrap().hotkey, Some(new));
+    assert!(held(&h).contains(&new) && !held(&h).contains(&HOTKEY));
+    h.ui(UiCommand::DefaultHotkeys);
+    assert_eq!(held(&h).len(), 2);
+    assert_eq!(
+        h.settings().unwrap().hotkey,
+        Some(crate::args::DEFAULT_HOTKEY)
+    );
+}
+
+#[test]
+fn a_saved_key_turns_nothing_on_and_removing_it_turns_cloud_speech_off() {
+    let mut h = start(Vec::new());
+    h.ui(UiCommand::OpenSettings);
+    h.ui(UiCommand::SaveKey(Secret(b"hunter2".to_vec())));
+    let state = h.settings().unwrap();
+    assert!(!state.key_saved && state.trouble.is_some());
+    h.ui(UiCommand::SaveKey(Secret(b" sk-test \r\n".to_vec())));
+    let state = h.settings().unwrap();
+    assert!(state.key_saved && !state.switches.cloud);
+    assert_eq!(state.trouble, None);
+    h.ui(UiCommand::ToggleCloud);
+    assert!(h.settings().unwrap().switches.cloud);
+    h.ui(UiCommand::ForgetKey);
+    let state = h.settings().unwrap();
+    assert!(!state.key_saved && !state.switches.cloud);
+}
+
+#[test]
+fn a_choice_is_kept_for_the_next_start() {
+    let data = std::env::temp_dir().join(format!("cay-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut h = start(Vec::new());
+    h.c.data = Some(data.clone());
+    h.ui(UiCommand::OpenSettings);
+    h.ui(UiCommand::ToggleEnglish);
+    h.ui(UiCommand::SetMic(Some("Headset".into())));
+    h.ui(UiCommand::TogglePreview);
+    let mut next = crate::args::Options::default();
+    prefs::apply(&prefs::file(&data), &mut next);
+    assert!(next.switches.english);
+    assert_eq!(next.mic.as_deref(), Some("Headset"));
+    assert!(!next.switches.preview, "Preview only ends with the run");
+    // One the user broke is left for them, and said.
+    std::fs::write(prefs::file(&data), "broken = ").unwrap();
+    h.ui(UiCommand::ToggleEnglish);
+    assert!(h.settings().unwrap().trouble.is_some());
+    assert_eq!(
+        std::fs::read_to_string(prefs::file(&data)).unwrap(),
+        "broken = "
+    );
 }

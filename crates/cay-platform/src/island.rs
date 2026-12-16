@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::page::PageInput;
 use crate::types::{Key, Mods};
 
 /// One frame's content. `version` comes back in [`IslandInput::Viewed`], so a report about an older
@@ -173,6 +174,8 @@ pub enum IslandInput {
     Viewed { version: u64, at_end: bool },
     /// A tray menu item, by its id. A left click on the icon is the first item.
     Tray(u32),
+    /// Cay's ordinary window reported something.
+    Page(PageInput),
 }
 
 // `Char`, a character key and `SetText` hold what the user typed.
@@ -201,6 +204,7 @@ impl fmt::Debug for IslandInput {
                 .field("at_end", at_end)
                 .finish(),
             Self::Tray(id) => f.debug_tuple("Tray").field(id).finish(),
+            Self::Page(p) => f.debug_tuple("Page").field(p).finish(),
         }
     }
 }

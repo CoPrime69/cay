@@ -1,15 +1,18 @@
-//! The UI thread's side of the island: feeds the state machine and carries out its effects. It sends
+//! The UI thread's side of the island and the Settings window: feeds both and carries out what they ask. It sends
 //! commands and never waits for an answer, so the UI thread never waits on a worker.
 
 use std::time::Instant;
 
-use cay_platform::{IslandHandler, IslandInput, Overlay};
+use cay_platform::{IslandHandler, IslandInput, Overlay, PageInput};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::island::{Effect, Island, UiCommand, UiEvent};
+use crate::settings::{Act, Window};
 
 pub struct UiDriver {
     island: Island,
+    /// The Settings window, while it is open.
+    settings: Option<Window>,
     overlay: Box<dyn Overlay>,
     events: Receiver<UiEvent>,
     commands: Sender<UiCommand>,
@@ -24,6 +27,7 @@ impl UiDriver {
     ) -> UiDriver {
         UiDriver {
             island: Island::new(),
+            settings: None,
             overlay,
             events,
             commands,
@@ -40,11 +44,57 @@ impl UiDriver {
                 }
                 Effect::Hide => self.overlay.hide(),
                 Effect::TakeFocus => self.overlay.take_focus(),
-                Effect::Send(c) => {
-                    self.quit |= c == UiCommand::Quit;
-                    // The coordinator gone means the app is ending.
-                    let _ = self.commands.send(c);
+                Effect::Send(c) => self.send(c),
+            }
+        }
+    }
+
+    fn send(&mut self, c: UiCommand) {
+        self.quit |= c == UiCommand::Quit;
+        // The coordinator gone means the app is ending.
+        let _ = self.commands.send(c);
+    }
+
+    fn on_page(&mut self, input: PageInput) {
+        let Some(w) = &mut self.settings else { return };
+        match w.on_input(input) {
+            Act::Nothing => {}
+            Act::Redraw => self.show_settings(false),
+            Act::Send(c) => {
+                self.send(c);
+                // A press that ended a question, such as which shortcut, shows now.
+                self.show_settings(false);
+            }
+            Act::Close => {
+                self.settings = None;
+                let _ = self.overlay.page(None, false);
+                self.send(UiCommand::SettingsClosed);
+            }
+        }
+    }
+
+    fn show_settings(&self, raise: bool) {
+        if let Some(w) = &self.settings {
+            // A page the backend refuses leaves the last one up; nothing here can fix it.
+            let _ = self.overlay.page(Some(w.page()), raise);
+        }
+    }
+
+    fn on_event(&mut self, e: UiEvent, now: Instant) {
+        match e {
+            UiEvent::OpenSettings(state) => {
+                self.settings.get_or_insert_default().set(*state);
+                self.show_settings(true);
+            }
+            UiEvent::Settings(state) => {
+                if let Some(w) = &mut self.settings {
+                    w.set(*state);
+                    self.show_settings(false);
                 }
+            }
+            e => {
+                let effects = self.island.on_event(e, now);
+                self.apply(effects);
             }
         }
     }
@@ -52,14 +102,16 @@ impl UiDriver {
 
 impl IslandHandler for UiDriver {
     fn on_input(&mut self, input: IslandInput, now: Instant) {
+        if let IslandInput::Page(p) = input {
+            return self.on_page(p);
+        }
         let effects = self.island.on_input(input, now);
         self.apply(effects);
     }
 
     fn on_wake(&mut self, now: Instant) {
         while let Ok(e) = self.events.try_recv() {
-            let effects = self.island.on_event(e, now);
-            self.apply(effects);
+            self.on_event(e, now);
         }
         let effects = self.island.on_wake(now);
         self.apply(effects);
@@ -115,6 +167,22 @@ mod tests {
         d.on_input(IslandInput::Tray(TRAY_QUIT), Instant::now());
         assert!(d.done());
         assert_eq!(cmd.try_recv().unwrap(), UiCommand::Quit);
+    }
+
+    #[test]
+    fn settings_open_follow_what_is_true_and_close() {
+        let (mut d, overlay, ev, cmd) = driver();
+        let state = Box::<crate::settings::State>::default;
+        // Closed, it is not opened by a change somewhere else.
+        ev.send(UiEvent::Settings(state())).unwrap();
+        d.on_wake(Instant::now());
+        assert!(overlay.state().page.is_none());
+        ev.send(UiEvent::OpenSettings(state())).unwrap();
+        d.on_wake(Instant::now());
+        assert!(overlay.state().page.is_some());
+        d.on_input(IslandInput::Page(PageInput::Closed), Instant::now());
+        assert!(overlay.state().page.is_none());
+        assert_eq!(cmd.try_recv().unwrap(), UiCommand::SettingsClosed);
     }
 
     #[test]

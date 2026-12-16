@@ -170,7 +170,7 @@ impl Coord {
         self.platform
             .windows
             .foreground()
-            .filter(|w| Some(*w) != self.own_window)
+            .filter(|w| !self.own_windows.contains(w))
             .or(self.target)
     }
 }
