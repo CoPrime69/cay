@@ -1,0 +1,437 @@
+//! Commands joined by conditions: "open the editor, mute when it opens, and unmute in an hour". Only
+//! the joins are read here. Each command between them stays the user's own words, so it is routed,
+//! checked and confirmed like any other line when its turn comes.
+
+use std::time::Duration;
+
+/// What a step waits for, once the step before it is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum When {
+    Next,
+    /// An app's window comes up. `None` is the app an earlier step opened.
+    Opens(Option<String>),
+    Closes(Option<String>),
+    In(Duration),
+    /// A time of day, in minutes.
+    At(u32),
+    /// "later": the user is asked when.
+    Later,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub line: String,
+    pub when: When,
+}
+
+const OPENS: &[&str] = &[
+    "open", "opens", "opened", "launch", "launches", "launched", "start", "starts", "started",
+    "load", "loads", "loaded", "running", "khule", "khulne",
+];
+const CLOSES: &[&str] = &[
+    "close", "closes", "closed", "end", "ends", "ended", "exit", "exits", "exited", "quit",
+    "quits", "finish", "finishes", "finished", "stops", "over", "band",
+];
+/// What a command starts with. A piece of a line that starts with none of them is part of the one
+/// before it, such as the second app of "open the editor and Spotify".
+const COMMANDS: &[&str] = &[
+    "open",
+    "launch",
+    "start",
+    "run",
+    "close",
+    "quit",
+    "turn",
+    "switch",
+    "set",
+    "mute",
+    "unmute",
+    "play",
+    "pause",
+    "resume",
+    "stop",
+    "put",
+    "move",
+    "split",
+    "arrange",
+    "create",
+    "make",
+    "type",
+    "press",
+    "lock",
+    "show",
+    "mirror",
+    "extend",
+    "duplicate",
+    "delete",
+    "zip",
+    "wifi",
+    "wi-fi",
+    "bluetooth",
+    "volume",
+    "brightness",
+    "keep",
+    "snap",
+    "go",
+    "scroll",
+    "search",
+    "save",
+];
+const COMMAND_ENDS: &[&str] = &["karo", "kar", "kholo", "chalao", "chalu", "band", "do"];
+const LITTLE: &[&str] = &[
+    "the", "my", "a", "an", "is", "has", "have", "been", "up", "it", "that", "this", "game", "app",
+    "program", "window", "once", "just", "comes", "gets", "of", "one",
+];
+const NUMBERS: &[&str] = &[
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+    "twelve",
+];
+const DAY: u64 = 24 * 60 * 60;
+
+/// One word as said, and as compared.
+type Said<'a> = (&'a str, String);
+
+/// The steps of a line that has at least one condition; `None` for any other line, which then means
+/// what it always did.
+pub fn parse(text: &str) -> Option<Vec<Step>> {
+    let mut steps: Vec<Step> = Vec::new();
+    // A condition said before its command: "when it opens, mute".
+    let mut ahead = None;
+    for (join, piece) in pieces(text) {
+        let (rest, when) = condition(&piece);
+        // One command cannot wait for two things.
+        if when.is_some() && condition(&rest).1.is_some() {
+            return None;
+        }
+        let line = join_words(&rest);
+        if line.is_empty() {
+            // Two conditions with no command between them make no sense.
+            if when.is_none() || ahead.is_some() {
+                return None;
+            }
+            ahead = when;
+            continue;
+        }
+        let Some(line) = resolve(&rest, line, &steps)? else {
+            // Not a command by itself.
+            let last = steps.last_mut()?;
+            if when.is_some() && last.when != When::Next {
+                return None;
+            }
+            last.line = format!("{}{join}{}", last.line, join_words(&rest));
+            last.when = when.unwrap_or(last.when.clone());
+            continue;
+        };
+        let when = match (when, ahead.take()) {
+            (Some(_), Some(_)) => return None,
+            (one, two) => one.or(two).unwrap_or(When::Next),
+        };
+        steps.push(Step { line, when });
+    }
+    // "turn it down after the game closes" needs a game to mean.
+    let mut opened = false;
+    for s in &steps {
+        if matches!(s.when, When::Opens(None) | When::Closes(None)) && !opened {
+            return None;
+        }
+        opened |= opens_something(&s.line) || matches!(s.when, When::Opens(Some(_)));
+    }
+    (ahead.is_none() && steps.iter().any(|s| s.when != When::Next)).then_some(steps)
+}
+
+fn opens_something(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let mut words = lower.split_whitespace();
+    matches!(
+        words.next(),
+        Some("open" | "launch" | "start" | "play" | "run")
+    ) || matches!(words.last(), Some("kholo" | "chalao"))
+}
+
+/// The line cut at commas, "and" and "then", each piece with what joined it to the one before.
+fn pieces(text: &str) -> Vec<(String, Vec<Said<'_>>)> {
+    let mut out: Vec<(String, Vec<Said>)> = vec![(String::new(), Vec::new())];
+    for raw in text.split_whitespace() {
+        let bare = raw.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '!' | '?' | '"'));
+        let lower = bare.to_lowercase();
+        let joins = matches!(lower.as_str(), "and" | "then" | "aur" | "phir" | "but");
+        if joins {
+            match out.last_mut() {
+                Some((join, piece)) if piece.is_empty() => *join = format!(" {bare} "),
+                _ => out.push((format!(" {bare} "), Vec::new())),
+            }
+            continue;
+        }
+        if !bare.is_empty()
+            && let Some((_, piece)) = out.last_mut()
+        {
+            piece.push((bare, lower));
+        }
+        if raw.ends_with([',', ';', '.']) && out.last().is_some_and(|(_, p)| !p.is_empty()) {
+            out.push((", ".into(), Vec::new()));
+        }
+    }
+    for (_, piece) in &mut out {
+        // "off for now" is off.
+        let now = piece
+            .windows(2)
+            .position(|w| w[0].1 == "for" && w[1].1 == "now");
+        if let Some(i) = now {
+            piece.drain(i..i + 2);
+        }
+    }
+    out.retain(|(_, p)| !p.is_empty());
+    out
+}
+
+fn join_words(words: &[Said]) -> String {
+    let words: Vec<&str> = words.iter().map(|w| w.0).collect();
+    words.join(" ")
+}
+
+/// Takes the condition out of a piece.
+fn condition<'a>(piece: &[Said<'a>]) -> (Vec<Said<'a>>, Option<When>) {
+    for at in 0..piece.len() {
+        let found = timed(&piece[at..]).or_else(|| event(&piece[at..]));
+        if let Some((when, n)) = found {
+            let mut rest = piece[..at].to_vec();
+            rest.extend_from_slice(&piece[at + n..]);
+            return (rest, Some(when));
+        }
+    }
+    (piece.to_vec(), None)
+}
+
+/// "in 10 minutes", "an hour later", "at 10:30 pm", "later", and how many words it takes.
+fn timed(w: &[Said]) -> Option<(When, usize)> {
+    let word = |i: usize| w.get(i).map(|w| w.1.as_str());
+    let lead = usize::from(matches!(word(0), Some("in" | "after")));
+    if let Some((long, n)) = duration(&w[lead..]) {
+        let tail = matches!(word(lead + n), Some("later" | "baad"));
+        if lead == 1 || tail {
+            return Some((When::In(long), lead + n + usize::from(tail)));
+        }
+    }
+    match word(0)? {
+        "at" => clock(word(1)?, word(2)).map(|(m, n)| (When::At(m), n + 1)),
+        "later" | "afterwards" => Some((When::Later, 1)),
+        "baad" if matches!(word(1), Some("mein" | "me")) => Some((When::Later, 2)),
+        _ => None,
+    }
+}
+
+fn duration(w: &[Said]) -> Option<(Duration, usize)> {
+    let word = |i: usize| w.get(i).map(|w| w.1.as_str());
+    let (number, mut n) = match (word(0)?, word(1)) {
+        ("half", Some("an" | "a")) => (0.5, 2),
+        ("a" | "an", _) => (1.0, 1),
+        (one, _) => {
+            let spelled = NUMBERS
+                .iter()
+                .position(|x| *x == one)
+                .map(|i| i as f64 + 1.0);
+            (spelled.or_else(|| one.parse().ok())?, 1)
+        }
+    };
+    let unit = match word(n)? {
+        "second" | "seconds" | "sec" | "secs" => 1.0,
+        "minute" | "minutes" | "min" | "mins" => 60.0,
+        "hour" | "hours" | "hr" | "hrs" | "ghante" | "ghanta" => 3600.0,
+        _ => return None,
+    };
+    n += 1;
+    let long = number * unit;
+    (long >= 1.0 && long <= DAY as f64).then(|| (Duration::from_secs_f64(long), n))
+}
+
+/// Minutes into the day. A bare number is not a time: "at 10" may be a volume.
+fn clock(time: &str, next: Option<&str>) -> Option<(u32, usize)> {
+    let glued = ["am", "pm"]
+        .iter()
+        .find_map(|s| Some((time.strip_suffix(s)?, *s)));
+    let (digits, half, n) = match (glued, next) {
+        (Some((digits, half)), _) => (digits, Some(half), 1),
+        (None, Some(half @ ("am" | "pm"))) => (time, Some(half), 2),
+        (None, _) => (time, None, 1),
+    };
+    let (hour, minute) = match digits.split_once(':') {
+        Some((h, m)) if m.len() == 2 => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
+        None if half.is_some() => (digits.parse().ok()?, 0),
+        _ => return None,
+    };
+    let hour = match half {
+        Some(_) if !(1..=12).contains(&hour) => return None,
+        Some("pm") => hour % 12 + 12,
+        Some(_) => hour % 12,
+        None => hour,
+    };
+    (hour < 24 && minute < 60).then_some((hour * 60 + minute, n))
+}
+
+/// "when chrome closes", "after the game launches", "as soon as it opens".
+fn event(w: &[Said]) -> Option<(When, usize)> {
+    let words: Vec<&str> = w.iter().map(|w| w.1.as_str()).collect();
+    let lead = match words.as_slice() {
+        ["as", "soon", "as", ..] => 3,
+        ["after" | "when" | "once" | "whenever" | "jab" | "until", ..] => 1,
+        _ => return None,
+    };
+    if words[0] == "until" {
+        return None;
+    }
+    let verb = lead
+        + words[lead..]
+            .iter()
+            .position(|v| OPENS.contains(v) || CLOSES.contains(v))?;
+    let name: Vec<&str> = words[lead..verb]
+        .iter()
+        .filter(|v| !LITTLE.contains(v))
+        .copied()
+        .collect();
+    let name = (!name.is_empty()).then(|| name.join(" "));
+    let when = if OPENS.contains(&words[verb]) {
+        When::Opens(name)
+    } else {
+        When::Closes(name)
+    };
+    // "has opened up"
+    let up = usize::from(words.get(verb + 1) == Some(&"up"));
+    Some((when, verb + 1 + up))
+}
+
+/// The command a piece is. `Some(None)`: it is none by itself. `None`: it points back at something
+/// that is not there.
+fn resolve(words: &[Said], line: String, before: &[Step]) -> Option<Option<String>> {
+    let lower: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+    let bare: Vec<&str> = lower
+        .iter()
+        .filter(|w| {
+            !matches!(
+                **w,
+                "back" | "again" | "it" | "turn" | "switch" | "wapas" | "karo"
+            )
+        })
+        .copied()
+        .collect();
+    // "back on": what an earlier step turned the other way.
+    if let [to @ ("on" | "off" | "chalu")] = bare[..] {
+        let earlier = before.iter().rev().find_map(|s| {
+            let mut words: Vec<&str> = s.line.split_whitespace().collect();
+            let i = words.iter().position(|w| {
+                matches!(w.to_lowercase().as_str(), "on" | "off" | "band" | "chalu")
+            })?;
+            words[i] = to;
+            Some(words.join(" "))
+        })?;
+        return Some(Some(earlier));
+    }
+    let is_one = lower.first().is_some_and(|w| COMMANDS.contains(w))
+        || lower.last().is_some_and(|w| COMMAND_ENDS.contains(w));
+    Some(is_one.then_some(line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: u64 = 60;
+
+    fn opens(name: &str) -> When {
+        When::Opens((!name.is_empty()).then(|| name.into()))
+    }
+
+    fn closes(name: &str) -> When {
+        When::Closes((!name.is_empty()).then(|| name.into()))
+    }
+
+    fn within(minutes: u64) -> When {
+        When::In(Duration::from_secs(minutes * MINUTE))
+    }
+
+    #[test]
+    fn any_command_takes_any_condition() {
+        let cases: Vec<(&str, Vec<(&str, When)>)> = vec![
+            (
+                "Launch 404, turn Wi-Fi off after the game launches, back on later.",
+                vec![
+                    ("Launch 404", When::Next),
+                    ("turn Wi-Fi off", opens("")),
+                    ("turn Wi-Fi on", When::Later),
+                ],
+            ),
+            (
+                "turn bluetooth off when Spotify closes",
+                vec![("turn bluetooth off", closes("spotify"))],
+            ),
+            (
+                "when chrome closes, mute and then open Notepad",
+                vec![("mute", closes("chrome")), ("open Notepad", When::Next)],
+            ),
+            (
+                "when the video editor opens set volume to 20",
+                vec![("set volume to 20", opens("video editor"))],
+            ),
+            (
+                "open Word and as soon as it opens put it on the left",
+                vec![("open Word", When::Next), ("put it on the left", opens(""))],
+            ),
+            ("mute in half an hour", vec![("mute", within(30))]),
+            (
+                "turn wifi off for now and back on after 2 hours",
+                vec![("turn wifi off", When::Next), ("turn wifi on", within(120))],
+            ),
+            (
+                "ten minutes later open Spotify",
+                vec![("open Spotify", within(10))],
+            ),
+            (
+                "open Spotify at 10:30 pm",
+                vec![("open Spotify", When::At(22 * 60 + 30))],
+            ),
+            ("mute at 7am", vec![("mute", When::At(7 * 60))]),
+            (
+                "wifi band karo aur baad mein chalu karo",
+                vec![
+                    ("wifi band karo", When::Next),
+                    ("wifi chalu karo", When::Later),
+                ],
+            ),
+            (
+                "open chrome and spotify after discord opens",
+                vec![("open chrome and spotify", opens("discord"))],
+            ),
+        ];
+        for (text, want) in cases {
+            let want: Vec<Step> = want
+                .into_iter()
+                .map(|(line, when)| Step {
+                    line: line.into(),
+                    when,
+                })
+                .collect();
+            assert_eq!(parse(text), Some(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_with_no_condition_or_no_sense_are_left_alone() {
+        for text in [
+            "open chrome and spotify",
+            "open notepad, then type hello",
+            "go to project a, delete its venv and zip it",
+            "what happens when chrome closes",
+            "turn it down after the game closes",
+            "set volume at 10",
+            "when chrome closes",
+            "back on later",
+            "remind me later",
+            "mute when chrome opens in 5 minutes when spotify closes",
+            "mute in 0 minutes",
+            "mute at 25:00",
+            "mute in 99999999999999999999 hours",
+            "",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
+}

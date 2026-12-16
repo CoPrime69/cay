@@ -105,6 +105,11 @@ pub enum ToModels {
     Cards {
         pending: bool,
     },
+    /// A game came to the front, or ended.
+    Game {
+        pid: u32,
+        on: bool,
+    },
     Quit,
 }
 
@@ -183,7 +188,11 @@ fn run(
     asks: Receiver<ToModels>,
     to_coord: Sender<FromModels>,
 ) {
-    let taught = taught(reg.manifests()).expect("fewer manifests still agree");
+    // The router was never taught layouts either; Cay's own parser reads those lines.
+    let known = reg.manifests().iter();
+    let known = known.filter(|m| *m.id.0 != *cay_skills::windows::ARRANGE);
+    let known = ManifestSet::new(known.cloned().collect()).expect("fewer manifests still agree");
+    let taught = taught(&known).expect("fewer manifests still agree");
     let installed = Rc::new(RefCell::new(Installed::scan(
         &setup.layout,
         &setup.manifest,
@@ -557,6 +566,14 @@ impl Host<'_> {
                 self.todo.extend(self.queue.abort_all());
             }
             ToModels::Cards { pending } => self.feed(now, Event::Cards { pending }),
+            ToModels::Game { pid, on } => {
+                let event = if on {
+                    Event::GameStarted { pid }
+                } else {
+                    Event::GameEnded { pid }
+                };
+                self.feed(now, event);
+            }
             ToModels::Quit => {}
         }
         self.settle(now);

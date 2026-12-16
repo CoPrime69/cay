@@ -4,6 +4,9 @@ pub mod apps;
 pub mod audio;
 pub mod display;
 pub mod fs;
+pub mod names;
+pub mod radio;
+pub mod windows;
 
 #[cfg(test)]
 mod test_support;
