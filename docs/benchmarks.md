@@ -51,10 +51,31 @@ another way counts as an error.
 Short commands make these rates jumpy: the first row is 30 of 40 commands heard exactly, against 33. The
 setting is off unless the user turns it on, since Hinglish is no better with it.
 
+## Cloud speech
+
+The same 160 clips through OpenAI's `gpt-transcribe`, on 17 December 2026, against Srota with its usual
+instructions. Forty clips a row, word error rate with no spelling lexicon.
+
+| Clips | Srota | OpenAI |
+| --- | --- | --- |
+| English, Indian voices | 17.6% | 1.4% |
+| English, US voices | 16.2% | 0.7% |
+| Hinglish, Indian voices | 37.3% | 9.2% |
+| Hinglish, US voices | 81.7% | 40.8% |
+
+The Hinglish rows flatter OpenAI a little: Cay's list of app names and command words, which turns
+Devanagari back into English, was written with these clips at hand. The US voices can't pronounce Hindi, so
+the last row says little about either.
+
+OpenAI answered in 0.63 s at the median and 1.46 s at worst. In the sixteen-command run above, with the
+work begun in the pause, the first step came 1521 ms after the last word at p50, 2007 ms at p95 and
+3448 ms at worst, so the PC's own speech is still about half a second quicker. The whole set is 5 minutes
+of audio and cost about 2 cents.
+
 ## Running them again
 
 The timing comes from an ignored test that runs the real models on WAV files you give it. The variables it
-needs are listed at the top of `crates/cay-app/tests/voice_real.rs`.
+needs are listed at the top of `crates/cay-app/tests/voice_real.rs`. One of them sends the clips to OpenAI.
 
 ```
 cargo test -p cay-app --test voice_real -- --ignored --nocapture

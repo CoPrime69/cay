@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
+use cay_app::cloud::Cloud;
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Installed, Layout, Manifest};
@@ -110,6 +111,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
             cfg: Default::default(),
             own_pid: std::process::id(),
             stt_exe: PathBuf::new(),
+            cloud: Cloud::openai(),
         }),
     });
     let thread = std::thread::spawn(move || c.run());
