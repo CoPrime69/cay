@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use cay_core::speech::SAMPLE_RATE;
-use cay_platform::{AudioDevice, MicSource, MicStream, Platform};
+use cay_platform::{AudioDevice, Meter, MicSource, MicStream, Platform};
 use crossbeam_channel::{Receiver, Sender, bounded, select};
 
 /// The most audio one press keeps. Past this the capture ends and what came is decoded.
@@ -22,6 +22,11 @@ const OVER_NOISE: f64 = 3.0;
 const MIN_SPEECH_RMS: f64 = 150.0;
 /// This many loud frames in a row are speech, about 100 ms, so the click of the hotkey is not.
 const SPEECH_FRAMES: usize = 5;
+/// The microphone hears the Listen cue, which may start this long, 500 ms, after it opens (est.)...
+const CUE_FRAMES: usize = 25;
+/// ...so loud frames that begin by then are speech only once there are more of them than the cue and
+/// its echo have: 200 ms (est.).
+const PAST_CUE_FRAMES: usize = 10;
 /// This long quiet after speech, 1 s, ends the capture.
 const QUIET_FRAMES: usize = 50;
 /// This long quiet after speech, 300 ms, is a pause worth starting work in. It may not be the end.
@@ -108,10 +113,12 @@ pub fn start(
             let mic = platform.audio.open_mic(false, source).ok();
             let opened = mic.is_some();
             let mut samples = Vec::new();
+            let meter = platform.overlay.meter();
             let ended = match mic {
-                Some((mic, _)) => gather(mic, &stopped, &mut samples, utt, &out),
+                Some((mic, _)) => gather(mic, &stopped, &mut samples, utt, &out, &meter),
                 None => Some(false),
             };
+            meter.set(0);
             if let Some(as_paused) = ended {
                 let _ = out.send(FromMic::Done(Captured {
                     utt,
@@ -126,13 +133,14 @@ pub fn start(
 
 /// Until the stop or the end of the speech. `None`: the audio isn't wanted; otherwise whether the last
 /// pause told on `out` had every word. A lost microphone or a full buffer sends what came; if nobody
-/// spoke, `samples` ends empty.
+/// spoke, `samples` ends empty. `meter` gets how loud each 20 ms is.
 fn gather(
     mic: MicStream,
     stop: &Receiver<bool>,
     samples: &mut Vec<i16>,
     utt: u64,
     out: &Sender<FromMic>,
+    meter: &Meter,
 ) -> Option<bool> {
     let mut ear = Endpoint::default();
     loop {
@@ -154,6 +162,7 @@ fn gather(
                 let room = push(samples, &frame);
                 let was = ear.paused;
                 let heard = ear.hear(&frame);
+                meter.set(ear.levels.last().map_or(0, |rms| *rms as u16));
                 if ear.paused != was {
                     let _ = out.send(if was {
                         FromMic::Resumed { utt }
@@ -236,11 +245,7 @@ impl Endpoint {
         }
         let speech = (self.floor * OVER_NOISE).max(MIN_SPEECH_RMS);
         let loud = |level: &f64| *level >= speech;
-        self.heard = self.heard
-            || self
-                .levels
-                .windows(SPEECH_FRAMES)
-                .any(|run| run.iter().all(loud));
+        self.heard = self.heard || spoke(&self.levels, loud);
         let quiet = self.levels.iter().rev().take_while(|l| !loud(l)).count();
         let still = (self.floor * OVER_STILL).max(MIN_STILL_RMS);
         self.paused = if self.paused {
@@ -257,6 +262,20 @@ impl Endpoint {
             None
         }
     }
+}
+
+/// Whether enough frames in a row are loud to be a word, and not the hotkey's click or Cay's own cue.
+fn spoke(levels: &[f64], loud: impl Fn(&f64) -> bool) -> bool {
+    let mut run = 0;
+    levels.iter().enumerate().any(|(i, level)| {
+        run = if loud(level) { run + 1 } else { 0 };
+        let began = i + 1 - run;
+        run >= if began < CUE_FRAMES {
+            PAST_CUE_FRAMES
+        } else {
+            SPEECH_FRAMES
+        }
+    })
 }
 
 #[cfg(test)]
@@ -414,6 +433,53 @@ mod tests {
         let (how, at) = listen(&[(40.0, 0.1), (5000.0, 0.04), (40.0, 8.0)]).unwrap();
         assert_eq!(how, Heard::Nothing);
         near(at, 6.0);
+    }
+
+    #[test]
+    fn cays_own_cue_is_not_speech_and_a_word_just_after_it_is() {
+        // 120 ms of cue and its echo, however late it is heard.
+        for late in [0.0, 0.1, 0.3] {
+            let parts = [(40.0, late), (4000.0, 0.16), (40.0, 8.0)];
+            let (how, at) = listen(&parts).unwrap();
+            assert_eq!(how, Heard::Nothing, "{late}");
+            near(at, 6.0);
+        }
+        let parts = [
+            (40.0, 0.06),
+            (4000.0, 0.14),
+            (40.0, 0.1),
+            (2500.0, 0.3),
+            (40.0, 3.0),
+        ];
+        let (how, at) = listen(&parts).unwrap();
+        assert_eq!(how, Heard::Finished);
+        near(at, 1.6);
+    }
+
+    #[test]
+    fn the_meter_follows_the_microphone_and_rests_when_it_closes() {
+        let (platform, f) = cay_platform::fakes::platform();
+        let meter = platform.overlay.meter();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let capture = start(Arc::new(platform), None, 1, tx).unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(std::time::Instant::now() < limit, "{what}");
+                thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        until("the microphone", &|| f.audio.open_mics() == 1);
+        f.audio.state().mic.send([3000; FRAME]);
+        until("a voice", &|| meter.get() == 3000);
+        f.audio.state().mic.send([0; FRAME]);
+        until("quiet", &|| meter.get() == 0);
+        f.audio.state().mic.send([3000; FRAME]);
+        until("a voice", &|| meter.get() == 3000);
+        capture.finish();
+        assert!(matches!(rx.recv().unwrap(), FromMic::Done(_)));
+        assert_eq!(meter.get(), 0);
+        assert_eq!(f.audio.open_mics(), 0);
     }
 
     #[test]

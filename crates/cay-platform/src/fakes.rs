@@ -419,6 +419,7 @@ pub struct OverlayState {
     pub badges: Vec<Badge>,
     /// The page in the ordinary window.
     pub page: Option<Page>,
+    pub meter: Meter,
 }
 
 /// Fake [`Overlay`]: captures the scene and badges on screen.
@@ -448,6 +449,10 @@ impl Overlay for FakeOverlay {
 
     fn point(&self, to: Point) -> Result<()> {
         self.log.act("point", format!("{to:?}"))
+    }
+
+    fn meter(&self) -> Meter {
+        self.state().meter.clone()
     }
 
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {

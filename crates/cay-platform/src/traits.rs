@@ -9,7 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 
 use crate::error::{PlatformError, Result};
-use crate::island::Scene;
+use crate::island::{Meter, Scene};
 use crate::lock::HeldLocks;
 use crate::page::Page;
 use crate::types::*;
@@ -150,6 +150,9 @@ pub trait Overlay: Send + Sync {
     /// Glides Cay's own pointer to a point, in pixels, for the user to follow. A picture only: it clicks
     /// nothing, takes no clicks, and nobody waits for it.
     fn point(&self, to: Point) -> Result<()>;
+    /// Where whoever hears the microphone writes how loud it is. The listening island reads it as it
+    /// draws its waveform.
+    fn meter(&self) -> Meter;
     /// Shows a page in Cay's ordinary window, or closes it. `raise` also brings the window to the
     /// front, which only something the user did may cause.
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()>;

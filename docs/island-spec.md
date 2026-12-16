@@ -114,6 +114,9 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
   in the middle while it wakes, at the left while Cay does what you asked, at the right when Cay needs
   you or tells you something. It looks up and breathes while listening, looks aside while thinking,
   turns amber when it needs you, green when done and coral on an error, and blinks now and then.
+- **Waveform.** 12 bars that follow the microphone's level: the middle ones first and tallest, the outer
+  ones just after, and all of them dots in a quiet room. Six stand at each side of the companion until
+  there are words; then they share the row over the words.
 - **Top row of a card.** A few words say what the card is ("Check this before I send it"), with the
   companion at the right.
 - **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
@@ -371,13 +374,14 @@ either direction.
 
 Five short cues, 16-bit PCM in the executable, played with `PlaySound` and `SND_ASYNC |
 SND_NODEFAULT` on the default device, never ducking others. Volume follows the system. A setting
-mutes them or keeps only the two safety cues, Stop and Needs you.
+mutes them or keeps only the two safety cues, Stop and Needs you. Until Settings shows it, that setting is
+the line `sounds = "all"`, `"safety"` or `"none"` in `settings.toml`, read when Cay starts.
 
 | Cue | When | Sound |
 | --- | --- | --- |
 | Listen | Hotkey down, session start | A short rising two-note, 120 ms (est.), soft |
 | Heard | End of speech | A single soft tick, 60 ms (est.) |
-| Done | A task's last step verified | A short falling two-note, 150 ms (est.) |
+| Done | A task's last step verified, unless the microphone is open, which would hear it | A short falling two-note, 150 ms (est.) |
 | Needs you | A card is waiting or a question appeared while the island was not in front | A soft double tick, 180 ms (est.), repeated once after 10 s (est.) if unanswered, never more |
 | Stop | The emergency stop fired | A low single tone, 200 ms (est.), slightly louder |
 

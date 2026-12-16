@@ -20,8 +20,31 @@ pub const CLOUD_SPEECH: &str = "cloud_speech";
 pub const CODING_AGENTS: &str = "coding_agents";
 /// Who plans what no single command does, as `crate::planner::Choice` reads it.
 pub const PLANNER: &str = "planner";
+/// `"all"`, `"safety"` or `"none"`: see [`Sounds`].
+pub const SOUNDS: &str = "sounds";
 /// Whether the first run was finished; no line at all before it began.
 pub const SETUP_DONE: &str = "setup_done";
+
+/// Which sound cues play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sounds {
+    #[default]
+    All,
+    /// Only Stop and Needs you.
+    Safety,
+    None,
+}
+
+impl Sounds {
+    fn named(name: &str) -> Option<Sounds> {
+        match name {
+            "all" => Some(Sounds::All),
+            "safety" => Some(Sounds::Safety),
+            "none" => Some(Sounds::None),
+            _ => None,
+        }
+    }
+}
 
 pub fn file(data: &Path) -> PathBuf {
     data.join("settings.toml")
@@ -45,6 +68,9 @@ pub fn apply(file: &Path, o: &mut Options) {
     o.switches.english = on(ENGLISH_ONLY).unwrap_or(o.switches.english);
     o.switches.cloud = on(CLOUD_SPEECH).unwrap_or(o.switches.cloud);
     o.switches.agents = on(CODING_AGENTS).unwrap_or(o.switches.agents);
+    o.switches.sounds = text(SOUNDS)
+        .and_then(Sounds::named)
+        .unwrap_or(o.switches.sounds);
     o.setup_done = on(SETUP_DONE);
 }
 
@@ -128,6 +154,19 @@ mod tests {
         assert_eq!(Some(o.hotkey), chord("ctrl+alt+space"));
         set(&f, CLOUD_SPEECH, None).unwrap();
         assert!(!applied(&f).switches.cloud);
+    }
+
+    #[test]
+    fn the_sounds_are_all_safety_or_none() {
+        for (name, sounds) in [
+            ("all", Sounds::All),
+            ("safety", Sounds::Safety),
+            ("none", Sounds::None),
+            ("loud", Sounds::All),
+        ] {
+            let f = temp("sounds", Some(&format!("sounds = \"{name}\"\n")));
+            assert_eq!(applied(&f).switches.sounds, sounds, "{name}");
+        }
     }
 
     #[test]
