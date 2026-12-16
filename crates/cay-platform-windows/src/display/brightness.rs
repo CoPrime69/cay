@@ -1,6 +1,8 @@
 //! The built-in panel's brightness, through the panel driver. An external monitor has no such device.
 
 use std::ptr;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use cay_platform::{PlatformError, Result};
 use windows_sys::Win32::Devices::Display::{
@@ -18,6 +20,8 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::error::from_win32;
 
+/// How long a new level may take to show.
+const SETTLES: Duration = Duration::from_secs(1);
 const SIZE: u32 = size_of::<DISPLAY_BRIGHTNESS>() as u32;
 
 struct Panel(HANDLE);
@@ -114,7 +118,16 @@ pub(super) fn set(percent: u8) -> Result<()> {
             ptr::null_mut(),
         )
     };
-    if ok == 0 { Err(failed()) } else { Ok(()) }
+    if ok == 0 {
+        return Err(failed());
+    }
+    // The driver takes the level at once and shows it a little later. One that never does is for the
+    // caller's own read to find.
+    let until = Instant::now() + SETTLES;
+    while get()? != percent && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
