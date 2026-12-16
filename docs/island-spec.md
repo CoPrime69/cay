@@ -726,6 +726,44 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_agents` | Agents |
 | `set_models` | Models |
 | `set_about` | About |
+| `set_donation` | Voice donation |
+| `donate_failed` | That didn't work: Cay couldn't change its donation folder. |
+| `donate_adult` | I am 18 or older |
+| `donate_in_india` | I am in India |
+| `donate_tick_both` | Turn both on to agree. Donation is open only to adults in India for now. |
+| `donate_agree` | I agree, keep my recordings |
+| `donate_on` | Donation is on |
+| `donate_on_detail` | Cay keeps a recording of each command you speak, on this PC only. |
+| `donate_off` | Turn off |
+| `donate_sure` | Turn off and delete {n} recordings? |
+| `donate_sure_detail` | They are deleted for good, not moved to the Recycle Bin. Press anything else to keep them. |
+| `donate_delete_all` | Delete all |
+| `donate_read` | Read aloud |
+| `donate_read_about` | The most useful thing you can give. Press Record, read the sentence as you would say it, and stop. Cay only listens; it runs nothing. |
+| `donate_ready` | Read this |
+| `donate_listening` | Listening. It ends by itself when you stop. |
+| `donate_record` | Record |
+| `donate_done` | Done |
+| `donate_another` | Rather not read that one? |
+| `donate_skip` | Skip |
+| `donate_clips` | Your recordings: {n} |
+| `donate_none` | None yet. |
+| `donate_command` | A command |
+| `donate_clip` | {age}, {seconds} s |
+| `donate_show` | Choose |
+| `donate_hide` | Close |
+| `donate_play_it` | Hear this recording |
+| `donate_play` | Play |
+| `donate_delete_it` | Delete this recording for good |
+| `donate_delete` | Delete |
+| `donate_more` | Show more |
+| `age_now` | just now |
+| `age_minute` | a minute ago |
+| `age_minutes` | {n} minutes ago |
+| `age_hour` | an hour ago |
+| `age_hours` | {n} hours ago |
+| `age_day` | a day ago |
+| `age_days` | {n} days ago |
 | `set_change` | Change |
 | `set_defaults` | Use the defaults |
 | `set_remove` | Remove |

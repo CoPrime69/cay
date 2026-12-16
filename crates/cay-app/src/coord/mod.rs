@@ -6,6 +6,7 @@
 mod agents;
 mod capture;
 mod chains;
+mod donate;
 mod early;
 mod memory;
 pub mod models;
@@ -259,6 +260,9 @@ pub struct Coord {
     donations: Option<Donations>,
     /// Recordings kept of utterances whose words haven't come yet.
     donated: HashMap<u64, ClipId>,
+    /// The sentence being read aloud, and how many have been.
+    reading: Option<donate::Reading>,
+    readings: u64,
     /// Presses released, whose audio is on its way here.
     awaiting_audio: HashMap<u64, Held>,
     /// Presses whose audio the model thread is decoding, by its request id.
@@ -386,6 +390,8 @@ impl Coord {
             aside: Cell::new(None),
             donations,
             donated: HashMap::new(),
+            reading: None,
+            readings: 0,
             awaiting_audio: HashMap::new(),
             hearing: HashMap::new(),
             finals: HashMap::new(),
@@ -662,13 +668,17 @@ impl Coord {
                 self.keep_switch(prefs::CLOUD_SPEECH, self.cloud);
             }
             UiCommand::OpenSettings => self.open_settings(),
-            UiCommand::SettingsClosed => self.settings_open = false,
+            UiCommand::SettingsClosed => {
+                self.settings_open = false;
+                self.reading = None;
+            }
             UiCommand::ToggleAutostart => self.toggle_autostart(),
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
+            UiCommand::Donate(wish) => self.on_wish(wish),
             UiCommand::Open(link) => self.open_link(link),
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
@@ -826,6 +836,9 @@ impl Coord {
             .donations
             .as_ref()
             .and_then(|d| d.keep(samples, SystemTime::now()).ok()?);
+        if kept.is_some() {
+            self.show_settings(None);
+        }
         if let Some(id) = kept
             && self.hearing.values().any(|p| p.utt == utt)
         {
@@ -1063,6 +1076,10 @@ impl Coord {
             at: now,
             target: self.target,
         };
+        // Or the command would be kept as the sentence being read.
+        if self.reading.take().is_some() {
+            self.show_settings(None);
+        }
         self.capture = capture::start(
             self.platform.clone(),
             self.mic.clone(),
@@ -1142,6 +1159,9 @@ impl Coord {
         self.early = None;
         self.ahead = None;
         self.undonate();
+        if self.reading.take().is_some() {
+            self.show_settings(None);
+        }
         self.capture = None;
         self.awaiting_audio.clear();
         self.hearing.clear();

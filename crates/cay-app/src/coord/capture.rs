@@ -61,7 +61,12 @@ pub struct Capture {
 impl Capture {
     /// The second press: what was heard arrives on the channel given to [`start`].
     pub fn finish(self) {
-        let _ = self.stop.send(true);
+        self.finish_now();
+    }
+
+    /// The same, keeping it until what was heard arrives.
+    pub fn finish_now(&self) {
+        let _ = self.stop.try_send(true);
     }
 }
 

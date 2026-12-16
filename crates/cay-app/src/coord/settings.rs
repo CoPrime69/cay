@@ -66,6 +66,7 @@ impl Coord {
             parts: self.parts(),
             download: self.download.clone(),
             setup: self.setup(),
+            donation: self.donation(),
             trouble,
         }
     }
