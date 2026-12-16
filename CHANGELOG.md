@@ -29,7 +29,7 @@ release may change behaviour when its entry says so.
 - Instant commands with no model: scroll, volume and brightness by a step, a page or a number; "again", "ek baar aur" and
   "a little more" for 15 seconds after one; tabs, back, reload, find and zoom; "press" a key, "type" into the box with the
   cursor, and click, double click or right click where the pointer is. Enter is never pressed, and keys that delete or
-  close ask first.
+  close ask first. "Type" pastes the words, puts your clipboard back, and checks that they arrived.
 - "Undo", said or typed right after something Cay did, takes that back; otherwise it is the app's own undo.
 - "Set volume to 30" sets the volume.
 - Preview only, a switch in the tray or `--preview on`: Cay does nothing, says what it would do and whether it would ask

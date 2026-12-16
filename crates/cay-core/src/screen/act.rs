@@ -227,6 +227,7 @@ fn type_in(ctx: &Ctx, text: &str, check: Check) -> Result<(), SkillError> {
 fn paste_in(ctx: &Ctx, target: &Element, text: &str, check: Check) -> Result<(), SkillError> {
     let p = ctx.platform;
     let saved = p.clipboard.save().map_err(SkillError::Platform)?;
+    let before = times_in_box(ctx, target, text);
     let pasted = (|| {
         p.clipboard
             .set_text(text, true)
@@ -242,7 +243,7 @@ fn paste_in(ctx: &Ctx, target: &Element, text: &str, check: Check) -> Result<(),
         )?;
         turns(ctx)?.give_back();
         // The app reads the clipboard in its own time: it must not be put back before that.
-        wait_for_text(ctx, target, text);
+        wait_for_one_more(ctx, target, text, before);
         Ok(())
     })();
     put_back(ctx, saved, text).and(pasted)
@@ -262,6 +263,32 @@ fn put_back(ctx: &Ctx, saved: ClipSnapshot, text: &str) -> Result<(), SkillError
     Err(said(
         "Your clipboard still holds this message: I couldn't put back what was there.",
     ))
+}
+
+/// How often the box shows `text`, whitespace aside. `None` if it reports no value.
+pub(super) fn times_in_box(ctx: &Ctx, target: &Element, text: &str) -> Option<usize> {
+    let squeezed = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let value = ctx.platform.a11y.refresh(target).ok()?.value?;
+    Some(squeezed(&value).matches(&squeezed(text)).count())
+}
+
+/// Waits for the box to show `text` once more than `before`, and says whether it does. The box may
+/// hold other text, and this one already.
+pub(super) fn wait_for_one_more(
+    ctx: &Ctx,
+    target: &Element,
+    text: &str,
+    before: Option<usize>,
+) -> bool {
+    let until = Instant::now() + TEXT_WAIT;
+    loop {
+        let now = times_in_box(ctx, target, text);
+        let more = before.is_some() && now > before;
+        if more || Instant::now() >= until {
+            return more;
+        }
+        sleep(POLL);
+    }
 }
 
 /// Waits for the box to hold `text`, and says whether it does. A box that reports no value says no.

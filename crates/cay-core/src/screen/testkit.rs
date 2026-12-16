@@ -87,6 +87,8 @@ pub struct App {
     /// Every key pressed, Enter and paste too.
     pub keys: Vec<(Key, Mods)>,
     pub pastes: u32,
+    /// A paste goes nowhere, as in an app that refuses it.
+    pub paste_lost: bool,
     /// Calls that find a modifier down before it lets go.
     pub modifier_polls: u32,
     /// `Input` sends left to refuse with `Busy`.
@@ -144,6 +146,7 @@ impl Default for App {
             pointer: None,
             keys: Vec::new(),
             pastes: 0,
+            paste_lost: false,
             modifier_polls: 0,
             busy_sends: 0,
             busy_at_batch: None,
@@ -395,7 +398,9 @@ impl Input for Stage {
             Key::Char('v') if mods.ctrl => {
                 a.pastes += 1;
                 let text = a.clipboard.as_ref().and_then(|c| c.state().text.clone());
-                a.compose.push_str(&text.unwrap_or_default());
+                if !a.paste_lost {
+                    a.compose.push_str(&text.unwrap_or_default());
+                }
                 if let Some(copied) = a.copied_during_paste.take()
                     && let Some(c) = &a.clipboard
                 {

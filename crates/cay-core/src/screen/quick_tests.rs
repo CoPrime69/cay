@@ -292,26 +292,39 @@ fn typing_goes_where_the_cursor_is_and_never_presses_enter() {
     s.with(|a| {
         assert_eq!(a.compose, "hello there");
         assert!(a.enters.is_empty() && a.messages.is_empty());
+        assert_eq!((a.typed_batches, a.pastes), (0, 1));
     });
+    assert_eq!(r.verified, ["Yes"]);
     let (r, s, _) = run_plan(&plan_for("type hello"), Setup::new(App::default()));
     assert_eq!(r.failed.len(), 1, "no cursor in a box");
-    s.with(|a| assert_eq!(a.typed_batches, 0));
+    s.with(|a| assert_eq!(a.pastes, 0));
+}
+
+#[test]
+fn typing_into_a_box_with_text_counts_only_what_is_new() {
+    for (gone, sure) in [(false, true), (true, false)] {
+        let mut app = in_the_box();
+        app.compose = "hello there ".into();
+        app.paste_lost = gone;
+        let (r, _, _) = run_plan(&plan_for("type hello there"), Setup::new(app));
+        assert_eq!(r.verified[0] == "Yes", sure, "{r:?}");
+    }
 }
 
 #[test]
 fn a_destructive_command_is_not_typed_into_a_terminal() {
-    for (terminal, typed) in [(true, 0), (false, 2)] {
+    for (terminal, typed) in [(true, 0), (false, 1)] {
         let mut setup = Setup::new(in_the_box());
         setup.terminal = terminal;
         let (r, s, _) = run_plan(&plan_for("type del notes"), setup);
-        s.with(|a| assert_eq!(a.typed_batches, typed, "{r:?}"));
+        s.with(|a| assert_eq!(a.pastes, typed, "{r:?}"));
     }
     // An editor's own terminal is a box in another app's window.
     let mut app = in_the_box();
     app.compose_name = "Terminal 1, pwsh".into();
     let (r, s, _) = run_plan(&plan_for("type del notes"), Setup::new(app));
     assert!(r.failed[0].contains("terminal"));
-    s.with(|a| assert_eq!(a.typed_batches, 0));
+    s.with(|a| assert_eq!(a.pastes, 0));
 }
 
 #[test]

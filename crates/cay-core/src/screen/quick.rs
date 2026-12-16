@@ -18,9 +18,10 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
-use super::act::{entry_for, press, put_text};
+use super::act::{press, put_text, times_in_box, wait_for_one_more};
 use super::step::element_looked_at;
 use super::{Screens, said, target_window};
+use cay_skill_api::notes::Entry;
 
 /// The step "again" and "a little more" repeat.
 pub const STEP: &str = "system.step";
@@ -580,6 +581,9 @@ fn cursor_box(ctx: &Ctx) -> Result<cay_platform::Element, SkillError> {
     Ok(on)
 }
 
+/// The hint that the text was read back from the box.
+const SEEN: &str = "seen";
+
 impl Skill for TypeHere {
     fn manifest(&self) -> &Manifest {
         manifest(3)
@@ -604,12 +608,21 @@ impl Skill for TypeHere {
     fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
         let text = args.text("literal").unwrap_or_default();
         let on = cursor_box(ctx)?;
-        put_text(ctx, &on, text, entry_for(text, None), &mut || Ok(()))?;
-        Ok(finished(ctx, "Typed".into(), None))
+        let before = times_in_box(ctx, &on, text);
+        // Pasted, however short: some apps, Windows 11's Notepad among them, mix up typed characters.
+        put_text(ctx, &on, text, Entry::Paste, &mut || Ok(()))?;
+        let seen = wait_for_one_more(ctx, &on, text, before);
+        Ok(finished(ctx, "Typed".into(), seen.then(|| SEEN.to_owned())))
     }
 
-    fn verify(&self, _: &Outcome, _: &Ctx) -> Result<Verified, SkillError> {
-        Ok(Verified::Yes)
+    fn verify(&self, out: &Outcome, _: &Ctx) -> Result<Verified, SkillError> {
+        Ok(if out.verify_hint.as_deref() == Some(SEEN) {
+            Verified::Yes
+        } else {
+            Verified::Unknown(UserText(
+                "I put the text in but can't see it there, so check it.".into(),
+            ))
+        })
     }
 
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
