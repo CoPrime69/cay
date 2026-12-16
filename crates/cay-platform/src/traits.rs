@@ -142,6 +142,9 @@ pub trait Overlay: Send + Sync {
     fn take_focus(&self);
     /// Draws badges over elements; an empty slice clears them.
     fn badges(&self, items: &[Badge]) -> Result<()>;
+    /// Glides Cay's own pointer to a point, in pixels, for the user to follow. A picture only: it clicks
+    /// nothing, takes no clicks, and nobody waits for it.
+    fn point(&self, to: Point) -> Result<()>;
     /// Shows a page in Cay's ordinary window, or closes it. `raise` also brings the window to the
     /// front, which only something the user did may cause.
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()>;

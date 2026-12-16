@@ -338,9 +338,11 @@ fn click_here_follows_what_is_under_the_pointer() {
             ..App::default()
         }
     };
-    let (r, s, _) = run_plan(&plan_for("click here"), Setup::new(on_link("Photos")));
+    let (r, s, f) = run_plan(&plan_for("click here"), Setup::new(on_link("Photos")));
     assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
     s.with(|a| assert_eq!(a.clicks, [Point { x: 20, y: 15 }]));
+    let calls = f.overlay.log.calls();
+    assert!(calls.iter().any(|c| c.starts_with("point(")), "{calls:?}");
 
     let app = App {
         pointer: Some(OVER_SEND),

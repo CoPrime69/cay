@@ -107,6 +107,8 @@ pub(super) fn centre(e: &Element) -> Point {
 pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
     let at = centre(e);
     let moved = || said("That moved, so I didn't click it.");
+    // For the user to follow; a click doesn't wait for it or depend on it.
+    let _ = ctx.platform.overlay.point(at);
     press(
         ctx,
         &mut || {

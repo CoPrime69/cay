@@ -446,6 +446,10 @@ impl Overlay for FakeOverlay {
         Ok(())
     }
 
+    fn point(&self, to: Point) -> Result<()> {
+        self.log.act("point", format!("{to:?}"))
+    }
+
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {
         let title = page.as_ref().map(|p| p.title.as_str());
         self.log.act("page", format!("{title:?}, {raise}"))?;
