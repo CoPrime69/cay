@@ -110,6 +110,9 @@ impl UiDriver {
                 }
             }
             e => {
+                if let UiEvent::Withhold(on) = e {
+                    self.overlay.withhold(on);
+                }
                 let effects = self.island.on_event(e, now);
                 self.apply(effects);
             }

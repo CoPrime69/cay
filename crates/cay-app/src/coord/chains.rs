@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use cay_core::router::l0::{Context, L0Result, route};
 use cay_core::sched::SchedCmd;
-use cay_platform::{NotifState, Platform, WindowId};
+use cay_platform::{Icon, NotifState, Platform, WindowId};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args, PICKED};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId};
@@ -54,6 +54,8 @@ pub(super) enum Signal {
         what: String,
         account: Option<String>,
     },
+    /// An app's icon has been looked for.
+    Icon(super::icons::About, Option<Icon>),
 }
 
 /// What is left of one line of joined commands. It can hold the user's words, so it has no `Debug`.
@@ -106,12 +108,12 @@ pub(super) struct Chains {
     all: Vec<Chain>,
     next: u32,
     asking: Option<Asking>,
-    apps: Arc<Catalogue>,
+    pub(super) apps: Arc<Catalogue>,
     /// Where launchers keep their titles, and when that was read.
     folders: Option<(Instant, Vec<PathBuf>)>,
     /// The games running now, by process.
     playing: HashSet<u32>,
-    tx: Sender<Signal>,
+    pub(super) tx: Sender<Signal>,
     pub(super) signals: Receiver<Signal>,
 }
 
@@ -130,14 +132,24 @@ impl Chains {
         }
     }
 
+    /// A folder launchers keep titles in, as if just read.
+    #[cfg(test)]
+    pub(super) fn seen_folder(&mut self, folder: PathBuf, now: Instant) {
+        self.folders = Some((now, vec![folder]));
+    }
+
     #[cfg(test)]
     pub(super) fn playing(&self) -> bool {
         !self.playing.is_empty()
     }
 
-    /// Whether this process is a game Cay has noticed.
-    pub(super) fn is_game(&self, pid: u32) -> bool {
-        self.playing.contains(&pid)
+    /// The app a question on this card is about, as it was asked for.
+    pub(super) fn asked_app(&self, card: CardId) -> Option<&str> {
+        let asking = self.asking.as_ref().filter(|a| a.card == card)?;
+        let Then::Arg { plan, line, .. } = &asking.then else {
+            return None;
+        };
+        plan.lines.get(*line)?.args.text("app")
     }
 
     pub(super) fn next_wake(&self) -> Option<Instant> {
@@ -782,9 +794,11 @@ impl Coord {
             Signal::First { utt, what, account } => {
                 self.on_first(utt, &what, account.as_deref(), now);
             }
+            Signal::Icon(about, icon) => self.icon_read(about, icon),
             Signal::GameEnded(pid) => {
                 if self.chains.playing.remove(&pid) {
                     self.to_models(ToModels::Game { pid, on: false });
+                    self.game_gone(pid, now);
                     if self.chains.playing.is_empty() {
                         self.sched_do(SchedCmd::GameEnded, now);
                     }
@@ -794,8 +808,8 @@ impl Coord {
     }
 
     /// Frees the models when the window that came to the front is a game's: one a launcher installed,
-    /// or any program that has the screen to itself through Direct3D.
-    pub(super) fn notice_game(&mut self, w: WindowId, now: Instant) {
+    /// or any program that has the screen to itself through Direct3D. Returns the game's process.
+    pub(super) fn notice_game(&mut self, w: WindowId, now: Instant) -> Option<u32> {
         let stale = |(at, _): &(Instant, Vec<PathBuf>)| now.duration_since(*at) > FOLDERS_KEPT;
         if self.chains.folders.as_ref().is_none_or(stale) {
             let titles = self.platform.launchers.titles().unwrap_or_default();
@@ -803,14 +817,15 @@ impl Coord {
             let folders = folders.filter(|f| !f.as_os_str().is_empty()).collect();
             self.chains.folders = Some((now, folders));
         }
-        let Ok(p) = self.platform.windows.process(w) else {
-            return;
-        };
+        let p = self.platform.windows.process(w).ok()?;
         let known = self.chains.folders.iter().flat_map(|(_, f)| f);
         let is_game = known.into_iter().any(|f| inside(&p.exe, f))
             || self.platform.shell.notification_state() == Ok(NotifState::FullscreenD3d);
-        if !is_game || !self.chains.playing.insert(p.pid) {
-            return;
+        if !is_game {
+            return None;
+        }
+        if !self.chains.playing.insert(p.pid) {
+            return Some(p.pid);
         }
         let ended = self.platform.processes.watch_exit(p.pid);
         let tx = self.chains.tx.clone();
@@ -827,6 +842,7 @@ impl Coord {
         if self.chains.playing.len() == 1 {
             self.sched_do(SchedCmd::GameStarted, now);
         }
+        Some(p.pid)
     }
 }
 

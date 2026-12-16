@@ -10,6 +10,8 @@ mod chains;
 mod cues;
 mod donate;
 mod early;
+mod front;
+mod icons;
 mod memory;
 pub mod models;
 mod routines;
@@ -58,6 +60,8 @@ use self::begun::Begun;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
 use self::early::{Ahead, Early};
+use self::front::Front;
+use self::icons::Icons;
 use self::models::{
     Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, Stage, ToModels,
 };
@@ -235,6 +239,8 @@ pub struct Coord {
     agent_tasks: agents::Tasks,
     routines: routines::Routines,
     chains: Chains,
+    icons: Icons,
+    front: Front,
     /// The timing log, if it is on.
     timings: Option<PathBuf>,
     /// The outlines on the screen, and when they go.
@@ -381,6 +387,8 @@ impl Coord {
             agent_tasks: agents::Tasks::default(),
             routines: routines::Routines::new(w.data.as_deref()),
             chains: Chains::new(),
+            icons: Icons::default(),
+            front: Front::default(),
             timings: w
                 .data
                 .as_deref()
@@ -427,6 +435,7 @@ impl Coord {
         };
         if let Some(d) = &c.donations {
             let _ = d.tidy(SystemTime::now());
+            d.send_soon(false);
         }
         if locked {
             c.show_switches();
@@ -585,6 +594,7 @@ impl Coord {
             return;
         };
         self.last_island_input = Some(now);
+        self.judge_front(now);
         self.machine_step(input, now);
     }
 
@@ -600,13 +610,14 @@ impl Coord {
     }
 
     pub fn on_window(&mut self, e: WindowEvent, now: Instant) {
-        if let WindowEvent::FocusChanged(w) = e
-            && !self.own_windows.contains(&w)
-        {
+        let WindowEvent::FocusChanged(w) = e else {
+            return self.judge_front(now);
+        };
+        if !self.own_windows.contains(&w) {
             self.target = Some(w);
             self.tell(UiEvent::Anchor(Anchor::MonitorOf(w)));
-            self.notice_game(w, now);
         }
+        self.now_in_front(w, now);
     }
 
     pub fn on_ui(&mut self, c: UiCommand, now: Instant) {
@@ -721,6 +732,8 @@ impl Coord {
                     let _ = self.platform.windows.bring_forward(w);
                 }
             }
+            UiCommand::Dormant => self.icons.forget(),
+            UiCommand::LookAtFront => self.look_at_front(now),
             UiCommand::Quit => {
                 self.machine_step(Input::StopDown, now);
                 for id in [self.main_id.take(), self.stop_id.take(), self.esc_id.take()]
@@ -874,6 +887,9 @@ impl Coord {
             .as_ref()
             .and_then(|d| d.keep(samples, SystemTime::now()).ok()?);
         if kept.is_some() {
+            if let Some(d) = &self.donations {
+                d.send_soon(false);
+            }
             self.show_settings(None);
         }
         if let Some(id) = kept
@@ -887,7 +903,7 @@ impl Coord {
     fn undonate(&mut self) {
         for (_, id) in self.donated.drain() {
             if let Some(d) = &self.donations {
-                let _ = d.delete(&id);
+                let _ = d.delete(&id, SystemTime::now());
             }
         }
     }
@@ -1057,6 +1073,10 @@ impl Coord {
         {
             *line = format!("{line} {}", s(aside, &[]));
         }
+        self.cue_waiting(matches!(
+            e,
+            UiEvent::Card(_) | UiEvent::Done { .. } | UiEvent::Error { .. }
+        ));
         // The UI thread gone means the app is ending.
         if self.ui.events.send(e).is_ok() {
             (self.ui.wake)();
@@ -1174,7 +1194,7 @@ impl Coord {
         let Some((text, press)) = self.finals.remove(&u.utt) else {
             return self.drop_ahead();
         };
-        let to_cards = !self.cards.is_empty();
+        let to_cards = !self.cards.is_empty() && self.can_answer_cards(press.at);
         if !to_cards {
             self.tell(UiEvent::Thinking {
                 transcript: text.clone(),
@@ -1537,6 +1557,7 @@ impl Coord {
 
     fn show_card(&mut self, card: Card, now: Instant) {
         let (id, new) = (card.id, !self.has_card(card.id));
+        self.judge_front(now);
         match self.cards.iter_mut().find(|c| c.id == card.id) {
             Some(c) => *c = card.clone(),
             None => self.cards.push(card.clone()),
@@ -1544,8 +1565,9 @@ impl Coord {
         if self.cards.len() >= 2 {
             self.number_cards(now);
         } else {
-            self.tell(UiEvent::Card(Box::new(card)));
+            self.tell(UiEvent::Card(Box::new(card.clone())));
         }
+        self.find_icon(&card);
         self.sync_card_state(now);
         if new {
             self.needs_you(id, now);
@@ -1856,10 +1878,14 @@ impl Coord {
                     // Only a command that did something can go in a routine.
                     t.by = By::User(None);
                 }
-                self.tell(UiEvent::Done {
-                    task,
-                    line: line.clone(),
-                    undo: !undo.is_empty(),
+                self.tell(if self.ends_unseen(&t) {
+                    UiEvent::Quiet(task)
+                } else {
+                    UiEvent::Done {
+                        task,
+                        line: line.clone(),
+                        undo: !undo.is_empty(),
+                    }
                 });
                 if verified {
                     self.cue(Cue::Done);
@@ -1896,7 +1922,11 @@ impl Coord {
                     .map_or(line.clone(), |did| {
                         s(strings::STOPPED_HALFWAY, &[("did", &did), ("why", &line)])
                     });
-                self.tell(UiEvent::Error { line: line.clone() });
+                self.tell(if self.ends_unseen(&t) {
+                    UiEvent::Quiet(task)
+                } else {
+                    UiEvent::Error { line: line.clone() }
+                });
                 self.ended(t.by, Stand::Failed(line), now);
             }
             TaskState::Stopped if !self.stopping => {

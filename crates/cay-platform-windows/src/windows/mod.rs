@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::error::{INVALID, last_error};
-use tracker::Tracker;
+use tracker::{Tracker, covers};
 
 /// Posted by the hook when the foreground window changed.
 const WM_FOCUS: u32 = WM_APP;
@@ -164,6 +164,11 @@ impl Windows for WinWindows {
 
     fn list(&self) -> Result<Vec<WindowInfo>> {
         Ok(list::visible())
+    }
+
+    fn fullscreen(&self, w: WindowId) -> Result<bool> {
+        let (r, monitor) = rects(hwnd(w)).ok_or(PlatformError::NotFound)?;
+        Ok(covers(r, monitor))
     }
 
     fn events(&self) -> Receiver<WindowEvent> {

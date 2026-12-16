@@ -10,7 +10,7 @@ pub(super) struct Tracker {
     full: bool,
 }
 
-fn covers(r: Rect, m: Rect) -> bool {
+pub(super) fn covers(r: Rect, m: Rect) -> bool {
     m.w > 0
         && m.h > 0
         && r.x <= m.x

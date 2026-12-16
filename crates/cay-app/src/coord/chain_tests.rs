@@ -10,6 +10,7 @@ use cay_platform::{
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+use super::chains::Signal;
 use super::*;
 use crate::island::{UiCommand, UiEvent};
 use crate::skills::{Places, builtin};
@@ -120,13 +121,17 @@ impl H {
             }
             assert!(
                 Instant::now() < limit,
-                "no {what}: {:?}, {:?}",
+                "no {what}: {:?}, {:?}, {:?}",
+                self.calls(),
                 self.events,
                 self.lines()
             );
             let (tasks, signals) = (self.c.task_events().clone(), self.c.chains.signals.clone());
             self.now = self.now.max(Instant::now());
             let now = self.now;
+            if self.c.sched_wake.is_some_and(|at| at <= now) {
+                self.c.on_timer(now);
+            }
             crossbeam_channel::select! {
                 recv(tasks) -> e => self.c.on_task(e.unwrap(), now),
                 recv(signals) -> e => self.c.on_signal(e.unwrap(), now),
@@ -321,6 +326,53 @@ fn windows_go_side_by_side_on_one_screen_and_another_on_the_laptop() {
 }
 
 #[test]
+fn a_question_about_an_app_gets_its_icon_after_the_card() {
+    let mut h = start();
+    h.f.shell.state().apps.push(InstalledApp {
+        name: "Star Farm".into(),
+        id: "shortcut".into(),
+        exe: None,
+    });
+    let icon = cay_platform::Icon::Letter('*');
+    let from = cay_platform::IconOf::App("shortcut".into());
+    h.f.shell.state().icons.push((from, icon));
+    h.say("launch star farm", false);
+    h.until("question", |h| h.question("account"));
+    let icon = |e: &UiEvent| matches!(e, UiEvent::Icon(..));
+    h.until("icon", |h| h.events.iter().any(icon));
+    let card = |e: &UiEvent| matches!(e, UiEvent::Card(_));
+    let at = |f: &dyn Fn(&UiEvent) -> bool| h.events.iter().position(f);
+    assert!(at(&card) < at(&icon), "the card did not wait for it");
+}
+
+#[test]
+fn an_icon_read_after_its_card_has_gone_goes_nowhere() {
+    let mut h = start();
+    h.say("launch star farm", false);
+    let tasks = h.c.task_events();
+    let card = loop {
+        h.events.extend(h.ui.try_iter());
+        let shown = h.events.iter().find_map(|e| match e {
+            UiEvent::Card(c) => Some(c.id),
+            _ => None,
+        });
+        if let Some(id) = shown {
+            break id;
+        }
+        let e = tasks.recv_timeout(WAIT).unwrap();
+        h.c.on_task(e, h.now);
+    };
+    let now = h.now;
+    h.c.answer_card(card, CardAnswer::Declined, now);
+    let late = h.c.chains.signals.recv_timeout(WAIT).unwrap();
+    let Signal::Icon(about, _) = late else {
+        panic!("not an icon");
+    };
+    h.c.icon_read(about, Some(cay_platform::Icon::Letter('*')));
+    assert!(!h.ui.try_iter().any(|e| matches!(e, UiEvent::Icon(..))));
+}
+
+#[test]
 fn any_launchers_game_in_front_frees_the_models_until_it_ends() {
     let mut h = start();
     let (tx, asked) = unbounded();
@@ -378,7 +430,7 @@ impl H {
     }
 
     fn launches(&self, name: &str) -> usize {
-        let call = format!("launch_app({name}");
+        let call = format!("launch_app({name:?}");
         self.calls().iter().filter(|c| c.starts_with(&call)).count()
     }
 }
@@ -392,6 +444,7 @@ fn an_app_opens_once_the_next_command_begins_and_never_twice() {
     assert_eq!(h.launches("Painter"), 0, "it could still be one name");
     h.hears("open painter and set the volume", 0);
     h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
     assert_eq!(h.f.audio.state().volume, 50, "only opening starts early");
     h.ends("Open Painter, and set the volume to 30");
     h.until("volume", |h| h.f.audio.state().volume == 30);
@@ -425,6 +478,7 @@ fn words_that_end_differently_run_as_if_nothing_had_begun() {
     let mut h = start();
     h.hears("open painter and set", 0);
     h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
     h.ends("open mailer and set the volume to 30");
     h.until("volume", |h| h.f.audio.state().volume == 30);
     assert_eq!((h.launches("Painter"), h.launches("Mailer")), (1, 1));
@@ -435,6 +489,8 @@ fn a_press_taken_back_runs_no_more() {
     let mut h = start();
     h.hears("open painter and open mailer and", 0);
     h.c.drop_begun();
+    h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
     h.until("end", |h| h.c.tasks.is_empty());
     assert_eq!((h.launches("Painter"), h.launches("Mailer")), (1, 0));
 }
@@ -474,6 +530,7 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     h.hears("make my painter drawing", 0);
     h.hears("make my painter drawing look", 0);
     h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
     h.ends("Make my painter drawing look old");
     h.until("question", |h| h.told("which one?"));
     let asked = mind.0.lock().unwrap().1.clone();

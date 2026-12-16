@@ -314,6 +314,8 @@ pub struct WindowsState {
     pub monitors: Vec<Monitor>,
     /// Windows a person cannot resize.
     pub fixed: Vec<WindowId>,
+    /// Windows that cover their monitor.
+    pub full: Vec<WindowId>,
 }
 
 /// Fake [`Windows`]: `bring_forward` makes its window the foreground.
@@ -327,6 +329,11 @@ impl Windows for FakeWindows {
     fn list(&self) -> Result<Vec<WindowInfo>> {
         self.log.query("list")?;
         Ok(self.state().list.clone())
+    }
+
+    fn fullscreen(&self, w: WindowId) -> Result<bool> {
+        self.log.query("fullscreen")?;
+        Ok(self.state().full.contains(&w))
     }
 
     fn window_at(&self, _: Point) -> Option<WindowId> {
@@ -435,6 +442,13 @@ impl Overlay for FakeOverlay {
     fn hide(&self) {
         self.log.record("hide", String::new());
         self.state().shown = None;
+    }
+
+    fn withhold(&self, on: bool) {
+        self.log.record("withhold", on.to_string());
+        if on {
+            self.state().shown = None;
+        }
     }
 
     fn take_focus(&self) {
@@ -1454,6 +1468,8 @@ pub struct ShellState {
     pub notif: NotifState,
     /// Seconds into the day.
     pub time: u32,
+    /// The icons there are, by what they are read from.
+    pub icons: Vec<(IconOf, Icon)>,
 }
 
 impl Default for ShellState {
@@ -1465,6 +1481,7 @@ impl Default for ShellState {
             integrity: Integrity::Medium,
             notif: NotifState::AcceptsNotifications,
             time: 0,
+            icons: Vec::new(),
         }
     }
 }
@@ -1515,6 +1532,13 @@ impl Shell for FakeShell {
         let args = crate::browser_args(profile, url).ok_or(PlatformError::Denied)?;
         self.log
             .act("open_in_browser", format!("{} {args}", browser.program()))
+    }
+
+    fn icon(&self, of: &IconOf, _: u32) -> Result<Icon> {
+        self.log.query("icon")?;
+        let s = self.state();
+        let found = s.icons.iter().find(|(from, _)| from == of);
+        found.map(|(_, i)| i.clone()).ok_or(PlatformError::NotFound)
     }
 }
 
