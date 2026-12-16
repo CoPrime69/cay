@@ -3,7 +3,9 @@
 pub mod apps;
 pub mod audio;
 pub mod display;
+pub mod files;
 pub mod fs;
+pub mod memory;
 pub mod names;
 pub mod radio;
 pub mod windows;

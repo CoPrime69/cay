@@ -138,7 +138,7 @@ fn make_a_folder_creates_it_where_projects_go() {
             .insert(KnownFolder::Desktop, root.into());
     });
     a.typed("make a folder called weather bot");
-    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert_eq!(a.result(), Ok("Created weather bot".to_string()));
     assert!(
         a.f.files
             .state()

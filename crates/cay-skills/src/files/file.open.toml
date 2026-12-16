@@ -1,0 +1,20 @@
+# Opening brings a window forward, so it takes the input lock; finding takes none.
+id          = "file.open"
+short       = "0"
+taught      = false
+summary     = "Find or open files or folders"
+examples    = ["open the weather bot folder"]
+route       = "skill"
+side_effect = "read"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+op     = { kind = "enum", description = "what to do", values = ["open", "find"] }
+what   = { kind = "name", description = "the files or folders" }
+within = { kind = "name", description = "the folder they are in", optional = true }
+
+[verify]
+kind = "custom"

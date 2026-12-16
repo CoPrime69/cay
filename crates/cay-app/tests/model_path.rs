@@ -11,12 +11,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::cloud::Cloud;
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
+use cay_app::donate::{Donations, Ticked};
 use cay_app::install::{Build, Layout, Manifest, Pinned, SpeechPins, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
@@ -68,7 +69,15 @@ impl Llama {
     }
 
     fn listen(&self, port: u16) {
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        // The port was free when Cay picked it, but another test's connection may hold it for a moment.
+        let start = Instant::now();
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(l) => break l,
+                Err(e) => assert!(start.elapsed() < Duration::from_secs(5), "{e}"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
         let this = self.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -160,6 +169,7 @@ impl Llama {
 }
 
 struct App {
+    data: PathBuf,
     f: Arc<Fakes>,
     ui: Receiver<UiEvent>,
     cmd: Sender<UiCommand>,
@@ -247,12 +257,13 @@ fn app_at(
     // The user's last input was long ago, however long a route takes: a recent one would hold the step.
     f.input.state().last_input_age = Duration::from_secs(60);
     prepare(&f);
+    let data = layout.root.clone();
     let (registry, rules, aliases) = builtin();
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
         switches: Default::default(),
-        data: None,
+        data: Some(data.clone()),
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,
@@ -277,6 +288,7 @@ fn app_at(
         }),
     });
     App {
+        data,
         f: Arc::new(f),
         ui,
         cmd,
@@ -852,7 +864,14 @@ impl App {
 
     /// The mic hears this level for half a second, and a second press sends it.
     fn press_and_say(&self, level: i16) {
+        let opened = || {
+            let calls = self.f.audio.log.calls();
+            calls.iter().filter(|c| c.starts_with("open_mic")).count()
+        };
+        let before = opened();
         self.press();
+        // On a busy PC the app may see the press late, and the guard below counts from then.
+        wait_until("the microphone", || opened() > before);
         for _ in 0..25 {
             self.f.audio.state().mic.send([level; 320]);
         }
@@ -1203,6 +1222,53 @@ fn a_stop_while_openai_listens_runs_nothing() {
     a.cmd.send(UiCommand::Stop).unwrap();
     thread::sleep(Duration::from_secs(1));
     assert!(a.apps_opened().is_empty());
+}
+
+/// The app's own donations, and the user's agreement to them.
+fn donating(a: &App) -> Donations {
+    let d = Donations::new(&a.data, Arc::new(fakes::platform().0));
+    let ticked = Ticked {
+        adult: true,
+        in_india: true,
+    };
+    d.agree(ticked, SystemTime::now()).unwrap();
+    d
+}
+
+#[test]
+fn a_command_is_kept_only_once_the_user_agreed() {
+    let a = speech_app("donate", |_| {});
+    let srota = Llama::new(&[Answer::Line("open notepad"), Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    assert!(a.result().is_ok());
+    assert!(!a.data.join("donation").exists());
+    let d = donating(&a);
+    thread::sleep(cay_core::input::REPRESS_GUARD);
+    a.press_and_say(3000);
+    assert!(a.result().is_ok());
+    let clips = d.clips().unwrap();
+    assert_eq!(clips.len(), 1);
+    // The lock around it counts as a few milliseconds.
+    assert_eq!(clips[0].length.as_millis() / 10, 50);
+}
+
+#[test]
+fn a_command_taken_back_before_its_words_came_is_not_kept() {
+    for (name, back) in [
+        ("donate-esc", UiCommand::CancelThinking),
+        ("donate-stop", UiCommand::Stop),
+    ] {
+        let a = speech_app(name, |_| {});
+        let d = donating(&a);
+        let srota = Llama::new(&[Answer::Hang]);
+        a.press_and_say(3000);
+        a.serve_router_and_srota(&Llama::new(&[]), &srota);
+        wait_until("the request", || !srota.requests().is_empty());
+        assert_eq!(d.clips().unwrap().len(), 1);
+        a.cmd.send(back).unwrap();
+        wait_until("the recording gone", || d.clips().unwrap().is_empty());
+    }
 }
 
 #[test]
