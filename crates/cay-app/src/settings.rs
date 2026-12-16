@@ -554,7 +554,11 @@ impl Window {
             }));
         }
         if self.ticked.adult && self.ticked.in_india {
-            page.footer.push(control(AGREE, k::DONATE_AGREE, true));
+            page.blocks.push(Block::Row(Row {
+                title: s(k::DONATE_KEEP, &[]),
+                end: End::Button(control(AGREE, k::DONATE_AGREE, true)),
+                ..Row::default()
+            }));
         } else {
             page.blocks.push(Block::Text(s(k::DONATE_TICK_BOTH, &[])));
         }
@@ -849,7 +853,12 @@ mod tests {
     fn agreeing_takes_both_ticks_and_neither_is_made_for_the_user() {
         let mut w = window();
         go(&mut w, Group::Donation);
-        let agree = |w: &Window| w.page().footer.iter().any(|c| c.id == AGREE);
+        let agree = |w: &Window| {
+            let page = w.page();
+            rows(&page)
+                .iter()
+                .any(|r| matches!(&r.end, End::Button(c) if c.id == AGREE))
+        };
         let ticked = |w: &Window| {
             let page = w.page();
             let on = |r: &&&Row| matches!(r.end, End::Switch { on: true, .. });

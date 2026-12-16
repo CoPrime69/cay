@@ -731,7 +731,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `donate_adult` | I am 18 or older |
 | `donate_in_india` | I am in India |
 | `donate_tick_both` | Turn both on to agree. Donation is open only to adults in India for now. |
-| `donate_agree` | I agree, keep my recordings |
+| `donate_keep` | Keep my recordings, as it says above |
+| `donate_agree` | I agree |
 | `donate_on` | Donation is on |
 | `donate_on_detail` | Cay keeps a recording of each command you speak, on this PC only. |
 | `donate_off` | Turn off |

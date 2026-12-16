@@ -109,6 +109,7 @@ keys! {
     DONATE_ADULT = "donate_adult",
     DONATE_IN_INDIA = "donate_in_india",
     DONATE_TICK_BOTH = "donate_tick_both",
+    DONATE_KEEP = "donate_keep",
     DONATE_AGREE = "donate_agree",
     DONATE_ON = "donate_on",
     DONATE_ON_DETAIL = "donate_on_detail",

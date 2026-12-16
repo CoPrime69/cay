@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
+  You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
   clear on light and on dark windows. Neither takes a click or slows Cay down.
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
