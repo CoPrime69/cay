@@ -4,6 +4,7 @@
 //! it never wakes.
 
 mod agents;
+mod begun;
 mod capture;
 mod chains;
 mod cues;
@@ -53,6 +54,7 @@ use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
+use self::begun::Begun;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
 use self::early::{Ahead, Early};
@@ -60,7 +62,7 @@ use self::models::{
     Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, Stage, ToModels,
 };
 use self::so_far::SoFar;
-use self::worker::{Job, Undo};
+use self::worker::{Job, Known, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
 use crate::cloud::Refused;
@@ -268,6 +270,8 @@ pub struct Coord {
     /// Work begun in a pause of the open capture, and a plan begun that way for the words it gave.
     early: Option<Early>,
     so_far: Option<SoFar>,
+    /// What the press being spoken has begun already.
+    begun: Option<Begun>,
     ahead: Option<Ahead>,
     spoken: Spoken,
     /// OpenAI hears the audio first (`crate::cloud`).
@@ -404,6 +408,7 @@ impl Coord {
             captured,
             early: None,
             so_far: None,
+            begun: None,
             ahead: None,
             spoken: if w.switches.english {
                 Spoken::English
@@ -1099,6 +1104,7 @@ impl Coord {
                         self.capture = None;
                         self.drop_early();
                         self.end_so_far();
+                        self.drop_begun();
                         self.tell(UiEvent::ListeningEnded);
                     }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
@@ -1176,7 +1182,9 @@ impl Coord {
         }
         // Nothing else runs on this thread until the line is in, so no focus event is lost.
         let focus = std::mem::replace(&mut self.target, press.target);
-        self.route_line(&text, press.at, to_cards, now);
+        if to_cards || !self.finish_begun(u.utt, &text, now) {
+            self.route_line(&text, press.at, to_cards, now);
+        }
         self.target = focus;
         self.drop_ahead();
     }
@@ -1211,6 +1219,7 @@ impl Coord {
         self.routing.clear();
         self.early = None;
         self.so_far = None;
+        self.begun = None;
         self.ahead = None;
         self.undonate();
         if self.reading.take().is_some() {
@@ -1268,7 +1277,11 @@ impl Coord {
                 By::Chain { id, .. } if self.chains.planned(id) => Vec::new(),
                 _ => self.examples(),
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), examples);
+            let before = match by {
+                By::Chain { id, .. } => self.chains.before(id),
+                _ => Vec::new(),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), Known { examples, before });
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));

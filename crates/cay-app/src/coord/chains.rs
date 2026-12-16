@@ -25,7 +25,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 use super::models::ToModels;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
-use crate::chains::{Step, When, joined, one};
+use crate::chains::{Step, When, after_parts, joined, one, parse, same_words};
 use crate::island::UiEvent;
 use crate::strings::{self, s};
 
@@ -48,6 +48,12 @@ pub(super) enum Signal {
         seen: bool,
     },
     GameEnded(u32),
+    /// What a planner would open first for a goal still being said. It holds the user's words.
+    First {
+        utt: u64,
+        what: String,
+        account: Option<String>,
+    },
 }
 
 /// What is left of one line of joined commands. It can hold the user's words, so it has no `Debug`.
@@ -62,6 +68,14 @@ struct Chain {
     alone: bool,
     /// A planner wrote its steps.
     planned: bool,
+    /// The user is still saying it, so more may come.
+    open: bool,
+    /// It has run all it has and waits for more.
+    idle: bool,
+    /// What it opened while the user was speaking.
+    before: Vec<String>,
+    /// The whole command, for a model, when its first part has run.
+    whole: Option<String>,
     /// When its next step's time comes.
     at: Option<Instant>,
     /// Dropping this ends the thread that watches an app for it.
@@ -132,6 +146,34 @@ impl Chains {
 
     pub(super) fn planned(&self, id: u32) -> bool {
         self.all.iter().any(|c| c.id == id && c.planned)
+    }
+
+    pub(super) fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    pub(super) fn signal_sender(&self) -> Sender<Signal> {
+        self.tx.clone()
+    }
+
+    pub(super) fn find(&self, name: &str, p: &Platform) -> Vec<Found> {
+        self.apps.find(name, p).unwrap_or_default()
+    }
+
+    /// Whether the chain is there and waits for the rest of what the user is saying.
+    pub(super) fn is_open(&self, id: u32) -> bool {
+        self.all.iter().any(|c| c.id == id && c.open)
+    }
+
+    /// What has begun runs to its end, and nothing follows it.
+    pub(super) fn close(&mut self, id: u32) {
+        self.all.retain(|c| c.id != id);
+    }
+
+    /// What a chain opened before the user had finished speaking.
+    pub(super) fn before(&self, id: u32) -> Vec<String> {
+        let chain = self.all.iter().find(|c| c.id == id);
+        chain.map(|c| c.before.clone()).unwrap_or_default()
     }
 
     /// Ends everything still waiting, and returns the commands that will not run.
@@ -280,15 +322,20 @@ impl Coord {
         true
     }
 
+    /// The plan the rules make of a line said on its own.
+    pub(super) fn rule_plan(&self, line: &str) -> Option<Plan> {
+        let ctx = Context::default();
+        let found = route(&transcript(line), &self.rules, &self.aliases, &ctx);
+        match self.without_model(line, found, false) {
+            L0Result::Plan(plan) => Some(plan),
+            _ => None,
+        }
+    }
+
     fn is_plain(&self, line: &str) -> bool {
-        let plan = own_plan(line).or_else(|| self.game_plan(line)).or_else(|| {
-            let ctx = Context::default();
-            let found = route(&transcript(line), &self.rules, &self.aliases, &ctx);
-            match self.without_model(line, found, false) {
-                L0Result::Plan(plan) => Some(plan),
-                _ => None,
-            }
-        });
+        let plan = own_plan(line)
+            .or_else(|| self.game_plan(line))
+            .or_else(|| self.rule_plan(line));
         plan.is_some_and(|p| {
             p.lines.iter().all(|l| {
                 let m = self.registry.manifests().get(&l.skill.0);
@@ -311,6 +358,10 @@ impl Coord {
                 seen: None,
                 alone: false,
                 planned: false,
+                open: false,
+                idle: false,
+                before: Vec::new(),
+                whole: None,
                 at: None,
                 _watch: None,
             });
@@ -337,6 +388,86 @@ impl Coord {
         self.ask(question, options, Then::Later(steps), now);
     }
 
+    /// Runs a command the user has said in a line they are still saying, and returns the line's chain.
+    pub(super) fn begin_in_chain(&mut self, id: Option<u32>, line: String, now: Instant) -> u32 {
+        let id = id.unwrap_or_else(|| {
+            self.chains.next += 1;
+            self.chains.next - 1
+        });
+        let at = self.chains.all.iter().position(|c| c.id == id);
+        let at = at.unwrap_or_else(|| {
+            self.chains.all.push(Chain {
+                id,
+                left: VecDeque::new(),
+                app: None,
+                seen: None,
+                alone: false,
+                planned: false,
+                open: true,
+                idle: true,
+                before: Vec::new(),
+                whole: None,
+                at: None,
+                _watch: None,
+            });
+            self.chains.all.len() - 1
+        });
+        let c = &mut self.chains.all[at];
+        c.before.push(line.clone());
+        c.left.push_back(Step {
+            line,
+            when: When::Next,
+        });
+        if std::mem::take(&mut c.idle) {
+            self.next_in_chain(id, now);
+        }
+        id
+    }
+
+    /// The user has finished a line whose first `done` commands have begun: the rest follows them, as the
+    /// whole line would have run. Returns whether it does.
+    pub(super) fn go_on(&mut self, id: u32, text: &str, done: usize, now: Instant) -> bool {
+        let plain = |line| Step {
+            line,
+            when: When::Next,
+        };
+        let steps = parse(text).or_else(|| {
+            let lines = joined(text).filter(|l| l.iter().all(|l| self.is_plain(l)))?;
+            Some(lines.into_iter().map(plain).collect())
+        });
+        let begun = self.chains.before(id);
+        let rest = match steps {
+            Some(steps) => {
+                let same = steps.len() > done
+                    && steps[..done]
+                        .iter()
+                        .zip(&begun)
+                        .all(|(s, b)| s.when == When::Next && same_words(&s.line, b));
+                let later = steps.iter().any(|s| s.when == When::Later);
+                if done == 0 || !same || later {
+                    self.chains.close(id);
+                    return false;
+                }
+                Some(steps)
+            }
+            None => None,
+        };
+        let Some(c) = self.chains.all.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        c.open = false;
+        match rest {
+            Some(steps) => c.left.extend(steps.into_iter().skip(done)),
+            // A planner is told what is done; the router is given only the rest.
+            None if self.planner.is_some() => c.whole = Some(text.to_owned()),
+            None => c.whole = Some(after_parts(text, done)),
+        }
+        if std::mem::take(&mut c.idle) {
+            self.next_in_chain(id, now);
+        }
+        true
+    }
+
     /// Runs what a planner made of a goal: in the goal's place, when it was a step of a line.
     pub(super) fn run_planned(&mut self, commands: Vec<String>, by: By, now: Instant) {
         let steps: Vec<Step> = commands.iter().map(|c| one(c)).collect();
@@ -361,6 +492,10 @@ impl Coord {
                 seen: None,
                 alone: false,
                 planned: true,
+                open: false,
+                idle: false,
+                before: Vec::new(),
+                whole: None,
                 at: None,
                 _watch: None,
             }),
@@ -375,7 +510,15 @@ impl Coord {
         };
         let c = &mut self.chains.all[i];
         let Some(step) = c.left.front() else {
-            self.chains.all.remove(i);
+            if let Some(whole) = c.whole.take() {
+                let target = self.window_now();
+                let by = By::Chain { id, alone: false };
+                return self.route_model(&whole, target, by, now);
+            }
+            c.idle = true;
+            if !c.open {
+                self.chains.all.remove(i);
+            }
             return;
         };
         let line = step.line.clone();
@@ -635,6 +778,9 @@ impl Coord {
                 let left = self.chains.all.remove(i).left;
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 self.say(s(strings::CHAIN_NOT_SEEN, &[("lines", &lines.join("; "))]));
+            }
+            Signal::First { utt, what, account } => {
+                self.on_first(utt, &what, account.as_deref(), now);
             }
             Signal::GameEnded(pid) => {
                 if self.chains.playing.remove(&pid) {

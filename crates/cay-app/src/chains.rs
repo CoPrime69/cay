@@ -165,6 +165,47 @@ pub fn joined(text: &str) -> Option<Vec<String>> {
     (lines.len() > 1).then_some(lines)
 }
 
+/// The commands a line still being said is done with: each is followed by "and", "then" or a comma and by the
+/// first word of another command, so no later word can be part of it.
+pub fn first_parts(text: &str) -> Vec<String> {
+    let pieces = pieces(text);
+    let mut done = Vec::new();
+    for two in pieces.windows(2) {
+        let next = two[1].1.first().map(|w| w.1.as_str());
+        if !next.is_some_and(|w| COMMANDS.contains(&w)) || condition(&two[0].1).1.is_some() {
+            break;
+        }
+        done.push(join_words(&two[0].1));
+    }
+    done
+}
+
+/// What is left of a line after its first `done` commands.
+pub fn after_parts(text: &str, done: usize) -> String {
+    let mut left = String::new();
+    for (i, (join, piece)) in pieces(text).iter().skip(done).enumerate() {
+        if i > 0 {
+            left.push_str(join);
+        }
+        left.push_str(&join_words(piece));
+    }
+    left
+}
+
+/// Whether two texts say the same words, whatever their capitals and punctuation.
+pub fn same_words(a: &str, b: &str) -> bool {
+    let bare = |s: &str| -> Vec<String> {
+        s.split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| c.is_ascii_punctuation())
+                    .to_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    bare(a) == bare(b)
+}
+
 /// One command that stands alone, such as a planner wrote, with the condition it waits for. "It" is the
 /// app an earlier command opened.
 pub fn one(text: &str) -> Step {
@@ -379,6 +420,30 @@ fn resolve(words: &[Said], line: String, before: &[Step]) -> Option<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_done_with_once_another_begins() {
+        for (text, done) in [
+            ("open chrome", vec![]),
+            ("open chrome and", vec![]),
+            ("open chrome and go", vec!["open chrome"]),
+            (
+                "Open Chrome, open word and mute",
+                vec!["Open Chrome", "open word"],
+            ),
+            // "Excel" may still get a condition that is for both.
+            ("open word and excel", vec![]),
+            ("open word in 10 minutes and open excel", vec![]),
+        ] {
+            assert_eq!(first_parts(text), done, "{text}");
+        }
+        assert_eq!(
+            after_parts("Open Chrome, go to x and mute", 1),
+            "go to x and mute"
+        );
+        assert!(same_words("Open Chrome,", "open chrome"));
+        assert!(!same_words("open chrome", "open chromium"));
+    }
 
     #[test]
     fn one_command_keeps_its_words_and_gives_up_its_condition() {

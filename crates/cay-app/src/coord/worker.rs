@@ -24,12 +24,20 @@ use crate::planner::Minds;
 /// How long an undo may take.
 const UNDO_LIMIT: Duration = Duration::from_secs(30);
 
+/// What a goal's planner is told besides the goal. It holds the user's words, so it has no `Debug`.
+#[derive(Clone)]
+pub(super) struct Known {
+    /// Examples of the commands it may hand back; none, and it may not.
+    pub examples: Vec<String>,
+    /// Commands that ran while the user was still saying the goal.
+    pub before: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(super) enum Job {
     Plan(Plan),
     /// What the user asked for, which a planner works out step by step.
-    /// With examples of the commands it may hand back; none, and it may not.
-    Goal(Plan, Arc<Minds>, Vec<String>),
+    Goal(Plan, Arc<Minds>, Known),
     /// Steps to undo, from the last.
     Undo(Vec<Undo>),
 }
@@ -96,10 +104,11 @@ fn run(s: Spawn) {
                 cancel: s.cancel.clone(),
                 start: s.step,
             };
-            if let Job::Goal(_, minds, examples) = &s.job {
+            if let Job::Goal(_, minds, known) = &s.job {
                 let (goal, cancel) = (&plan.transcript, s.cancel.clone());
-                let mut planner =
-                    Planner::new(&*minds.planner, &*minds.checker, goal, cancel).handing(examples);
+                let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel)
+                    .handing(&known.examples)
+                    .after(&known.before);
                 return exec.run_goal(&run, &s.screens, &mut planner);
             }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());

@@ -116,7 +116,9 @@ impl Coord {
     /// twice a second at most. A later call for the same press replaces an earlier one: `settled` is
     /// lower than before only if a settled word now reads differently. The press may still be taken
     /// back, and the command's own words come as ever, for the same `utt`.
-    fn heard_so_far(&mut self, _utt: u64, _text: &str, _settled: usize, _now: Instant) {}
+    fn heard_so_far(&mut self, utt: u64, text: &str, settled: usize, now: Instant) {
+        self.begin_early(utt, text, settled, now);
+    }
 
     /// The decode on its way has too few words to be worth waiting for.
     pub(super) fn drop_part(&mut self) {
