@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod audio;
 pub mod display;
+pub mod files;
 pub mod fs;
 
 #[cfg(test)]

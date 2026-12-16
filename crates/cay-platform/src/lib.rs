@@ -11,6 +11,8 @@ mod traits;
 mod types;
 
 #[cfg(feature = "fakes")]
+pub mod disk;
+#[cfg(feature = "fakes")]
 pub mod fakes;
 
 pub use crossbeam_channel::Receiver;

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cay_platform::{Platform, PlatformError};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::args::Args;
@@ -456,7 +457,7 @@ impl From<ExtError> for SkillError {
 
 /// What it takes to undo a step, kept in the undo log. Its `Debug` hides paths, the stash name and the
 /// topology bytes.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UndoRecord {
     /// Restored from the Recycle Bin by original path and deletion time.
     RecycledItems {
@@ -465,6 +466,13 @@ pub enum UndoRecord {
     },
     /// Undo recycles it.
     CreatedPath(PathBuf),
+    /// Several of these from one step, undone from the last.
+    Many(Vec<UndoRecord>),
+    /// A file or folder moved or renamed.
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+    },
     /// The previous display topology, as the platform returned it.
     Topology(Vec<u8>),
     /// The previous default device for each role.
@@ -497,6 +505,8 @@ impl fmt::Debug for UndoRecord {
                 .field("items", &items.len())
                 .field("size", size)
                 .finish(),
+            Self::Many(all) => f.debug_tuple("Many").field(all).finish(),
+            Self::Moved { .. } => f.debug_struct("Moved").finish_non_exhaustive(),
             Self::CreatedPath(_) => f.debug_tuple("CreatedPath").field(&Redacted).finish(),
             Self::Topology(_) => f.debug_tuple("Topology").field(&Redacted).finish(),
             Self::AudioDefault {
@@ -525,7 +535,7 @@ impl fmt::Debug for UndoRecord {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum RadioKind {
     Wifi,
 }
