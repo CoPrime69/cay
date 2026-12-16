@@ -850,12 +850,22 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
 
 - **End of speech.** The capture thread in `cay-app` (`coord/capture.rs`) judges each 20 ms frame's RMS.
   The median of the first 12 frames, about 240 ms, is the room's noise, lowered if the room later gets
-  quieter; speech is at least 3 times that and at least RMS 330, the level `is_silent` calls sound, for
+  quieter; speech is at least 3 times that and at least RMS 150, the level `is_silent` calls sound, for
   5 frames in a row, so the click of the hotkey is not speech. Someone already speaking at the press
   counts from their first pause, when the floor falls and the earlier frames are judged again. After
   speech, 50 quiet frames end the capture; with no speech, 300 frames do, and it hands over no audio.
   The 30 s cap and a lost microphone end it too. The island stays on Listening until the audio is on
   the coordinator's thread, then turns into Thinking or the line to say, with nothing between.
+- **Work begun in a pause.** After 15 quiet frames, 300 ms, the capture thread sends the audio so far, and
+  `coord/early.rs` has Srota decode it. If the rules miss the words, it asks the router for the plan too.
+  Frames count as quiet here only under twice the room's noise or RMS 100, whichever is higher, so a soft
+  last word is not cut off. Nothing is shown, remembered or done with either answer until the capture
+  ends with only quiet since that pause. If the speaker goes on, or stops Cay, both are dropped; if
+  either failed, it is asked for again. On a PC where Srota runs on the CPU the decode waits for the end.
+- **Half-written plans.** Cay never acts on a plan before its last word is written. With the pause work
+  it would gain almost nothing ([benchmarks](benchmarks.md)), and the end of a plan can change what it does.
+- **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
+  Srota's instructions, from the next press. It is off at every start, as the other switches are.
 - **Clarifications.** An utterance whose press began while the island had a question open is
   routed as the answer to that question, even if the question closes before its transcript is ready.
 - **Games.** While a fullscreen game is in front, a press captures without warming the models (the

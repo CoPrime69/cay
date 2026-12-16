@@ -1,0 +1,61 @@
+# Benchmarks
+
+Numbers measured on a real PC. Anything marked (est.) elsewhere in these docs has not been measured yet.
+The metrics are defined in [evals.md](evals.md); percentiles are nearest-rank.
+
+**The PC.** A laptop with a GeForce RTX 3060 Laptop GPU (6 GB), on Windows 11, with the pinned CUDA
+build of `llama-server` and the models `cay doctor --fetch-models` fetches. No slower PC has been measured.
+
+**The voices are synthetic.** Every clip below is a Windows text-to-speech voice, saying one short command in
+a silent room. That is fair for comparing two versions of Cay, and for timing. It says little about how well
+Cay hears a person, and nothing about noise.
+
+## Last word to first action
+
+From the last sound in the clip to the first step of the plan showing on the island, with the models
+already loaded, on 17 December 2026. Sixteen commands, eleven in English and five in Hinglish, in one
+Indian English voice, each played twice at the speed of speech into a fake microphone. The models are
+real; the apps, files and displays are fakes, so nothing is opened.
+
+| | p50 | p95 | Slowest |
+| --- | --- | --- | --- |
+| All work after the speaker has finished | 1574 ms | 1913 ms | 2138 ms |
+| Work begun in the pause | 1001 ms | 1319 ms | 1540 ms |
+
+One second of each figure is the quiet Cay waits for before it takes the command as finished. Loading the
+models for a first command took about 9 to 10 s more than this, in either version.
+
+These are times, not right answers: only a few skills are built, so a command such as "take a screenshot"
+still gets a plan here, and a wrong one.
+
+### Acting on a half-written plan
+
+The router writes a plan a word at a time, so Cay could in principle begin its first step before the rest
+is written. It doesn't. With the work begun in the pause, 28 of the 32 commands were fully planned within
+50 ms of the second of quiet ending, so there was nothing left to save. Over all 32, everything still left
+after that second, decoding and routing together, averaged 35 ms. This was worked out from the runs above;
+no version that acts early was built.
+
+## Speech language
+
+Word error rate of Srota with its usual instructions, and with those of "I speak only English to Cay".
+Forty clips a row: twenty from each of two voices. No spelling lexicon is applied, so a Hindi word spelled
+another way counts as an error.
+
+| Clips | Usual | English only |
+| --- | --- | --- |
+| English, Indian voices | 17.6% | 8.1% |
+| English, US voices | 16.2% | 14.2% |
+| Hinglish, Indian voices | 37.3% | 40.1% |
+
+Short commands make these rates jumpy: the first row is 30 of 40 commands heard exactly, against 33. The
+setting is off unless the user turns it on, since Hinglish is no better with it.
+
+## Running them again
+
+The timing comes from an ignored test that runs the real models on WAV files you give it. The variables it
+needs are listed at the top of `crates/cay-app/tests/voice_real.rs`.
+
+```
+cargo test -p cay-app --test voice_real -- --ignored --nocapture
+```

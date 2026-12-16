@@ -104,14 +104,21 @@ impl Coord {
     }
 
     pub(super) fn routed_early(&mut self, id: u64, result: Routed, now: Instant) {
-        let Some(ahead) = self.ahead.as_mut().filter(|a| a.id == id) else {
+        let Some(mut ahead) = self.ahead.take_if(|a| a.id == id) else {
             return;
         };
         if let Some(file) = &self.timings {
             let ok = matches!(result, Routed::Plan(_));
             timings::log_route(file, now.saturating_duration_since(ahead.asked), ok);
         }
-        ahead.result = Some(result);
+        // One that failed is asked for again when the command comes.
+        if !matches!(
+            result,
+            Routed::TooSlow | Routed::Unavailable | Routed::Cancelled
+        ) {
+            ahead.result = Some(result);
+            self.ahead = Some(ahead);
+        }
     }
 
     /// The command came, and it is the one `ahead` was begun for. From here it is a route like any other.

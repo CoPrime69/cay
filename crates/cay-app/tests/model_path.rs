@@ -988,6 +988,26 @@ fn a_decode_that_fails_in_the_pause_is_tried_again_at_the_end() {
 }
 
 #[test]
+fn a_plan_that_fails_in_the_pause_is_asked_for_again_at_the_end() {
+    let a = speech_app("early-route-fails", |f| rtx(f, 6));
+    let router = Llama::new(&[Answer::Drop, Answer::Line("o|4")]);
+    let srota = Llama::new(&[Answer::Line("could you get notepad going")]);
+    a.press();
+    mic(&a, 3000, 50);
+    mic(&a, 0, 20);
+    a.serve_router_and_srota(&router, &srota);
+    wait_until("the plan asked for in the pause", || {
+        router.requests().len() == 1
+    });
+    thread::sleep(Duration::from_millis(200));
+    only_listening(&a);
+    mic(&a, 0, 40);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!(router.requests().len(), 2);
+}
+
+#[test]
 fn a_stop_in_the_pause_runs_nothing() {
     let a = speech_app("early-stop", |f| rtx(f, 6));
     let router = Llama::new(&[Answer::Line("o|4")]);
