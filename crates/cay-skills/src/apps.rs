@@ -108,11 +108,21 @@ impl Catalogue {
 impl Catalogue {
     /// The one thing a launch of these words opened, once any question was answered.
     pub fn opened(&self, asked: &str, p: &Platform) -> Option<Found> {
-        let mut hits = self.find(asked, p).ok()?;
+        self.fits(asked, p)?.into_iter().next()
+    }
+
+    /// What these words name, if that is one thing only.
+    pub fn only_one(&self, asked: &str, p: &Platform) -> Option<Found> {
+        let mut hits = self.fits(asked, p)?;
+        (hits.len() == 1).then(|| hits.remove(0))
+    }
+
+    fn fits(&self, asked: &str, p: &Platform) -> Option<Vec<Found>> {
+        let hits = self.find(asked, p).ok()?;
         if hits.is_empty() {
-            hits = self.find(split_account(asked)?.0, p).ok()?;
+            return self.find(split_account(asked)?.0, p).ok();
         }
-        hits.into_iter().next()
+        Some(hits)
     }
 }
 

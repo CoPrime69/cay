@@ -1454,6 +1454,8 @@ pub struct ShellState {
     pub notif: NotifState,
     /// Seconds into the day.
     pub time: u32,
+    /// The icons there are, by what they are read from.
+    pub icons: Vec<(IconOf, Icon)>,
 }
 
 impl Default for ShellState {
@@ -1465,6 +1467,7 @@ impl Default for ShellState {
             integrity: Integrity::Medium,
             notif: NotifState::AcceptsNotifications,
             time: 0,
+            icons: Vec::new(),
         }
     }
 }
@@ -1515,6 +1518,13 @@ impl Shell for FakeShell {
         let args = crate::browser_args(profile, url).ok_or(PlatformError::Denied)?;
         self.log
             .act("open_in_browser", format!("{} {args}", browser.program()))
+    }
+
+    fn icon(&self, of: &IconOf, _: u32) -> Result<Icon> {
+        self.log.query("icon")?;
+        let s = self.state();
+        let found = s.icons.iter().find(|(from, _)| from == of);
+        found.map(|(_, i)| i.clone()).ok_or(PlatformError::NotFound)
     }
 }
 

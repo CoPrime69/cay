@@ -124,6 +124,8 @@ pub enum UiEvent {
     /// Show this card, or show it again if its id is already shown, armed anew.
     Card(Box<Card>),
     CardGone(CardId),
+    /// The icon of the app this card is about has been read.
+    Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
     Progress {
@@ -166,6 +168,7 @@ impl fmt::Debug for UiEvent {
             Self::Thinking { .. } => "Thinking",
             Self::Card(_) => "Card",
             Self::CardGone(_) => "CardGone",
+            Self::Icon(..) => "Icon",
             Self::Note(_) => "Note",
             Self::Progress { .. } => "Progress",
             Self::StepDone { .. } => "StepDone",
@@ -251,6 +254,8 @@ pub enum UiCommand {
     Stop,
     /// The island no longer needs focus: put it back where it was.
     ReleaseFocus,
+    /// The island has been hidden for minutes.
+    Dormant,
     Quit,
 }
 
@@ -284,6 +289,7 @@ impl fmt::Debug for UiCommand {
             Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
+            Self::Dormant => "Dormant",
             Self::Quit => "Quit",
         })
     }
@@ -331,6 +337,8 @@ enum Base {
 /// A card and when the user could first see it.
 struct Shown {
     card: Box<Card>,
+    /// Its app's icon, once read; until then it has a letter.
+    icon: Option<Icon>,
     /// `None` while it waits behind the text box or the listening island. Its first frame's time
     /// once that frame has been presented.
     shown_at: Option<Instant>,
@@ -468,13 +476,17 @@ impl Island {
                 self.note = None;
                 let shown = Shown {
                     card,
+                    icon: None,
                     shown_at: None,
                     framed: false,
                     held: HashSet::new(),
                     full_seen: false,
                 };
                 match self.cards.iter_mut().find(|c| c.card.id == id) {
-                    Some(c) => *c = shown,
+                    Some(c) => {
+                        let icon = c.icon.take();
+                        *c = Shown { icon, ..shown };
+                    }
                     None => self.cards.push(shown),
                 }
             }
@@ -491,6 +503,12 @@ impl Island {
                         c.shown_at = None;
                         c.framed = false;
                     }
+                }
+            }
+            // One for a card that has gone came too late.
+            UiEvent::Icon(id, icon) => {
+                if let Some(c) = self.cards.iter_mut().find(|c| c.card.id == id) {
+                    c.icon = Some(icon);
                 }
             }
             UiEvent::Note(line) => self.note = Some(line),
@@ -632,6 +650,7 @@ impl Island {
             IslandInput::Tray(TRAY_CLOUD) => out.push(Effect::Send(UiCommand::ToggleCloud)),
             IslandInput::Tray(TRAY_SETTINGS) => out.push(Effect::Send(UiCommand::OpenSettings)),
             IslandInput::Tray(_) => {}
+            IslandInput::Dormant => out.push(Effect::Send(UiCommand::Dormant)),
             // The Settings window is not the island's (`crate::ui`).
             IslandInput::Page(_) => {}
         }
@@ -1036,7 +1055,7 @@ impl Island {
                     .cards
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| card_view(i, &c.card))
+                    .map(|(i, c)| card_view(i, c))
                     .collect(),
                 note: self.note.clone(),
                 reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
@@ -1126,7 +1145,9 @@ fn capitalised(text: &str) -> String {
     }
 }
 
-fn card_view(index: usize, card: &Card) -> CardView {
+fn card_view(index: usize, shown: &Shown) -> CardView {
+    let card = &shown.card;
+    let letter = || Icon::Letter(card.title.0.chars().next().unwrap_or('?'));
     let body = match &card.body {
         CardBody::FullText(text) => text.0.clone(),
         CardBody::Preview(lines) => lines
@@ -1155,7 +1176,7 @@ fn card_view(index: usize, card: &Card) -> CardView {
     }
     CardView {
         number: card.number,
-        icon: Icon::Letter(card.title.0.chars().next().unwrap_or('?')),
+        icon: shown.icon.clone().unwrap_or_else(letter),
         title: card.title.0.clone(),
         body,
         options: options

@@ -9,7 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 
 use crate::error::{PlatformError, Result};
-use crate::island::{Meter, Scene};
+use crate::island::{Icon, Meter, Scene};
 use crate::lock::HeldLocks;
 use crate::page::Page;
 use crate::types::*;
@@ -388,6 +388,9 @@ pub trait Shell: Send + Sync {
     /// Opens an https address, or a new window with none, in one of a browser's profiles, named by its
     /// folder. `Denied` for a folder or an address [`browser_args`](crate::browser_args) refuses.
     fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()>;
+    /// An app's own icon, about `size` pixels a side; `NotFound` when it has none. It reads the disk, so
+    /// never call it on the UI thread.
+    fn icon(&self, of: &IconOf, size: u32) -> Result<Icon>;
 }
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.

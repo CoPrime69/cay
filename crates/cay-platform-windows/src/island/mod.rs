@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Meter, Mods, Overlay,
-    Page, PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon, View,
-    WindowId,
+    Anchor, Badge, CardView, ControlId, IslandHandler, IslandInput, Key, MenuItem, Meter, Mods,
+    Overlay, Page, PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon,
+    View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
@@ -632,6 +632,7 @@ impl UiLoop {
                 self.gfx = None;
                 self.text = None;
                 self.colors = None;
+                h.on_input(IslandInput::Dormant, now);
             }
             Raw::Timer(TIMER_FRAME) => self.animating = true,
             Raw::Timer(TIMER_POINTER) => {
@@ -1179,8 +1180,17 @@ fn kind_changed(a: &View, b: &View) -> bool {
     std::mem::discriminant(a) != std::mem::discriminant(b)
 }
 
+/// Whether the cards say something else. An icon that arrives late changes no words, so what the user
+/// is reading stays where it is.
 fn cards_changed(a: &View, b: &View) -> bool {
-    matches!((a, b), (View::Cards { cards: x, .. }, View::Cards { cards: y, .. }) if x != y)
+    let (View::Cards { cards: x, .. }, View::Cards { cards: y, .. }) = (a, b) else {
+        return false;
+    };
+    let same = |(x, y): (&CardView, &CardView)| {
+        let icon = y.icon.clone();
+        CardView { icon, ..x.clone() } == *y
+    };
+    x.len() != y.len() || !x.iter().zip(y).all(same)
 }
 
 fn mods() -> Mods {
@@ -1236,6 +1246,8 @@ fn key_of(vk: u16) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
+    use cay_platform::Icon;
+
     use super::*;
 
     #[test]
@@ -1244,6 +1256,27 @@ mod tests {
         let now = Instant::now() + Duration::from_secs(86_400);
         assert_eq!(time_of(1000, 1300, now), now - Duration::from_millis(300));
         assert_eq!(time_of(1300, 1300, now), now);
+    }
+
+    #[test]
+    fn a_late_icon_is_not_another_card() {
+        let cards = |title: &str, icon: Icon| View::Cards {
+            header: None,
+            cards: vec![CardView {
+                title: title.into(),
+                icon,
+                ..CardView::default()
+            }],
+            note: None,
+            reply_line: None,
+        };
+        let pixels = Icon::Pixels {
+            size: 1,
+            bgra: Arc::new([0; 4]),
+        };
+        let letter = cards("Open it", Icon::Letter('O'));
+        assert!(!cards_changed(&letter, &cards("Open it", pixels.clone())));
+        assert!(cards_changed(&letter, &cards("Close it", pixels)));
     }
 
     #[test]

@@ -193,6 +193,8 @@ pub enum IslandInput {
     Tray(u32),
     /// Cay's ordinary window reported something.
     Page(PageInput),
+    /// Hidden for long enough that the island gave its drawing device back.
+    Dormant,
 }
 
 // `Char`, a character key and `SetText` hold what the user typed.
@@ -222,6 +224,7 @@ impl fmt::Debug for IslandInput {
                 .finish(),
             Self::Tray(id) => f.debug_tuple("Tray").field(id).finish(),
             Self::Page(p) => f.debug_tuple("Page").field(p).finish(),
+            Self::Dormant => f.write_str("Dormant"),
         }
     }
 }

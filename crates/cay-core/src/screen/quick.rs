@@ -469,7 +469,8 @@ const KEYS: &[(&str, Key, Mods, When)] = &[
     ("alt f4", Key::F(4), ALT, When::Asks),
 ];
 
-pub(super) const BROWSERS: &[&str] = &[
+/// The browsers' program files, lower case and without `.exe`.
+pub const BROWSERS: &[&str] = &[
     "chrome",
     "msedge",
     "firefox",

@@ -9,6 +9,7 @@ mod chains;
 mod cues;
 mod donate;
 mod early;
+mod icons;
 mod memory;
 pub mod models;
 mod routines;
@@ -55,6 +56,7 @@ use self::agents::titled;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
 use self::early::{Ahead, Early};
+use self::icons::Icons;
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::{Job, Undo};
 use crate::agents::{Asked, Server, Stand};
@@ -227,6 +229,7 @@ pub struct Coord {
     agent_tasks: agents::Tasks,
     routines: routines::Routines,
     chains: Chains,
+    icons: Icons,
     /// The timing log, if it is on.
     timings: Option<PathBuf>,
     /// The outlines on the screen, and when they go.
@@ -370,6 +373,7 @@ impl Coord {
             agent_tasks: agents::Tasks::default(),
             routines: routines::Routines::new(w.data.as_deref()),
             chains: Chains::new(),
+            icons: Icons::default(),
             timings: w
                 .data
                 .as_deref()
@@ -708,6 +712,7 @@ impl Coord {
                     let _ = self.platform.windows.bring_forward(w);
                 }
             }
+            UiCommand::Dormant => self.icons.forget(),
             UiCommand::Quit => {
                 self.machine_step(Input::StopDown, now);
                 for id in [self.main_id.take(), self.stop_id.take(), self.esc_id.take()]
@@ -1507,8 +1512,9 @@ impl Coord {
         if self.cards.len() >= 2 {
             self.number_cards(now);
         } else {
-            self.tell(UiEvent::Card(Box::new(card)));
+            self.tell(UiEvent::Card(Box::new(card.clone())));
         }
+        self.find_icon(&card);
         self.sync_card_state(now);
         if new {
             self.needs_you(id, now);

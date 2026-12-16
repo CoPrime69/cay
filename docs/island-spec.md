@@ -124,10 +124,10 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
   glyph without the chevron.
 - **Card.** The island showing Question, Confirm, Progress, Done or Error. A long message scrolls in
   the card and never grows it past `island_height_max`.
-- **App icons.** Cards always show the app's icon. Cay keeps a local icon list on the PC, read from each
-  installed app at run time, and ships no brand logos. A website uses the site's own icon through the
-  extension, and anything without an icon gets a letter tile. A skill names its app; the island reads
-  the list.
+- **App icons.** Cards always show the app's icon. Cay reads it from the installed app at run time, keeps
+  the last 8 (est.) until the island is Dormant, and ships no brand logos. A website uses the site's own icon
+  through the extension, never the browser's, and anything without an icon gets a letter tile. A card opens
+  with its letter tile at once; the icon takes its place when it has been read.
 - **Chip row.** Below the island or card, or alone at the top of the screen when the island is hidden
   and tasks remain.
 - **Overlay badges.** Rounded squares of `badge` size, each with one symbol, in a separate

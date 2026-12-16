@@ -1450,10 +1450,16 @@ The island is built in three layers, so its look can change without touching wha
 - **Pointer.** `Overlay::point` sends Cay's own pointer, a layered click-through window, to where a click is about
   to land or an outline is. The caller only queues it. It asks for frames while it glides or fades, for one
   timer while it stays, and for nothing once its window is gone.
+- **App icons.** `coord::icons` works out a card's app: the one the command names, the channel a message goes
+  through, or the program of the window the step acts on. A thread of its own looks the name up in the app index
+  and has `Shell::icon` read the app's list entry, then its program file; a launcher's title has only its own
+  shortcut's icon. The card never waits: the icon follows it as `UiEvent::Icon`, which changes neither arming
+  nor what counts as read. The coordinator keeps the last 8 (est.) and drops them when the island
+  goes Dormant. Reading one took 40 to 950 ms on the laptop.
 - **Not here yet.** Task chips,
   folding or parking a card, the chat sub-state, the mic menu, "Show details", the overlay badges,
-  toasts, and hiding over a fullscreen game. A card's icon is its letter tile until the local icon
-  list lands. A focused control has no ring, so Tab and Space do nothing yet.
+  toasts, and hiding over a fullscreen game. A website's card has a letter tile until the extension
+  can give the site's icon. A focused control has no ring, so Tab and Space do nothing yet.
 
 ## 18. Coordinator
 

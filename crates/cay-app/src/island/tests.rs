@@ -1617,3 +1617,60 @@ proptest! {
         }
     }
 }
+
+// App icons.
+
+fn icons(v: &View) -> Vec<Icon> {
+    let View::Cards { cards, .. } = v else {
+        panic!("no cards: {v:?}");
+    };
+    cards.iter().map(|c| c.icon.clone()).collect()
+}
+
+#[test]
+fn a_card_shows_its_letter_until_the_icon_comes_and_stays_armed_and_read() {
+    let mut t = T::new();
+    let pixels = Icon::Pixels {
+        size: 1,
+        bgra: std::sync::Arc::new([9, 9, 9, 255]),
+    };
+    let out = t.ev(UiEvent::Card(send(1, t.now)));
+    assert!(icons(&shown(&out).unwrap().view) == [Icon::Letter('W')]);
+    let version = shown(&out).unwrap().version;
+    t.input(IslandInput::Viewed {
+        version,
+        at_end: true,
+    });
+    t.focus();
+    t.tick(ARM);
+    let out = t.ev(UiEvent::Icon(CardId(1), pixels.clone()));
+    assert!(icons(&shown(&out).unwrap().view) == [pixels.clone()]);
+    let out = t.key(Key::Enter);
+    let pressed = matches!(
+        commands(&out)[..],
+        [UiCommand::Press {
+            full_text_shown: true,
+            ..
+        }]
+    );
+    assert!(pressed, "{out:?}");
+    // Shown again, as with a number, it keeps the icon.
+    t.ev(UiEvent::Card(send(1, t.now)));
+    assert!(icons(&t.view()) == [pixels]);
+}
+
+#[test]
+fn an_icon_for_a_card_that_has_gone_changes_nothing() {
+    let mut t = T::new();
+    t.ev(UiEvent::Card(send(1, t.now)));
+    t.ev(UiEvent::CardGone(CardId(1)));
+    let out = t.ev(UiEvent::Icon(CardId(1), Icon::Letter('X')));
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_dormant_island_says_so() {
+    let mut t = T::new();
+    let out = t.input(IslandInput::Dormant);
+    assert_eq!(commands(&out), [&UiCommand::Dormant]);
+}

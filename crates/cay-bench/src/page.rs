@@ -25,8 +25,8 @@ use cay_core::screen::quick::{quick_manifests, quick_skills};
 use cay_core::screen::{ScreenStep, Screens};
 use cay_core::skills::SkillRegistry;
 use cay_platform::{
-    A11y, Browser, Clipboard, InstalledApp, Integrity, KnownFolder, NotifState, Platform,
-    PlatformError, Shell, WindowId, Windows, is_safe_url,
+    A11y, Browser, Clipboard, Icon, IconOf, InstalledApp, Integrity, KnownFolder, NotifState,
+    Platform, PlatformError, Shell, WindowId, Windows, is_safe_url,
 };
 use cay_platform_windows::{
     WinA11y, WinClipboard, WinInput, WinSecrets, WinWindows, set_dpi_aware, top_windows_of,
@@ -217,6 +217,9 @@ impl Shell for OwnShell {
     }
     fn open_in_browser(&self, _: Browser, _: &str, _: Option<&str>) -> Result<(), PlatformError> {
         Err(PlatformError::Denied)
+    }
+    fn icon(&self, of: &IconOf, size: u32) -> Result<Icon, PlatformError> {
+        self.rest.icon(of, size)
     }
 }
 
