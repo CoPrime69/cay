@@ -790,11 +790,21 @@ the offload line, spill detection and game detection are not here: they arrive a
   Srota switches speech to English only); a newly installed one is used from the next warming or
   game-mode load.
 
+### The prefix on the CPU
+
+On the test laptop's CPU the small router takes 37 s to read the trained prefix, so it does so once. The model
+thread then has the server save its cache (141 MB) to `slots\<hash>`, through `<hash>.part` so a half-written file
+never gets the name, and deletes any other file there. The hash covers the model, the build and the prefix. The next
+load restores it in 0.07 s; one the server refuses is read and saved again. Stopping a command doesn't stop the
+read. When a download ends, the models load at once, so the read is usually over before the first command.
+Nothing the user said is in the file. It has no pinned hash: it is data the server checks as it reads, and software
+that could change it already runs as you (threat B, section 17). On a GPU nothing is saved.
+
 ### Model files
 
 `cay-app::install` holds the pinned list and the layout of `%LOCALAPPDATA%\Cay` (`--data-dir` names
 another folder, by its full path): `models\<file>`, `llama\<cpu|cuda|vulkan>\llama-server.exe` and
-`slots\`. A model counts as there when its file has the pinned size, and a build when its `.pinned` marker
+`slots\` (below). A model counts as there when its file has the pinned size, and a build when its `.pinned` marker
 holds its zips' hashes; a file reaches its final name only after its hash passed. The folder is stat'ed
 again at each press and each command the rules miss, so a download finished while Cay runs counts at the
 next command. A component counts only with a build to run it on: the big router needs a GPU build, and

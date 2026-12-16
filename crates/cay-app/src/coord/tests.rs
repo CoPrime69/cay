@@ -1886,6 +1886,12 @@ fn cay_is_only_its_setup_until_the_models_arrive_and_the_user_finishes() {
         manifest.clone(),
     ));
     h.c.data = Some(root.clone());
+    let (tx, asks) = unbounded();
+    h.c.models = Some(Link {
+        tx,
+        rx: crossbeam_channel::never(),
+        thread: std::thread::spawn(|| {}),
+    });
     let wait = |h: &mut H| loop {
         let d = h.c.fetched.recv_timeout(WAIT).unwrap();
         h.c.on_fetched(d.clone());
@@ -1914,8 +1920,11 @@ fn cay_is_only_its_setup_until_the_models_arrive_and_the_user_finishes() {
     h.ui(UiCommand::Download(None));
     assert!(matches!(wait(&mut h), Download::Failed(_)));
     assert_eq!(saved(), Some(false));
+    assert!(asks.is_empty());
     h.ui(UiCommand::Download(None));
     assert_eq!(wait(&mut h), Download::Done);
+    // They load at once, so the first command doesn't wait for that.
+    assert!(matches!(asks.try_recv(), Ok(ToModels::Press)));
     assert_eq!(h.settings().unwrap().setup.as_ref().unwrap().needed, 0);
 
     h.ui(UiCommand::FinishSetup { autostart: true });

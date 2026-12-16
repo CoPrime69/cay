@@ -30,6 +30,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   you or stopped. `sounds = "safety"` in `settings.toml` keeps only the last two, `"none"` mutes them all.
 - Cay works out a command while you pause, so it acts about 0.6 s sooner on the test laptop. Nothing happens until you have
   finished ([benchmarks](docs/benchmarks.md)).
+- Speech works without a graphics card, or while something else is using it, only slower.
 - "I speak only English to Cay", a switch in the tray: fewer mistakes if you never mix in Hindi.
 - Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
