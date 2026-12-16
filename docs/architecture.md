@@ -1471,8 +1471,7 @@ The island is built in three layers, so its look can change without touching wha
 - **Not here yet.** Task chips,
   folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip's "game mode" and "this isn't a game". A website's card has a letter tile until the extension
-  can give the site's icon. F6 waits for the chip row. An Error card takes the keyboard only after a click into it, so a
-  keyboard-only user reaches its details through a screen reader.
+  can give the site's icon. F6 waits for the chip row.
 
 ## 18. Coordinator
 
