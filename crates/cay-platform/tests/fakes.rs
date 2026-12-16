@@ -315,6 +315,7 @@ fn overlay_captures_the_shown_scene_until_hidden() {
         view: View::Thinking {
             transcript: "mirror".into(),
         },
+        ..Scene::default()
     };
     p.overlay.show(Anchor::Primary, scene.clone()).unwrap();
     assert_eq!(f.overlay.state().shown, Some((Anchor::Primary, scene)));
