@@ -73,9 +73,14 @@ impl Coord {
         if so_far.over || so_far.asked.is_some() || samples.len() < so_far.next {
             return;
         }
-        // A quarter more each time, so a long command costs a few times its length and not its square.
-        let step = if self.cloud { CLOUD_STEP } else { STEP };
-        let next = samples.len() + step.max(samples.len() / 4);
+        // For OpenAI a quarter more each time, so a long command costs a few times its length and not its
+        // square.
+        let step = if self.cloud {
+            CLOUD_STEP.max(samples.len() / 4)
+        } else {
+            STEP
+        };
+        let next = samples.len() + step;
         let asked = self.ask_to_hear(samples, Stage::SoFar);
         let so_far = self.so_far_of(utt);
         (so_far.asked, so_far.next) = (asked, next);

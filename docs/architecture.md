@@ -874,8 +874,7 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   ends with only quiet since that pause. If the speaker goes on, or stops Cay, both are dropped; if
   either failed, it is asked for again. On a PC where Srota runs on the CPU the decode waits for the end.
 - **Words so far.** While someone speaks, the capture thread sends the audio so far every 25 frames, 500 ms,
-  and `coord/so_far.rs` has it decoded again, one decode at a time, each with at least 500 ms more audio
-  than the last, or a quarter more once that is longer. A word is settled once two decodes in a row agree on
+  and `coord/so_far.rs` has it decoded again, one decode at a time. A word is settled once two decodes in a row agree on
   it and on every word before it, capitals and punctuation aside; at a pause every word is. `Coord::heard_so_far`
   is told at each pause and whenever the settled count changes, and a count that falls means a settled word
   now reads differently. The command's own words are decoded at the end as ever. Srota does this only once
@@ -887,8 +886,8 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
   model thread then gives the audio to `crate::cloud` instead of Srota, while they speak and at the pause as
-  well, on a thread of its own outside the GPU queue. Words so far go at least a second of audio apart, since
-  OpenAI bills all of it each time; one that fails is not said, and that press asks for no more. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
+  well, on a thread of its own outside the GPU queue. Words so far go a second of audio apart, or a quarter of
+  it once that is longer, since OpenAI bills all of it each time; one that fails is not said, and that press asks for no more. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
   gives up after 6 s (est.). A missing or refused key, or an empty account, turns the switch off; any failure
   hands the same audio to Srota, and the command's last line says why. `speech::names` then puts app names
   and command words written in Devanagari back into English, the speech worker romanises what is left, and
