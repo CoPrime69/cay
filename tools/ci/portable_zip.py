@@ -54,7 +54,9 @@ def find_runtime():
     """The newest x64 runtime Visual Studio has for putting beside a program."""
     vswhere = Path(os.environ["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe")
     args = [vswhere, "-products", "*", "-find", r"VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140_1.dll"]
-    found = subprocess.run(args, check=True, capture_output=True, text=True).stdout.split("\n")
+    found = []
+    if vswhere.is_file():
+        found = subprocess.run(args, check=True, capture_output=True, text=True).stdout.split("\n")
     folders = [Path(f.strip()).parent for f in found if f.strip()]
     if not folders:
         sys.exit("portable_zip: Visual Studio's C++ runtime isn't here; install its C++ build tools")
