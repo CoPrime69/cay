@@ -33,12 +33,12 @@ rules miss, in place of the router model, and these hold:
   start of the whole page and not only the part on show; and the steps done so far, with the names of what they
   acted on. The check at the end sends the same with the planner's summary.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
-  more digits, spaces and hyphens between them included, are masked. Cay adds nothing from its memory, the
+  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
   user's files or contacts. If the window worked in shows some of those, they are part of its text.
 - **Where it may go.** The places to open first are asked for from the user's words alone, before any screen is
   shown to the model. After that only those can be opened, or ones the goal names. So a page can't choose an
-  address, and nothing a page says can be put in one. One part is loose: of a host the goal names, the ending
-  (`.com`, `.org`) need not be in the goal. A link on the page still leads where the page says.
+  address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on
+  the page still leads where the page says.
 - **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
   apps and pages. Each click, key and typed text gets the class and the card it would get from any other
   command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.

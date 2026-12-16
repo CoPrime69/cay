@@ -31,7 +31,7 @@ use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
 use cay_skill_api::text::UserText;
 
 use crate::perception::{
-    ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead, name_rank,
+    ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead, content_rect, name_rank,
 };
 
 pub use send::{ScreenSend, send_manifest};
@@ -187,25 +187,30 @@ impl Screens {
         };
         let mut raw = tree()?;
         let woken = self.with(ctx.task, |s| std::mem::replace(&mut s.woken, true));
-        if !woken && !raw.iter().any(|e| e.role == "document") {
+        let wide = self.with(ctx.task, |s| s.wide);
+        let page_up = |raw: &[cay_platform::Element]| content_rect(raw).is_some();
+        // A step may have just opened a page, so a planner's read waits for one every time.
+        if (!woken || wide) && !page_up(&raw) {
             let until = Instant::now() + PAGE_WAIT;
             let browser = quick::in_browser(ctx, window);
             loop {
                 sleep(WAKE_WAIT);
                 raw = tree()?;
-                let there = raw.iter().any(|e| e.role == "document");
-                if there || !browser || Instant::now() >= until || ctx.cancel.is_cancelled() {
+                if page_up(&raw) || !browser || Instant::now() >= until || ctx.cancel.is_cancelled()
+                {
                     break;
                 }
+            }
+            // Still loading: what is left is the browser's own tabs and buttons, which no goal is about.
+            if wide && browser && !page_up(&raw) {
+                raw.clear();
             }
         }
         let title = p.windows.title(window).unwrap_or_default();
         let title = PageText::new(title);
         Ok(match self.with(ctx.task, |s| s.want.clone()) {
             Some(want) => ScreenRead::from_uia_by(window, title, raw, |e| want.rank(e)),
-            None if self.with(ctx.task, |s| s.wide) => {
-                ScreenRead::from_uia_wide(window, title, raw)
-            }
+            None if wide => ScreenRead::from_uia_wide(window, title, raw),
             None => ScreenRead::from_uia(window, title, raw),
         })
     }

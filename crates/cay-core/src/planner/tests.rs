@@ -209,6 +209,27 @@ fn a_screen_with_a_password_box_is_never_sent() {
 }
 
 #[test]
+fn a_browsers_own_buttons_are_not_listed_while_a_page_loads() {
+    let planner = Scripted::new(&["here", "wait", "ask \"what?\""]);
+    let app = App {
+        asleep_reads: 14,
+        ..links(&["Bills"])
+    };
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    let plan = goal("tell me the bill");
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    let asked = planner.asked();
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
 fn a_planner_that_cannot_answer_says_why() {
     let planner = Scripted::default();
     let (r, ..) = run("do it", links(&[]), &planner, &planner);
@@ -236,6 +257,27 @@ fn typed_text_is_the_users_only_when_they_said_it() {
         ArgProvenance::Transcript(t.span(2, 5).unwrap())
     );
     assert_eq!(prov("see you at six"), ArgProvenance::Page);
+}
+
+#[test]
+fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
+    for (text, cards) in [("blue shoes", 0), ("42 rupees", 1)] {
+        let app = || {
+            let mut search = element(K_EXTRA, "textbox", "Search", (20, 100, 200, 30));
+            search.focused = true;
+            App {
+                extra: vec![search],
+                ..App::default()
+            }
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("look for blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], "Search");
+        let typed = format!("type {n} \"{text}\"");
+        let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
+        let (r, ..) = run("look for blue shoes", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), cards, "{text}: {:?}", r.titles);
+    }
 }
 
 #[test]

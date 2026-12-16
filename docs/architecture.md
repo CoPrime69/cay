@@ -1182,10 +1182,10 @@ decides nothing here.
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
   and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
-  only a link, tab, menu or scrollbar with a name the tables can read, and Enter in a search box,
-  run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  only a link, tab, menu or scrollbar with a name the tables can read, and Enter or the user's own words in
+  a search box, run without asking, and a verb still raises them. Every other role, a menu's items included, waits
   on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
-  So does a name the tables cannot read (empty, or not ASCII with no verb). The re-check before
+  So does a name the tables cannot read (empty, or with letters that are not ASCII and no verb). The re-check before
   acting compares the element, so a label changed after the look shows again or is handed back.
   **What this cannot see:** page text only ever matches a table, so it cannot lower a class, but a
   page can label a link "Projects", or use a language the tables lack, and have it send. The first
@@ -1314,8 +1314,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   shown whole.
 - **The opening.** The first question holds the user's words and no screen. Its answer names up to six places to open,
   or says the goal is about the window in front. Later an "open" or a "search" must be one of those, or be made of
-  words in the goal. Of a bare host every part but its ending has to be there; an address with a path must be in the
-  goal whole. An app name no app here has is tried as a site.
+  words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site.
 - **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
   numbers for ids and what each box holds. With it go the title, up to 6,000 characters (est.) of text, every step done
   and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the

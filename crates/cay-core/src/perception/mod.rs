@@ -430,7 +430,7 @@ fn names_search(name: &str) -> bool {
 
 /// The page's box in a browser, whose own tabs and toolbars are not the app being worked: the largest
 /// document. `None` means the whole window is the app.
-fn content_rect(raw: &[Element]) -> Option<Rect> {
+pub(crate) fn content_rect(raw: &[Element]) -> Option<Rect> {
     raw.iter()
         .filter(|e| e.role == "document" && has_box(e.rect))
         .max_by_key(|e| i64::from(e.rect.w) * i64::from(e.rect.h))

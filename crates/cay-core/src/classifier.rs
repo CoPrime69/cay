@@ -197,7 +197,7 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         None
     };
     let role = el.role.to_lowercase();
-    let readable = !words.is_empty() && el.name.is_ascii();
+    let readable = !words.is_empty() && el.name.chars().all(plain);
     let by_role = if readable && NAVIGATION_ROLES.contains(&role.as_str()) {
         ActionClass::Navigate
     } else {
@@ -221,6 +221,16 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         Some(_) => ActionClass::Navigate,
     };
     raise(verb.unwrap_or(by_role), by_form)
+}
+
+/// A character that can hide no word from the tables: ASCII, a space, or a label's usual punctuation.
+/// Letters of other scripts can, and so can characters with no width.
+fn plain(c: char) -> bool {
+    let punctuation = matches!(
+        c,
+        '\u{2010}'..='\u{2027}' | '·' | '«' | '»' | '©' | '®' | '™' | '₹' | '€' | '£'
+    );
+    c.is_ascii() || matches!(c, '\u{a0}' | '\u{2009}' | '\u{202f}') || punctuation
 }
 
 /// The name's words: lowercase, no punctuation, "SendMessage" and "Buy1" apart as said in a label, and
@@ -286,6 +296,23 @@ mod tests {
         secret_field: false,
         enter_lands_in: None,
     };
+
+    #[test]
+    fn a_links_usual_punctuation_needs_no_card_and_hides_no_verb() {
+        let link = |name: &str| classify(&el("link", name), None);
+        for name in [
+            "338\u{a0}comments",
+            "Don\u{2019}t panic \u{2014} part 2\u{2026}",
+            "Under ₹500",
+        ] {
+            assert_eq!(link(name), C::Navigate, "{name}");
+        }
+        assert_eq!(link("Buy\u{a0}now"), C::Forbidden);
+        assert_eq!(link("Delete\u{2026}"), C::Destructive);
+        for name in ["S\u{200b}end", "Ѕend", "भेजो जी"] {
+            assert_ne!(link(name), C::Navigate, "{name}");
+        }
+    }
 
     #[test]
     fn every_verb_gets_its_class() {

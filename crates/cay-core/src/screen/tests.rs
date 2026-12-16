@@ -784,13 +784,16 @@ fn one_change_resets_the_stuck_count() {
 }
 
 #[test]
-fn it_stops_at_fifteen_steps_and_lists_them() {
+fn it_stops_at_the_step_limit_and_lists_them() {
     let app = changes_on_click(with_button("link", "Settings"));
     let plan = vec![("click", "Settings"); 40];
     let mut c = ByName(plan.into_iter().collect(), 0);
     let (r, s, _) = run_loop(&goal(), Setup::new(app), &mut c);
-    assert_eq!(s.with(|a| a.invoked.len()), 15);
-    assert_eq!(r.did.len(), 15);
+    assert_eq!(
+        s.with(|a| a.invoked.len()),
+        crate::sched::LOOP_STEP_LIMIT as usize
+    );
+    assert_eq!(r.did.len(), crate::sched::LOOP_STEP_LIMIT as usize);
     assert!(r.asked[0].contains("got this far"), "{:?}", r.asked);
 }
 
