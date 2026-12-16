@@ -1,0 +1,15 @@
+id          = "memory.learning"
+short       = "0"
+taught      = false
+summary     = "Turn learning from what the user does on or off"
+examples    = ["stop learning"]
+route       = "skill"
+side_effect = "local_write"
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+state = { kind = "enum", description = "on or off", values = ["on", "off"] }
+
+[verify]
+kind = "custom"

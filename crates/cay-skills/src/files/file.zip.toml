@@ -1,0 +1,18 @@
+# The general zip: `fs.zip`, which the model router knows, is the same skill without `within`.
+id          = "file.zip"
+short       = "0"
+taught      = false
+summary     = "Zip files or folders"
+examples    = ["zip the src folder in project A"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 300000
+languages   = ["en", "hi-Latn"]
+
+[args]
+what   = { kind = "name", description = "the files or folders" }
+within = { kind = "name", description = "the folder they are in", optional = true }
+
+[verify]
+kind = "custom"

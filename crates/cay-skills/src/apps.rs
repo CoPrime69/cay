@@ -158,7 +158,13 @@ fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
             .find(|(row, _, _, negative)| row == id && !negative)
             .map(|(_, _, target, _)| target)
             .ok_or_else(|| fail(format!("I don't know which app {shown} is."))),
-        ArgValue::Text(t) => Ok(t.clone()),
+        // "launch editor", where the user said what "editor" is.
+        ArgValue::Text(t) => Ok(ctx
+            .memory
+            .aliases("app")
+            .into_iter()
+            .find(|(_, spoken, _, negative)| !negative && spoken.to_lowercase() == t.to_lowercase())
+            .map_or_else(|| t.clone(), |(_, _, target, _)| target)),
         _ => Err(fail("Which app should I open?".into())),
     }
 }
@@ -181,6 +187,15 @@ fn matching(all: &[Found], wanted: &str) -> Vec<Found> {
         .filter(|a| names::holds(a.name(), wanted) && (removes(wanted) || !removes(a.name())))
         .cloned()
         .collect()
+}
+
+/// The one installed app these words name, by the name Windows has for it.
+pub(crate) fn only(name: &str, ctx: &Ctx) -> Result<Option<String>, SkillError> {
+    let apps = Catalogue::read(ctx.platform)?;
+    Ok(match &matching(&apps, name)[..] {
+        [one] => Some(one.name().to_string()),
+        _ => None,
+    })
 }
 
 /// "Hades on my work account" is a name, then which account or launcher. `None` when it says no such

@@ -836,6 +836,7 @@ fn spec(kind: ArgKind) -> ArgSpec {
 /// One plain send skill, short `x`, with these arguments.
 fn one_skill(args: Vec<(&str, ArgSpec)>, drafts: bool) -> ManifestSet {
     let m = Manifest {
+        taught: true,
         id: SkillId("demo.x".into()),
         short: 'x',
         summary: "a demo".into(),

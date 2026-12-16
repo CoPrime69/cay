@@ -12,6 +12,8 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
+use crate::files::find::{folder, projects_folder, said};
+
 /// `name (2)` to `name (LAST_SUFFIX)` are tried before giving up, so the rename loop always ends.
 const LAST_SUFFIX: u32 = 999;
 
@@ -19,42 +21,51 @@ const LAST_SUFFIX: u32 = 999;
 /// so nothing that exists is touched and a stopped run leaves nothing under the real name.
 pub struct Mkdir;
 
-fn fail(text: String) -> SkillError {
+pub(crate) fn fail(text: String) -> SkillError {
     SkillError::Precondition(UserText(text))
 }
 
-fn name_arg(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
+/// The new folder's name and the folder it goes in: the one the user gave, or named after "in"
+/// ("notes in Downloads"), else where projects go, else the Desktop.
+fn place(args: &Args, ctx: &Ctx) -> Result<(String, PathBuf), SkillError> {
     let raw = args.text("name").unwrap_or_default();
-    ctx.platform
-        .files
-        .clean_name(raw)
-        .ok_or_else(|| fail(format!("\"{raw}\" can't be a folder name.")))
+    let clean = |raw: &str| {
+        let named = ctx.platform.files.clean_name(raw);
+        named.ok_or_else(|| fail(format!("\"{raw}\" can't be a folder name.")))
+    };
+    if args.get("parent").is_some() {
+        return Ok((clean(raw)?, parent(args, ctx)?));
+    }
+    for joint in [" inside ", " in ", " on "] {
+        if let Some((name, place)) = raw.rsplit_once(joint)
+            && let Ok(dir) = folder(place, None, ctx)
+        {
+            return Ok((clean(name)?, dir));
+        }
+    }
+    let dir = match projects_folder(ctx) {
+        Some(p) => p,
+        None => ctx.platform.shell.known_folder(KnownFolder::Desktop)?,
+    };
+    Ok((clean(raw)?, dir))
 }
 
-/// The folder asked for, else the saved projects folder, else the Desktop.
+/// The folder the `parent` argument names.
 fn parent(args: &Args, ctx: &Ctx) -> Result<PathBuf, SkillError> {
-    let Some(arg) = args.get("parent") else {
-        return match ctx.memory.place("projects", None) {
-            Some(p) => Ok(p.into()),
-            None => Ok(ctx.platform.shell.known_folder(KnownFolder::Desktop)?),
-        };
-    };
-    // Only the user names where a folder goes; a page or an earlier line's output never does.
-    if !args.provenance_ok_for_send("parent") {
-        return Err(fail("I can only use a folder you named.".into()));
-    }
-    match arg.value() {
-        ArgValue::Alias(id, shown) => ctx
+    if let Some(ArgValue::Alias(id, shown)) = args.get("parent").map(|a| a.value()) {
+        return ctx
             .memory
             .aliases("folder")
             .into_iter()
             .find(|(row, _, _, negative)| row == id && !negative)
             .map(|(_, _, target, _)| target.into())
-            .ok_or_else(|| fail(format!("I don't know where {shown} is."))),
-        ArgValue::Text(t) if Path::new(t).is_absolute() => Ok(t.into()),
-        ArgValue::Text(t) => Err(fail(format!("I don't know where {t} is."))),
-        _ => Err(fail("I can only use a folder you named.".into())),
+            .ok_or_else(|| fail(format!("I don't know where {shown} is.")));
     }
+    let text = said(args, "parent")?.unwrap_or_default();
+    if Path::new(text).is_absolute() {
+        return Ok(text.into());
+    }
+    folder(text, None, ctx)
 }
 
 /// A parent that is gone (a disconnected drive) is the user's to fix, so it gets a sentence.
@@ -69,7 +80,7 @@ fn parent_ready(parent: &Path, ctx: &Ctx) -> Result<(), SkillError> {
     }
 }
 
-fn numbered(name: &str, n: u32) -> String {
+pub(crate) fn numbered(name: &str, n: u32) -> String {
     if n == 1 {
         name.to_string()
     } else {
@@ -84,8 +95,7 @@ impl Skill for Mkdir {
     }
 
     fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
-        name_arg(args, ctx)?;
-        parent_ready(&parent(args, ctx)?, ctx)?;
+        parent_ready(&place(args, ctx)?.1, ctx)?;
         Ok(Precheck {
             target: None,
             ok: true,
@@ -98,12 +108,12 @@ impl Skill for Mkdir {
     }
 
     fn preview(&self, args: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
-        let name = name_arg(args, ctx)?;
+        let (name, parent) = place(args, ctx)?;
         Ok(Preview {
             title: UserText(format!("Create {name}")),
             lines: vec![PreviewLine::Kv(
                 "Folder".into(),
-                parent(args, ctx)?.join(&name).display().to_string(),
+                parent.join(&name).display().to_string(),
             )],
             full_text: None,
             target: None,
@@ -112,8 +122,7 @@ impl Skill for Mkdir {
     }
 
     fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
-        let name = name_arg(args, ctx)?;
-        let parent = parent(args, ctx)?;
+        let (name, parent) = place(args, ctx)?;
         let files = &ctx.platform.files;
         let staging = parent.join(format!(".{name}{STAGING_SUFFIX}"));
         if ctx.cancel.is_cancelled() {

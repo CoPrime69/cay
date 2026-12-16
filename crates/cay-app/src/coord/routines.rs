@@ -147,6 +147,7 @@ impl Coord {
             &self.aliases,
             &Context::default(),
         );
+        let found = self.without_model(text, found, false);
         match found {
             L0Result::Plan(plan) => {
                 let target = self.window_now();

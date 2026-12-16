@@ -51,6 +51,8 @@ pub enum TaskEvent {
         task: TaskId,
         line: usize,
         verified: Verified,
+        /// The step's own summary.
+        said: UserText,
     },
     /// What the step left to undo. `offer`: show Undo for 30 s.
     Undo {
@@ -386,6 +388,7 @@ impl Executor<'_> {
             task: run.id,
             line: i,
             verified,
+            said: outcome.summary,
         });
         self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
         prov.record_output(i, m);
