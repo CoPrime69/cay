@@ -286,6 +286,7 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
     let a = h.start();
     a.says("my thesis folder is documents/uni/final").unwrap();
     a.says("remember that I like window seats").unwrap();
+    a.says("remember that my class starts at 9 am").unwrap();
     a.says("when I say editor I mean visual studio code")
         .unwrap();
     a.says("my projects folder is downloads/work").unwrap();
@@ -294,6 +295,7 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
     drop(a);
 
     let a = h.start();
+    a.says("launch editor").unwrap();
     a.says("open editor").unwrap();
     assert_eq!(
         a.f.shell.log.calls().last().unwrap(),
@@ -305,6 +307,7 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
     for part in [
         "thesis folder",
         "window seats",
+        "class starts at 9 am",
         "Visual Studio Code",
         "projects folder",
     ] {

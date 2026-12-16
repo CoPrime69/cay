@@ -1,36 +1,140 @@
 //! App skills.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cay_platform::InstalledApp;
-use cay_skill_api::args::{ArgProvenance, ArgValue, Args};
+use cay_platform::{InstalledApp, LauncherAccount, Platform, PlatformError, ProcInfo, Title};
+use cay_skill_api::args::{ArgProvenance, ArgValue, Args, PICKED};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::lock::Lock;
 use cay_skill_api::manifest::Manifest;
 use cay_skill_api::skill::{
-    Ctx, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError, UndoRecord, Verified,
+    Choice, ChoiceOption, Ctx, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError,
+    UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
+
+use crate::names;
 
 /// How often `verify` looks at the process list.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// Opens an installed app. The name is only ever looked up in the installed list, so no text can
-/// become a path, a URL or a command. The list is kept and read again only when a name misses it, so
-/// the re-read under the `input` lock is quick.
+/// One thing that can be opened: an entry of the system's app list, or a title a launcher installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    App(InstalledApp),
+    Title(Title),
+}
+
+impl Found {
+    pub fn name(&self) -> &str {
+        match self {
+            Found::App(a) => &a.name,
+            Found::Title(t) => &t.name,
+        }
+    }
+
+    /// Whether this process is it running.
+    pub fn runs_as(&self, p: &ProcInfo) -> bool {
+        match self {
+            Found::App(InstalledApp { exe: Some(exe), .. }) => {
+                p.exe.as_os_str().eq_ignore_ascii_case(exe.as_os_str())
+            }
+            // The OS gave no path. "Google Chrome" runs as chrome.exe and is listed as "Chrome".
+            Found::App(app) => p.exe.file_stem().is_some_and(|s| {
+                let (stem, name) = (s.to_string_lossy().to_lowercase(), app.name.to_lowercase());
+                stem == name
+                    || stem == app.id.to_lowercase()
+                    || name.split_whitespace().any(|word| word == stem)
+            }),
+            // A launcher that gave no folder still names the one it made after the title.
+            Found::Title(t) if t.folder.as_os_str().is_empty() => {
+                p.exe.parent().is_some_and(|dir| {
+                    dir.components().any(|c| {
+                        let part = c.as_os_str().to_string_lossy();
+                        part.contains(' ') && names::holds(&t.name, &part)
+                    })
+                })
+            }
+            Found::Title(t) => inside(&p.exe, &t.folder),
+        }
+    }
+}
+
+/// Whether `exe` is under `folder`, in any case.
+pub fn inside(exe: &Path, folder: &Path) -> bool {
+    let mut parts = exe.components();
+    let mut any = false;
+    folder.components().all(|f| {
+        any = true;
+        parts
+            .next()
+            .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(f.as_os_str()))
+    }) && any
+}
+
+/// Everything that can be opened on this PC, by name. It is kept, and read again only when a name
+/// misses it.
+#[derive(Default)]
+pub struct Catalogue {
+    all: Mutex<Option<Vec<Found>>>,
+}
+
+impl Catalogue {
+    fn read(p: &Platform) -> Result<Vec<Found>, PlatformError> {
+        // A launcher that fails leaves the system's own list.
+        let titles = p.launchers.titles().unwrap_or_default();
+        let mut apps = p.shell.installed_apps()?;
+        // A game's shortcut opens the same title with no say in the account.
+        apps.retain(|a| !titles.iter().any(|t| names::same(&t.name, &a.name)));
+        let titles = titles.into_iter().map(Found::Title);
+        Ok(apps.into_iter().map(Found::App).chain(titles).collect())
+    }
+
+    /// Everything the name fits.
+    pub fn find(&self, name: &str, p: &Platform) -> Result<Vec<Found>, PlatformError> {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let hits = matching(all.as_deref().unwrap_or_default(), name);
+        if !hits.is_empty() {
+            return Ok(hits);
+        }
+        let fresh = all.insert(Self::read(p)?);
+        Ok(matching(fresh, name))
+    }
+}
+
+impl Catalogue {
+    /// The one thing a launch of these words opened, once any question was answered.
+    pub fn opened(&self, asked: &str, p: &Platform) -> Option<Found> {
+        let mut hits = self.find(asked, p).ok()?;
+        if hits.is_empty() {
+            hits = self.find(split_account(asked)?.0, p).ok()?;
+        }
+        hits.into_iter().next()
+    }
+}
+
+/// Opens an installed app or game, on the account asked for where its launcher has several. The name is
+/// only ever looked up in the installed lists, so no text can become a path, a URL or a command.
 #[derive(Default)]
 pub struct Launch {
-    apps: Mutex<Option<Vec<InstalledApp>>>,
+    apps: Arc<Catalogue>,
+}
+
+impl Launch {
+    pub fn new(apps: Arc<Catalogue>) -> Launch {
+        Launch { apps }
+    }
 }
 
 fn fail(text: String) -> SkillError {
     SkillError::Precondition(UserText(text))
 }
 
-/// The name asked for, if the user gave it: their words, an alias, a fact or their own trigger. A
-/// page, a list or an earlier line's output never chooses what opens.
+/// The name asked for, if the user gave it: their words, an alias, a fact, their own trigger or their
+/// pick. A page, a list or an earlier line's output never chooses what opens.
 fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
     let arg = args
         .get("app")
@@ -41,6 +145,7 @@ fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
         | ArgProvenance::Memory { .. }
         | ArgProvenance::Manifest
         | ArgProvenance::Trigger(_) => {}
+        ArgProvenance::AppList { list } if **list == *PICKED => {}
         ArgProvenance::Ref { .. } | ArgProvenance::Page | ArgProvenance::AppList { .. } => {
             return Err(fail("I can only open an app you named.".into()));
         }
@@ -53,84 +158,194 @@ fn wanted(args: &Args, ctx: &Ctx) -> Result<String, SkillError> {
             .find(|(row, _, _, negative)| row == id && !negative)
             .map(|(_, _, target, _)| target)
             .ok_or_else(|| fail(format!("I don't know which app {shown} is."))),
-        ArgValue::Text(t) => Ok(t.clone()),
+        // "launch editor", where the user said what "editor" is.
+        ArgValue::Text(t) => Ok(ctx
+            .memory
+            .aliases("app")
+            .into_iter()
+            .find(|(_, spoken, _, negative)| !negative && spoken.to_lowercase() == t.to_lowercase())
+            .map_or_else(|| t.clone(), |(_, _, target, _)| target)),
         _ => Err(fail("Which app should I open?".into())),
     }
 }
 
-/// Exact name first, then a name holding every word asked for as a whole word. An uninstaller in the
-/// list opens only when its own word is asked for, since a launch shows no card.
-fn matching<'a>(apps: &'a [InstalledApp], wanted: &str) -> Vec<&'a InstalledApp> {
+/// Exact name first, then a name holding every word asked for. An uninstaller in the list opens only
+/// when its own word is asked for, since a launch shows no card.
+fn matching(all: &[Found], wanted: &str) -> Vec<Found> {
     let lower = wanted.to_lowercase();
-    let exact: Vec<&InstalledApp> = apps
-        .iter()
-        .filter(|a| a.name.to_lowercase() == lower)
-        .collect();
-    if !exact.is_empty() {
-        return exact;
+    let tries: [&dyn Fn(&str) -> bool; 2] = [&|name| name.to_lowercase() == lower, &|name| {
+        names::same(name, wanted)
+    }];
+    for exact in tries {
+        let hits: Vec<Found> = all.iter().filter(|a| exact(a.name())).cloned().collect();
+        if !hits.is_empty() {
+            return hits;
+        }
     }
-    let asked: Vec<&str> = lower.split_whitespace().collect();
-    if asked.is_empty() {
-        return Vec::new();
-    }
-    apps.iter()
-        .filter(|a| {
-            let name = a.name.to_lowercase();
-            let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
-            let removes = words.contains(&"uninstall") && !asked.contains(&"uninstall");
-            !removes && asked.iter().all(|w| words.contains(w))
-        })
+    let removes = |name: &str| names::holds(name, "uninstall");
+    all.iter()
+        .filter(|a| names::holds(a.name(), wanted) && (removes(wanted) || !removes(a.name())))
+        .cloned()
         .collect()
 }
 
 /// The one installed app these words name, by the name Windows has for it.
 pub(crate) fn only(name: &str, ctx: &Ctx) -> Result<Option<String>, SkillError> {
-    let apps = ctx.platform.shell.installed_apps()?;
-    Ok(match matching(&apps, name)[..] {
-        [one] => Some(one.name.clone()),
+    let apps = Catalogue::read(ctx.platform)?;
+    Ok(match &matching(&apps, name)[..] {
+        [one] => Some(one.name().to_string()),
         _ => None,
     })
 }
 
+/// "Hades on my work account" is a name, then which account or launcher. `None` when it says no such
+/// thing.
+fn split_account(asked: &str) -> Option<(&str, &str)> {
+    const BETWEEN: [&str; 6] = [" but not ", " not ", " on ", " with ", " using ", " from "];
+    let lower = asked.to_lowercase();
+    if lower.len() != asked.len() {
+        return None;
+    }
+    let (at, word) = BETWEEN
+        .iter()
+        .filter_map(|w| Some((lower.find(w)?, w)))
+        .min_by_key(|(at, _)| *at)?;
+    // "not" is part of what it says about the account.
+    let keep = if word.contains("not") {
+        word.len() - 4
+    } else {
+        word.len()
+    };
+    Some((asked[..at].trim(), asked[at + keep..].trim()))
+}
+
+fn shown(a: &LauncherAccount) -> String {
+    a.names.first().cloned().unwrap_or_default()
+}
+
+/// What to open, and the account to open it on where its launcher has several.
+struct Picked {
+    found: Found,
+    account: Option<LauncherAccount>,
+}
+
 impl Launch {
-    fn find(&self, args: &Args, ctx: &Ctx) -> Result<InstalledApp, SkillError> {
-        let name = wanted(args, ctx)?;
-        let mut cached = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
-        let needs_read = cached
-            .as_ref()
-            .is_none_or(|list| matching(list, &name).is_empty());
-        if needs_read {
-            *cached = Some(ctx.platform.shell.installed_apps()?);
-        }
-        let list = cached.as_deref().unwrap_or_default();
-        match matching(list, &name)[..] {
-            [one] => Ok(one.clone()),
-            [] => Err(fail(format!("I can't find an app called {name}."))),
-            ref many => {
-                let names: Vec<&str> = many.iter().map(|a| a.name.as_str()).collect();
-                Err(fail(format!("Which one: {}?", names.join(", "))))
+    fn find(&self, args: &Args, ctx: &Ctx) -> Result<Picked, SkillError> {
+        let asked = wanted(args, ctx)?;
+        let mut hits = self.apps.find(&asked, ctx.platform)?;
+        let mut hint = None;
+        if hits.is_empty()
+            && let Some((name, rest)) = split_account(&asked)
+        {
+            hits = self.apps.find(name, ctx.platform)?;
+            let from = |f: &Found| matches!(f, Found::Title(t) if names::holds(&t.launcher, rest));
+            if hits.iter().any(from) {
+                hits.retain(from);
+            } else {
+                hint = Some(rest);
             }
         }
+        let found = match &hits[..] {
+            [one] => one.clone(),
+            [] => return Err(fail(format!("I can't find an app called {asked}."))),
+            many if many.len() > MOST_OPTIONS => {
+                return Err(fail(format!(
+                    "Too many apps are called {asked}. Say more of the name."
+                )));
+            }
+            many => {
+                let options = many.iter().map(|f| {
+                    let name = f.name();
+                    let twin = many.iter().filter(|o| names::same(o.name(), name)).count() > 1;
+                    let (shown, value) = match (f, hint) {
+                        (Found::Title(t), _) if twin => (
+                            format!("{name} ({})", t.launcher),
+                            format!("{name} from {}", t.launcher),
+                        ),
+                        (_, Some(h)) => (name.into(), format!("{name} {}", with_word(h))),
+                        _ => (name.into(), name.into()),
+                    };
+                    ChoiceOption {
+                        names: vec![shown.clone()],
+                        shown,
+                        value,
+                    }
+                });
+                return Err(choose("Which one?".into(), "app", options.collect()));
+            }
+        };
+        let account = match &found {
+            Found::Title(t) => self.account(args, hint, t, ctx)?,
+            // Only a launcher's title has accounts Cay can choose between.
+            Found::App(_) if hint.is_some() => {
+                return Err(fail(format!(
+                    "I can't choose an account for {}.",
+                    found.name()
+                )));
+            }
+            Found::App(_) => None,
+        };
+        Ok(Picked { found, account })
+    }
+
+    fn account(
+        &self,
+        args: &Args,
+        hint: Option<&str>,
+        t: &Title,
+        ctx: &Ctx,
+    ) -> Result<Option<LauncherAccount>, SkillError> {
+        let mut all = ctx.platform.launchers.accounts(&t.launcher)?;
+        if let Some(id) = args.text("account") {
+            let one = all.into_iter().find(|a| a.id == id);
+            return one
+                .map(Some)
+                .ok_or_else(|| fail(format!("That {} account is gone.", t.launcher)));
+        }
+        if all.len() < 2 && hint.is_none() {
+            return Ok(None);
+        }
+        all.sort_by_key(|a| !a.current);
+        all.truncate(MOST_OPTIONS);
+        let names: Vec<Vec<String>> = all.iter().map(|a| a.names.clone()).collect();
+        if let Some(i) = hint.and_then(|h| names::pick(h, &names)) {
+            return Ok(Some(all.swap_remove(i)));
+        }
+        if all.is_empty() {
+            return Err(fail(format!("I can't see any {} accounts.", t.launcher)));
+        }
+        let options = all.iter().map(|a| ChoiceOption {
+            shown: if a.current {
+                format!("{} (signed in now)", shown(a))
+            } else {
+                shown(a)
+            },
+            names: a.names.clone(),
+            value: a.id.clone(),
+        });
+        let question = format!("Which {} account for {}?", t.launcher, t.name);
+        Err(choose(question, "account", options.collect()))
     }
 }
 
-fn is_running(app: &InstalledApp, ctx: &Ctx) -> Result<bool, SkillError> {
-    let name = app.name.to_lowercase();
-    Ok(ctx
-        .platform
-        .processes
-        .enumerate()?
-        .iter()
-        .any(|p| match &app.exe {
-            Some(exe) => p.exe.as_os_str().eq_ignore_ascii_case(exe.as_os_str()),
-            // The OS gave no path. "Google Chrome" runs as chrome.exe and is listed as "Chrome".
-            None => p.exe.file_stem().is_some_and(|s| {
-                let stem = s.to_string_lossy().to_lowercase();
-                stem == name
-                    || stem == app.id.to_lowercase()
-                    || name.split_whitespace().any(|word| word == stem)
-            }),
-        }))
+/// The most options a question shows.
+const MOST_OPTIONS: usize = 6;
+
+/// What joins a name and what was said about its account, so `split_account` reads it back.
+fn with_word(hint: &str) -> String {
+    if hint.to_lowercase().starts_with("not ") {
+        hint.into()
+    } else {
+        format!("on {hint}")
+    }
+}
+
+fn choose(question: String, arg: &'static str, options: Vec<ChoiceOption>) -> SkillError {
+    SkillError::Choose(Box::new(Choice {
+        question: UserText(question),
+        arg,
+        options,
+    }))
 }
 
 impl Skill for Launch {
@@ -140,23 +355,33 @@ impl Skill for Launch {
     }
 
     fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
-        self.find(args, ctx)?;
+        let picked = self.find(args, ctx)?;
+        // A launcher brings its title forward itself, long after this step, and an account switch is
+        // too long to hold the keyboard for.
+        let front = matches!(picked.found, Found::App(_));
         Ok(Precheck {
             looked_at: None,
             target: None,
             ok: true,
             warnings: Vec::new(),
-            locks: vec![Lock::Input],
+            locks: if front { vec![Lock::Input] } else { Vec::new() },
             sizes: None,
-            needs_foreground: true,
+            needs_foreground: front,
         })
     }
 
     fn preview(&self, args: &Args, ctx: &Ctx) -> Result<Preview, SkillError> {
-        let app = self.find(args, ctx)?;
+        let Picked { found, account } = self.find(args, ctx)?;
+        let name = found.name().to_owned();
+        let title = match &account {
+            Some(a) => format!("Open {name} as {}", shown(a)),
+            None => format!("Open {name}"),
+        };
+        let mut lines = vec![PreviewLine::Kv("App".into(), name)];
+        lines.extend(account.map(|a| PreviewLine::Kv("Account".into(), shown(&a))));
         Ok(Preview {
-            title: UserText(format!("Open {}", app.name)),
-            lines: vec![PreviewLine::Kv("App".into(), app.name)],
+            title: UserText(title),
+            lines,
             full_text: None,
             target: None,
             class: ActionClass::Navigate,
@@ -164,50 +389,74 @@ impl Skill for Launch {
     }
 
     fn run(&self, args: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
-        let app = self.find(args, ctx)?;
+        let Picked { found, account } = self.find(args, ctx)?;
         if ctx.cancel.is_cancelled() {
             return Err(SkillError::Cancelled);
         }
-        ctx.platform.shell.launch_app(&app)?;
+        match &found {
+            Found::App(app) => ctx.platform.shell.launch_app(app)?,
+            Found::Title(t) => {
+                if let Some(a) = account.filter(|a| !a.current) {
+                    let mut stop = || ctx.cancel.is_cancelled() || Instant::now() >= ctx.deadline;
+                    let used = ctx
+                        .platform
+                        .launchers
+                        .use_account(&t.launcher, &a.id, &mut stop);
+                    used.map_err(|e| switch_failed(e, &t.launcher, &shown(&a), ctx))?;
+                }
+                ctx.platform.launchers.start(t)?;
+            }
+        }
         Ok(Outcome {
-            summary: UserText(format!("Opened {}", app.name)),
+            summary: UserText(format!("Opened {}", found.name())),
             output: None,
             undo: None,
-            verify_hint: Some(app.name),
+            verify_hint: Some(found.name().into()),
         })
     }
 
     /// An app takes a moment to appear, and some run under another process's name; that is said, and
-    /// never treated as a failure of a launch Windows accepted.
+    /// never treated as a failure of a launch the system accepted.
     fn verify(&self, out: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
         let name = out.verify_hint.clone().unwrap_or_default();
-        let list = self
-            .apps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let app = list
-            .unwrap_or_default()
-            .into_iter()
-            .find(|a| a.name == name);
-        if let Some(app) = app {
+        let found = self.apps.find(&name, ctx.platform)?.into_iter().next();
+        if let Some(found) = &found {
             while Instant::now() < ctx.deadline {
                 if ctx.cancel.is_cancelled() {
                     return Err(SkillError::Cancelled);
                 }
-                if is_running(&app, ctx)? {
+                let procs = ctx.platform.processes.enumerate()?;
+                if procs.iter().any(|p| found.runs_as(p)) {
                     return Ok(Verified::Yes);
                 }
                 thread::sleep(LOOK_EVERY);
             }
         }
-        Ok(Verified::Unknown(UserText(format!(
-            "I asked Windows to open {name}, but I can't see it running yet."
-        ))))
+        Ok(Verified::Unknown(UserText(match found {
+            Some(Found::Title(t)) => {
+                format!(
+                    "I asked {} to open {name}. It may take a moment.",
+                    t.launcher
+                )
+            }
+            _ => format!("I asked Windows to open {name}, but I can't see it running yet."),
+        })))
     }
 
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Err(fail("Opening an app has no undo.".into()))
+    }
+}
+
+fn switch_failed(e: PlatformError, launcher: &str, account: &str, ctx: &Ctx) -> SkillError {
+    match e {
+        PlatformError::Cancelled if ctx.cancel.is_cancelled() => SkillError::Cancelled,
+        PlatformError::Busy => fail(format!(
+            "{launcher} is still busy or running a game, so I didn't switch accounts. Close it and ask again."
+        )),
+        _ => fail(format!(
+            "{launcher} didn't sign in to {account}. Switch to it in {launcher}, then ask again."
+        )),
     }
 }
 
@@ -243,6 +492,7 @@ mod tests {
     fn err(e: SkillError) -> String {
         match e {
             SkillError::Precondition(u) => u.0,
+            SkillError::Choose(c) => c.question.0,
             other => panic!("{other:?}"),
         }
     }
@@ -419,5 +669,132 @@ mod tests {
             .log
             .fail_next("launch_app", cay_platform::PlatformError::Denied);
         assert!(Launch::default().run(&named("notepad"), &w.ctx()).is_err());
+    }
+
+    fn title(name: &str, launcher: &str, folder: &str) -> Title {
+        Title {
+            name: name.into(),
+            id: format!("go-{name}"),
+            launcher: launcher.into(),
+            folder: folder.into(),
+        }
+    }
+
+    /// Two accounts, "day" signed in.
+    fn games() -> World {
+        let w = world(vec![app("Notepad", None), app("Star Farm", None)]);
+        let account = |id: &str, names: [&str; 2], current| LauncherAccount {
+            id: id.into(),
+            names: names.map(String::from).to_vec(),
+            current,
+        };
+        let mut s = w.fakes.launchers.state();
+        s.titles = vec![
+            title("Star Farm", "Hub", "E:/Games/Star"),
+            title("Moon Race", "Other", "E:/Games/Moon"),
+        ];
+        s.accounts.insert(
+            "Hub".into(),
+            vec![
+                account("1", ["Night", "owl_login"], false),
+                account("2", ["Day", "lark_login"], true),
+            ],
+        );
+        drop(s);
+        w
+    }
+
+    fn started(w: &World) -> Vec<String> {
+        w.fakes.launchers.log.calls()
+    }
+
+    #[test]
+    fn a_title_whose_launcher_has_two_accounts_asks_which_and_runs_with_the_pick() {
+        let w = games();
+        let s = Launch::default();
+        let SkillError::Choose(c) = s.check(&named("star farm"), &w.ctx()).unwrap_err() else {
+            panic!("it asks");
+        };
+        assert_eq!(c.arg, "account");
+        assert_eq!(c.question.0, "Which Hub account for Star Farm?");
+        let shown: Vec<_> = c.options.iter().map(|o| o.shown.as_str()).collect();
+        assert_eq!(shown, ["Day (signed in now)", "Night"]);
+        let mut a = named("star farm");
+        let pick = ArgProvenance::AppList {
+            list: PICKED.into(),
+        };
+        let value = ArgValue::Text(c.options[1].value.clone());
+        a.0.insert(
+            "account".into(),
+            cay_skill_api::args::Arg::new(value, pick).unwrap(),
+        );
+        s.run(&a, &w.ctx()).unwrap();
+        let calls = started(&w);
+        assert!(
+            calls[0].contains("use_account") && calls[0].contains('1'),
+            "{calls:?}"
+        );
+        assert!(calls[1].contains("go-Star Farm"), "{calls:?}");
+        assert!(opened(&w).is_empty(), "not through its shortcut too");
+    }
+
+    #[test]
+    fn the_account_can_be_said_with_the_name() {
+        for (said, switches) in [
+            ("star farm on my night account", true),
+            ("star farm not the owl one", false),
+            ("star farm but not the day one", true),
+            ("star farm with lark", false),
+        ] {
+            let w = games();
+            Launch::default().run(&named(said), &w.ctx()).unwrap();
+            assert_eq!(started(&w).len(), 1 + usize::from(switches), "{said}");
+        }
+    }
+
+    #[test]
+    fn one_account_or_none_starts_at_once() {
+        let w = games();
+        Launch::default()
+            .run(&named("moon race"), &w.ctx())
+            .unwrap();
+        assert_eq!(started(&w).len(), 1);
+    }
+
+    #[test]
+    fn the_same_title_from_two_launchers_is_told_apart_by_the_launcher() {
+        let w = games();
+        let twin = title("Star Farm", "Other", "E:/Games/Star2");
+        w.fakes.launchers.state().titles.push(twin);
+        let e = Launch::default().check(&named("star farm"), &w.ctx());
+        assert_eq!(err(e.unwrap_err()), "Which one?");
+        Launch::default()
+            .run(&named("star farm from other"), &w.ctx())
+            .unwrap();
+        assert_eq!(started(&w).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_switch_starts_nothing_and_says_what_to_do() {
+        let w = games();
+        let log = &w.fakes.launchers.log;
+        log.fail_next("use_account", PlatformError::Os(0));
+        let e = Launch::default().run(&named("star farm on night"), &w.ctx());
+        assert!(err(e.unwrap_err()).contains("Switch to it in Hub"));
+        assert!(!started(&w).iter().any(|c| c.contains("go-")));
+    }
+
+    #[test]
+    fn a_title_is_running_when_anything_in_its_folder_is() {
+        let t = Found::Title(title("Star Farm", "Hub", "E:/Games/Star"));
+        let p = |exe: &str| ProcInfo {
+            pid: 1,
+            exe: exe.into(),
+        };
+        assert!(t.runs_as(&p("e:/games/star/bin/farm.exe")));
+        assert!(!t.runs_as(&p("E:/Games/Star2/farm.exe")));
+        let unplaced = Found::Title(title("Star Farm Legacy", "Hub", ""));
+        assert!(unplaced.runs_as(&p("F:/Lib/Star Farm/farm.exe")));
+        assert!(!unplaced.runs_as(&p("F:/Lib/Other/farm.exe")));
     }
 }

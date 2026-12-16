@@ -13,6 +13,14 @@ release may change behaviour when its entry says so.
   alpha", "all the pdfs in downloads"), several steps in one sentence with "it" and "its". A delete shows each path and size first
   and goes to the Recycle Bin, nothing is ever replaced, and "undo your last change" works after a restart too.
 - Memory you can talk to: "remember that ...", "my thesis folder is ...", "when I say editor I mean ...", "what do you know about me", "forget my ...", "forget everything" and "stop learning". The first project you put somewhere of your own choosing becomes where projects go, and Cay says so. It is sealed on this PC and never sent.
+- "Open" and "launch" find anything installed, games from Steam, Epic, GOG and Ubisoft Connect included. When more than one
+  thing or account fits, Cay asks, and "not the work one" is an answer. It can switch Steam accounts.
+- Joined commands: "open Spotify and mute when it closes", "turn Wi-Fi off in an hour", "back on later". Any command can wait
+  for any app to open or close, for a time, or until a time of day. Quitting Cay drops what is still waiting.
+- Arrange windows: any number of apps in halves, thirds, quarters or full, on any screen, "the laptop's" included. Undo
+  puts them back.
+- Wi-Fi and Bluetooth on and off.
+- While a game runs, Cay unloads its models so the game has the memory.
 - Cloud speech, off by default: your commands can go to OpenAI on your own key, with far fewer mistakes than the PC's own speech, which
   still takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.

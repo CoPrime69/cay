@@ -46,6 +46,7 @@ pub struct Platform {
     pub crypto: Box<dyn Crypto>,
     pub ipc: Box<dyn Ipc>,
     pub shell: Box<dyn Shell>,
+    pub launchers: Box<dyn Launchers>,
     pub crash: Box<dyn Crash>,
     pub session: Box<dyn Session>,
     pub caps: Capabilities,

@@ -6,6 +6,9 @@ pub mod display;
 pub mod files;
 pub mod fs;
 pub mod memory;
+pub mod names;
+pub mod radio;
+pub mod windows;
 
 #[cfg(test)]
 mod test_support;
