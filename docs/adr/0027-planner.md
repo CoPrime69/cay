@@ -31,7 +31,7 @@ rules miss, in place of the router model, and these hold:
 - **What leaves the PC,** to the model the user picked and nobody else: the goal's words; the title of the
   window worked in, the list of its controls with what its boxes hold, and its text, which for a web page is the
   start of the whole page and not only the part on show; and the steps done so far, with the names of what they
-  acted on. The check at the end sends the same with the planner's summary.
+  acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. The check at the end sends the same with the planner's summary.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
   more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
   user's files or contacts. If the window worked in shows some of those, they are part of its text.
@@ -43,7 +43,7 @@ rules miss, in place of the router model, and these hold:
   address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on
   the page still leads where the page says.
 - **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
-  apps and pages. Each click, key and typed text gets the class and the card it would get from any other
+  apps and pages, or, before any screen is shown, be turned into plain commands that run as if the user had given them. Each click, key and typed text gets the class and the card it would get from any other
   command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.
 - **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
   command that has waited for something goes to the router model as before.

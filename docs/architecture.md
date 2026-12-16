@@ -1312,15 +1312,24 @@ in Settings counts from the next command; a goal under way keeps its planner.
   `TaskKind::Loop`.
 - **What it may do.** `TaskProvenance::for_goal` allows `t16.step`, `app.launch` and `browser.open` and nothing else.
   Every step is a step of the executor, with the same gate, card, re-check and locks as any other. Text it types
-  counts as the user's only where it is a run of the goal's own words; the rest is labelled `Page`, so it has to be
+  counts as the user's only where every word of it is in the goal; the rest is labelled `Page`, so it has to be
   shown whole.
+- **What Cay does itself.** The first question also shows one example of each skill that needs no window, from its manifest.
+  The answer may then be plain commands (`do "set volume to 30"`) in place of places to open. The goal ends there, and
+  `Coord::run_planned` runs them in order as joined commands, each through the rules, gate and cards like any other. One
+  the rules can't read becomes a goal of its own, which can't hand anything back. After a screen is shown, `do` is refused.
 - **The opening.** The first question holds the user's words and no screen. Its answer names up to six places to open,
   or says the goal is about the window in front. Later an "open" or a "search" must be one of those, or be made of
-  words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site.
+  words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site if
+  the goal holds it, and the next question says so; a name the goal doesn't hold opens nothing. The planner is told of up to two
+  opens that fail. If the opening named one browser profile, later addresses open in it too.
 - **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
   numbers for ids and what each box holds. With it go the title, up to 6,000 characters (est.) of text, every step done
   and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
+- **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
+  `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. The same text
+  is not typed twice in a row into a box, and nothing is sent from an empty message box.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
 - **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
