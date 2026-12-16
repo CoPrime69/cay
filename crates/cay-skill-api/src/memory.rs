@@ -1,0 +1,145 @@
+//! What skills and the agent loop may read from and keep in Cay's memory. Two shapes hold everything: a
+//! name the user has for something of theirs, which skills look up by kind, and a note in their words.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AliasId, SkillId, TaskId};
+use crate::skill::UndoRecord;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MemoryId {
+    Name(i64),
+    Note([u8; 16]),
+}
+
+/// Something to keep. Its `Debug` hides every word.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Learn {
+    /// The user's name for something: for a `folder`, "thesis" and a path; for a `steam_account`, "main"
+    /// and the account. The kind is whatever the skills that look it up agree on.
+    Name {
+        kind: String,
+        spoken: String,
+        target: String,
+        /// "Not this one".
+        not: bool,
+    },
+    /// Anything else worth keeping, as said.
+    Note(String),
+}
+
+impl fmt::Debug for Learn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Learn::Name { .. } => "Name(..)",
+            Learn::Note(_) => "Note(..)",
+        })
+    }
+}
+
+impl Learn {
+    /// The row as a sentence to the user.
+    pub fn shown(&self) -> String {
+        match self {
+            Learn::Name {
+                kind,
+                spoken,
+                target,
+                not,
+            } => {
+                let kind = kind.replace('_', " ");
+                let not = if *not { " not" } else { "" };
+                format!("your {spoken} {kind} is{not} {target}")
+            }
+            Learn::Note(text) => text.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryRow {
+    pub id: MemoryId,
+    pub what: Learn,
+}
+
+/// What was kept, and the rows it took the place of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub id: MemoryId,
+    pub replaced: Vec<MemoryRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotKept {
+    /// It has a password, a card number or the like in it.
+    Secret,
+    /// It has the shape of a code.
+    Code,
+    /// The user turned learning off, and did not ask for this one.
+    Off,
+    Unavailable,
+}
+
+/// A past step that can still be undone.
+#[derive(Debug, Clone)]
+pub struct PastStep {
+    pub id: i64,
+    pub skill: SkillId,
+    pub record: UndoRecord,
+}
+
+/// Cay's memory. Everything is on this PC and sealed on disk. The defaults are a memory that holds
+/// nothing and keeps nothing.
+pub trait MemoryView: Send + Sync {
+    /// A saved fact by key.
+    fn fact(&self, _key: &str) -> Option<String> {
+        None
+    }
+    /// The names of one kind: id, spoken form, target, and whether it is a "not this one" row.
+    fn aliases(&self, _kind: &str) -> Vec<(AliasId, String, String, bool)> {
+        Vec::new()
+    }
+    /// Where the user keeps an app's things, optionally for one account.
+    fn place(&self, _app: &str, _account: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Keeps something. `told`: the user asked for it, so it is kept whatever the learning setting is.
+    fn learn(&self, _what: &Learn, _told: bool) -> Result<Kept, NotKept> {
+        Err(NotKept::Unavailable)
+    }
+    /// All of it, for the user to see.
+    fn rows(&self) -> Vec<MemoryRow> {
+        Vec::new()
+    }
+    /// What bears on these words, best first, as sentences for a prompt or an answer.
+    fn about(&self, _words: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether it was there.
+    fn forget(&self, _id: &MemoryId) -> bool {
+        false
+    }
+    /// Deletes everything and the keys it was sealed with. An error means some may remain.
+    fn forget_everything(&self) -> Result<(), NotKept> {
+        Err(NotKept::Unavailable)
+    }
+    /// Turns learning from what the user does on or off.
+    fn set_learning(&self, _on: bool) -> Result<(), NotKept> {
+        Err(NotKept::Unavailable)
+    }
+
+    /// Logs how to undo a step, so it can be undone after a restart.
+    fn log_step(&self, _task: TaskId, _skill: &SkillId, _record: &UndoRecord) -> Option<i64> {
+        None
+    }
+    /// The latest task's steps that can still be undone, the last first.
+    fn past_steps(&self) -> Vec<PastStep> {
+        Vec::new()
+    }
+    fn step_undone(&self, _id: i64) {}
+
+    /// Nothing is running: the keys are dropped until the next use.
+    fn rest(&self) {}
+}

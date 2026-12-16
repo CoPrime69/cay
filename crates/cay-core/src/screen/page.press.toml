@@ -1,7 +1,8 @@
 # `runtime`: the classifier reads the control and decides. A link runs, a like or an unknown button waits for "yes",
 # a send needs its own command, and pay, buy and login are handed back.
 id          = "page.press"
-short       = "6"
+short       = "0"
+taught      = false
 summary     = "Press a button or link by its name on the screen"
 examples    = ["click comments", "like this post", "open the pricing link"]
 patterns    = [

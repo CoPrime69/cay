@@ -1,6 +1,7 @@
 # One of the three is given: words to find, words to search the site for, or the page to copy.
 id          = "page.text"
-short       = "9"
+short       = "0"
+taught      = false
 summary     = "Find on the page, use the site's search box, or copy the page's text"
 examples    = ["find pricing on this page", "search for shoes here", "copy this page"]
 patterns    = [

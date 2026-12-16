@@ -14,7 +14,7 @@ use cay_platform::{Platform, WindowId};
 use cay_skill_api::ids::{SkillId, TaskId};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::plan::Plan;
-use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, UndoRecord};
+use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, SkillError, UndoRecord};
 use cay_skill_api::text::UserText;
 
 /// How long an undo may take.
@@ -23,7 +23,27 @@ const UNDO_LIMIT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(super) enum Job {
     Plan(Plan),
-    Undo(SkillId, UndoRecord),
+    /// Steps to undo, from the last.
+    Undo(Vec<Undo>),
+}
+
+/// How to undo one step, and its row in the undo log if it has one. It can hold paths, so it has no
+/// `Debug`.
+#[derive(Clone)]
+pub(super) struct Undo {
+    pub skill: SkillId,
+    pub record: UndoRecord,
+    pub log: Option<i64>,
+}
+
+impl Undo {
+    pub(super) fn now(skill: SkillId, record: UndoRecord) -> Undo {
+        Undo {
+            skill,
+            record,
+            log: None,
+        }
+    }
 }
 
 pub(super) struct Spawn {
@@ -71,11 +91,11 @@ fn run(s: Spawn) {
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());
             exec.run_task(&run, &mut prov);
         }
-        Job::Undo(ref skill, ref record) => undo(&s, skill, record),
+        Job::Undo(ref steps) => undo(&s, steps),
     }
 }
 
-fn undo(s: &Spawn, skill: &SkillId, record: &UndoRecord) {
+fn undo(s: &Spawn, steps: &[Undo]) {
     let send = |c| {
         let _ = s.to_coord.send(TaskEvent::Sched(c));
     };
@@ -96,9 +116,6 @@ fn undo(s: &Spawn, skill: &SkillId, record: &UndoRecord) {
             Ok(_) => {}
         }
     }
-    let Some(object) = s.registry.get(skill) else {
-        return;
-    };
     let none = HeldLocks::none();
     let ctx = Ctx {
         task,
@@ -113,15 +130,26 @@ fn undo(s: &Spawn, skill: &SkillId, record: &UndoRecord) {
         target: s.target,
         turns: None,
     };
-    match object.undo(record, &ctx) {
+    let back = steps.iter().rev().try_for_each(|u| {
+        let skill = s.registry.get(&u.skill);
+        skill
+            .ok_or(SkillError::Precondition(UserText(
+                "I can't undo that any more.".into(),
+            )))?
+            .undo(&u.record, &ctx)?;
+        if let Some(log) = u.log {
+            s.memory.step_undone(log);
+        }
+        Ok(())
+    });
+    match back {
         Ok(()) => {
             send(SchedCmd::StepEnded { task });
             send(SchedCmd::TaskDone { task });
         }
         Err(e) => {
             let why = match e {
-                cay_skill_api::skill::SkillError::Precondition(u)
-                | cay_skill_api::skill::SkillError::Verify(u) => u,
+                SkillError::Precondition(u) | SkillError::Verify(u) => u,
                 _ => UserText("I couldn't undo that.".into()),
             };
             let _ = s.to_coord.send(TaskEvent::Failed {

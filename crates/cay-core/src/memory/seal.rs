@@ -31,6 +31,7 @@ pub enum Table {
     Memories,
     OutcomeNotes,
     Agenda,
+    UndoLog,
 }
 
 /// A sealed column.
@@ -44,6 +45,7 @@ pub enum Column {
     Meta,
     Text,
     Title,
+    Record,
 }
 
 impl Table {
@@ -55,6 +57,7 @@ impl Table {
             Table::Memories => "memories",
             Table::OutcomeNotes => "outcome_notes",
             Table::Agenda => "agenda",
+            Table::UndoLog => "undo_log",
         }
     }
 }
@@ -70,6 +73,7 @@ impl Column {
             Column::Meta => "meta_enc",
             Column::Text => "text_enc",
             Column::Title => "title_enc",
+            Column::Record => "record_enc",
         }
     }
 }

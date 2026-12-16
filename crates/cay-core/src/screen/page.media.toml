@@ -1,6 +1,7 @@
 # Only a control whose whole name is one of a closed list, so it runs without asking.
 id          = "page.media"
-short       = "8"
+short       = "0"
+taught      = false
 summary     = "Play, pause or make a video fullscreen in the window in front"
 examples    = ["pause the video", "full screen", "video pause karo"]
 patterns    = [

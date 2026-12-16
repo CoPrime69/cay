@@ -2,6 +2,7 @@
 # address, nor a bookmark in that profile, becomes a web search.
 id          = "browser.open"
 short       = "0"
+taught      = false
 summary     = "Open or search a site in one of the browser's profiles"
 examples    = ["open classroom in my college profile", "college profile pe classroom kholo", "go to github.com", "search youtube for lofi"]
 patterns    = [

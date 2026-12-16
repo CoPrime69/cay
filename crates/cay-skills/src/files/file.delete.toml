@@ -1,0 +1,19 @@
+# The general delete: `fs.recycle`, which the model router knows, is the same skill without `within`.
+id          = "file.delete"
+short       = "0"
+taught      = false
+summary     = "Move files or folders to the Recycle Bin"
+examples    = ["delete its venv"]
+route       = "skill"
+side_effect = "destructive"
+undo        = "custom"
+timeout_ms  = 120000
+languages   = ["en", "hi-Latn"]
+
+[args]
+what   = { kind = "name", description = "the files or folders" }
+within = { kind = "name", description = "the folder they are in", optional = true }
+
+[verify]
+kind = "path_gone"
+arg  = "what"
