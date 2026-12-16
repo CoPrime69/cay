@@ -724,6 +724,49 @@ pub struct InstalledApp {
     pub exe: Option<PathBuf>,
 }
 
+/// A browser whose profiles Cay can open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Browser {
+    Chrome,
+    Edge,
+}
+
+impl Browser {
+    /// Its program, as Windows finds it and as [`WindowInfo::program`] names it.
+    pub fn program(self) -> &'static str {
+        match self {
+            Browser::Chrome => "chrome",
+            Browser::Edge => "msedge",
+        }
+    }
+}
+
+/// The command line that opens `url`, or a new window with none, in one profile. `None` for a folder or
+/// an address that could be read as anything else: the address is https and already percent-encoded, so
+/// nothing in it can end its quotes or start a switch.
+pub fn browser_args(profile: &str, url: Option<&str>) -> Option<String> {
+    let folder = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    if profile.trim().is_empty() || profile.starts_with('-') || !profile.chars().all(folder) {
+        return None;
+    }
+    let start = format!("--profile-directory=\"{profile}\"");
+    match url {
+        None => Some(format!("{start} --new-window")),
+        Some(u) if is_safe_url(u) => Some(format!("{start} \"{u}\"")),
+        Some(_) => None,
+    }
+}
+
+/// An https address with nothing in it that a command line reads.
+pub fn is_safe_url(u: &str) -> bool {
+    u.strip_prefix("https://").is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_graphic() && !"\"'\\<>^`{}|".contains(c))
+    })
+}
+
 /// A well-known user folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KnownFolder {
@@ -769,4 +812,41 @@ pub enum SessionEvent {
     EndSession,
     /// The session moved to (`true`) or from Remote Desktop.
     RemoteDesktop(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_and_an_address_become_one_command_line() {
+        assert_eq!(
+            browser_args("Profile 1", Some("https://example.com/a?b=c&d=%20")).unwrap(),
+            r#"--profile-directory="Profile 1" "https://example.com/a?b=c&d=%20""#
+        );
+        assert_eq!(
+            browser_args("Default", None).unwrap(),
+            r#"--profile-directory="Default" --new-window"#
+        );
+    }
+
+    #[test]
+    fn nothing_that_could_add_a_switch_gets_through() {
+        for url in [
+            "http://example.com",
+            "file:///C:/x",
+            "javascript:alert(1)",
+            "https://",
+            "https://-x",
+            "https://a.com/\" --load-extension=x",
+            "https://a.com/a b",
+            "https://a.com\\x",
+            "https://a.com/\u{939}",
+        ] {
+            assert_eq!(browser_args("Default", Some(url)), None, "{url}");
+        }
+        for folder in ["", " ", "..\\x", "a\" --x", "--x", "a/b"] {
+            assert_eq!(browser_args(folder, None), None, "{folder}");
+        }
+    }
 }

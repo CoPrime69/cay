@@ -113,6 +113,12 @@ pub struct App {
     /// Set when an `Input` call found the scheduler not holding `input` for the task.
     pub unheld_press: bool,
     pub clipboard: Option<FakeClipboard>,
+    /// All the text of the page, for an app that gives it.
+    pub page_text: Option<String>,
+    /// Ctrl+F turns the box into a find bar with the cursor in it.
+    pub find_opens: bool,
+    /// Ctrl+A came last, so what goes in next replaces what the box holds.
+    pub selected: bool,
 }
 
 impl Default for App {
@@ -161,6 +167,9 @@ impl Default for App {
             released: 0,
             unheld_press: false,
             clipboard: None,
+            page_text: None,
+            find_opens: false,
+            selected: false,
         }
     }
 }
@@ -320,6 +329,14 @@ impl A11y for Stage {
         })
     }
 
+    fn document_text(&self, e: &Element) -> Result<String> {
+        self.with(|a| {
+            let page = a.live_key(e.key) == Some(K_DOC);
+            a.page_text.clone().filter(|_| page)
+        })
+        .ok_or(PlatformError::Unsupported)
+    }
+
     fn invoke(&self, e: &Element) -> Result<()> {
         let mut a = self.app.lock().unwrap();
         let key = a.live_key(e.key).ok_or(PlatformError::NotFound)?;
@@ -395,8 +412,16 @@ impl Input for Stage {
         a.keys.push((k, mods));
         match k {
             Key::Enter => a.enter(mods),
+            Key::Char('a') if mods.ctrl => a.selected = true,
+            Key::Char('f') if mods.ctrl && a.find_opens => {
+                a.compose_name = "Find".into();
+                a.focused = true;
+            }
             Key::Char('v') if mods.ctrl => {
                 a.pastes += 1;
+                if std::mem::take(&mut a.selected) && !a.paste_lost {
+                    a.compose.clear();
+                }
                 let text = a.clipboard.as_ref().and_then(|c| c.state().text.clone());
                 if !a.paste_lost {
                     a.compose.push_str(&text.unwrap_or_default());

@@ -4,7 +4,12 @@
 //! `exec::screen` runs the steps. Nothing here knows any app, and app notes are optional data.
 
 mod act;
+mod browse;
 mod deny;
+mod page;
+#[cfg(test)]
+mod page_tests;
+mod profiles;
 pub mod quick;
 #[cfg(test)]
 mod quick_tests;
@@ -25,7 +30,9 @@ use cay_skill_api::notes::AppNote;
 use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
 use cay_skill_api::text::UserText;
 
-use crate::perception::{ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead};
+use crate::perception::{
+    ChatRead, ListElem, MAX_ELEMS, MAX_TOKENS, PageText, ScreenRead, name_rank,
+};
 
 pub use send::{ScreenSend, send_manifest};
 pub use step::{SCREEN_LIST, ScreenStep};
@@ -51,8 +58,41 @@ pub struct Screens {
     sessions: Mutex<Vec<(TaskId, Session)>>,
 }
 
+/// What a step that names a control is after. A read puts what fits first, so a long page's cut list
+/// still holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Want {
+    phrases: Vec<String>,
+    /// A search box, whatever its name.
+    search: bool,
+}
+
+impl Want {
+    fn named(phrases: impl IntoIterator<Item = String>) -> Want {
+        Want {
+            phrases: phrases.into_iter().collect(),
+            search: false,
+        }
+    }
+
+    fn search() -> Want {
+        Want {
+            search: true,
+            ..Want::default()
+        }
+    }
+
+    fn rank(&self, e: &ListElem) -> usize {
+        if self.search && e.hints.search {
+            return 0;
+        }
+        name_rank(e.name.as_str(), &self.phrases).unwrap_or(usize::MAX)
+    }
+}
+
 #[derive(Default)]
 struct Session {
+    want: Option<Want>,
     /// The latest read.
     current: Option<ScreenRead>,
     /// `current` has not been used yet, so the next look may take it instead of reading again.
@@ -147,7 +187,11 @@ impl Screens {
             raw = tree()?;
         }
         let title = p.windows.title(window).unwrap_or_default();
-        Ok(ScreenRead::from_uia(window, PageText::new(title), raw))
+        let title = PageText::new(title);
+        Ok(match self.with(ctx.task, |s| s.want.clone()) {
+            Some(want) => ScreenRead::from_uia_by(window, title, raw, |e| want.rank(e)),
+            None => ScreenRead::from_uia(window, title, raw),
+        })
     }
 
     /// What the next step is chosen from: the last read-back if nothing has used it, else a new read.

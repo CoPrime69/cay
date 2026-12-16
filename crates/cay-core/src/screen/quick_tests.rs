@@ -47,12 +47,12 @@ fn rules() -> &'static Rules {
     })
 }
 
-fn said_in(text: &str, ctx: Context) -> L0Result {
+pub(super) fn said_in(text: &str, ctx: Context) -> L0Result {
     let aliases = Aliases::new(Vec::new(), rules().lexicon());
     route(&transcript(text), rules(), &aliases, &ctx)
 }
 
-fn plan_for(text: &str) -> Plan {
+pub(super) fn plan_for(text: &str) -> Plan {
     match said_in(text, Context::default()) {
         L0Result::Plan(p) => p,
         other => panic!("{text}: {other:?}"),
@@ -60,7 +60,7 @@ fn plan_for(text: &str) -> Plan {
 }
 
 /// The skill and its values, as `way=down what=scroll`.
-fn reads(text: &str) -> String {
+pub(super) fn reads(text: &str) -> String {
     let p = plan_for(text);
     let show = |v: &ArgValue| match v {
         ArgValue::Enum(s) | ArgValue::Text(s) => s.clone(),
@@ -129,10 +129,8 @@ fn what_only_looks_like_one_is_left_to_the_model() {
     for text in [
         "type a reply to Anna",
         "type my address in the form",
-        "press the send button",
         "open the settings and turn on dark mode",
         "go back to the inbox",
-        "find Manan on this page",
         "scroll down to the comments",
         "forward",
         "again",

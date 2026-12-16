@@ -109,6 +109,17 @@ impl ScreenRead {
     }
 
     pub fn from_uia(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
+        ScreenRead::from_uia_by(window, title, raw, |_| 0)
+    }
+
+    /// The same, with the elements `rank` puts lowest first, so they are in the list however long the
+    /// page is.
+    pub fn from_uia_by(
+        window: WindowId,
+        title: PageText,
+        raw: Vec<Element>,
+        rank: impl Fn(&ListElem) -> usize,
+    ) -> ScreenRead {
         let area = content_rect(&raw);
         let mut kept: Vec<(usize, &Element)> = raw
             .iter()
@@ -132,11 +143,13 @@ impl ScreenRead {
             rect: Some(e.rect),
             raw: Some(i),
         });
+        let mut elems: Vec<ListElem> = elems.collect();
+        elems.sort_by_key(|e| rank(e));
         ScreenRead {
             version: version_of(&raw),
             source: ListSource::Uia(window),
             title,
-            list: cut(elems),
+            list: cut(elems.into_iter()),
             raw,
         }
     }
@@ -540,6 +553,34 @@ pub fn names(shown: &str, wanted: &str) -> bool {
     };
     let (shown, wanted) = (words(shown), words(wanted));
     !wanted.is_empty() && shown.windows(wanted.len()).any(|w| w == wanted.as_slice())
+}
+
+/// A name's words, lowercase, with nothing between them.
+pub fn name_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// How well a control's name fits the nearest of `phrases`, lowest best: the same, the phrase in it as
+/// said, or all its words in any order. `None` if none of them.
+pub fn name_rank(name: &str, phrases: &[String]) -> Option<usize> {
+    let has = name_words(name);
+    let fits = |p: &String| {
+        let want = name_words(p);
+        if want.is_empty() {
+            None
+        } else if has == want {
+            Some(0)
+        } else if has.windows(want.len()).any(|w| w == want.as_slice()) {
+            Some(1)
+        } else {
+            want.iter().all(|w| has.contains(w)).then_some(2)
+        }
+    };
+    phrases.iter().filter_map(fits).min()
 }
 
 /// Whitespace aside, so a read-back of an editor's text compares equal.

@@ -1,0 +1,27 @@
+# `runtime`: the classifier reads the control and decides. A link runs, a like or an unknown button waits for "yes",
+# a send needs its own command, and pay, buy and login are handed back.
+id          = "page.press"
+short       = "6"
+summary     = "Press a button or link by its name on the screen"
+examples    = ["click comments", "like this post", "open the pricing link"]
+patterns    = [
+  "click {thing}", "click on {thing}", "click the {thing} button", "click on the {thing} button",
+  "click the {thing} link", "click on the {thing} link", "press the {thing} button", "open the {thing} link",
+  "open the {thing} tab", "{thing} pe click karo", "{thing} wala button dabao",
+  "{action} this {what}", "{action} the {what}", "{action} that {what}", "is {what} ko {action} karo",
+]
+route       = "skill"
+side_effect = "runtime"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+thing  = { kind = "span", optional = true, description = "its name as the screen shows it" }
+action = { kind = "enum", values = ["like", "unlike", "dislike", "upvote", "downvote", "follow", "unfollow", "subscribe", "save", "star"], optional = true, description = "what to do to the post" }
+what   = { kind = "enum", values = ["video", "post", "reel", "short", "photo", "comment", "channel", "page", "song", "repo", "repository", "person", "account", "answer", "tweet"], optional = true, description = "what it is" }
+
+[verify]
+kind = "custom"

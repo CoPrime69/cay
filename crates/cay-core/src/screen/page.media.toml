@@ -1,0 +1,23 @@
+# Only a control whose whole name is one of a closed list, so it runs without asking.
+id          = "page.media"
+short       = "8"
+summary     = "Play, pause or make a video fullscreen in the window in front"
+examples    = ["pause the video", "full screen", "video pause karo"]
+patterns    = [
+  "{action}", "{action} karo", "{action} the video", "{action} video", "{action} this video", "{action} the song",
+  "video {action} karo", "video ko {action} karo", "make it {action}", "make the video {action}", "go {action}",
+  "play it in {action}", "play the video in {action}",
+]
+route       = "skill"
+side_effect = "local_write"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+action = { kind = "enum", values = ["play", "pause", "full screen", "exit full screen"], description = "what to do" }
+
+[verify]
+kind = "custom"

@@ -13,7 +13,7 @@ languages   = ["en", "hi-Latn"]
 chainable   = false
 
 [args]
-action = { kind = "enum", values = ["go back", "go forward", "reload", "new tab", "find on page", "next tab", "previous tab", "zoom in", "zoom out", "undo"], description = "the shortcut" }
+action = { kind = "enum", values = ["go back", "go forward", "reload", "new tab", "find on page", "next tab", "previous tab", "zoom in", "zoom out", "undo", "paste"], description = "the shortcut" }
 
 [verify]
 kind = "custom"
