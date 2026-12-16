@@ -11,6 +11,7 @@ pub mod layout;
 mod motion;
 mod outline;
 mod page;
+mod pointer;
 mod tray;
 mod uia;
 
@@ -22,11 +23,12 @@ use std::time::{Duration, Instant};
 
 use cay_platform::{
     Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Mods, Overlay, Page,
-    PageInput, PlatformError, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
+    PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon, View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -48,14 +50,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-    GetMessageTime, GetMessageW, GetWindowLongPtrW, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, MSG,
-    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST,
-    WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetMessageTime, GetMessageW, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+    KillTimer, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_POWERBROADCAST, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -80,6 +83,8 @@ const TIMER_DORMANT: usize = 2;
 const DORMANT_AFTER: Duration = Duration::from_secs(5 * 60);
 /// The next frame of something slow: a blink, breathing, a spinner.
 const TIMER_FRAME: usize = 3;
+/// The pointer starts to fade.
+const TIMER_POINTER: usize = 4;
 /// Frames are never closer than this, also while no display is there to wait for.
 const FRAME_LEAST: Duration = Duration::from_millis(4);
 
@@ -95,6 +100,8 @@ enum Cmd {
     Icon(TrayIcon),
     Menu(Vec<MenuItem>),
     Outlines(Vec<Rect>),
+    /// The pointer glides there.
+    Point(Point),
     /// A page for the ordinary window, and whether to bring it to the front.
     Page(Option<Page>, bool),
 }
@@ -282,6 +289,11 @@ impl Overlay for WinOverlay {
         Ok(())
     }
 
+    fn point(&self, to: Point) -> Result<()> {
+        self.send(Cmd::Point(to));
+        Ok(())
+    }
+
     fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {
         self.send(Cmd::Page(page, raise));
         Ok(())
@@ -383,6 +395,9 @@ pub struct UiLoop {
     tracking_mouse: bool,
     tray: tray::TrayIconState,
     outlines: outline::Outlines,
+    pointer: pointer::Pointer,
+    /// The pointer changes with the next frame.
+    gliding: bool,
     page: page::PageWindow,
     timer_set: bool,
 }
@@ -468,6 +483,8 @@ impl UiLoop {
                 tracking_mouse: false,
                 tray: tray::TrayIconState::default(),
                 outlines: outline::Outlines::default(),
+                pointer: pointer::Pointer::default(),
+                gliding: false,
                 page,
                 timer_set: false,
             },
@@ -496,6 +513,7 @@ impl UiLoop {
                 self.frame(handler);
                 self.set_wake_timer(handler.next_wake());
             }
+            self.marks();
         }
         self.tray.remove(self.hwnd);
         self.page.end();
@@ -511,7 +529,7 @@ impl UiLoop {
     /// Dispatches what Windows has for this thread: between two frames everything that is there, and
     /// at rest it sleeps until something comes. False ends the loop.
     fn take_message(&mut self, msg: &mut MSG) -> bool {
-        if !self.animating {
+        if !self.animating && !self.gliding && !self.outlines.moving() {
             // SAFETY: `msg` is a valid out-pointer; no filter takes every message for this thread.
             if unsafe { GetMessageW(msg, None, 0, 0) }.0 <= 0 {
                 return false;
@@ -600,6 +618,11 @@ impl UiLoop {
                 self.colors = None;
             }
             Raw::Timer(TIMER_FRAME) => self.animating = true,
+            Raw::Timer(TIMER_POINTER) => {
+                // SAFETY: the window belongs to this thread.
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_POINTER) };
+                self.gliding = true;
+            }
             Raw::Timer(_) => return true,
             Raw::Key { vk, repeat, at } => {
                 if let Some(key) = key_of(vk) {
@@ -737,7 +760,24 @@ impl UiLoop {
                 }
             }
             Cmd::Icon(i) => self.tray.set_look(self.hwnd, i),
-            Cmd::Outlines(around) => self.outlines.show(&around),
+            Cmd::Outlines(around) => {
+                self.outlines.show(&around);
+                match around.last() {
+                    // The newest one: its lower right, where the arrow hides the least of it.
+                    Some(r) => self.point(
+                        Point {
+                            x: r.x + r.w * 3 / 4,
+                            y: r.y + r.h * 3 / 4,
+                        },
+                        true,
+                    ),
+                    None => {
+                        self.pointer.let_go();
+                        self.gliding = true;
+                    }
+                }
+            }
+            Cmd::Point(to) => self.point(to, false),
             Cmd::Page(page, raise) => self.page.show(page, raise),
             Cmd::Menu(items) => self.tray.set_menu(self.hwnd, items),
         }
@@ -909,6 +949,48 @@ impl UiLoop {
             let (version, at_end) = seen;
             h.on_input(IslandInput::Viewed { version, at_end }, Instant::now());
         }
+    }
+
+    /// The next frame of the pointer and the outlines, if one is due.
+    fn marks(&mut self) {
+        let now = Instant::now();
+        self.outlines.step(now);
+        if !self.gliding {
+            return;
+        }
+        self.gliding = false;
+        match self.pointer.step(now) {
+            pointer::Need::Frame => self.gliding = true,
+            pointer::Need::At(at) => {
+                let ms = at.saturating_duration_since(now).as_millis() as u32;
+                // SAFETY: the window belongs to this thread; no callback, so WM_TIMER is posted.
+                unsafe { SetTimer(Some(self.hwnd), TIMER_POINTER, ms.max(1), None) };
+            }
+            pointer::Need::Nothing => {}
+        }
+    }
+
+    /// Where the pointer sets out from: the island, or the user's own pointer while that is hidden.
+    fn set_out(&self) -> Point {
+        let mut r = RECT::default();
+        let mut p = POINT::default();
+        // SAFETY: both out-pointers are valid for the calls.
+        unsafe {
+            if self.visible && GetWindowRect(self.hwnd, &mut r).is_ok() {
+                return Point {
+                    x: r.left.midpoint(r.right),
+                    y: r.top,
+                };
+            }
+            let _ = GetCursorPos(&mut p);
+        }
+        Point { x: p.x, y: p.y }
+    }
+
+    fn point(&mut self, to: Point, hold: bool) {
+        let from = self.set_out();
+        self.pointer.go(to, from, hold, draw::reduced_motion());
+        self.gliding = true;
     }
 
     fn stop_frames(&mut self) {

@@ -12,6 +12,10 @@ release may change behaviour when its entry says so.
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
   on this page". It gets your words and what the window shows, but never a window with a password box. Pick one in Settings,
   with `--planner` or in `settings.toml` ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
+- Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
+  You can play and delete them. They stay on your PC; sending them isn't built yet.
+- Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
+  clear on light and on dark windows. Neither takes a click or slows Cay down.
 - A guided setup the first time Cay starts: it finds your graphics card, downloads what suits your PC with progress you can
   watch, resumes after a break, and lets you pick your hotkeys and microphone meanwhile. Settings, Models fetches anything missing later.
 - A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove

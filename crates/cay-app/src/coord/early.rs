@@ -54,7 +54,11 @@ impl Coord {
                     self.drop_early();
                 }
             }
-            FromMic::Done(c) => self.on_captured(c, now),
+            FromMic::Done(c) => {
+                if let Some(c) = self.on_read(c) {
+                    self.on_captured(c, now);
+                }
+            }
         }
     }
 

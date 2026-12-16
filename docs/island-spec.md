@@ -84,6 +84,9 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `chip_slide` | Chips slide in from the left, staggered 30 ms | 120 ms (est.) |
 | `shimmer_loop` | One linear sweep of a band 40% lighter across the island | 1.2 s |
 | `waveform_rate` | The 12 bars redraw at 60 fps on AC, 30 on battery, 15 with reduced motion | 60 / 30 / 15 fps (est.) |
+| `pointer_glide` | Cay's pointer reaches its target, however far | 280 ms (est.) |
+| `pointer_stay` | It stays after a click, then fades over 180 ms; an outline keeps it as long as it shows | 900 ms (est.) |
+| `outline_in` | An outline fades in | 160 ms (est.) |
 | `tick_draw` | Stroke-draw of a verified step's tick | 160 ms (est.) |
 | `reduced_fade` | The fade that replaces every spring with reduced motion | 120 ms |
 | `first_run_total` | First run, without downloads, under | 4 min (est.) |
@@ -127,6 +130,11 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 - **Overlay badges.** Rounded squares of `badge` size, each with one symbol, in a separate
   click-through window spanning the target window's monitor; at most `badges_max`, nearest the
   focus first; hidden on any key or click outside the island.
+- **Pointer and outline.** What Cay points out gets a Lagoon outline between two thin navy lines, with
+  round corners. Cay's own pointer, a Lagoon arrow with a navy edge, glides there from the island, or from
+  the user's pointer while the island is hidden. It glides to a click's target too. Both are pictures in
+  click-through windows of their own: the click never waits for them, and with reduced motion the arrow
+  appears in place.
 
 ## States
 
@@ -718,6 +726,45 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_agents` | Agents |
 | `set_models` | Models |
 | `set_about` | About |
+| `set_donation` | Voice donation |
+| `donate_failed` | That didn't work: Cay couldn't change its donation folder. |
+| `donate_adult` | I am 18 or older |
+| `donate_in_india` | I am in India |
+| `donate_tick_both` | Turn both on to agree. Donation is open only to adults in India for now. |
+| `donate_keep` | Keep my recordings, as it says above |
+| `donate_agree` | I agree |
+| `donate_on` | Donation is on |
+| `donate_on_detail` | Cay keeps a recording of each command you speak, on this PC only. |
+| `donate_off` | Turn off |
+| `donate_sure` | Turn off and delete {n} recordings? |
+| `donate_sure_detail` | They are deleted for good, not moved to the Recycle Bin. Press anything else to keep them. |
+| `donate_delete_all` | Delete all |
+| `donate_read` | Read aloud |
+| `donate_read_about` | The most useful thing you can give. Press Record, read the sentence as you would say it, and stop. Cay only listens; it runs nothing. |
+| `donate_ready` | Read this |
+| `donate_listening` | Listening. It ends by itself when you stop. |
+| `donate_record` | Record |
+| `donate_done` | Done |
+| `donate_another` | Rather not read that one? |
+| `donate_skip` | Skip |
+| `donate_clips` | Your recordings: {n} |
+| `donate_none` | None yet. |
+| `donate_command` | A command |
+| `donate_clip` | {age}, {seconds} s |
+| `donate_show` | Choose |
+| `donate_hide` | Close |
+| `donate_play_it` | Hear this recording |
+| `donate_play` | Play |
+| `donate_delete_it` | Delete this recording for good |
+| `donate_delete` | Delete |
+| `donate_more` | Show more |
+| `age_now` | just now |
+| `age_minute` | a minute ago |
+| `age_minutes` | {n} minutes ago |
+| `age_hour` | an hour ago |
+| `age_hours` | {n} hours ago |
+| `age_day` | a day ago |
+| `age_days` | {n} days ago |
 | `set_change` | Change |
 | `set_defaults` | Use the defaults |
 | `set_remove` | Remove |

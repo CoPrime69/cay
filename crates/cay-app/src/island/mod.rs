@@ -19,6 +19,7 @@ use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
 use crate::doctor::Picks;
+use crate::donate::Wish;
 use crate::keys::Provider;
 use crate::settings::{Download, Link, State, Which};
 use crate::strings::{self, s};
@@ -234,6 +235,8 @@ pub enum UiCommand {
     /// One of the user's keys, for Credential Manager.
     SaveKey(Provider, Secret),
     ForgetKey(Provider),
+    /// A press on the voice donation page.
+    Donate(Wish),
     Open(Link),
     /// Fetch what is missing: for these picks, or what suits this PC.
     Download(Option<Picks>),
@@ -272,6 +275,7 @@ impl fmt::Debug for UiCommand {
             Self::SetPlanner(_) => "SetPlanner",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
+            Self::Donate(_) => "Donate",
             Self::Open(_) => "Open",
             Self::Download(_) => "Download",
             Self::FinishSetup { .. } => "FinishSetup",

@@ -17,10 +17,11 @@ use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::cloud::Cloud;
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
-use cay_app::donate::{Donations, Ticked};
+use cay_app::donate::{Donations, Ticked, Wish};
 use cay_app::install::{Build, Layout, Manifest, Pinned, SpeechPins, mark_build};
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::keys::{self, Provider};
+use cay_app::settings::Donation;
 use cay_app::skills::{Places, builtin};
 use cay_app::strings::{self, s};
 use cay_core::model::ModelCfg;
@@ -1273,6 +1274,67 @@ fn a_command_taken_back_before_its_words_came_is_not_kept() {
         a.cmd.send(back).unwrap();
         wait_until("the recording gone", || d.clips().unwrap().is_empty());
     }
+}
+
+impl App {
+    /// Waits until Settings shows donation as `want` does, and returns it.
+    fn donation(&self, want: impl Fn(&Donation) -> bool) -> Donation {
+        loop {
+            match self.ui.recv_timeout(WAIT).unwrap() {
+                UiEvent::OpenSettings(s) | UiEvent::Settings(s) if want(&s.donation) => {
+                    return s.donation;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn wish(&self, wish: Wish) {
+        self.cmd.send(UiCommand::Donate(wish)).unwrap();
+    }
+}
+
+#[test]
+fn a_sentence_read_aloud_is_kept_with_its_text_and_runs_nothing() {
+    let a = speech_app("read-aloud", |_| {});
+    a.cmd.send(UiCommand::OpenSettings).unwrap();
+    a.wish(Wish::Read);
+    a.wish(Wish::Agree(Ticked {
+        adult: true,
+        in_india: true,
+    }));
+    let first = a.donation(|d| d.sentence.is_some());
+    assert!(!first.reading && first.clips.is_empty());
+    a.wish(Wish::Read);
+    a.donation(|d| d.reading);
+    mic(&a, 3000, 60);
+    mic(&a, 0, 60);
+    let after = a.donation(|d| !d.reading);
+    assert_eq!(after.clips.len(), 1);
+    assert_eq!(after.clips[0].read, first.sentence);
+    assert_ne!(after.sentence, first.sentence);
+    a.wish(Wish::Play(after.clips[0].id.clone()));
+    wait_until("the playback", || !a.f.audio.state().played.is_empty());
+    a.wish(Wish::Withdraw);
+    let off = a.donation(|d| d.sentence.is_none());
+    assert!(off.clips.is_empty() && !a.data.join("donation").exists());
+    assert!(a.launched().is_empty() && a.apps_opened().is_empty());
+}
+
+#[test]
+fn a_command_spoken_while_reading_is_never_kept_as_the_sentence() {
+    let a = speech_app("read-press", |_| {});
+    let d = donating(&a);
+    a.cmd.send(UiCommand::OpenSettings).unwrap();
+    a.wish(Wish::Read);
+    a.donation(|d| d.reading);
+    let srota = Llama::new(&[Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    assert!(a.result().is_ok());
+    let clips = d.clips().unwrap();
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].read, None);
 }
 
 #[test]
