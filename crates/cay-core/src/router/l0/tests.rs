@@ -759,6 +759,15 @@ fn value_words_map_to_the_enum_values_they_name() {
             "mode",
             "external",
         ),
+        ("second screen only", "display.topology", "mode", "external"),
+        ("laptop only", "display.topology", "mode", "internal"),
+        (
+            "use only the laptop screen",
+            "display.topology",
+            "mode",
+            "internal",
+        ),
+        ("duplicate the screen", "display.topology", "mode", "clone"),
     ] {
         check_plan(text, &go(text), skill, &[(arg, E(value))]);
     }
@@ -767,6 +776,7 @@ fn value_words_map_to_the_enum_values_they_name() {
         "screen chalu karo",
         "turn wifi mirror",
         "wifi second screen",
+        "bluetooth only",
     ] {
         assert_eq!(go(text), L0Result::Miss, "{text:?}");
     }

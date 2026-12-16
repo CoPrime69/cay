@@ -90,6 +90,10 @@ pub enum TaskEvent {
         /// Where on the screen it would act, in pixels.
         at: Option<Rect>,
     },
+    /// What a goal is about to do, for the island.
+    Doing { task: TaskId, title: UserText },
+    /// What a goal has to say at its end, such as the answer it was asked for.
+    Told { task: TaskId, line: UserText },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
     Asked {
         task: TaskId,

@@ -9,6 +9,9 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
+  on this page". It gets your words and what the window shows, but never a window with a password box. Pick one in Settings,
+  with `--planner` or in `settings.toml` ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - Voice donation, off by default: keep recordings of your commands, or read sentences aloud, to help train Cay's own speech.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Cay's own pointer glides to what it is about to click or is pointing out, and the outline around it is now teal with round corners,
@@ -34,7 +37,7 @@ release may change behaviour when its entry says so.
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.
 - Cay works out a spoken command while you pause, so on the test laptop it acts about 0.6 s sooner. Nothing
   happens until you have finished, and if you go on speaking it starts over ([benchmarks](docs/benchmarks.md)).
-- Hold the hotkey, speak and release: the words run as a typed command would. `cay doctor --fetch-models` fetches Srota and IndicXlit on a usable GPU.
+- Press the hotkey and speak: the words run as a typed command would. `cay doctor --fetch-models` fetches Srota and IndicXlit on a usable GPU.
 - `cay doctor` fetches the fine-tuned routers, with the 1.7B at 90.6% in English and 84.8% in Hinglish on the router test set.
 - Cay remembers typed statements, people and projects, and outcome notes, asks before keeping what it learned or read or anything shaped like a code, refuses secrets, and finds them again for a request.
 - Memory is sealed under keys kept outside the database; forgetting deletes the keys first, a lost key starts a new memory and keeps the old file, and a key that will not open right now changes nothing.
@@ -76,6 +79,10 @@ release may change behaviour when its entry says so.
 
 ### Changed
 
+- Several plain commands in one sentence need no model: "open Word and Excel", "set the volume to 30 and turn Bluetooth off".
+  "Play" and "start" open an installed game.
+- "Make it fullscreen" fills the screen with the video, not only with the window. "Second screen only", "laptop only" and
+  "set the volume to 30" work as said.
 - Cay won't type a command that could delete or change things into a terminal; that is refused, with no card to confirm.
 - The rules router leaves any double reading to the model instead of picking the pattern with more
   fixed words, and ignores carrier words such as "please" and "zara" around a command.

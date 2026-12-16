@@ -466,9 +466,9 @@ One settings window (Ctrl+, or the tray), grouped, 880 × 600 with Windows' own 
 Windows' apps are. Every setting has a one-line description and its default. Settings are stored in
 `%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential Manager. Every change applies at once.
 
-**Built so far:** General (start with Windows, off by default; Preview only, which ends when Cay closes);
+**Built so far:** General (start with Windows, which first run offers switched on; Preview only, which ends when Cay closes);
 Hotkeys, where a shortcut another app holds leaves the old one working; Voice (cloud speech with the OpenAI
-key, English only, microphone); Agents (let coding agents use Cay); Models (what is installed); About. The
+key, English only, microphone); Planner (who plans, and each company's key); Agents (let coding agents use Cay); Models (what is installed); About. The
 window lists only what works, so the rest of this table joins it as it is built.
 
 | Group | Setting | Default |
@@ -773,12 +773,12 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_not_kept` | I couldn't write settings.toml in Cay's data folder, so this lasts until Cay closes. |
 | `set_not_opened` | Windows couldn't open that. |
 | `set_autostart` | Start with Windows |
-| `set_autostart_detail` | Cay waits in the tray after you sign in. Default: off |
+| `set_autostart_detail` | Cay waits in the tray after you sign in. |
 | `set_autostart_failed` | Windows didn't let me change what starts with it. |
 | `set_preview` | Preview only |
 | `set_preview_detail` | Cay says what it would do and does nothing. It turns off when Cay closes. |
 | `set_hotkey` | Command: {keys} |
-| `set_hotkey_detail` | Hold it to talk, tap it to type. Default: Ctrl+Space |
+| `set_hotkey_detail` | Press it and speak. To type instead, press Esc while Cay listens. Default: Ctrl+Space |
 | `set_stop` | Emergency stop: {keys} |
 | `set_stop_detail` | Stops everything Cay is doing at once. Default: Ctrl+Alt+Shift+Backspace |
 | `set_key_none` | none |
@@ -786,6 +786,17 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_key_plain` | Use Ctrl, Alt or Win with a letter, a number or Space, or a function key. |
 | `set_key_busy` | {chord} is taken by another app, so nothing changed. |
 | `set_key_taken` | That is already your other shortcut. |
+| `planning` | Working out the steps |
+| `planner_no_key` | Save your {company} key in Settings, under Planner, first. |
+| `planner_key` | {who} refused the key or the sign-in. Check it and ask me again. |
+| `planner_credit` | Your account at {who} has no credit left, so I couldn't plan this. |
+| `planner_busy` | {who} is busy, or your limit there is used up. Ask me again in a while. |
+| `planner_model` | {who} doesn't have a model called {model}. |
+| `planner_unreachable` | I couldn't get an answer from {who} to plan this. |
+| `planner_declined` | The planner won't help with this. |
+| `planner_no_program` | I can't find the command-line program you picked to plan. |
+| `planner_company_command` | The planner's command-line program |
+| `planner_company_server` | Your planner server |
 | `set_cloud` | Cloud speech |
 | `set_cloud_about` | Optional and off by default. With your own OpenAI key, OpenAI turns your commands into text in place of this PC, with fewer mistakes. Your account pays for it. |
 | `set_cloud_on` | Send what I say to OpenAI |
@@ -795,6 +806,19 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_key_paste` | Paste your OpenAI API key. It stays in Windows Credential Manager on this PC. |
 | `set_key_bad` | That doesn't look like an API key from {company}, or Windows couldn't save it. |
 | `set_key_stuck` | Windows couldn't remove the key, so it is still saved. |
+| `set_add` | Add |
+| `set_planner` | Planner |
+| `set_planner_about` | Optional and off by default. A planner works out requests that no simple command fits. When it is on, the words of such a request, and the text of the window Cay is working in, go to the company or program you pick, on your account. A screen with a password box is never sent. |
+| `set_planner_now` | Who plans now |
+| `set_planner_none` | Nobody. The planner is off. |
+| `set_planner_paste` | Who plans, such as anthropic:claude-haiku-5-5. For a command-line program you are signed in to, write cli:sonnet. |
+| `set_planner_pick` | Pick who plans |
+| `set_planner_bad` | I can't read that as a planner, so nothing changed. Write it like anthropic:claude-haiku-5-5 or cli:sonnet. |
+| `set_planner_keys` | Your API keys |
+| `set_planner_key` | {company} API key |
+| `set_planner_key_saved` | Saved in Windows Credential Manager on this PC. |
+| `set_planner_key_none` | Not saved. Only needed if {company} plans. |
+| `set_planner_key_paste` | Paste your {company} API key. It stays in Windows Credential Manager on this PC. |
 | `set_language` | Language |
 | `set_english` | I speak only English to Cay |
 | `set_english_detail` | Fewer mistakes if you never mix in Hindi. Default: off |
@@ -827,7 +851,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `setup_title` | Set up Cay |
 | `setup_welcome` | Meet Cay, your personal agent for Windows. |
 | `setup_what` | Press a key, say what you want done, and Cay does it on your PC. |
-| `setup_private` | Cay runs entirely on this PC. Nothing you say or see leaves it unless you turn on cloud speech. |
+| `setup_private` | Cay runs entirely on this PC. Nothing you say or see leaves it unless you turn on cloud speech or a planner. |
 | `setup_start` | Get started |
 | `setup_next` | Next |
 | `setup_back` | Back |
@@ -863,10 +887,10 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `setup_waiting_detail` | The hotkey and the island start as soon as this finishes. You can keep using your PC. |
 | `setup_not_started` | The download has not started |
 | `setup_ready` | You're ready. |
-| `setup_try_say` | After you finish, hold the key and say "Mute Discord": |
-| `setup_try_type` | After you finish, tap the key and type "Mute Discord": |
+| `setup_try_say` | After you finish, press these keys and say "Open Notepad": |
+| `setup_try_type` | After you finish, click Cay's icon in the tray and type "Open Notepad". |
 | `setup_tray` | Cay's icon is in the tray, at the right of the taskbar. Settings is there too. |
-| `setup_started` | Cay is ready. Hold {keys} to talk, tap it to type. |
+| `setup_started` | Cay is ready. Press {keys} to talk, or click its tray icon to type. |
 | `setup_autostart_detail` | Cay waits in the tray after you sign in. You can change this in Settings. |
 
 ### Strings still to be given a key

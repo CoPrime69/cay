@@ -23,9 +23,11 @@ fn main() -> std::process::ExitCode {
     use cay_app::install::{Installed, Layout, Manifest};
     use cay_app::island::UiEvent;
     use cay_app::memory::Store;
+    use cay_app::planner::Picked;
     use cay_app::prefs;
-    use cay_app::skills::builtin;
+    use cay_app::skills::builtin_with;
     use cay_app::ui::UiDriver;
+    use cay_core::screen::Screens;
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
     use cay_platform_windows::{WinCrypto, WinSecrets, build_platform};
 
@@ -65,7 +67,10 @@ fn main() -> std::process::ExitCode {
     let Ok(platform) = build_platform(Box::new(overlay.clone()), Box::new(tray)) else {
         return ExitCode::FAILURE;
     };
-    let (registry, rules, aliases) = builtin();
+    let screens = Screens::new(Vec::new(), None);
+    let (registry, rules, aliases) = builtin_with(&screens);
+    let platform = Arc::new(platform);
+    let planner = options.planner.map(|c| Picked::new(c, &platform));
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
     let layout = Layout::resolve(options.data_dir);
@@ -85,7 +90,9 @@ fn main() -> std::process::ExitCode {
         let _ = events_tx.send(UiEvent::Error { line: line.into() });
     }
     let coord = Coord::new(Wiring {
-        platform: Arc::new(platform),
+        platform,
+        planner,
+        screens,
         registry: Arc::new(registry),
         rules,
         aliases,

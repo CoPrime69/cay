@@ -39,6 +39,8 @@ fn start() -> H {
         win: false,
     };
     let c = Coord::new(Wiring {
+        planner: None,
+        screens: cay_core::screen::Screens::new(Vec::new(), None),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),

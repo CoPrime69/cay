@@ -19,7 +19,7 @@ The Urbanist font (SIL Open Font License 1.1, [its text](website/assets/fonts/OF
 
 ## Ideas and code from other projects
 
-The instant commands, the terminal rules, Preview only, saved routines and the coding agent tools follow
+The instant commands, the terminal rules, Preview only, saved routines, the coding agent tools and the planner loop follow
 [Freefall](https://github.com/walidboulanouar/freefall) (MIT, Copyright (c) 2026 Freefall contributors).
 
 <details><summary>Its licence</summary>

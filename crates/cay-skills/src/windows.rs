@@ -74,7 +74,8 @@ const VERBS: &[&str] = &[
     "send",
 ];
 
-/// Words of the commands that choose which screens are on, or that are about a browser or a video.
+/// Words of the commands that choose which screens are on, that are about a browser or a video, or that do
+/// something else in the same line.
 const OTHER_COMMANDS: &[&str] = &[
     "only",
     "mirror",
@@ -83,6 +84,16 @@ const OTHER_COMMANDS: &[&str] = &[
     "tab",
     "video",
     "bill",
+    "go",
+    "find",
+    "play",
+    "search",
+    "watch",
+    "copy",
+    "paste",
+    "type",
+    "click",
+    "tell",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -219,6 +230,13 @@ pub fn parse(text: &str) -> Option<Vec<Spot>> {
     let mut spots: Vec<Spot> = Vec::new();
     for clause in all.split(|t| *t == Token::Break) {
         read_clause(clause, &mut spots)?;
+    }
+    // "Make it fullscreen" is about what plays in the window; "maximise it" is about the window.
+    let unnamed = |s: &Spot| s.app.as_deref().is_none_or(|a| a == "this");
+    let fills = |s: &Spot| s.part == Some(FULL) && s.screen.is_none();
+    let lone = matches!(&spots[..], [s] if unnamed(s) && fills(s));
+    if lone && !lower.contains("window") && !lower.contains("maximi") {
+        return None;
     }
     // One window cannot share by itself.
     let alone = shares && spots.len() == 1;

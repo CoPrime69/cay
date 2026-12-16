@@ -1,0 +1,156 @@
+//! The command lines a model writes.
+
+/// One line of a model's answer.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Line {
+    Click(u8),
+    Type(u8, String),
+    Enter,
+    Scroll {
+        down: bool,
+    },
+    Open {
+        what: String,
+        account: Option<String>,
+    },
+    Search(String),
+    Here,
+    Wait,
+    Ask(String),
+    Done(String),
+}
+
+/// The answer's command lines. Words around them are skipped, as small models add some.
+pub(super) fn lines(reply: &str) -> Vec<Line> {
+    reply.lines().filter_map(line).collect()
+}
+
+pub(super) fn words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The words in the double quotes `s` starts with, and what follows them.
+fn quoted(s: &str) -> Option<(String, &str)> {
+    let s = s.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &s[i + 1..])),
+            '\\' => match chars.next()?.1 {
+                'n' => out.push('\n'),
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// The number `s` starts with, and what follows it.
+fn number(s: &str) -> Option<(u8, &str)> {
+    let s = s.trim_start_matches('#');
+    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    Some((s[..end].parse().ok()?, &s[end..]))
+}
+
+fn line(s: &str) -> Option<Line> {
+    let s = s.trim().trim_matches('`').trim();
+    let (word, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+    let rest = rest.trim();
+    let text = || {
+        quoted(rest)
+            .map(|(t, _)| t)
+            .filter(|t| !t.trim().is_empty())
+    };
+    // A word alone is a command only with nothing after it: "Wait for the page" is not one.
+    let alone = |l: Line| rest.is_empty().then_some(l);
+    match word.to_lowercase().as_str() {
+        "click" => Some(Line::Click(number(rest)?.0)),
+        "type" => {
+            let (n, after) = number(rest)?;
+            Some(Line::Type(n, quoted(after)?.0))
+        }
+        "enter" => alone(Line::Enter),
+        "here" => alone(Line::Here),
+        "wait" => alone(Line::Wait),
+        "scroll" => match rest.to_lowercase().as_str() {
+            "up" => Some(Line::Scroll { down: false }),
+            "down" | "" => Some(Line::Scroll { down: true }),
+            _ => None,
+        },
+        "open" => {
+            let what = text()?;
+            let after = quoted(rest)?.1.trim_start();
+            let account = after.strip_prefix("as ").and_then(quoted);
+            Some(Line::Open {
+                what,
+                account: account.map(|(a, _)| a).filter(|a| !a.trim().is_empty()),
+            })
+        }
+        "search" => Some(Line::Search(text()?)),
+        "ask" => Some(Line::Ask(text()?)),
+        "done" => Some(Line::Done(text()?)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_reads_and_prose_does_not() {
+        let open = |what: &str, account: Option<&str>| Line::Open {
+            what: what.into(),
+            account: account.map(Into::into),
+        };
+        for (said, want) in [
+            ("click 12", Line::Click(12)),
+            ("Click #130 \"Next\"", Line::Click(130)),
+            ("`enter`", Line::Enter),
+            (
+                "type 3 \"a \\\"b\\\" c\"",
+                Line::Type(3, "a \"b\" c".into()),
+            ),
+            ("type 3 \"\"", Line::Type(3, String::new())),
+            ("scroll up", Line::Scroll { down: false }),
+            ("scroll down", Line::Scroll { down: true }),
+            ("open \"github.com\"", open("github.com", None)),
+            (
+                "open \"a.org\" as \"college\"",
+                open("a.org", Some("college")),
+            ),
+            ("search \"red kettle\"", Line::Search("red kettle".into())),
+            ("here", Line::Here),
+            ("wait", Line::Wait),
+            ("ask \"Which one?\"", Line::Ask("Which one?".into())),
+            ("done \"It is 4.\"", Line::Done("It is 4.".into())),
+        ] {
+            assert_eq!(lines(said), [want], "{said}");
+        }
+        for not in [
+            "I will click the button",
+            "wait for the page",
+            "click next",
+            "click 900",
+            "type 3 hello",
+            "open \"\"",
+            "done",
+            "scroll sideways",
+            "",
+        ] {
+            assert!(lines(not).is_empty(), "{not}");
+        }
+    }
+
+    #[test]
+    fn commands_are_found_between_other_words() {
+        let reply = "Sure:\n```\ntype 2 \"otters\"\nenter\n```";
+        assert_eq!(lines(reply), [Line::Type(2, "otters".into()), Line::Enter]);
+    }
+}

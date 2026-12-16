@@ -42,4 +42,5 @@ reaches a cloud model, and these hold:
   before a release has this.
 - Audio goes out while the user speaks, about once a second, so a command taken back has usually been heard
   by OpenAI already, and a command costs three to five times what one send at the end would.
-- Routing and drafting still have no cloud option. Adding one needs its own ADR.
+- Routing and drafting still have no cloud option. Adding one needs its own ADR. Planning has had one since
+  [ADR-0027](0027-planner.md), so `cloud.rs` is no longer the only code that can reach a cloud model.

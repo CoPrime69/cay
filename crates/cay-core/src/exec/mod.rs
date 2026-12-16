@@ -13,6 +13,7 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::Preview;
 use cay_skill_api::text::{Transcript, WordSpan};
 
+use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::Origin;
 
 pub mod composite;
@@ -122,6 +123,19 @@ impl TaskProvenance {
             skills,
             local_outputs: BTreeSet::new(),
             origin,
+        }
+    }
+
+    /// For a goal a planner works out step by step: it may use the window in front and open apps and
+    /// pages, and nothing else, whatever a page says.
+    pub fn for_goal(plan: &Plan) -> TaskProvenance {
+        let skills = ["t16.step", LAUNCH, BROWSE];
+        TaskProvenance {
+            transcript: plan.transcript.clone(),
+            alias_ids: BTreeSet::new(),
+            skills: skills.map(|s| SkillId(s.into())).into(),
+            local_outputs: BTreeSet::new(),
+            origin: Origin::Command,
         }
     }
 

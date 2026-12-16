@@ -69,6 +69,11 @@ fn layouts_are_read_from_plain_words() {
             &[("this", None, Some(Other))],
         ),
         ("put it on the left", &[("this", Some(L), None)]),
+        ("make it maximised", &[("this", Some(FULL), None)]),
+        (
+            "make this window full screen",
+            &[("this", Some(FULL), None)],
+        ),
         (
             "put slack in the top right corner",
             &[("slack", Some(part(3, 0, 3, 3)), None)],
@@ -116,6 +121,9 @@ fn other_commands_are_left_alone() {
         "open the second tab",
         "split the bill with Anna",
         "split screen",
+        "make it fullscreen",
+        "open chrome, go to the news site, find today's match and play it fullscreen",
+        "make this full screen",
         "",
     ] {
         assert_eq!(parse(text), None, "{text}");
