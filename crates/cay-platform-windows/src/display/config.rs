@@ -138,6 +138,16 @@ impl Config {
         }
     }
 
+    /// The top-left corner of the desktop each built-in panel shows, which no two screens share
+    /// unless they show the same picture.
+    pub fn panel_corners(&self) -> Vec<(i32, i32)> {
+        let on = |p: &&DISPLAYCONFIG_PATH_INFO| {
+            is_active(p) && is_internal(p.targetInfo.outputTechnology)
+        };
+        let desktops = self.paths.iter().filter(on).filter_map(|p| self.desktop(p));
+        desktops.map(|(x, y, ..)| (x, y)).collect()
+    }
+
     /// The desktop rectangle a path shows (its source mode's position and size).
     fn desktop(&self, p: &DISPLAYCONFIG_PATH_INFO) -> Option<(i32, i32, u32, u32)> {
         // SAFETY: without QDC_VIRTUAL_MODE_AWARE the union is the plain mode index; every

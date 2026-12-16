@@ -10,6 +10,10 @@ use crate::ids::{AliasId, ElemId, ListVersion, TriggerId};
 use crate::manifest::ArgName;
 use crate::text::{Redacted, WordSpan};
 
+/// The [`ArgProvenance::AppList`] of an option the user picked when a step asked which. It is still a
+/// list's item, so it never names the recipient of a send.
+pub const PICKED: &str = "picked";
+
 /// A plan line's arguments by name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args(pub BTreeMap<ArgName, Arg>);

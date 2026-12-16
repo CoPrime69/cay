@@ -108,7 +108,7 @@ crate has no `unsafe` code. `cay-platform-windows` implements the traits; `main.
 implementation into one `Platform` value and hands it to the core.
 
 - **Traits.** One per OS service: hotkeys, input, accessibility, windows, overlay, audio,
-  display, GPU, processes, console, memory, files, clipboard, tray, power, radios, OS settings,
+  display, GPU, launchers, processes, console, memory, files, clipboard, tray, power, radios, OS settings,
   secrets, crypto, IPC, shell, crash and session. Each is `Send + Sync`, because `Platform` moves
   to the coordinator thread and task workers share it by reference.
 - **Errors.** Every fallible call returns `PlatformError`: `Unsupported`, `NeedsConsent`,
@@ -591,6 +591,15 @@ code maps like the code), the rest are `Os(code)`.
   name or EDID. On the baseline laptop, with a debug build, the first read in a process took 3.3
   to 6.2 ms and later reads of the active paths under 0.03 ms, and of all paths (`mode`) under
   0.1 ms; a mode change took 0.15 to 0.53 s and the exact restore 0.12 s.
+- **Moving windows** (`windows::place`). Only a window a person could resize is moved, and only to where the
+  part they see should be: the invisible borders are added around that. It runs on the window thread, asks
+  asynchronously so a hung app holds nothing up, moves twice because crossing to a screen of another scale
+  changes the borders, and comes to the front without taking the focus.
+- **Launchers** (`launchers`, `WinLaunchers`). What Steam, Epic, GOG and Ubisoft Connect have installed, read from
+  the registry and Epic's own manifests, and started through each one's link, so the launcher does its own checks.
+  Only Steam lists accounts that need no password. Switching shuts Steam down the way its own menu does, names the
+  account to sign in and starts it again; no password is read or kept, and an account Steam forgot asks for one
+  in Steam.
 - **Radios** (`radios`, `WinRadios`). `Radios` covers Wi-Fi and Bluetooth through
   `Windows.Devices.Radios`. A read lists the machine's radios of that kind and reports on if any
   is on, else off if any can be switched, else disabled, because a USB adapter beside the built-in
@@ -1427,13 +1436,28 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   end checks that the other's program is in its own folder. docs/coding-agents.md says what an agent may do.
 - **Routines.** `routines.toml` in the data folder holds command lines under a name. Running one routes each line
   afresh after the one before it ended well, and stops at the first that doesn't. Only the user saves or runs one.
+- **Lines Cay reads itself.** `own_plan` reads a layout ("split chrome and word, files on the laptop"), a launch with
+  an account, and a radio on or off, before any router. The words stay the user's, and the plan meets the same
+  gates as any other.
+- **Questions.** A skill that finds more than one fit returns `SkillError::Choose`. If its step was the first, so that
+  nothing has been done, the coordinator shows the options as a card, and a number or words such as "not the work
+  one" (`cay_skills::names`) run the same plan again with the pick in place. Unanswered, it ends as not done.
+- **Joined commands** (`chains`, `coord::chains`). A line with a condition becomes steps that wait: until an app opens
+  or closes, for a time, or until a time of day. "Later" is asked about. Each step is the user's own words, routed
+  afresh under `By::Chain` when its turn comes; once the line has waited for something, its steps may only use
+  skills whose manifest says `trigger_ok`. A step that fails drops the ones after it, and the island names them, as does a
+  stop. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
+  its process. Waiting steps are kept in memory only, so quitting Cay drops them.
+- **Games.** When a window comes to the front, Cay asks whether its program sits in a launcher title's folder or has the
+  screen to itself through Direct3D. If so the models are unloaded and the scheduler treats a game as running, until
+  the process exits.
 - **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
   `timings.jsonl`, which starts again past 1 MB.
 - **Not here yet.** Speech: a hold ends with models unavailable and no microphone opens. A task's steps
   don't count as a running command for the lifecycle's idle timer, since no step calls a model yet. Task rows are
   not written, so after a crash nothing resumes and nothing can run twice, but the user is not told
-  what was running, including a step that may have acted. Memory and aliases are empty; a card's `Pick`,
-  "keep going?" and "after that" have nothing behind them. Game detection, and with it the rectangle hook
-  (`WinWindows::focus_only` leaves it off, since its callback wakes on every cursor move), the crash path,
+  what was running, including a step that may have acted. Memory and aliases are empty;
+  "keep going?" and "after that" have nothing behind them. The rectangle hook (`WinWindows::focus_only` leaves
+  it off, since its callback wakes on every cursor move), the crash path,
   and most of `Platform` beyond the backends listed in "Windows backend", which refuse with `Unsupported`.
 

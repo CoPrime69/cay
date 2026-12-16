@@ -124,7 +124,12 @@ fn undo(s: &Spawn, skill: &SkillId, record: &UndoRecord) {
                 | cay_skill_api::skill::SkillError::Verify(u) => u,
                 _ => UserText("I couldn't undo that.".into()),
             };
-            let _ = s.to_coord.send(TaskEvent::Failed { task, line: 0, why });
+            let _ = s.to_coord.send(TaskEvent::Failed {
+                task,
+                line: 0,
+                why,
+                choice: None,
+            });
             send(SchedCmd::TaskFailed { task });
         }
     }

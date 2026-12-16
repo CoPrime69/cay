@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod args;
+pub mod chains;
 pub mod cloud;
 pub mod coord;
 pub mod doctor;

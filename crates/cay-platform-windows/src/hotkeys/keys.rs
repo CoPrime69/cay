@@ -169,11 +169,11 @@ mod tests {
         );
         assert_eq!(
             Keys::of(chord(Mods::default(), Key::Char('k'))).unwrap().vk,
-            b'K'.into()
+            u16::from(b'K')
         );
         assert_eq!(
             Keys::of(chord(Mods::default(), Key::Char('7'))).unwrap().vk,
-            b'7'.into()
+            u16::from(b'7')
         );
         assert_eq!(
             Keys::of(chord(Mods::default(), Key::PageUp)).unwrap().vk,

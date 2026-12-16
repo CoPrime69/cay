@@ -1,0 +1,18 @@
+# Reached by the parser in `windows.rs` only, so it has no patterns and the model router never sees it.
+id          = "window.arrange"
+short       = "8"
+summary     = "Arrange windows on the screens"
+examples    = ["split screen between Chrome and Notepad", "put Spotify on the second screen"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+trigger_ok  = true
+timeout_ms  = 40000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+how = { kind = "span", description = "which windows go where" }
+
+[verify]
+kind = "custom"

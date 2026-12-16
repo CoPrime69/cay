@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 
-use cay_platform::{AppInstance, Rect, WindowId, WindowInfo};
+use cay_platform::{AppInstance, ProcInfo, Rect, WindowId, WindowInfo};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -253,6 +253,13 @@ pub(super) fn visible() -> Vec<WindowInfo> {
             .or_insert_with(|| Some((started(pid)?, program(&image_of(pid).unwrap_or_default()))))
             .clone()
     })
+}
+
+/// The process of the app a window belongs to.
+pub(super) fn process(h: HWND) -> Option<ProcInfo> {
+    let pid = read_one(h).owner();
+    let exe = image_of(pid)?.into();
+    Some(ProcInfo { pid, exe })
 }
 
 #[cfg(test)]
