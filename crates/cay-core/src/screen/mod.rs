@@ -71,6 +71,8 @@ struct Session {
     changed: bool,
     /// Where the pointer was at the latest look, which is where the click goes.
     point: Option<cay_platform::Point>,
+    /// The box of what is under it.
+    under: Option<cay_platform::Rect>,
 }
 
 impl Screens {

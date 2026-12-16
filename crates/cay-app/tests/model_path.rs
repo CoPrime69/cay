@@ -238,6 +238,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
+        switches: Default::default(),
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,

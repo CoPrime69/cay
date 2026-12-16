@@ -29,6 +29,7 @@ fn app(prepare: impl FnOnce(&Fakes)) -> App {
     let (ui_tx, ui) = unbounded();
     let (cmd, commands) = unbounded();
     let c = Coord::new(Wiring {
+        switches: Default::default(),
         platform: Arc::new(platform),
         registry: Arc::new(registry),
         rules,
@@ -198,6 +199,37 @@ fn undo_by_words_takes_back_what_cay_did() {
     a.typed("undo");
     assert_eq!(a.result(), Ok("Done".to_string()));
     assert_eq!(a.f.display.state().mode, DisplayMode::Internal);
+}
+
+#[test]
+fn preview_only_says_what_it_would_do_and_does_nothing() {
+    let a = app(|f| f.display.state().mode = DisplayMode::Internal);
+    a.cmd.send(UiCommand::TogglePreview).unwrap();
+    a.typed("volume up");
+    assert_eq!(
+        a.result(),
+        Ok("Preview only: Turn the volume up".to_string())
+    );
+    assert_eq!(a.f.audio.state().volume, 50);
+    a.typed("extend my display");
+    assert!(a.result().unwrap().starts_with("Preview only: "));
+    assert_eq!(a.f.display.state().mode, DisplayMode::Internal);
+
+    a.cmd.send(UiCommand::TogglePreview).unwrap();
+    a.typed("volume up");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert_eq!(a.f.audio.state().volume, 60);
+}
+
+#[test]
+fn preview_only_undoes_nothing() {
+    let a = app(|f| f.display.state().mode = DisplayMode::Internal);
+    a.typed("volume up");
+    a.result().unwrap();
+    a.cmd.send(UiCommand::TogglePreview).unwrap();
+    a.typed("undo");
+    assert!(a.result().unwrap_err().contains("undid nothing"));
+    assert_eq!(a.f.audio.state().volume, 60);
 }
 
 #[test]

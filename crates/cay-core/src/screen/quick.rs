@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use cay_platform::{Button, Key, Mods, PlatformError, Point, Rect, WindowInfo};
+use cay_platform::{Badge, Button, Key, Mods, PlatformError, Point, Rect, WindowInfo};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{ElemId, ShortId, WindowId};
@@ -31,6 +31,7 @@ const MANIFESTS: &[&str] = &[
     include_str!("quick.press.toml"),
     include_str!("quick.type.toml"),
     include_str!("quick.click.toml"),
+    include_str!("quick.show.toml"),
 ];
 
 /// Every manifest of this module, for a coordinator to add to the shipped ones.
@@ -59,6 +60,9 @@ pub fn quick_skills(screens: &Arc<Screens>) -> Vec<Arc<dyn Skill>> {
         Arc::new(Press { app: false }),
         Arc::new(TypeHere),
         Arc::new(ClickHere {
+            screens: screens.clone(),
+        }),
+        Arc::new(Show {
             screens: screens.clone(),
         }),
     ]
@@ -191,6 +195,11 @@ pub fn is_step(plan: &Plan) -> bool {
 /// Whether the plan is nothing but the app's own undo.
 pub fn is_undo(plan: &Plan) -> bool {
     matches!(&plan.lines[..], [l] if &*l.skill.0 == "app.keys" && word(&l.args, "action") == Some("undo"))
+}
+
+/// Whether the plan only shows where something is.
+pub fn is_show(plan: &Plan) -> bool {
+    matches!(&plan.lines[..], [l] if &*l.skill.0 == "screen.show")
 }
 
 /// Makes a step half as big.
@@ -606,6 +615,10 @@ impl Skill for TypeHere {
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Ok(())
     }
+
+    fn place(&self, _: &Args, ctx: &Ctx) -> Option<Rect> {
+        cursor_box(ctx).ok().map(|e| e.rect)
+    }
 }
 
 /// Clicks where the pointer is. What is there decides, as for any click, whether it asks first.
@@ -637,7 +650,11 @@ impl Skill for ClickHere {
             .min_by_key(|e| e.rect.as_ref().map_or(i64::MAX, area));
         let mut pre = ready(input_in(window));
         pre.looked_at = under.map(|e| element_looked_at(ctx, e, &read));
-        self.screens.with(ctx.task, |s| s.point = Some(at));
+        let at_rect = under.and_then(|e| e.rect);
+        self.screens.with(ctx.task, |s| {
+            s.point = Some(at);
+            s.under = at_rect;
+        });
         Ok(pre)
     }
 
@@ -686,6 +703,83 @@ impl Skill for ClickHere {
 
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Ok(())
+    }
+
+    fn place(&self, _: &Args, ctx: &Ctx) -> Option<Rect> {
+        self.screens.with(ctx.task, |s| s.under)
+    }
+}
+
+/// Shows where something is and leaves the clicking to the user.
+struct Show {
+    screens: Arc<Screens>,
+}
+
+impl Show {
+    /// The one thing on screen with that name: an exact match over a partial one.
+    fn find(&self, args: &Args, ctx: &Ctx) -> Result<Rect, SkillError> {
+        let want = args.text("thing").unwrap_or_default().trim().to_lowercase();
+        if want.is_empty() {
+            return Err(said("What should I look for?"));
+        }
+        let read = self.screens.read_uia(ctx, target_window(ctx)?)?;
+        let named = |same: &dyn Fn(&str) -> bool| -> Vec<Rect> {
+            read.list
+                .iter()
+                .filter(|e| same(&e.name.as_str().to_lowercase()))
+                .filter_map(|e| e.rect.filter(|r| r.w > 0 && r.h > 0))
+                .collect()
+        };
+        let mut hits = named(&|n| n.trim() == want);
+        if hits.is_empty() {
+            hits = named(&|n| n.contains(&want));
+        }
+        match hits[..] {
+            [one] => Ok(one),
+            [] => Err(said("I can't see that in this window.")),
+            [..] => Err(said(
+                "I can see more than one of those. Say more of its name.",
+            )),
+        }
+    }
+}
+
+impl Skill for Show {
+    fn manifest(&self) -> &Manifest {
+        manifest(5)
+    }
+
+    fn check(&self, args: &Args, ctx: &Ctx) -> Result<Precheck, SkillError> {
+        let at = self.find(args, ctx)?;
+        self.screens.with(ctx.task, |s| s.under = Some(at));
+        Ok(ready(Vec::new()))
+    }
+
+    fn preview(&self, _: &Args, _: &Ctx) -> Result<Preview, SkillError> {
+        Ok(shown("Show where it is".into(), ActionClass::Navigate))
+    }
+
+    fn run(&self, _: &Args, ctx: &Ctx) -> Result<Outcome, SkillError> {
+        let at = self.screens.with(ctx.task, |s| s.under);
+        let rect = at.ok_or_else(|| said("I can't see that in this window."))?;
+        ctx.platform.overlay.badges(&[Badge {
+            label: String::new(),
+            rect,
+        }])?;
+        self.screens.end(ctx);
+        Ok(finished(ctx, "There".into(), None))
+    }
+
+    fn verify(&self, _: &Outcome, _: &Ctx) -> Result<Verified, SkillError> {
+        Ok(Verified::Yes)
+    }
+
+    fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
+        Ok(())
+    }
+
+    fn place(&self, _: &Args, ctx: &Ctx) -> Option<Rect> {
+        self.screens.with(ctx.task, |s| s.under)
     }
 }
 

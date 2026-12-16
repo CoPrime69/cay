@@ -233,6 +233,7 @@ impl App {
 pub struct Stage {
     pub app: Arc<Mutex<App>>,
     pub holding: Arc<AtomicBool>,
+    pub preview: Arc<AtomicBool>,
 }
 
 impl Stage {
@@ -240,6 +241,7 @@ impl Stage {
         Stage {
             app: Arc::new(Mutex::new(app)),
             holding: Arc::default(),
+            preview: Arc::default(),
         }
     }
 
@@ -465,6 +467,8 @@ pub struct Ran {
     pub verified: Vec<String>,
     pub grants: u32,
     pub revoked: u32,
+    /// What a preview said: title, whether it would ask, where.
+    pub would: Vec<(String, bool, Option<Rect>)>,
 }
 
 pub struct Setup {
@@ -559,6 +563,7 @@ fn drive(
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
     let ext = setup.ext.take();
+    let preview = stage.preview.clone();
     let exec = Executor {
         reg: &reg,
         platform: &platform,
@@ -567,6 +572,7 @@ fn drive(
         to_coord,
         from_coord,
         waited: Default::default(),
+        preview: &preview,
     };
     let target = setup.target;
     let holding = stage.holding.clone();
@@ -664,6 +670,9 @@ fn drive(
                 Ok(TaskEvent::Verified { verified, .. }) => {
                     ran.verified.push(format!("{verified:?}"));
                 }
+                Ok(TaskEvent::Would {
+                    title, asks, at, ..
+                }) => ran.would.push((title.0, asks, at)),
                 Ok(TaskEvent::Undo { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();

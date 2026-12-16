@@ -32,6 +32,9 @@ release may change behaviour when its entry says so.
   close ask first.
 - "Undo", said or typed right after something Cay did, takes that back; otherwise it is the app's own undo.
 - "Set volume to 30" sets the volume.
+- Preview only, a switch in the tray or `--preview on`: Cay does nothing, says what it would do and whether it would ask
+  first, and outlines the place on the screen.
+- "Where is the Export button" outlines it and clicks nothing.
 
 ### Changed
 

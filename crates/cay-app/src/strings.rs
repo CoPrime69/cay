@@ -44,6 +44,13 @@ keys! {
     UNDOING = "undoing",
     KEEP_DISPLAY_TITLE = "keep_display_title",
     KEEP_DISPLAY_BODY = "keep_display_body",
+    TRAY_OPEN = "tray_open",
+    TRAY_PREVIEW = "tray_preview",
+    TRAY_QUIT = "tray_quit",
+    PREVIEWED = "previewed",
+    PREVIEW_ASKS = "preview_asks",
+    PREVIEW_REST = "preview_rest",
+    PREVIEW_NO_UNDO = "preview_no_undo",
 }
 
 fn table() -> &'static Table {

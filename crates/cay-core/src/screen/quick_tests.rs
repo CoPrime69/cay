@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use cay_platform::{Key, Mods, Point};
 use cay_skill_api::args::{ArgValue, Args};
@@ -354,4 +355,82 @@ fn a_double_click_is_two_and_nothing_is_clicked_outside_the_window() {
     let (r, s, _) = run_plan(&plan_for("click here"), Setup::new(App::default()));
     assert_eq!(r.failed.len(), 1, "no pointer");
     s.with(|a| assert!(a.clicks.is_empty()));
+}
+
+#[test]
+fn where_is_a_button_outlines_it_and_clicks_nothing() {
+    assert_eq!(
+        reads("where is the Export button"),
+        "screen.show thing=Export"
+    );
+    let app = App {
+        extra: vec![
+            element(K_EXTRA, "button", "Export", (10, 10, 60, 20)),
+            element(K_EXTRA + 1, "button", "Export all", (10, 40, 60, 20)),
+        ],
+        ..App::default()
+    };
+    let (r, s, f) = run_plan(&plan_for("where is the export button"), Setup::new(app));
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert_eq!(f.overlay.state().badges[0].rect.y, 10);
+    s.with(|a| assert!(a.clicks.is_empty() && a.invoked.is_empty()));
+
+    let (r, _, _) = run_plan(
+        &plan_for("where is the rocket button"),
+        Setup::new(App::default()),
+    );
+    assert!(r.failed[0].contains("can't see"));
+}
+
+#[test]
+fn a_preview_does_nothing_and_says_what_and_where() {
+    let tab = element(K_EXTRA, "tab", "Photos", (10, 10, 60, 20));
+    let at = tab.rect;
+    let app = || App {
+        pointer: Some(Point { x: 20, y: 15 }),
+        extra: vec![tab.clone()],
+        focused: true,
+        ..App::default()
+    };
+    for (text, title, asks, place) in [
+        ("click here", "Click here", false, Some(at)),
+        ("scroll down", "Scroll down", false, None),
+        ("press delete", "Press delete", true, None),
+        ("volume up", "Turn the volume up", false, None),
+    ] {
+        let setup = Setup::new(app()).saying(CardAnswer::Confirmed);
+        setup.stage.preview.store(true, Ordering::SeqCst);
+        let (r, s, f) = run_plan(&plan_for(text), setup);
+        assert_eq!(r.state, Some(TaskState::Done), "{text}: {r:?}");
+        assert_eq!(r.would, [(title.to_owned(), asks, place)], "{text}");
+        assert!(
+            r.titles.is_empty() && r.grants == 0,
+            "{text}: no card, no lock"
+        );
+        assert_eq!(f.audio.state().volume, 50);
+        s.with(|a| assert!(a.clicks.is_empty() && a.keys.is_empty() && a.scrolls.is_empty()));
+    }
+}
+
+#[test]
+fn a_preview_of_what_is_refused_is_still_refused() {
+    let setup = Setup::new(App::default());
+    setup.stage.preview.store(true, Ordering::SeqCst);
+    let (r, _, _) = run_plan(&plan_for("press enter"), setup);
+    assert_eq!(r.failed.len(), 1);
+    assert!(r.would.is_empty());
+}
+
+#[test]
+fn turning_preview_on_at_a_card_stops_the_step() {
+    // The card is answered "yes", but by then nothing may act.
+    let mut setup = Setup::new(App::default());
+    setup.on_card = Box::new(|_, s| {
+        s.preview.store(true, Ordering::SeqCst);
+        CardAnswer::Confirmed
+    });
+    let (r, s, _) = run_plan(&plan_for("press delete"), setup);
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert_eq!(r.would.len(), 1);
+    s.with(|a| assert!(a.keys.is_empty()));
 }

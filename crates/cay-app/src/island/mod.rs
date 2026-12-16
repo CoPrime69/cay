@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::gate::ARM_DELAY;
 use cay_platform::{
-    Anchor, CardView, Control, ControlId, Icon, IslandInput, Key, Scene, StepState, StepView, View,
+    Anchor, CardView, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, StepState,
+    StepView, View,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
@@ -21,6 +22,13 @@ use crate::strings::{self, s};
 
 /// Done hides after this with no pointer over it.
 pub const DONE_HIDE: Duration = Duration::from_secs(3);
+/// A longer line stays this much per character instead (est., about 200 words a minute).
+const READ_PER_CHAR: Duration = Duration::from_millis(60);
+
+fn done_hide(line: &str) -> Duration {
+    DONE_HIDE.max(READ_PER_CHAR * line.chars().count() as u32)
+}
+
 /// Error hides after this with no pointer over it.
 pub const ERROR_HIDE: Duration = Duration::from_secs(8);
 /// Undo stays available for this long.
@@ -29,6 +37,27 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
 /// The tray menu's item ids; the first is also a left click on the icon.
 pub const TRAY_OPEN: u32 = 1;
 pub const TRAY_QUIT: u32 = 2;
+pub const TRAY_PREVIEW: u32 = 3;
+
+/// What the tray menu turns on and off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Switches {
+    /// Say what would be done and do nothing.
+    pub preview: bool,
+}
+
+pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
+    let item = |id, key, checked| MenuItem {
+        id,
+        label: s(key, &[]),
+        checked,
+    };
+    vec![
+        item(TRAY_OPEN, strings::TRAY_OPEN, false),
+        item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
+        item(TRAY_QUIT, strings::TRAY_QUIT, false),
+    ]
+}
 
 const CONTROL_SEND: ControlId = ControlId(1);
 const CONTROL_STOP: ControlId = ControlId(2);
@@ -144,6 +173,8 @@ pub enum UiCommand {
     /// Esc on a focused Thinking island.
     CancelThinking,
     Undo(TaskId),
+    /// The tray's Preview only item.
+    TogglePreview,
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -162,6 +193,7 @@ impl fmt::Debug for UiCommand {
             Self::ListeningToTyping => "ListeningToTyping",
             Self::CancelThinking => "CancelThinking",
             Self::Undo(_) => "Undo",
+            Self::TogglePreview => "TogglePreview",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -287,9 +319,12 @@ impl Island {
         }
         match &self.base {
             Base::Done {
-                undo_until, since, ..
+                undo_until,
+                since,
+                line,
+                ..
             } => {
-                let hide = (!self.pointer).then_some(*since + DONE_HIDE);
+                let hide = (!self.pointer).then_some(*since + done_hide(line));
                 match (hide, undo_until) {
                     (Some(h), Some(u)) => Some(h.min(*u)),
                     (h, u) => h.or(*u),
@@ -305,7 +340,9 @@ impl Island {
         let mut out = Vec::new();
         if matches!(self.open, Open::None) && self.cards.is_empty() && !self.pointer {
             match &self.base {
-                Base::Done { since, .. } if now >= *since + DONE_HIDE => self.base = Base::Hidden,
+                Base::Done { since, line, .. } if now >= *since + done_hide(line) => {
+                    self.base = Base::Hidden;
+                }
                 Base::Error { since, .. } if now >= *since + ERROR_HIDE => {
                     self.base = Base::Hidden;
                 }
@@ -503,6 +540,7 @@ impl Island {
                 }
             }
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
+            IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(_) => {}
         }
         self.settle(now, &mut out);

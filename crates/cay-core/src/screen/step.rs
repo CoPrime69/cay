@@ -432,6 +432,11 @@ impl Skill for ScreenStep {
     fn undo(&self, _: &UndoRecord, _: &Ctx) -> Result<(), SkillError> {
         Ok(())
     }
+
+    fn place(&self, _: &Args, ctx: &Ctx) -> Option<cay_platform::Rect> {
+        self.screens
+            .with(ctx.task, |s| s.target.as_ref()?.element.as_ref()?.rect)
+    }
 }
 
 /// Everything the step was decided on still holds, right before it acts: the same element with the

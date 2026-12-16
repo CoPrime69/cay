@@ -20,10 +20,8 @@ fn main() -> std::process::ExitCode {
     use cay_app::coord::models::ModelSetup;
     use cay_app::coord::{Coord, UiLink, Wiring};
     use cay_app::install::{Layout, Manifest};
-    use cay_app::island::{TRAY_OPEN, TRAY_QUIT};
     use cay_app::skills::{Places, builtin};
     use cay_app::ui::UiDriver;
-    use cay_platform::{MenuItem, Tray};
     use cay_platform_windows::build_platform;
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
 
@@ -42,18 +40,6 @@ fn main() -> std::process::ExitCode {
         return ExitCode::FAILURE;
     };
     let own_window = Some(ui.window_id());
-    tray.menu(&[
-        MenuItem {
-            id: TRAY_OPEN,
-            label: "Open Cay".into(),
-            checked: false,
-        },
-        MenuItem {
-            id: TRAY_QUIT,
-            label: "Quit".into(),
-            checked: false,
-        },
-    ]);
     let Ok(platform) = build_platform(Box::new(overlay.clone()), Box::new(tray)) else {
         return ExitCode::FAILURE;
     };
@@ -77,6 +63,7 @@ fn main() -> std::process::ExitCode {
         hotkey: options.hotkey,
         stop: options.stop,
         mic: options.mic,
+        switches: options.switches,
         models: Layout::resolve(options.data_dir).map(|layout| ModelSetup {
             layout,
             manifest: Manifest::shipped(),

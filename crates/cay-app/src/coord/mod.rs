@@ -9,6 +9,7 @@ mod worker;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,8 @@ use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::is_silent;
 use cay_platform::{
-    Anchor, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, WindowEvent, WindowId,
+    Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
+    WindowId,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
@@ -39,7 +41,7 @@ use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use self::capture::{Capture, Captured};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
-use crate::island::{UiCommand, UiEvent};
+use crate::island::{Switches, UiCommand, UiEvent, tray_menu};
 use crate::strings::{self, s};
 
 /// Input this soon after the island's own or the hotkey's is the same gesture, such as Enter coming
@@ -52,6 +54,9 @@ const KEEP_DISPLAY: Duration = Duration::from_secs(15);
 
 /// How long after a step "again", "a little more" and "undo" still mean it (est.).
 const REPEAT_WINDOW: Duration = Duration::from_secs(15);
+
+/// How long an outline stays on the screen (est.).
+const OUTLINE_SHOWS: Duration = Duration::from_secs(6);
 
 /// How the coordinator reaches the UI thread.
 pub struct UiLink {
@@ -77,6 +82,7 @@ pub struct Wiring {
     pub mic: Option<String>,
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
+    pub switches: Switches,
 }
 
 /// When and over which window a press began. A reply begun before a card armed never counts, and the
@@ -102,6 +108,8 @@ struct Running {
     undo: Option<(SkillId, UndoRecord)>,
     /// The line to show if the task ends stopped: set when the user declined its card.
     declined: Option<String>,
+    /// Preview only: what each step would have done.
+    would: Vec<String>,
 }
 
 pub struct Coord {
@@ -129,6 +137,11 @@ pub struct Coord {
     tasks: HashMap<TaskId, Running>,
     /// The finished task the island may still offer Undo for.
     undoable: Option<(TaskId, SkillId, UndoRecord)>,
+    /// Preview only, which every worker reads.
+    preview: Arc<AtomicBool>,
+    /// The outlines on the screen, and when they go.
+    outlines: Vec<Badge>,
+    outlines_until: Option<Instant>,
     /// When that task ended. Undo by words only means it for a moment; the button has no such limit.
     undoable_at: Option<Instant>,
     /// The latest scroll, volume or brightness step as first asked for, and when it last ran.
@@ -217,6 +230,9 @@ impl Coord {
             task_events,
             tasks: HashMap::new(),
             undoable: None,
+            preview: Arc::new(AtomicBool::new(w.switches.preview)),
+            outlines: Vec::new(),
+            outlines_until: None,
             undoable_at: None,
             last_step: None,
             keep: None,
@@ -239,6 +255,7 @@ impl Coord {
         };
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
+        c.platform.tray.menu(&tray_menu(w.switches));
         c
     }
 
@@ -312,10 +329,16 @@ impl Coord {
     /// The soonest time anything here is waiting for; `None` when nothing is timed.
     pub fn next_wake(&self) -> Option<Instant> {
         let cards = self.cards.iter().filter_map(|c| c.expires).min();
-        [self.sched_wake, cards].into_iter().flatten().min()
+        [self.sched_wake, cards, self.outlines_until]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn on_timer(&mut self, now: Instant) {
+        if self.outlines_until.is_some_and(|at| now >= at) {
+            self.clear_outlines();
+        }
         let expired: Vec<CardId> = self
             .cards
             .iter()
@@ -432,6 +455,11 @@ impl Coord {
                 }
             }
             UiCommand::Undo(task) => self.start_undo(task, now),
+            UiCommand::TogglePreview => {
+                let preview = !self.preview.load(Ordering::SeqCst);
+                self.preview.store(preview, Ordering::SeqCst);
+                self.platform.tray.menu(&tray_menu(Switches { preview }));
+            }
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
@@ -566,6 +594,26 @@ impl Coord {
                     return;
                 }
                 self.show_card(*card, now);
+            }
+            TaskEvent::Would {
+                task,
+                title,
+                asks,
+                at,
+                line,
+            } => {
+                let said = match (title.0.as_str(), asks) {
+                    ("", _) => s(strings::PREVIEW_REST, &[]),
+                    (title, true) => s(strings::PREVIEW_ASKS, &[("title", title)]),
+                    (title, false) => title.to_owned(),
+                };
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.would.push(said);
+                    if let Some(rect) = at {
+                        self.outline(rect, now);
+                    }
+                }
+                self.tell(UiEvent::StepDone { task, line });
             }
             TaskEvent::Changed { why, .. } => self.tell(UiEvent::Note(why.0)),
             TaskEvent::Verified {
@@ -750,6 +798,7 @@ impl Coord {
     /// Every worker is told first, since both calls after it can wait: `release_all` behind a
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
+        self.clear_outlines();
         self.routing.clear();
         self.capture = None;
         self.awaiting_audio.clear();
@@ -843,6 +892,10 @@ impl Coord {
 
     /// "Undo" means what Cay did last, if that can still be taken back, else the app's own undo.
     fn undo_by_words(&mut self, plan: Plan, now: Instant) {
+        if self.preview.load(Ordering::SeqCst) {
+            self.say(s(strings::PREVIEW_NO_UNDO, &[]));
+            return;
+        }
         let recent = self
             .undoable_at
             .is_some_and(|at| now.saturating_duration_since(at) < REPEAT_WINDOW);
@@ -1045,7 +1098,25 @@ impl Coord {
         id
     }
 
+    fn outline(&mut self, rect: Rect, now: Instant) {
+        self.outlines.push(Badge {
+            label: String::new(),
+            rect,
+        });
+        // Without an overlay that can draw them, the words still say it.
+        let _ = self.platform.overlay.badges(&self.outlines);
+        self.outlines_until = Some(now + OUTLINE_SHOWS);
+    }
+
+    fn clear_outlines(&mut self) {
+        if self.outlines_until.take().is_some() {
+            self.outlines.clear();
+            let _ = self.platform.overlay.badges(&[]);
+        }
+    }
+
     fn submit(&mut self, plan: Plan, target: Option<WindowId>, now: Instant) {
+        self.clear_outlines();
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -1077,6 +1148,7 @@ impl Coord {
                 unsure: None,
                 undo: None,
                 declined: None,
+                would: Vec::new(),
             },
         );
         self.sched_do(
@@ -1093,6 +1165,10 @@ impl Coord {
     }
 
     fn start_undo(&mut self, task: TaskId, now: Instant) {
+        if self.preview.load(Ordering::SeqCst) {
+            self.say(s(strings::PREVIEW_NO_UNDO, &[]));
+            return;
+        }
         let Some((id, skill, record)) = self.undoable.take() else {
             return;
         };
@@ -1224,10 +1300,18 @@ impl Coord {
         match state {
             TaskState::Done => {
                 let undo = t.undo.take();
-                let line = t
-                    .unsure
-                    .take()
-                    .map_or_else(|| s(strings::DONE_GENERIC, &[]), |u| u.0);
+                let line = if t.would.is_empty() {
+                    t.unsure
+                        .take()
+                        .map_or_else(|| s(strings::DONE_GENERIC, &[]), |u| u.0)
+                } else {
+                    s(strings::PREVIEWED, &[("steps", &t.would.join("; "))])
+                };
+                if let Some(Job::Plan(plan)) = &t.job
+                    && quick::is_show(plan)
+                {
+                    self.outlines_until = Some(now + OUTLINE_SHOWS);
+                }
                 self.tell(UiEvent::Done {
                     task,
                     line,
@@ -1278,6 +1362,7 @@ impl Coord {
             platform: self.platform.clone(),
             registry: self.registry.clone(),
             memory: self.memory.clone(),
+            preview: self.preview.clone(),
             target: t.target,
             cancel: t.cancel.clone(),
             to_coord: self.to_coord.clone(),

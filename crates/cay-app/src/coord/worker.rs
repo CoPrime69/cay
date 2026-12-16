@@ -2,6 +2,7 @@
 //! so a stop ends it like any other task.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ pub(super) struct Spawn {
     pub platform: Arc<Platform>,
     pub registry: Arc<SkillRegistry>,
     pub memory: Arc<dyn MemoryView>,
+    pub preview: Arc<AtomicBool>,
     pub target: Option<WindowId>,
     pub cancel: CancelToken,
     pub to_coord: Sender<TaskEvent>,
@@ -56,6 +58,7 @@ fn run(s: Spawn) {
                 to_coord: s.to_coord.clone(),
                 from_coord: s.from_coord,
                 waited: Default::default(),
+                preview: &s.preview,
             };
             let run = TaskRun {
                 id: s.task,
