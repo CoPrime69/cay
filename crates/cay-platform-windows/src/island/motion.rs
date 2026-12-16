@@ -272,6 +272,13 @@ impl Stage {
         self.wave = None;
     }
 
+    /// Gone at once, with nothing left to draw.
+    pub fn vanish(&mut self, now: Instant) {
+        self.leave(now);
+        self.snap();
+        self.turned = now.checked_sub(self.gone_after()).unwrap_or(now);
+    }
+
     fn snap(&mut self) {
         for s in self.springs() {
             s.snap();

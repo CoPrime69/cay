@@ -12,6 +12,7 @@ mod motion;
 mod outline;
 mod page;
 mod pointer;
+mod screen;
 mod tray;
 mod uia;
 mod waveform;
@@ -98,6 +99,7 @@ const PAGE_STEP: f32 = 200.0;
 enum Cmd {
     Show(Anchor, Scene, Instant),
     Hide,
+    Withhold(bool),
     TakeFocus,
     Icon(TrayIcon),
     Menu(Vec<MenuItem>),
@@ -137,6 +139,7 @@ enum Raw {
     Focus(bool),
     Tray(u32),
     Relayout,
+    ScreenTaken,
     Page(page::PageRaw),
     Quit,
 }
@@ -207,6 +210,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_SETFOCUS => Raw::Focus(true),
         WM_KILLFOCUS => Raw::Focus(false),
         WM_TRAY => Raw::Tray(lp.0 as u32 & 0xffff),
+        screen::WM_BAR if screen::is_fullscreen(wp) => Raw::ScreenTaken,
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => Raw::Relayout,
         WM_DESTROY => {
             uia::window_destroyed(hwnd);
@@ -277,6 +281,10 @@ impl Overlay for WinOverlay {
 
     fn hide(&self) {
         self.send(Cmd::Hide);
+    }
+
+    fn withhold(&self, on: bool) {
+        self.send(Cmd::Withhold(on));
     }
 
     fn take_focus(&self) {
@@ -394,6 +402,8 @@ pub struct UiLoop {
     /// The part of the window that takes clicks, in pixels.
     region: [i32; 4],
     visible: bool,
+    /// A game has the whole screen, so nothing is drawn over it.
+    withheld: bool,
     /// The control under the pointer.
     hot: Option<ControlId>,
     /// The last [`IslandInput::Viewed`] sent.
@@ -487,6 +497,7 @@ impl UiLoop {
                 dpi: 96,
                 region: [0; 4],
                 visible: false,
+                withheld: false,
                 hot: None,
                 viewed: None,
                 shown_at: None,
@@ -717,6 +728,7 @@ impl UiLoop {
                 self.tray.add_again(self.hwnd);
                 self.draw(h, false, false);
             }
+            Raw::ScreenTaken => h.on_input(IslandInput::ScreenTaken, now),
             Raw::Page(raw) => {
                 if let Some(input) = self.page.on_raw(raw) {
                     h.on_input(IslandInput::Page(input), now);
@@ -729,6 +741,7 @@ impl UiLoop {
 
     fn on_cmd(&mut self, cmd: Cmd, h: &mut dyn IslandHandler) {
         match cmd {
+            Cmd::Show(..) | Cmd::Outlines(_) | Cmd::Point(_) if self.withheld => {}
             Cmd::Show(anchor, scene, sent) => {
                 let new_state = self
                     .scene
@@ -756,6 +769,12 @@ impl UiLoop {
                 self.old = Some((std::mem::take(&mut self.layout), self.scroll));
                 self.stage.leave(Instant::now());
                 self.frame(h);
+            }
+            Cmd::Withhold(on) => {
+                self.withheld = on;
+                if on {
+                    self.vanish();
+                }
             }
             Cmd::TakeFocus => {
                 self.set_activatable(true);
@@ -1022,6 +1041,22 @@ impl UiLoop {
             self.frame_timer = false;
             // SAFETY: the window belongs to this thread.
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FRAME) };
+        }
+    }
+
+    /// Takes everything off the screen at once.
+    fn vanish(&mut self) {
+        self.scene = None;
+        self.viewed = None;
+        self.hot = None;
+        self.shared.update(&Scene::default(), false);
+        self.layout = Layout::default();
+        self.animating = false;
+        self.stage.vanish(Instant::now());
+        self.outlines.show(&[]);
+        self.pointer = pointer::Pointer::default();
+        if self.visible {
+            self.went_away();
         }
     }
 
