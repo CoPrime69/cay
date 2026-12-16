@@ -1,0 +1,213 @@
+//! What the coordinator does for the Settings window: says what is true, makes a change and keeps it.
+
+use std::sync::atomic::Ordering;
+
+use cay_core::speech::Spoken;
+use cay_platform::{Chord, Secret, wipe};
+
+use super::Coord;
+use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
+use crate::cloud;
+use crate::install::{Build, Installed, Layout, Manifest, builds_for};
+use crate::island::{Switches, UiEvent, tray_menu};
+use crate::prefs;
+use crate::settings::{Link, Part, SOURCE, State, Which, chord_name};
+use crate::strings::{self, s};
+
+impl Coord {
+    pub(super) fn switches(&self) -> Switches {
+        Switches {
+            preview: self.preview.load(Ordering::SeqCst),
+            agents: self.agents.is_some(),
+            english: self.spoken == Spoken::English,
+            cloud: self.cloud,
+            timings: self.timings.is_some(),
+        }
+    }
+
+    /// Something a switch shows has changed: in the tray, and in Settings if it is open.
+    pub(super) fn show_switches(&self) {
+        self.platform.tray.menu(&tray_menu(self.switches()));
+        self.show_settings(None);
+    }
+
+    pub(super) fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.tell(UiEvent::OpenSettings(Box::new(self.state(None))));
+    }
+
+    pub(super) fn show_settings(&self, trouble: Option<String>) {
+        if self.settings_open {
+            self.tell(UiEvent::Settings(Box::new(self.state(trouble))));
+        }
+    }
+
+    fn state(&self, trouble: Option<String>) -> State {
+        let mics = self.platform.audio.devices().unwrap_or_default();
+        State {
+            switches: self.switches(),
+            autostart: self.platform.settings.autostarts().ok(),
+            hotkey: self.main_id.map(|_| self.hotkey),
+            stop: self.stop_id.map(|_| self.stop),
+            mic: self.mic.clone(),
+            mics: mics
+                .into_iter()
+                .filter(|d| !d.output && !d.loopback)
+                .map(|d| d.name)
+                .collect(),
+            key_saved: cloud::key(&*self.platform.secrets).is_some(),
+            parts: self.parts(),
+            trouble,
+        }
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        let Some((layout, manifest)) = &self.files else {
+            return Vec::new();
+        };
+        let adapters = self.platform.gpu.adapters().unwrap_or_default();
+        parts(layout, manifest, &builds_for(&adapters))
+    }
+
+    /// Keeps a choice for the next start. Returns the line to show when it could not be kept: the change
+    /// holds until Cay closes either way.
+    pub(super) fn keep(&self, key: &str, value: Option<toml::Value>) -> Option<String> {
+        let data = self.data.as_deref()?;
+        prefs::set(&prefs::file(data), key, value)
+            .err()
+            .map(|_| s(strings::SET_NOT_KEPT, &[]))
+    }
+
+    /// Keeps a switch, which is off when its line is missing.
+    pub(super) fn keep_switch(&self, key: &str, on: bool) {
+        let trouble = self.keep(key, on.then_some(true.into()));
+        if trouble.is_some() {
+            self.show_settings(trouble);
+        }
+    }
+
+    pub(super) fn toggle_autostart(&self) {
+        let settings = &self.platform.settings;
+        let done = settings.autostarts().and_then(|on| settings.autostart(!on));
+        self.show_settings(done.err().map(|_| s(strings::SET_AUTOSTART_FAILED, &[])));
+    }
+
+    pub(super) fn set_mic(&mut self, name: Option<String>) {
+        self.mic = name.clone();
+        let trouble = self.keep(prefs::MICROPHONE, name.map(Into::into));
+        self.show_settings(trouble);
+    }
+
+    /// Saving a key turns nothing on: the switch beside it does.
+    pub(super) fn save_key(&mut self, mut key: Secret) {
+        let saved = std::str::from_utf8(&key.0)
+            .is_ok_and(|text| cloud::save_key(&*self.platform.secrets, text).is_ok());
+        wipe(&mut key.0);
+        self.show_settings((!saved).then(|| s(strings::SET_KEY_BAD, &[])));
+    }
+
+    pub(super) fn forget_key(&mut self) {
+        let failed = cloud::forget_key(&*self.platform.secrets).is_err();
+        if !failed {
+            self.cloud = false;
+            self.keep_switch(prefs::CLOUD_SPEECH, false);
+        }
+        self.show_switches();
+        if failed {
+            self.show_settings(Some(s(strings::SET_KEY_STUCK, &[])));
+        }
+    }
+
+    /// Takes a new shortcut, or goes back to the old one when another app holds it.
+    pub(super) fn set_hotkey(&mut self, which: Which, new: Chord) {
+        let (id, now, key, shipped) = match which {
+            Which::Command => (
+                &mut self.main_id,
+                &mut self.hotkey,
+                prefs::HOTKEY,
+                DEFAULT_HOTKEY,
+            ),
+            Which::Stop => (&mut self.stop_id, &mut self.stop, prefs::STOP, DEFAULT_STOP),
+        };
+        let hotkeys = &self.platform.hotkeys;
+        if id.is_some() && *now == new {
+            return self.show_settings(None);
+        }
+        // The new one first: if it is taken, the old one was never let go of.
+        let Ok(got) = hotkeys.register(new) else {
+            let line = s(strings::SET_KEY_BUSY, &[("chord", &chord_name(new))]);
+            return self.show_settings(Some(line));
+        };
+        if let Some(old) = id.replace(got) {
+            hotkeys.unregister(old);
+        }
+        *now = new;
+        let value = (new != shipped).then(|| chord_text(new).into());
+        let trouble = self.keep(key, value);
+        self.show_settings(trouble);
+    }
+
+    /// Each in an order where neither is ever the other's chord.
+    pub(super) fn default_hotkeys(&mut self) {
+        if self.hotkey == DEFAULT_STOP {
+            self.set_hotkey(Which::Command, DEFAULT_HOTKEY);
+        }
+        self.set_hotkey(Which::Stop, DEFAULT_STOP);
+        self.set_hotkey(Which::Command, DEFAULT_HOTKEY);
+    }
+
+    pub(super) fn open_link(&self, link: Link) {
+        let target = match link {
+            Link::Source => Some(SOURCE.to_string()),
+            Link::DataFolder => self.data.as_ref().map(|d| d.display().to_string()),
+        };
+        if let Some(t) = target {
+            let failed = self.platform.shell.open(&t).is_err();
+            self.show_settings(failed.then(|| s(strings::SET_NOT_OPENED, &[])));
+        }
+    }
+}
+
+/// What this PC should have and whether it is there, by name and size; the hashes are checked before
+/// anything runs.
+fn parts(layout: &Layout, manifest: &Manifest, builds: &[Build]) -> Vec<Part> {
+    let there = Installed::scan(layout, manifest);
+    let zips = |b: Build| manifest.zips(b).iter().map(|z| z.size).sum::<u64>();
+    let gpu = builds.iter().copied().find(|b| *b != Build::Cpu);
+    let mut out = vec![
+        Part {
+            name: strings::PART_SMALL_ROUTER,
+            does: strings::PART_SMALL_ROUTER_DOES,
+            size: manifest.small_router.size,
+            here: there.small_router.is_some(),
+        },
+        Part {
+            name: strings::PART_CPU,
+            does: strings::PART_BUILD_DOES,
+            size: zips(Build::Cpu),
+            here: there.cpu_exe.is_some(),
+        },
+    ];
+    let Some(gpu) = gpu else { return out };
+    out.push(Part {
+        name: strings::PART_ROUTER,
+        does: strings::PART_ROUTER_DOES,
+        size: manifest.best_router().size,
+        here: there.router.is_some(),
+    });
+    if let Some(p) = &manifest.speech {
+        out.push(Part {
+            name: strings::PART_SPEECH,
+            does: strings::PART_SPEECH_DOES,
+            size: p.srota.size + p.mmproj.size + p.xlit.iter().map(|x| x.size).sum::<u64>(),
+            here: there.srota.is_some(),
+        });
+    }
+    out.push(Part {
+        name: strings::PART_GPU,
+        does: strings::PART_BUILD_DOES,
+        size: zips(gpu),
+        here: there.gpu_exe.is_some_and(|(b, _)| b == gpu),
+    });
+    out
+}

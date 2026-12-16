@@ -99,7 +99,7 @@ impl Palette {
     }
 }
 
-const fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
+pub(super) const fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((hex >> 16) & 0xff) as f32 / 255.0,
         g: ((hex >> 8) & 0xff) as f32 / 255.0,
@@ -109,13 +109,13 @@ const fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 /// `COLORREF` is 0x00BBGGRR.
-fn sys(index: windows::Win32::Graphics::Gdi::SYS_COLOR_INDEX) -> D2D1_COLOR_F {
+pub(super) fn sys(index: windows::Win32::Graphics::Gdi::SYS_COLOR_INDEX) -> D2D1_COLOR_F {
     // SAFETY: only reads a system colour.
     let c = unsafe { GetSysColor(index) };
     rgba(((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff), 1.0)
 }
 
-fn high_contrast() -> bool {
+pub(super) fn high_contrast() -> bool {
     let mut hc = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -199,7 +199,7 @@ pub(super) fn palette() -> Palette {
 /// Urbanist (OFL 1.1), the Latin part of the variable font. Windows' own fonts cover the rest.
 static URBANIST: &[u8] = include_bytes!("../../assets/urbanist.ttf");
 
-const STYLES: [Style; 8] = [
+const STYLES: [Style; 10] = [
     Style::Body,
     Style::Lead,
     Style::Small,
@@ -208,6 +208,8 @@ const STYLES: [Style; 8] = [
     Style::Label,
     Style::Button,
     Style::Primary,
+    Style::Heading,
+    Style::Section,
 ];
 
 /// A style's weight, size and line height.
@@ -221,7 +223,13 @@ fn spec(style: Style) -> (DWRITE_FONT_WEIGHT, f32, f32) {
         Style::Label => (DWRITE_FONT_WEIGHT_BOLD, 11.0, 15.0),
         Style::Button => (DWRITE_FONT_WEIGHT_MEDIUM, 14.0, 20.0),
         Style::Primary => (DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, 20.0),
+        Style::Heading => (DWRITE_FONT_WEIGHT_SEMI_BOLD, 26.0, 33.0),
+        Style::Section => (DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0, 16.0),
     }
+}
+
+pub(super) fn line_height(style: Style) -> f32 {
+    spec(style).2
 }
 
 /// Urbanist's ascent and descent, as parts of its size.
@@ -232,7 +240,7 @@ const DESCENT: f32 = 0.25;
 pub(super) struct Type {
     factory: IDWriteFactory5,
     loader: IDWriteInMemoryFontFileLoader,
-    formats: [IDWriteTextFormat; 8],
+    formats: [IDWriteTextFormat; 10],
 }
 
 impl Type {
@@ -261,7 +269,12 @@ impl Type {
         }
     }
 
-    fn lay_out(&self, text: &str, style: Style, width: f32) -> Option<IDWriteTextLayout> {
+    pub(super) fn lay_out(
+        &self,
+        text: &str,
+        style: Style,
+        width: f32,
+    ) -> Option<IDWriteTextLayout> {
         let label = style == Style::Label;
         let wide: Vec<u16> = if label {
             text.to_uppercase().encode_utf16().collect()
@@ -287,7 +300,7 @@ impl Type {
     }
 
     /// One line that ends in "…" where it runs out of room.
-    fn one_line(&self, l: &IDWriteTextLayout) {
+    pub(super) fn one_line(&self, l: &IDWriteTextLayout) {
         let trim = DWRITE_TRIMMING {
             granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
             ..Default::default()

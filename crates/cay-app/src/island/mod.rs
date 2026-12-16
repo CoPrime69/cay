@@ -10,14 +10,15 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::gate::ARM_DELAY;
 use cay_platform::{
-    Anchor, CardView, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, StepState,
-    StepView, View,
+    Anchor, CardView, Chord, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, Secret,
+    StepState, StepView, View,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
+use crate::settings::{Link, State, Which};
 use crate::strings::{self, s};
 
 /// Done hides after this with no pointer over it.
@@ -41,6 +42,7 @@ pub const TRAY_PREVIEW: u32 = 3;
 pub const TRAY_AGENTS: u32 = 4;
 pub const TRAY_ENGLISH: u32 = 5;
 pub const TRAY_CLOUD: u32 = 6;
+pub const TRAY_SETTINGS: u32 = 7;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +71,7 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
         item(TRAY_ENGLISH, strings::TRAY_ENGLISH, on.english),
         item(TRAY_CLOUD, strings::TRAY_CLOUD, on.cloud),
+        item(TRAY_SETTINGS, strings::TRAY_SETTINGS, false),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ]
 }
@@ -124,6 +127,10 @@ pub enum UiEvent {
     /// The emergency stop fired.
     Stopped,
     Hide,
+    /// Open the Settings window, or bring it to the front.
+    OpenSettings(Box<State>),
+    /// What Settings shows has changed.
+    Settings(Box<State>),
 }
 
 // Lines and transcripts hold what the user said or typed, so `Debug` shows only the kind.
@@ -145,6 +152,8 @@ impl fmt::Debug for UiEvent {
             Self::Error { .. } => "Error",
             Self::Stopped => "Stopped",
             Self::Hide => "Hide",
+            Self::OpenSettings(_) => "OpenSettings",
+            Self::Settings(_) => "Settings",
         })
     }
 }
@@ -194,6 +203,18 @@ pub enum UiCommand {
     /// The tray's English only item.
     ToggleEnglish,
     ToggleCloud,
+    /// Ctrl+, or the tray's Settings item.
+    OpenSettings,
+    SettingsClosed,
+    ToggleAutostart,
+    SetHotkey(Which, Chord),
+    DefaultHotkeys,
+    /// A microphone by its name; `None` follows Windows.
+    SetMic(Option<String>),
+    /// The user's OpenAI key, for Credential Manager.
+    SaveKey(Secret),
+    ForgetKey,
+    Open(Link),
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -216,6 +237,15 @@ impl fmt::Debug for UiCommand {
             Self::ToggleAgents => "ToggleAgents",
             Self::ToggleEnglish => "ToggleEnglish",
             Self::ToggleCloud => "ToggleCloud",
+            Self::OpenSettings => "OpenSettings",
+            Self::SettingsClosed => "SettingsClosed",
+            Self::ToggleAutostart => "ToggleAutostart",
+            Self::SetHotkey(..) => "SetHotkey",
+            Self::DefaultHotkeys => "DefaultHotkeys",
+            Self::SetMic(_) => "SetMic",
+            Self::SaveKey(_) => "SaveKey",
+            Self::ForgetKey => "ForgetKey",
+            Self::Open(_) => "Open",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -475,6 +505,7 @@ impl Island {
                 self.open = Open::None;
                 self.base = Base::Hidden;
             }
+            UiEvent::OpenSettings(_) | UiEvent::Settings(_) => {}
         }
         self.settle(now, &mut out);
         out
@@ -563,7 +594,10 @@ impl Island {
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
             IslandInput::Tray(TRAY_ENGLISH) => out.push(Effect::Send(UiCommand::ToggleEnglish)),
             IslandInput::Tray(TRAY_CLOUD) => out.push(Effect::Send(UiCommand::ToggleCloud)),
+            IslandInput::Tray(TRAY_SETTINGS) => out.push(Effect::Send(UiCommand::OpenSettings)),
             IslandInput::Tray(_) => {}
+            // The Settings window is not the island's (`crate::ui`).
+            IslandInput::Page(_) => {}
         }
         self.settle(now, &mut out);
         out
@@ -602,6 +636,12 @@ impl Island {
         now: Instant,
         out: &mut Vec<Effect>,
     ) {
+        if key == Key::Char(',') && ctrl && !alt {
+            if !repeat {
+                out.push(Effect::Send(UiCommand::OpenSettings));
+            }
+            return;
+        }
         if let Open::Typing(field) = &mut self.open {
             match key {
                 Key::Enter if !ctrl && !alt && !repeat => self.send_line(now, out),

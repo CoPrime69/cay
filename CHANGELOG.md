@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- A settings window (Ctrl+, or the tray): start with Windows, change both hotkeys, pick the microphone, paste or remove
+  the OpenAI key for cloud speech, and see which models are installed. Choices last between starts, in `settings.toml`.
 - Files and folders in your own words: find, open, create, move, copy, rename, zip and delete anything you can name ("the venv in
   alpha", "all the pdfs in downloads"), several steps in one sentence with "it" and "its". A delete shows each path and size first
   and goes to the Recycle Bin, nothing is ever replaced, and "undo your last change" works after a restart too.

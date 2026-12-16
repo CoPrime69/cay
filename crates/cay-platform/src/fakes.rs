@@ -417,6 +417,8 @@ pub struct OverlayState {
     /// The scene on screen, or `None` while hidden.
     pub shown: Option<(Anchor, Scene)>,
     pub badges: Vec<Badge>,
+    /// The page in the ordinary window.
+    pub page: Option<Page>,
 }
 
 /// Fake [`Overlay`]: captures the scene and badges on screen.
@@ -441,6 +443,13 @@ impl Overlay for FakeOverlay {
     fn badges(&self, items: &[Badge]) -> Result<()> {
         self.log.act("badges", format!("{items:?}"))?;
         self.state().badges = items.to_vec();
+        Ok(())
+    }
+
+    fn page(&self, page: Option<Page>, raise: bool) -> Result<()> {
+        let title = page.as_ref().map(|p| p.title.as_str());
+        self.log.act("page", format!("{title:?}, {raise}"))?;
+        self.state().page = page;
         Ok(())
     }
 }
@@ -1103,9 +1112,12 @@ impl Radios for FakeRadios {
     }
 }
 
-/// Scripted state of [`FakeSettings`] (none).
+/// Scripted state of [`FakeSettings`].
 #[derive(Default)]
-pub struct SettingsState;
+pub struct SettingsState {
+    /// Cay starts with Windows.
+    pub autostart: bool,
+}
 
 /// Fake [`Settings`]: records every call.
 pub type FakeSettings = Fake<SettingsState>;
@@ -1116,7 +1128,13 @@ impl Settings for FakeSettings {
     }
 
     fn autostart(&self, on: bool) -> Result<()> {
-        self.log.act("autostart", on.to_string())
+        self.log.act("autostart", on.to_string())?;
+        self.state().autostart = on;
+        Ok(())
+    }
+
+    fn autostarts(&self) -> Result<bool> {
+        Ok(self.state().autostart)
     }
 }
 

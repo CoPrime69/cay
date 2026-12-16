@@ -454,9 +454,14 @@ shortcut or a status chip.
 
 ## Settings
 
-One settings window (Ctrl+,), grouped, of `panel` size. Every setting has a one-line description and
-its default. Settings are stored in `%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential
-Manager.
+One settings window (Ctrl+, or the tray), grouped, 880 × 600 with Windows' own title bar, light or dark as
+Windows' apps are. Every setting has a one-line description and its default. Settings are stored in
+`%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential Manager. Every change applies at once.
+
+**Built so far:** General (start with Windows, off by default; Preview only, which ends when Cay closes);
+Hotkeys, where a shortcut another app holds leaves the old one working; Voice (cloud speech with the OpenAI
+key, English only, microphone); Agents (let coding agents use Cay); Models (what is installed); About. The
+window lists only what works, so the rest of this table joins it as it is built.
 
 | Group | Setting | Default |
 | --- | --- | --- |
@@ -699,6 +704,71 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
 | `keep_display_title` | Keep this display? |
 | `keep_display_body` | It goes back by itself in {seconds} seconds. |
+| `tray_settings` | Settings |
+| `set_title` | Cay settings |
+| `set_general` | General |
+| `set_hotkeys` | Hotkeys |
+| `set_voice` | Voice |
+| `set_agents` | Agents |
+| `set_models` | Models |
+| `set_about` | About |
+| `set_change` | Change |
+| `set_defaults` | Use the defaults |
+| `set_remove` | Remove |
+| `set_save` | Save |
+| `set_open` | Open |
+| `set_not_kept` | I couldn't write settings.toml in Cay's data folder, so this lasts until Cay closes. |
+| `set_not_opened` | Windows couldn't open that. |
+| `set_autostart` | Start with Windows |
+| `set_autostart_detail` | Cay waits in the tray after you sign in. Default: off |
+| `set_autostart_failed` | Windows didn't let me change what starts with it. |
+| `set_preview` | Preview only |
+| `set_preview_detail` | Cay says what it would do and does nothing. It turns off when Cay closes. |
+| `set_hotkey` | Command: {keys} |
+| `set_hotkey_detail` | Hold it to talk, tap it to type. Default: Ctrl+Space |
+| `set_stop` | Emergency stop: {keys} |
+| `set_stop_detail` | Stops everything Cay is doing at once. Default: Ctrl+Alt+Shift+Backspace |
+| `set_key_none` | none |
+| `set_key_press` | Press the new shortcut, or Esc to keep this one. |
+| `set_key_plain` | Use Ctrl, Alt or Win with a letter, a number or Space, or a function key. |
+| `set_key_busy` | {chord} is taken by another app, so nothing changed. |
+| `set_key_taken` | That is already your other shortcut. |
+| `set_cloud` | Cloud speech |
+| `set_cloud_about` | Optional and off by default. With your own OpenAI key, OpenAI turns your commands into text in place of this PC, with fewer mistakes. Your account pays for it. |
+| `set_cloud_on` | Send what I say to OpenAI |
+| `set_cloud_detail` | Only the recording of each command goes there: never your screen, files or what you type. This PC takes over when OpenAI can't answer. |
+| `set_key` | OpenAI API key |
+| `set_key_detail` | Saved in Windows Credential Manager on this PC. Removing it also turns cloud speech off. |
+| `set_key_paste` | Paste your OpenAI API key. It stays in Windows Credential Manager on this PC. |
+| `set_key_bad` | That doesn't look like an OpenAI API key, or Windows couldn't save it. |
+| `set_key_stuck` | Windows couldn't remove the key, so it is still saved. |
+| `set_language` | Language |
+| `set_english` | I speak only English to Cay |
+| `set_english_detail` | Fewer mistakes if you never mix in Hindi. Default: off |
+| `set_mic` | Microphone |
+| `set_mic_default` | Windows' default |
+| `set_mic_gone` | Not connected, so Cay can't hear you through it. |
+| `set_agents_on` | Let coding agents use Cay |
+| `set_agents_detail` | A coding agent on this PC can ask Cay to do a task. Cay still asks you before anything it would ask you about. Default: off |
+| `set_models_about` | What Cay runs on this PC to understand you. |
+| `set_models_fetch` | To download what is missing, run cay doctor --fetch-models in a terminal. |
+| `set_installed` | installed |
+| `set_missing` | not installed |
+| `part_small_router` | Small router |
+| `part_small_router_does` | Understands commands on the processor, {size} |
+| `part_router` | Router |
+| `part_router_does` | Understands commands on the graphics card, {size} |
+| `part_speech` | Speech |
+| `part_speech_does` | Turns English and Hinglish into text, {size} |
+| `part_cpu` | Processor engine |
+| `part_gpu` | Graphics engine |
+| `part_build_does` | Runs the models, {size} to download |
+| `set_version` | Cay {version} |
+| `set_licence` | Apache-2.0. Licences of bundled parts are in THIRD_PARTY_NOTICES.md. |
+| `set_source` | Source code |
+| `set_source_detail` | github.com/CoPrime69/cay |
+| `set_data` | Cay's data folder |
+| `set_data_detail` | Your settings, routines and models |
 
 ### Strings still to be given a key
 

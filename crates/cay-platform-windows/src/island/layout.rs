@@ -57,6 +57,10 @@ pub enum Style {
     Button,
     /// The button that answers a card.
     Primary,
+    /// The name of a page in an ordinary window.
+    Heading,
+    /// The small line over a group of its rows.
+    Section,
 }
 
 /// What a colour is for; `draw` picks the colour.
@@ -103,7 +107,7 @@ pub struct Rc {
 }
 
 impl Rc {
-    fn holds(&self, x: f32, y: f32) -> bool {
+    pub fn holds(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 }

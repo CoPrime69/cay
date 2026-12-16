@@ -66,7 +66,7 @@ fn run(set_up: impl FnOnce(&WinOverlay, HWND, &UiWaker) -> Until) -> Vec<IslandI
         fixed_origin: Some(OFF_SCREEN),
     })
     .unwrap();
-    let hwnd = HWND(ui.window_id().0 as *mut _);
+    let hwnd = HWND(ui.window_ids()[0].0 as *mut _);
     let until = set_up(&overlay, hwnd, &waker);
     let now = Instant::now();
     let mut script = Script {
