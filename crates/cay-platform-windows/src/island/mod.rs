@@ -12,6 +12,7 @@ mod motion;
 mod outline;
 mod page;
 mod pointer;
+mod screen;
 mod tray;
 mod uia;
 mod waveform;
@@ -23,9 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cay_platform::{
-    Anchor, Badge, ControlId, IslandHandler, IslandInput, Key, MenuItem, Meter, Mods, Overlay,
-    Page, PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon, View,
-    WindowId,
+    Anchor, Badge, CardView, ControlId, IslandHandler, IslandInput, Key, MenuItem, Meter, Mods,
+    Overlay, Page, PageInput, PlatformError, Point, Rect, Result, Scene, Toast, Tray, TrayIcon,
+    View, WindowId,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use windows::Win32::Foundation::{
@@ -67,7 +68,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 
 use self::draw::{CANVAS_H, CANVAS_W, Content, Frame, Palette, Type};
 use self::gfx::Gfx;
-use self::layout::Layout;
+use self::layout::{Layout, Seen};
 use self::motion::{Next, Stage};
 use self::uia::Shared;
 use crate::error::from_hresult;
@@ -98,6 +99,7 @@ const PAGE_STEP: f32 = 200.0;
 enum Cmd {
     Show(Anchor, Scene, Instant),
     Hide,
+    Withhold(bool),
     TakeFocus,
     Icon(TrayIcon),
     Menu(Vec<MenuItem>),
@@ -137,6 +139,7 @@ enum Raw {
     Focus(bool),
     Tray(u32),
     Relayout,
+    ScreenTaken,
     Page(page::PageRaw),
     Quit,
 }
@@ -207,6 +210,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_SETFOCUS => Raw::Focus(true),
         WM_KILLFOCUS => Raw::Focus(false),
         WM_TRAY => Raw::Tray(lp.0 as u32 & 0xffff),
+        screen::WM_BAR if screen::is_fullscreen(wp) => Raw::ScreenTaken,
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST => Raw::Relayout,
         WM_DESTROY => {
             uia::window_destroyed(hwnd);
@@ -277,6 +281,10 @@ impl Overlay for WinOverlay {
 
     fn hide(&self) {
         self.send(Cmd::Hide);
+    }
+
+    fn withhold(&self, on: bool) {
+        self.send(Cmd::Withhold(on));
     }
 
     fn take_focus(&self) {
@@ -381,6 +389,10 @@ pub struct UiLoop {
     scene: Option<Scene>,
     layout: Layout,
     scroll: f32,
+    /// How much of the body has been in view; Tab can jump past some of it.
+    seen: Seen,
+    /// The control with the focus ring in the last layout.
+    ringed: Option<ControlId>,
     /// What showed before, while it fades out.
     old: Option<(Layout, f32)>,
     stage: Stage,
@@ -394,6 +406,8 @@ pub struct UiLoop {
     /// The part of the window that takes clicks, in pixels.
     region: [i32; 4],
     visible: bool,
+    /// A game has the whole screen, so nothing is drawn over it.
+    withheld: bool,
     /// The control under the pointer.
     hot: Option<ControlId>,
     /// The last [`IslandInput::Viewed`] sent.
@@ -478,6 +492,8 @@ impl UiLoop {
                 scene: None,
                 layout: Layout::default(),
                 scroll: 0.0,
+                seen: Seen::default(),
+                ringed: None,
                 old: None,
                 stage: Stage::new(Instant::now()),
                 animating: false,
@@ -487,6 +503,7 @@ impl UiLoop {
                 dpi: 96,
                 region: [0; 4],
                 visible: false,
+                withheld: false,
                 hot: None,
                 viewed: None,
                 shown_at: None,
@@ -632,6 +649,7 @@ impl UiLoop {
                 self.gfx = None;
                 self.text = None;
                 self.colors = None;
+                h.on_input(IslandInput::Dormant, now);
             }
             Raw::Timer(TIMER_FRAME) => self.animating = true,
             Raw::Timer(TIMER_POINTER) => {
@@ -716,6 +734,7 @@ impl UiLoop {
                 self.tray.add_again(self.hwnd);
                 self.draw(h, false, false);
             }
+            Raw::ScreenTaken => h.on_input(IslandInput::ScreenTaken, now),
             Raw::Page(raw) => {
                 if let Some(input) = self.page.on_raw(raw) {
                     h.on_input(IslandInput::Page(input), now);
@@ -728,6 +747,7 @@ impl UiLoop {
 
     fn on_cmd(&mut self, cmd: Cmd, h: &mut dyn IslandHandler) {
         match cmd {
+            Cmd::Show(..) | Cmd::Outlines(_) | Cmd::Point(_) if self.withheld => {}
             Cmd::Show(anchor, scene, sent) => {
                 let new_state = self
                     .scene
@@ -751,10 +771,17 @@ impl UiLoop {
                 self.scene = None;
                 self.viewed = None;
                 self.hot = None;
+                self.ringed = None;
                 self.shared.update(&Scene::default(), false);
                 self.old = Some((std::mem::take(&mut self.layout), self.scroll));
                 self.stage.leave(Instant::now());
                 self.frame(h);
+            }
+            Cmd::Withhold(on) => {
+                self.withheld = on;
+                if on {
+                    self.vanish();
+                }
             }
             Cmd::TakeFocus => {
                 self.set_activatable(true);
@@ -886,9 +913,18 @@ impl UiLoop {
                 self.old = Some((last, self.scroll));
             }
             self.scroll = 0.0;
+            self.seen = Seen::default();
+        }
+        let ring = scene.focus;
+        if ring != self.ringed {
+            self.ringed = ring;
+            if let Some(id) = ring {
+                self.scroll = self.layout.reveal(id, self.scroll);
+            }
         }
         if self.layout.follow_end {
             self.scroll = self.layout.max_scroll();
+            self.seen.scrolled(&self.layout, 0.0, self.scroll);
         }
         self.scroll = self.scroll.clamp(0.0, self.layout.max_scroll());
         self.dpi = self.monitor_dpi();
@@ -966,8 +1002,12 @@ impl UiLoop {
         let Some(version) = self.scene.as_ref().map(|s| s.version) else {
             return;
         };
-        let seen = (version, self.layout.at_end(self.scroll));
-        if self.stage.readable(now) && self.viewed != Some(seen) {
+        if !self.stage.readable(now) {
+            return;
+        }
+        self.seen.drawn(&self.layout, self.scroll);
+        let seen = (version, self.seen.at_end(&self.layout, self.scroll));
+        if self.viewed != Some(seen) {
             self.viewed = Some(seen);
             let (version, at_end) = seen;
             h.on_input(IslandInput::Viewed { version, at_end }, Instant::now());
@@ -1024,6 +1064,22 @@ impl UiLoop {
         }
     }
 
+    /// Takes everything off the screen at once.
+    fn vanish(&mut self) {
+        self.scene = None;
+        self.viewed = None;
+        self.hot = None;
+        self.shared.update(&Scene::default(), false);
+        self.layout = Layout::default();
+        self.animating = false;
+        self.stage.vanish(Instant::now());
+        self.outlines.show(&[]);
+        self.pointer = pointer::Pointer::default();
+        if self.visible {
+            self.went_away();
+        }
+    }
+
     fn went_away(&mut self) {
         self.stop_frames();
         self.old = None;
@@ -1065,6 +1121,7 @@ impl UiLoop {
             }),
             pose: &pose,
             hot: self.hot,
+            ring: self.ringed,
         };
         if g.frame(
             (CANVAS_W / 2.0, pose.width / 2.0 + 1.0, pose.height + 1.0),
@@ -1140,6 +1197,7 @@ impl UiLoop {
     fn scroll_by(&mut self, by: f32, h: &mut dyn IslandHandler) {
         let to = (self.scroll + by).clamp(0.0, self.layout.max_scroll());
         if to != self.scroll {
+            self.seen.scrolled(&self.layout, self.scroll, to);
             self.scroll = to;
             self.frame(h);
         }
@@ -1179,8 +1237,17 @@ fn kind_changed(a: &View, b: &View) -> bool {
     std::mem::discriminant(a) != std::mem::discriminant(b)
 }
 
+/// Whether the cards say something else. An icon that arrives late changes no words, so what the user
+/// is reading stays where it is.
 fn cards_changed(a: &View, b: &View) -> bool {
-    matches!((a, b), (View::Cards { cards: x, .. }, View::Cards { cards: y, .. }) if x != y)
+    let (View::Cards { cards: x, .. }, View::Cards { cards: y, .. }) = (a, b) else {
+        return false;
+    };
+    let same = |(x, y): (&CardView, &CardView)| {
+        let icon = y.icon.clone();
+        CardView { icon, ..x.clone() } == *y
+    };
+    x.len() != y.len() || !x.iter().zip(y).all(same)
 }
 
 fn mods() -> Mods {
@@ -1236,6 +1303,8 @@ fn key_of(vk: u16) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
+    use cay_platform::Icon;
+
     use super::*;
 
     #[test]
@@ -1244,6 +1313,27 @@ mod tests {
         let now = Instant::now() + Duration::from_secs(86_400);
         assert_eq!(time_of(1000, 1300, now), now - Duration::from_millis(300));
         assert_eq!(time_of(1300, 1300, now), now);
+    }
+
+    #[test]
+    fn a_late_icon_is_not_another_card() {
+        let cards = |title: &str, icon: Icon| View::Cards {
+            header: None,
+            cards: vec![CardView {
+                title: title.into(),
+                icon,
+                ..CardView::default()
+            }],
+            note: None,
+            reply_line: None,
+        };
+        let pixels = Icon::Pixels {
+            size: 1,
+            bgra: Arc::new([0; 4]),
+        };
+        let letter = cards("Open it", Icon::Letter('O'));
+        assert!(!cards_changed(&letter, &cards("Open it", pixels.clone())));
+        assert!(cards_changed(&letter, &cards("Close it", pixels)));
     }
 
     #[test]

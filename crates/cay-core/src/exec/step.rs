@@ -11,7 +11,7 @@ use cay_platform::{Platform, PlatformError, Rect};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::card::{Card, Fingerprint};
 use cay_skill_api::class::ActionClass;
-use cay_skill_api::ids::{CardId, ProfileId, TaskId, WindowId};
+use cay_skill_api::ids::{CardId, ProfileId, SkillId, TaskId, WindowId};
 use cay_skill_api::lock::{HeldLocks, Lock};
 use cay_skill_api::manifest::{ArgName, Manifest, SideEffect};
 use cay_skill_api::plan::Plan;
@@ -63,7 +63,7 @@ pub enum TaskEvent {
     },
     /// How long a step that ran took. `waited` is for the user and for locks.
     Timed {
-        skill: cay_skill_api::ids::SkillId,
+        skill: SkillId,
         looked: Duration,
         waited: Duration,
         acted: Duration,
@@ -75,6 +75,11 @@ pub enum TaskEvent {
         task: TaskId,
         line: usize,
         why: UserText,
+        /// What went wrong in fixed words and numbers ([`SkillError::code`]), never anything the user
+        /// said, wrote or has.
+        code: String,
+        /// The skill of the step that failed; `None` when the plan failed before any.
+        skill: Option<SkillId>,
         /// What the user can pick from, when its first step needs them to. Nothing was done yet, so a
         /// pick runs the plan again.
         choice: Option<Box<Choice>>,
@@ -157,22 +162,27 @@ pub struct Executor<'a> {
 pub(super) enum Stop {
     /// The coordinator stopped it, or the user declined; the scheduler already knows or is told.
     Quiet,
-    Failed(UserText),
+    /// The sentence to show, and [`TaskEvent::Failed`]'s code.
+    Failed(UserText, String),
+}
+
+fn failed(why: UserText, code: &str) -> Stop {
+    Stop::Failed(why, code.into())
 }
 
 impl From<SkillError> for Stop {
     fn from(e: SkillError) -> Stop {
-        match e {
-            SkillError::Cancelled => Stop::Quiet,
-            SkillError::Precondition(u) | SkillError::Verify(u) => Stop::Failed(u),
-            SkillError::Choose(c) => Stop::Failed(c.question),
-            SkillError::Timeout => {
-                Stop::Failed(UserText("That took too long, so I stopped.".into()))
-            }
+        let code = e.code();
+        let why = match e {
+            SkillError::Cancelled => return Stop::Quiet,
+            SkillError::Precondition(u) | SkillError::Verify(u) => u,
+            SkillError::Choose(c) => c.question,
+            SkillError::Timeout => UserText("That took too long, so I stopped.".into()),
             SkillError::Platform(_) | SkillError::Extension(_) | SkillError::Api { .. } => {
-                Stop::Failed(UserText("That didn't work, so I stopped.".into()))
+                UserText("That didn't work, so I stopped.".into())
             }
-        }
+        };
+        Stop::Failed(why, code)
     }
 }
 
@@ -184,7 +194,7 @@ impl Executor<'_> {
         let expanded = expand_plan(run.plan, self.reg.manifests(), self.memory);
         let expanded = match expanded {
             Ok(e) => e,
-            Err(why) => return self.fail(run, run.start, why),
+            Err(why) => return self.fail(run, run.start, None, failed(why, "bad plan")),
         };
         for id in expanded.named_aliases {
             prov.name_alias(id);
@@ -196,13 +206,12 @@ impl Executor<'_> {
             }
             match self.run_line(run, prov, i, step, &outputs) {
                 Ok(output) => outputs.push(output),
-                Err(Stop::Quiet) => return,
                 // The steps before it did nothing, so this says nothing about the real run.
-                Err(Stop::Failed(_)) if i > run.start && self.previewing() => {
+                Err(Stop::Failed(..)) if i > run.start && self.previewing() => {
                     self.would(run, i, String::new(), false, None);
                     break;
                 }
-                Err(Stop::Failed(why)) => return self.fail(run, i, why),
+                Err(stop) => return self.fail(run, i, Some(&step.line.skill), stop),
             }
         }
         self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id }));
@@ -219,7 +228,15 @@ impl Executor<'_> {
         look(skill, args, ctx).map_err(|e| match e {
             // After a later step, running the plan again would repeat the ones before it.
             LookError::Skill(SkillError::Choose(choice)) if i == 0 => {
-                self.fail_with(run, i, choice.question.clone(), Some(choice));
+                self.send(TaskEvent::Failed {
+                    task: run.id,
+                    line: i,
+                    why: choice.question.clone(),
+                    code: "needs a choice".into(),
+                    skill: Some(skill.manifest().id.clone()),
+                    choice: Some(choice),
+                });
+                self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
                 Stop::Quiet
             }
             e => e.into(),
@@ -258,7 +275,7 @@ impl Executor<'_> {
         let (precheck, preview) = self.look(run, i, skill, args, &ctx)?;
         let print = self.fingerprint(&precheck, &preview);
         let asks = match judge(run, prov, i, m, args, &precheck, &preview, print)? {
-            Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
+            Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, "refused")),
             Gate::Run { .. } => false,
             Gate::Card(_) => true,
         };
@@ -267,16 +284,18 @@ impl Executor<'_> {
         Ok(None)
     }
 
-    pub(super) fn fail(&self, run: &TaskRun, line: usize, why: UserText) {
-        self.fail_with(run, line, why, None);
-    }
-
-    fn fail_with(&self, run: &TaskRun, line: usize, why: UserText, choice: Option<Box<Choice>>) {
+    /// Ends the task for a step that stopped; one that stopped quietly says nothing.
+    fn fail(&self, run: &TaskRun, line: usize, skill: Option<&SkillId>, stop: Stop) {
+        let Stop::Failed(why, code) = stop else {
+            return;
+        };
         self.send(TaskEvent::Failed {
             task: run.id,
             line,
             why,
-            choice,
+            code,
+            skill: skill.cloned(),
+            choice: None,
         });
         self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
     }
@@ -289,7 +308,7 @@ impl Executor<'_> {
         step: &Step,
         outputs: &[Option<String>],
     ) -> Result<Option<String>, Stop> {
-        let missing = || Stop::Failed(UserText("I can't do that yet.".into()));
+        let missing = || failed(UserText("I can't do that yet.".into()), "no such skill");
         let line = &step.line;
         let m = self
             .reg
@@ -386,7 +405,7 @@ impl Executor<'_> {
         );
         let verified = verified?;
         if let Verified::No(why) = &verified {
-            return Err(Stop::Failed(why.clone()));
+            return Err(failed(why.clone(), "verify failed"));
         }
         self.send(TaskEvent::Verified {
             task: run.id,
@@ -435,7 +454,7 @@ impl Executor<'_> {
                 fingerprint.clone(),
             )?;
             match gate {
-                Gate::Refuse(why) | Gate::HandBack(why) => return Err(Stop::Failed(why)),
+                Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, "refused")),
                 Gate::Run { offer_undo } => {
                     let needs_ask =
                         !precheck.locks.is_empty() || m.side_effect != Some(SideEffect::Read);
@@ -842,9 +861,10 @@ fn judge(
     };
     // Nothing marked this step as one that may act, so a crash would run it again.
     if m.side_effect == Some(SideEffect::Read) && sc.class() != ActionClass::Navigate {
-        return Err(Stop::Failed(UserText(
-            "This should only read, but it would change something, so I stopped.".into(),
-        )));
+        return Err(failed(
+            UserText("This should only read, but it would change something, so I stopped.".into()),
+            "read step would write",
+        ));
     }
     Ok(gate_for(
         &sc,
@@ -864,7 +884,7 @@ impl From<LookError> for Stop {
     fn from(e: LookError) -> Self {
         match e {
             LookError::Skill(e) => e.into(),
-            LookError::NotNow(why) => Stop::Failed(why),
+            LookError::NotNow(why) => failed(why, "not ready"),
         }
     }
 }
@@ -914,7 +934,10 @@ fn resolve(
             let resolved =
                 text.and_then(|t| Arg::new(ArgValue::Text(t), ArgProvenance::Ref { line }));
             *arg = resolved.ok_or_else(|| {
-                Stop::Failed(UserText("An earlier step gave me nothing to use.".into()))
+                failed(
+                    UserText("An earlier step gave me nothing to use.".into()),
+                    "no earlier output",
+                )
             })?;
         }
     }

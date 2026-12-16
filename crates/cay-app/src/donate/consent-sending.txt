@@ -1,0 +1,15 @@
+Help Cay learn to hear you
+
+What is sent: a recording of each command you speak to Cay, and of any sentence you read aloud for it. Not the words Cay heard, your screen, your files, your name or your email.
+
+What a recording can hold: commands can have names and private things in them, and people near you can be heard. Don't record anyone who hasn't agreed.
+
+What it is for: training Cay's own speech model, which is free and runs on people's own PCs. Nothing else.
+
+Who gets it: Cay's maintainer (github.com/CoPrime69), who stores it with Cloudflare, trains on Kaggle's computers, and may listen to it to write down what was said. A recording carries a random number in place of your name. Nothing you recorded before agreeing to this is sent.
+
+When: a day after you speak. Until then you can play or delete a recording and it never leaves this PC.
+
+How long: on this PC, 30 days. With the maintainer, until the model is trained, and 12 months at most.
+
+Changing your mind: turn this off at any time. That deletes every recording here and tells the maintainer's store to delete yours. A model already trained can't unlearn them.

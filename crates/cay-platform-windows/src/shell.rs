@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use cay_platform::{
-    Browser, InstalledApp, Integrity, KnownFolder, NotifState, PlatformError, Result, Shell,
-    browser_args,
+    Browser, Icon, IconOf, InstalledApp, Integrity, KnownFolder, NotifState, PlatformError, Result,
+    Shell, browser_args,
 };
 use windows::Win32::Foundation::{E_FAIL, PROPERTYKEY};
 use windows::Win32::System::Com::{
@@ -27,7 +27,7 @@ use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, w};
 use crate::error::from_hresult;
 
 /// The shell's list of apps.
-const APPS_FOLDER: &str = "shell:AppsFolder";
+pub(crate) const APPS_FOLDER: &str = "shell:AppsFolder";
 
 /// `System.Link.TargetParsingPath`: where a desktop app's entry points.
 const LINK_TARGET: PROPERTYKEY = PROPERTYKEY {
@@ -40,12 +40,12 @@ const LINK_TARGET: PROPERTYKEY = PROPERTYKEY {
 pub struct WinShell;
 
 /// The calling thread in an apartment for one call.
-struct Sta {
+pub(crate) struct Sta {
     owned: bool,
 }
 
 impl Sta {
-    fn enter() -> Sta {
+    pub(crate) fn enter() -> Sta {
         // SAFETY: no pointers. A thread already in another apartment keeps it, and is not left.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         Sta { owned: hr.is_ok() }
@@ -181,5 +181,9 @@ impl Shell for WinShell {
     fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()> {
         let args = browser_args(profile, url).ok_or(PlatformError::Denied)?;
         run(&format!("{}.exe", browser.program()), Some(&args), None)
+    }
+
+    fn icon(&self, of: &IconOf, size: u32) -> Result<Icon> {
+        crate::app_icon::read(of, size)
     }
 }

@@ -41,6 +41,7 @@ fn debug_output_leaves_out_what_the_user_saw_or_kept() {
                 view: View::Thinking {
                     transcript: "WhatsApp Mom".into(),
                 },
+                ..Scene::default()
             }
         ),
         format!(

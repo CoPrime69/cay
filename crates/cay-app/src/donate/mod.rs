@@ -1,8 +1,10 @@
 //! Voice donation: recordings kept on this PC to train Cay's own speech model, only once the user has
-//! agreed to the text in `consent.txt`. Nothing here sends anything anywhere.
+//! agreed to the text shown on the Voice donation page. Only `send` sends anything, and it is switched off.
 //!
 //! A recording is kept with no transcript, so a cloud model's words can't end up beside one, which its
 //! terms forbid (ADR-0026). Only a sentence read aloud has text, and that is Cay's own.
+
+mod send;
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -18,13 +20,15 @@ use crate::fetch::hex;
 
 /// What the user agrees to, shown whole. Agreement is to these exact words: after any change to them,
 /// nothing is kept until the user agrees again.
-pub const CONSENT: &str = include_str!("consent.txt");
+const CONSENT: &str = include_str!("consent.txt");
+/// The same once recordings are sent to the maintainer.
+const CONSENT_SENDING: &str = include_str!("consent-sending.txt");
 /// One to a line, for reading aloud. Recordings name theirs by its place, so add only at the end. None
 /// may come from a test set, and none names a person.
 const SENTENCES: &str = include_str!("sentences.txt");
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// As `consent.txt` says.
+/// As both texts say.
 const KEEP: Duration = Duration::from_secs(30 * DAY.as_secs());
 /// The oldest go first past this many: about 250 MB of five-second clips.
 const MOST: usize = 1500;
@@ -87,6 +91,8 @@ pub struct Sentence {
 pub struct Donations {
     dir: PathBuf,
     platform: Arc<Platform>,
+    /// Where recordings are sent; `None` while nothing is.
+    store: Option<send::Store>,
 }
 
 impl Donations {
@@ -94,7 +100,19 @@ impl Donations {
         Donations {
             dir: data.join("donation"),
             platform,
+            store: send::STORE.map(send::Store::at),
         }
+    }
+
+    /// Whether recordings leave this PC.
+    pub fn sends(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Whether the user agreed to an earlier text and not to this one, so there may be recordings of
+    /// theirs to delete.
+    pub fn agreed_before(&self) -> bool {
+        !self.on() && self.any_donor().is_some()
     }
 
     /// Whether the user has agreed to the text as it is now.
@@ -115,17 +133,24 @@ impl Donations {
             return Ok(());
         }
         fs::create_dir_all(&self.dir)?;
+        // The id stays through a change of the text, or nothing sent under it could be deleted.
+        let (id, sentences) = match self.any_donor() {
+            Some(donor) => (donor.id, donor.sentences),
+            None => (self.platform.crypto.uuid_v4(), 0),
+        };
         self.write_donor(&Donor {
             agreed: self.text_hash()?,
-            at: since_1970(now).as_secs(),
-            id: self.platform.crypto.uuid_v4(),
-            sentences: 0,
+            // Rounded up, so nothing recorded before this counts as after it.
+            at: since_1970(now).as_secs() + 1,
+            id,
+            sentences,
         })
     }
 
-    /// Deletes every recording and the agreement. The agreement goes first, so a failure half way never
-    /// leaves Cay recording.
+    /// Deletes every recording and the agreement. The agreement goes before the recordings, so a failure
+    /// between them never leaves Cay recording.
     pub fn withdraw(&self) -> io::Result<()> {
+        self.note_withdrawn()?;
         gone(fs::remove_file(self.donor_file()))?;
         gone(fs::remove_dir_all(&self.dir))
     }
@@ -204,7 +229,12 @@ impl Donations {
     }
 
     /// For good: a recording someone takes back must not wait in the Recycle Bin.
-    pub fn delete(&self, id: &ClipId) -> io::Result<()> {
+    pub fn delete(&self, id: &ClipId, now: SystemTime) -> io::Result<()> {
+        self.note_deleted(id, now)?;
+        self.remove(id)
+    }
+
+    fn remove(&self, id: &ClipId) -> io::Result<()> {
         gone(fs::remove_file(self.dir.join(&id.0)))
     }
 
@@ -222,7 +252,7 @@ impl Donations {
     pub fn tidy(&self, now: SystemTime) -> io::Result<()> {
         for (i, clip) in self.clips()?.iter().enumerate() {
             if i >= MOST || now.duration_since(clip.at).is_ok_and(|age| age > KEEP) {
-                self.delete(&clip.id)?;
+                self.remove(&clip.id)?;
             }
         }
         Ok(())
@@ -234,8 +264,13 @@ impl Donations {
 
     /// `None` too if the file can't be read: with no sure yes, nothing is kept.
     fn donor(&self) -> Option<Donor> {
-        let donor: Donor = serde_json::from_slice(&fs::read(self.donor_file()).ok()?).ok()?;
-        (donor.agreed == self.text_hash().ok()?).then_some(donor)
+        let hash = self.text_hash().ok()?;
+        self.any_donor().filter(|d| d.agreed == hash)
+    }
+
+    /// Whoever agreed to any text, now or before.
+    fn any_donor(&self) -> Option<Donor> {
+        serde_json::from_slice(&fs::read(self.donor_file()).ok()?).ok()
     }
 
     fn write_donor(&self, donor: &Donor) -> io::Result<()> {
@@ -245,11 +280,17 @@ impl Donations {
     }
 
     fn text_hash(&self) -> io::Result<String> {
-        // A checkout may have changed the line endings.
-        let text = CONSENT.replace('\r', "");
+        let text = consent(self.sends());
         let hash = self.platform.crypto.sha256(&mut text.as_bytes());
         hash.map(|h| hex(&h)).map_err(io::Error::other)
     }
+}
+
+/// The text to agree to.
+pub fn consent(sends: bool) -> String {
+    let text = if sends { CONSENT_SENDING } else { CONSENT };
+    // A checkout may have changed the line endings.
+    text.replace('\r', "")
 }
 
 /// When a recording was made and what was read, from its file name.
@@ -287,18 +328,18 @@ mod tests {
 
     use super::*;
 
-    const YES: Ticked = Ticked {
+    pub(super) const YES: Ticked = Ticked {
         adult: true,
         in_india: true,
     };
 
-    fn donations(name: &str) -> Donations {
+    pub(super) fn donations(name: &str) -> Donations {
         let data = env::temp_dir().join(format!("cay-donate-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
         Donations::new(&data, Arc::new(fakes::platform().0))
     }
 
-    fn day(n: u64) -> SystemTime {
+    pub(super) fn day(n: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(1_800_000_000) + DAY * n as u32
     }
 
@@ -336,8 +377,8 @@ mod tests {
         assert_eq!(clips[0].at, day(0));
         assert_eq!(clips[0].length.as_secs(), 2);
         assert_eq!(d.open(&id).unwrap(), wav(&[7; 32_000]));
-        d.delete(&id).unwrap();
-        d.delete(&id).unwrap();
+        d.delete(&id, day(0)).unwrap();
+        d.delete(&id, day(0)).unwrap();
         assert!(d.clips().unwrap().is_empty());
     }
 
@@ -358,8 +399,10 @@ mod tests {
         let mut donor = d.donor().unwrap();
         donor.agreed = "another text's hash".into();
         d.write_donor(&donor).unwrap();
-        assert!(!d.on());
+        assert!(!d.on() && d.agreed_before());
         assert_eq!(d.keep(&[1; 320], day(0)).unwrap(), None);
+        d.withdraw().unwrap();
+        assert!(!d.agreed_before());
     }
 
     #[test]

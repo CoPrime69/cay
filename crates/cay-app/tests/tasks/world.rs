@@ -11,8 +11,8 @@ use std::time::Duration;
 use cay_platform::disk::DiskFiles;
 use cay_platform::fakes::{self, Fakes};
 use cay_platform::{
-    A11y, AppInstance, Browser, Button, Clipboard, ElemState, Element, HeldLocks, Input,
-    InstalledApp, Integrity, Key, KnownFolder, LauncherAccount, Launchers, Mods, Monitor,
+    A11y, AppInstance, Browser, Button, Clipboard, ElemState, Element, HeldLocks, Icon, IconOf,
+    Input, InstalledApp, Integrity, Key, KnownFolder, LauncherAccount, Launchers, Mods, Monitor,
     NotifState, Platform, PlatformError, Point, ProcInfo, Rect, Result, Shell, Title, WindowEvent,
     WindowId, WindowInfo,
 };
@@ -920,6 +920,10 @@ impl Shell for World {
         self.f.shell.open_in_browser(b, profile, url)?;
         self.browse(self.account(Some(profile)), url);
         Ok(())
+    }
+
+    fn icon(&self, of: &IconOf, size: u32) -> Result<Icon> {
+        self.f.shell.icon(of, size)
     }
 }
 

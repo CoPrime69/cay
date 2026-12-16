@@ -435,3 +435,80 @@ fn an_accessibility_client_reads_fills_and_presses_the_field() {
     client.lock().unwrap().take().unwrap().join().unwrap();
     assert!(inputs.contains(&IslandInput::SetText("open notepad".into())));
 }
+
+#[test]
+fn withheld_it_goes_at_once_and_draws_nothing_until_it_is_given_back() {
+    run(|overlay, hwnd, waker| {
+        overlay.show(Anchor::Primary, typing(1, "")).unwrap();
+        let (overlay, waker) = (overlay.clone(), waker.clone());
+        let mut stage = 0;
+        let mut asked = Instant::now();
+        Box::new(move |inputs| {
+            // SAFETY: only reads.
+            let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+            match stage {
+                0 if viewed(inputs, 1).is_some() => {
+                    overlay.withhold(true);
+                    overlay.show(Anchor::Primary, typing(2, "x")).unwrap();
+                    asked = Instant::now();
+                    waker.wake();
+                    stage = 1;
+                }
+                1 if asked.elapsed() > Duration::from_millis(100) => {
+                    assert!(!visible, "still there");
+                    assert!(viewed(inputs, 2).is_none());
+                    overlay.withhold(false);
+                    overlay.show(Anchor::Primary, typing(3, "y")).unwrap();
+                    stage = 2;
+                }
+                2 if viewed(inputs, 3).is_some() => return visible,
+                _ => {}
+            }
+            false
+        })
+    });
+}
+
+/// The names of the elements that say they have the keyboard, asked as another program would: never
+/// on the thread that owns the window.
+fn with_the_keyboard(hwnd: usize) -> Vec<String> {
+    // SAFETY: the calling thread starts its own apartment, and each call takes live interfaces.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = uia.ElementFromHandle(HWND(hwnd as *mut _)).unwrap();
+        let all = root
+            .FindAll(TreeScope_Subtree, &uia.CreateTrueCondition().unwrap())
+            .unwrap();
+        (0..all.Length().unwrap())
+            .map(|i| all.GetElement(i).unwrap())
+            .filter(|e| e.CurrentHasKeyboardFocus().unwrap().as_bool())
+            .map(|e| e.CurrentName().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// A frame with a ring is drawn, and a client sees the keyboard on that control.
+#[test]
+fn an_accessibility_client_sees_the_keyboard_where_the_ring_is() {
+    run(|overlay, hwnd, _| {
+        let ringed = Scene {
+            focus: Some(ControlId(1)),
+            ..typing(1, "mute")
+        };
+        overlay.show(Anchor::Primary, ringed).unwrap();
+        let raw = hwnd.0 as usize;
+        let mut client: Option<thread::JoinHandle<Vec<String>>> = None;
+        Box::new(move |inputs| {
+            if client.is_none() && viewed(inputs, 1).is_some() {
+                client = Some(thread::spawn(move || with_the_keyboard(raw)));
+            }
+            let Some(asked) = client.take_if(|c| c.is_finished()) else {
+                return false;
+            };
+            assert_eq!(asked.join().unwrap(), ["Send"]);
+            true
+        })
+    });
+}

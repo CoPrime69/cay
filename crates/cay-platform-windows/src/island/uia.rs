@@ -20,13 +20,13 @@ use windows::Win32::UI::Accessibility::{
     IValueProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
     NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
     NavigateDirection_PreviousSibling, Polite, ProviderOptions, ProviderOptions_ServerSideProvider,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_ListItemControlTypeId, UIA_LiveRegionChangedEventId,
-    UIA_LiveSettingPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
-    UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_ValuePatternId, UiaAppendRuntimeId,
-    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRect,
-    UiaReturnRawElementProvider,
+    UIA_AutomationFocusChangedEventId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_ListItemControlTypeId, UIA_LiveRegionChangedEventId, UIA_LiveSettingPropertyId,
+    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
+    UIA_TextControlTypeId, UIA_ValuePatternId, UiaAppendRuntimeId, UiaClientsAreListening,
+    UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRect, UiaReturnRawElementProvider,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW};
 use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result as ComResult};
@@ -52,6 +52,8 @@ pub(super) struct Node {
     pub control: Option<ControlId>,
     /// `Assertive` while listening, `Polite` otherwise; only live text has it.
     pub live: Option<bool>,
+    /// The keyboard is on it.
+    pub focused: bool,
     /// Its place in the window, in pixels; `None` is the whole island.
     pub at: Option<[i32; 4]>,
 }
@@ -63,6 +65,7 @@ fn node(role: Role, name: &str, parent: Option<usize>) -> Node {
         parent,
         control: None,
         live: None,
+        focused: false,
         at: None,
     }
 }
@@ -85,7 +88,10 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
         View::Empty => {}
         View::Listening { transcript, .. } => out.push(live(transcript, true)),
         View::Typing { text, send, .. } => {
-            out.push(node(Role::Edit, text, None));
+            out.push(Node {
+                focused: scene.focus.is_none(),
+                ..node(Role::Edit, text, None)
+            });
             out.push(button(send.id, &send.label, None));
         }
         View::Thinking { transcript } => out.push(live(transcript, false)),
@@ -143,7 +149,22 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
                 out.push(button(u.id, &u.label, None));
             }
         }
-        View::Error { line } => out.push(live(line, false)),
+        View::Error {
+            line,
+            details,
+            toggle,
+        } => {
+            out.push(live(line, false));
+            for d in details {
+                out.push(node(Role::Text, d, None));
+            }
+            if let Some(t) = toggle {
+                out.push(button(t.id, &t.label, None));
+            }
+        }
+    }
+    for n in &mut out {
+        n.focused |= n.control.is_some() && n.control == scene.focus;
     }
     out
 }
@@ -151,6 +172,17 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
 /// The element a screen reader announces: a live-region event counts only on a live element.
 fn live_node(nodes: &[Node]) -> Option<usize> {
     nodes.iter().position(|n| n.live.is_some())
+}
+
+/// The element the keyboard is on.
+fn focused_node(nodes: &[Node]) -> Option<usize> {
+    nodes.iter().position(|n| n.focused)
+}
+
+/// The element to say has the keyboard now: only when that is another one, not at each key typed.
+fn moved_to(old: &[Node], new: &[Node]) -> Option<usize> {
+    let what = |nodes: &[Node]| focused_node(nodes).map(|i| (nodes[i].role, nodes[i].control));
+    focused_node(new).filter(|_| what(old) != what(new))
 }
 
 /// What the providers read and where they send what a client asked for.
@@ -222,17 +254,26 @@ impl Shared {
     }
 
     /// Replaces the tree. With a new kind of view it raises the live-region event once, so a screen
-    /// reader announces a change of state and not every key typed.
+    /// reader announces a change of state and not every key typed. It also says where the keyboard
+    /// went.
     pub fn update(self: &Arc<Self>, scene: &Scene, new_state: bool) {
-        self.replace(scene.version, nodes(scene));
+        let new = nodes(scene);
+        let live = live_node(&new).filter(|_| new_state);
+        let focused = moved_to(&self.tree().nodes, &new);
+        self.replace(scene.version, new);
         // SAFETY: takes no arguments and only reads.
-        if new_state && unsafe { UiaClientsAreListening() }.as_bool() {
-            let live = live_node(&self.tree().nodes);
-            let Some(index) = live else { return };
+        if !unsafe { UiaClientsAreListening() }.as_bool() {
+            return;
+        }
+        for (index, event) in [
+            (live, UIA_LiveRegionChangedEventId),
+            (focused, UIA_AutomationFocusChangedEventId),
+        ] {
+            let Some(index) = index else { continue };
             let element = self.fragment(scene.version, index);
             if let Ok(element) = element.cast::<IRawElementProviderSimple>() {
                 // SAFETY: the provider is alive for the call.
-                let _ = unsafe { UiaRaiseAutomationEvent(&element, UIA_LiveRegionChangedEventId) };
+                let _ = unsafe { UiaRaiseAutomationEvent(&element, event) };
             }
         }
     }
@@ -502,8 +543,10 @@ impl IFragmentRoot_Impl for Root_Impl {
         unsafe { give(out, Ok(Some(found))) }
     }
     unsafe fn GetFocus(&self, out: *mut *mut c_void) -> HRESULT {
+        let t = self.shared.tree();
+        let found = focused_node(&t.nodes).map(|i| self.shared.fragment(t.version, i));
         // SAFETY: as above.
-        unsafe { give::<IUnknown>(out, Ok(None)) }
+        unsafe { give(out, Ok(found)) }
     }
 }
 
@@ -558,7 +601,10 @@ impl Element_Impl {
                 None => VARIANT::default(),
             },
             UIA_IsEnabledPropertyId => v_bool(true),
-            UIA_IsKeyboardFocusablePropertyId => v_bool(n.control.is_some()),
+            UIA_IsKeyboardFocusablePropertyId => {
+                v_bool(n.control.is_some() || n.role == Role::Edit)
+            }
+            UIA_HasKeyboardFocusPropertyId => v_bool(n.focused),
             _ => VARIANT::default(),
         })
     }
@@ -689,6 +735,75 @@ mod tests {
     /// What UI Automation may leave in an out-pointer: it passes them uninitialised.
     const STALE: *mut c_void = 0xDEAD_BEE0_usize as *mut c_void;
 
+    fn error(line: &str, details: &[&str], toggle: Option<Control>) -> View {
+        View::Error {
+            line: line.into(),
+            details: details.iter().map(|d| d.to_string()).collect(),
+            toggle,
+        }
+    }
+
+    fn two_buttons() -> View {
+        View::Cards {
+            header: None,
+            cards: vec![CardView {
+                title: "Delete it".into(),
+                options: vec![control(18, "One")],
+                buttons: vec![control(17, "Cancel"), control(16, "Delete it")],
+                ..CardView::default()
+            }],
+            note: None,
+            reply_line: None,
+        }
+    }
+
+    fn at(focus: Option<u32>, view: View) -> Vec<Node> {
+        nodes(&Scene {
+            version: 1,
+            focus: focus.map(ControlId),
+            view,
+            ..Scene::default()
+        })
+    }
+
+    #[test]
+    fn the_element_with_the_ring_has_the_keyboard_and_a_move_is_said_once() {
+        let none = at(None, two_buttons());
+        assert_eq!(focused_node(&none), None);
+        let cancel = at(Some(17), two_buttons());
+        let i = focused_node(&cancel).unwrap();
+        assert_eq!(cancel[i].name, "Cancel");
+        assert_eq!(moved_to(&none, &cancel), Some(i));
+        assert_eq!(moved_to(&cancel, &cancel), None);
+        let delete = at(Some(16), two_buttons());
+        assert_eq!(moved_to(&cancel, &delete), focused_node(&delete));
+        assert_eq!(moved_to(&delete, &none), None);
+    }
+
+    #[test]
+    fn the_text_field_has_the_keyboard_until_tab_leaves_it() {
+        let typing = |text: &str| View::Typing {
+            text: text.into(),
+            caret: 0,
+            placeholder: String::new(),
+            send: control(1, "Send"),
+        };
+        let field = at(None, typing(""));
+        assert_eq!(field[focused_node(&field).unwrap()].role, Role::Edit);
+        assert_eq!(moved_to(&field, &at(None, typing("a"))), None);
+        let send = at(Some(1), typing("a"));
+        assert_eq!(send[moved_to(&field, &send).unwrap()].name, "Send");
+    }
+
+    #[test]
+    fn tab_goes_in_the_order_a_screen_reader_reads() {
+        let order: Vec<ControlId> = at(None, two_buttons())
+            .iter()
+            .filter_map(|n| n.control)
+            .collect();
+        assert_eq!(order, two_buttons().controls());
+    }
+
     fn provider(view: View) -> Arc<Shared> {
         let (actions, _) = crossbeam_channel::unbounded();
         let shared = Shared::new(HWND(std::ptr::null_mut()), actions, IslandInput::Control);
@@ -712,7 +827,7 @@ mod tests {
     /// Every "there is none" must be S_OK with null written, through the real interface's vtable.
     #[test]
     fn a_provider_with_nothing_to_give_writes_null() {
-        let shared = provider(View::Error { line: "x".into() });
+        let shared = provider(error("x", &[], None));
         let root = shared.root_fragment();
         let element = shared.fragment(1, 0);
         let root_fragment: IRawElementProviderFragment = root.cast().unwrap();
@@ -769,7 +884,7 @@ mod tests {
     /// A failure writes null too, and what it found still reaches the client.
     #[test]
     fn a_provider_that_fails_still_writes_null() {
-        let shared = provider(View::Error { line: "x".into() });
+        let shared = provider(error("x", &[], None));
         let stale: IRawElementProviderFragment = shared.fragment(99, 0).cast().unwrap();
         let mut out = STALE;
         // SAFETY: through a live interface's own vtable with a valid out-pointer.
@@ -893,9 +1008,14 @@ mod tests {
             }),
             "Text \"Done\" polite\nText \"r\"\nButton \"Undo\" invoke\n"
         );
+        assert_eq!(dump(error("No", &[], None)), "Text \"No\" polite\n");
         assert_eq!(
-            dump(View::Error { line: "No".into() }),
-            "Text \"No\" polite\n"
+            dump(error(
+                "No",
+                &["Step 1", "Code: busy"],
+                Some(control(4, "Hide details"))
+            )),
+            "Text \"No\" polite\nText \"Step 1\"\nText \"Code: busy\"\nButton \"Hide details\" invoke\n"
         );
     }
 }

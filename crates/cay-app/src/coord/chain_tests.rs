@@ -10,6 +10,7 @@ use cay_platform::{
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+use super::chains::Signal;
 use super::*;
 use crate::island::{UiCommand, UiEvent};
 use crate::skills::{Places, builtin};
@@ -318,6 +319,53 @@ fn windows_go_side_by_side_on_one_screen_and_another_on_the_laptop() {
     assert_eq!(at(11), rect(0, 0, 960, 1040));
     assert_eq!(at(12), rect(960, 0, 960, 1040));
     assert!(at(13).x < 0, "{:?}", at(13));
+}
+
+#[test]
+fn a_question_about_an_app_gets_its_icon_after_the_card() {
+    let mut h = start();
+    h.f.shell.state().apps.push(InstalledApp {
+        name: "Star Farm".into(),
+        id: "shortcut".into(),
+        exe: None,
+    });
+    let icon = cay_platform::Icon::Letter('*');
+    let from = cay_platform::IconOf::App("shortcut".into());
+    h.f.shell.state().icons.push((from, icon));
+    h.say("launch star farm", false);
+    h.until("question", |h| h.question("account"));
+    let icon = |e: &UiEvent| matches!(e, UiEvent::Icon(..));
+    h.until("icon", |h| h.events.iter().any(icon));
+    let card = |e: &UiEvent| matches!(e, UiEvent::Card(_));
+    let at = |f: &dyn Fn(&UiEvent) -> bool| h.events.iter().position(f);
+    assert!(at(&card) < at(&icon), "the card did not wait for it");
+}
+
+#[test]
+fn an_icon_read_after_its_card_has_gone_goes_nowhere() {
+    let mut h = start();
+    h.say("launch star farm", false);
+    let tasks = h.c.task_events();
+    let card = loop {
+        h.events.extend(h.ui.try_iter());
+        let shown = h.events.iter().find_map(|e| match e {
+            UiEvent::Card(c) => Some(c.id),
+            _ => None,
+        });
+        if let Some(id) = shown {
+            break id;
+        }
+        let e = tasks.recv_timeout(WAIT).unwrap();
+        h.c.on_task(e, h.now);
+    };
+    let now = h.now;
+    h.c.answer_card(card, CardAnswer::Declined, now);
+    let late = h.c.chains.signals.recv_timeout(WAIT).unwrap();
+    let Signal::Icon(about, _) = late else {
+        panic!("not an icon");
+    };
+    h.c.icon_read(about, Some(cay_platform::Icon::Letter('*')));
+    assert!(!h.ui.try_iter().any(|e| matches!(e, UiEvent::Icon(..))));
 }
 
 #[test]

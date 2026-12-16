@@ -364,7 +364,7 @@ pub(crate) fn over_limit(steps: u32, active: Duration) -> bool {
 fn end_of(stop: Stop) -> End {
     match stop {
         Stop::Quiet => End::Quiet,
-        Stop::Failed(why) => End::Asked(why),
+        Stop::Failed(why, _) => End::Asked(why),
     }
 }
 
