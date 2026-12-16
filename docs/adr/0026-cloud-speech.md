@@ -26,7 +26,7 @@ months of training data. People who accept sending their commands to a service s
 Option 1, and Srota stays the default for everyone. `crates/cay-app/src/cloud.rs` is the only code that
 reaches a cloud model, and these hold:
 
-- It is off at every start unless `--cloud-speech on` is given, and the tray line says where the audio goes
+- It is off until the user turns it on, in Settings, the tray or with `--cloud-speech on`, and the tray line says where the audio goes
   and who pays.
 - Only the audio of a hotkey press goes out, with a fixed prompt and a fixed list of app names. Nothing from
   the screen, files, typed text, contacts or memory.
