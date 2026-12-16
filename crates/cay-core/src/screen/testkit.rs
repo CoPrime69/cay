@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use cay_platform::fakes::{FakeClipboard, Fakes};
 use cay_platform::{
-    A11y, Button, Element, HeldLocks, Input, Integrity, Key, Lock, Mods, Platform, PlatformError,
-    Point, Rect, Result, WindowId,
+    A11y, AppInstance, Button, Element, HeldLocks, Input, Integrity, Key, Lock, Mods, Platform,
+    PlatformError, Point, Rect, Result, WindowId, WindowInfo,
 };
 use cay_skill_api::card::{Card, CardBody};
 use cay_skill_api::ids::TaskId;
@@ -23,6 +23,7 @@ use crate::exec::screen::StepChooser;
 use crate::exec::step::{CardAnswer, Executor, TaskEvent, TaskRun, WorkerCmd};
 use crate::exec::testkit::set;
 use crate::sched::{Origin, SchedCmd, SchedEvent, Scheduler, TaskKind, TaskSpec, TaskState};
+use crate::screen::quick::{quick_manifests, quick_skills};
 use crate::screen::{ScreenSend, ScreenStep, Screens, send_manifest};
 use crate::skills::SkillRegistry;
 
@@ -81,6 +82,10 @@ pub struct App {
     pub typed_batches: u32,
     pub enters: Vec<Mods>,
     pub clicks: Vec<Point>,
+    pub scrolls: Vec<(Point, i32)>,
+    pub pointer: Option<Point>,
+    /// Every key pressed, Enter and paste too.
+    pub keys: Vec<(Key, Mods)>,
     pub pastes: u32,
     /// Calls that find a modifier down before it lets go.
     pub modifier_polls: u32,
@@ -135,6 +140,9 @@ impl Default for App {
             typed_batches: 0,
             enters: Vec::new(),
             clicks: Vec::new(),
+            scrolls: Vec::new(),
+            pointer: None,
+            keys: Vec::new(),
             pastes: 0,
             modifier_polls: 0,
             busy_sends: 0,
@@ -257,7 +265,8 @@ impl Stage {
 
 impl A11y for Stage {
     fn focused(&self) -> Result<Element> {
-        Err(PlatformError::NotFound)
+        self.with(|a| a.elements().into_iter().find(|e| e.focused))
+            .ok_or(PlatformError::NotFound)
     }
 
     fn tree(&self, root: WindowId, _depth: u8, _budget: Duration) -> Result<Vec<Element>> {
@@ -378,6 +387,7 @@ impl Input for Stage {
     fn key(&self, locks: &HeldLocks, k: Key, mods: Mods) -> Result<()> {
         self.pressing(locks)?;
         let mut a = self.app.lock().unwrap();
+        a.keys.push((k, mods));
         match k {
             Key::Enter => a.enter(mods),
             Key::Char('v') if mods.ctrl => {
@@ -392,6 +402,16 @@ impl Input for Stage {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        self.with(|a| a.pointer)
+    }
+
+    fn scroll(&self, locks: &HeldLocks, p: Point, notches: i32) -> Result<()> {
+        self.pressing(locks)?;
+        self.with(|a| a.scrolls.push((p, notches)));
         Ok(())
     }
 
@@ -461,6 +481,9 @@ pub struct Setup {
     pub title: String,
     /// A window that is not the foreground one but sits over the whole screen.
     pub over_all: Option<WindowId>,
+    /// The program the window belongs to, and whether it is a terminal.
+    pub program: &'static str,
+    pub terminal: bool,
 }
 
 impl Setup {
@@ -476,6 +499,8 @@ impl Setup {
             on_input_grant: None,
             title: "Chat app".into(),
             over_all: None,
+            program: "chat",
+            terminal: false,
         }
     }
 
@@ -505,14 +530,32 @@ fn drive(
     let stage = setup.stage.clone();
     let (platform, fakes) = platform(&stage, setup.foreground, &setup.title);
     fakes.windows.state().over_all = setup.over_all;
+    fakes.windows.state().list = vec![WindowInfo {
+        window: WINDOW,
+        app: AppInstance { pid: 7, started: 1 },
+        program: setup.program.into(),
+        rect: Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        },
+        on_screen: true,
+        terminal: setup.terminal,
+    }];
     let screens = Screens::new(std::mem::take(&mut setup.notes), setup.vision.take());
     let load =
         || ManifestSet::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills").as_ref());
-    let skills: Vec<Arc<dyn Skill>> = vec![
+    let mut skills: Vec<Arc<dyn Skill>> = vec![
         Arc::new(ScreenStep::new(screens.clone())),
         Arc::new(ScreenSend::new(screens.clone())),
     ];
-    let reg = SkillRegistry::new(skills, load().unwrap().with(send_manifest()).unwrap()).unwrap();
+    skills.extend(quick_skills(&screens));
+    let mut manifests = load().unwrap().with(send_manifest()).unwrap();
+    for m in quick_manifests() {
+        manifests = manifests.with(m).unwrap();
+    }
+    let reg = SkillRegistry::new(skills, manifests).unwrap();
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
     let ext = setup.ext.take();

@@ -35,6 +35,8 @@ pub struct Context {
     pub badges_shown: bool,
     /// Chrome's bridge is connected. Without it a skill that needs it is not a plan.
     pub bridge: bool,
+    /// A scroll, volume or brightness step ran moments ago, so "again" means it.
+    pub repeatable: bool,
 }
 
 /// What L0 made of an utterance.
@@ -48,9 +50,45 @@ pub enum L0Result {
     Badge(u8),
     /// The pending list's item with this number (1-based).
     ListPick(u8),
+    /// The last step once more. Only while [`Context::repeatable`].
+    Repeat(Repeat),
     /// Not decided by the rules: the model router takes the utterance unchanged.
     Miss,
 }
+
+/// How much of the last step to repeat.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Same,
+    Half,
+}
+
+const AGAIN: &[&str] = &[
+    "again",
+    "once more",
+    "one more",
+    "one more time",
+    "more",
+    "keep going",
+    "keep scrolling",
+    "scroll more",
+    "another page",
+    "one more page",
+    "ek baar aur",
+    "ek aur",
+    "phir se",
+    "dobara",
+    "aur",
+];
+const A_LITTLE_MORE: &[&str] = &[
+    "a little more",
+    "little more",
+    "a bit more",
+    "a little bit more",
+    "thoda aur",
+    "thoda sa aur",
+    "aur thoda",
+];
 
 /// The rules' tables: every manifest's phrases and patterns, normalised with the lexicon. Build it
 /// once and rebuild it when a manifest or the lexicon changes; routing only reads it.
@@ -143,6 +181,15 @@ pub fn route(t: &Transcript, rules: &Rules, aliases: &Aliases, ctx: &Context) ->
 
     let start = pattern::leading_carriers(&tokens);
     let end = pattern::before_trailing_carriers(&tokens, start);
+    if ctx.repeatable {
+        let said = words[start..end].join(" ");
+        if AGAIN.contains(&said.as_str()) {
+            return L0Result::Repeat(Repeat::Same);
+        }
+        if A_LITTLE_MORE.contains(&said.as_str()) {
+            return L0Result::Repeat(Repeat::Half);
+        }
+    }
     let phrase = rules
         .phrases
         .get(&words.join(" "))

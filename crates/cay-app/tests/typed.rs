@@ -158,6 +158,49 @@ fn switching_audio_runs_the_real_skill_on_the_fake_devices() {
 }
 
 #[test]
+fn volume_steps_repeat_halve_and_undo_by_words() {
+    let a = app(|_| {});
+    for (text, want) in [
+        ("volume 40 karo", 40),
+        ("volume up", 50),
+        ("again", 60),
+        ("thoda aur", 65),
+        ("a little more", 70),
+        ("ek baar aur", 80),
+        ("undo that", 70),
+    ] {
+        a.typed(text);
+        assert_eq!(a.result(), Ok("Done".to_string()), "{text}");
+        assert_eq!(a.f.audio.state().volume, want, "{text}");
+    }
+    // Nothing recent is left to repeat.
+    a.typed("again");
+    assert!(a.result().unwrap_err().contains("Models aren't available"));
+}
+
+#[test]
+fn another_command_in_between_ends_the_repeat() {
+    let a = app(|_| {});
+    a.typed("volume up");
+    a.result().unwrap();
+    a.typed("open nothing here");
+    a.result().unwrap_err();
+    a.typed("again");
+    assert!(a.result().is_err());
+    assert_eq!(a.f.audio.state().volume, 60);
+}
+
+#[test]
+fn undo_by_words_takes_back_what_cay_did() {
+    let a = app(|f| f.display.state().mode = DisplayMode::Internal);
+    a.typed("extend my display");
+    a.result().unwrap();
+    a.typed("undo");
+    assert_eq!(a.result(), Ok("Done".to_string()));
+    assert_eq!(a.f.display.state().mode, DisplayMode::Internal);
+}
+
+#[test]
 fn anything_else_says_models_are_unavailable() {
     let a = app(|_| {});
     a.typed("git status");

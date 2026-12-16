@@ -348,6 +348,29 @@ pub struct ProcInfo {
     pub exe: PathBuf,
 }
 
+/// One run of one program. A pid is used again after its process ends; with the start time it is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AppInstance {
+    pub pid: u32,
+    /// When it started, on the backend's own clock; only compared for equality.
+    pub started: u64,
+}
+
+/// A visible top-level window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub window: WindowId,
+    pub app: AppInstance,
+    /// The app's program file, lower case and without `.exe`: "chrome".
+    pub program: String,
+    /// What a person sees of it, in physical pixels.
+    pub rect: Rect,
+    /// Drawn now: not minimised, and not on another virtual desktop.
+    pub on_screen: bool,
+    /// A console or terminal, where text followed by Enter runs as a command.
+    pub terminal: bool,
+}
+
 /// A process's CPU priority class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcPriority {

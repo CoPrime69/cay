@@ -24,11 +24,13 @@ use cay_core::model::{
 };
 use cay_core::prompt;
 use cay_core::router::l2::{self, Attempt, Verdict};
+use cay_core::screen::quick::taught;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
 use cay_core::speech::{SROTA_SYSTEM, has_devanagari, trim_window, wav};
 use cay_platform::{LaunchSpec, PipeHandle, Platform};
 use cay_skill_api::lock::HeldLocks;
+use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, UserText};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
@@ -167,6 +169,7 @@ fn run(
     asks: Receiver<ToModels>,
     to_coord: Sender<FromModels>,
 ) {
+    let taught = taught(reg.manifests()).expect("fewer manifests still agree");
     let installed = Rc::new(RefCell::new(Installed::scan(
         &setup.layout,
         &setup.manifest,
@@ -230,10 +233,10 @@ fn run(
         xlits: HashMap::new(),
         layout: setup.layout,
         manifest: setup.manifest,
-        plain_prefix: prompt::plain::prefix(reg.manifests()).into(),
+        plain_prefix: prompt::plain::prefix(&taught).into(),
         trained_prefix: TRAINED_PREFIX.into(),
         prefix_of: BTreeMap::new(),
-        reg,
+        taught,
         grant,
         to_coord,
         inner: inner_tx,
@@ -412,7 +415,8 @@ struct Host<'p> {
     xlits: HashMap<u64, Instant>,
     layout: Layout,
     manifest: Manifest,
-    reg: Arc<SkillRegistry>,
+    /// The skills a router may name.
+    taught: ManifestSet,
     /// What a router that was not fine-tuned reads, and what one that was.
     plain_prefix: Arc<str>,
     trained_prefix: Arc<str>,
@@ -990,8 +994,8 @@ impl Host<'_> {
     }
 
     fn submit(&mut self, ask: RouteAsk, attempt: Attempt, child: Child, now: Instant) {
-        let grammar = (attempt == Attempt::Grammar)
-            .then(|| build(self.reg.manifests(), &Self::request(&ask)));
+        let grammar =
+            (attempt == Attempt::Grammar).then(|| build(&self.taught, &Self::request(&ask)));
         let body = Arc::new(Body::Route {
             prefix: self
                 .prefix_of
@@ -1177,7 +1181,7 @@ impl Host<'_> {
         l2::read(
             &reply.text,
             stop,
-            self.reg.manifests(),
+            &self.taught,
             &Self::request(ask),
             source,
             attempt,

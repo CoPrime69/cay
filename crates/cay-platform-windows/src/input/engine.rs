@@ -51,6 +51,8 @@ pub(super) enum Event {
         x: i32,
         y: i32,
     },
+    /// Turns the wheel this many notches, up if positive.
+    Wheel(i32),
 }
 
 /// What a send did.
@@ -206,10 +208,7 @@ impl<O: Os> Engine<O> {
 
     pub fn click(&self, locks: &HeldLocks, p: Point, b: Button) -> Result<()> {
         need_input(locks)?;
-        let d = self.os.desktop();
-        // Clamping would land a stale point on whatever sits at the edge.
-        let x = normal(p.x, d.x, d.w).ok_or(INVALID)?;
-        let y = normal(p.y, d.y, d.h).ok_or(INVALID)?;
+        let move_there = self.move_to(p)?;
         // `SendInput` names physical buttons, and a left-handed setup swaps them.
         let b = match (b, self.os.buttons_swapped()) {
             (Button::Left, true) => Button::Right,
@@ -217,7 +216,21 @@ impl<O: Os> Engine<O> {
             (b, _) => b,
         };
         let press = Press::Button(b);
-        self.send(&[Event::MoveTo { x, y }, Event::Down(press), Event::Up(press)])
+        self.send(&[move_there, Event::Down(press), Event::Up(press)])
+    }
+
+    pub fn scroll(&self, locks: &HeldLocks, p: Point, notches: i32) -> Result<()> {
+        need_input(locks)?;
+        self.send(&[self.move_to(p)?, Event::Wheel(notches)])
+    }
+
+    /// Clamping would land a stale point on whatever sits at the edge, so one outside is refused.
+    fn move_to(&self, p: Point) -> Result<Event> {
+        let d = self.os.desktop();
+        Ok(Event::MoveTo {
+            x: normal(p.x, d.x, d.w).ok_or(INVALID)?,
+            y: normal(p.y, d.y, d.h).ok_or(INVALID)?,
+        })
     }
 
     pub fn release_all(&self) {
@@ -254,7 +267,7 @@ impl<O: Os> Engine<O> {
             match event {
                 Event::Down(p) => held.push(*p),
                 Event::Up(p) => held.retain(|h| h != p),
-                Event::MoveTo { .. } => {}
+                Event::MoveTo { .. } | Event::Wheel(_) => {}
             }
         }
         self.release(&mut held);

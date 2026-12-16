@@ -26,8 +26,15 @@ release may change behaviour when its entry says so.
 - Composite skills run as their own gated steps, and a generic click takes its class from the element
   it acts on, so a "Send" button needs "send it", a "Pay" button is never clicked, and any other
   button or menu item waits for "yes" on every site.
+- Instant commands with no model: scroll, volume and brightness by a step, a page or a number; "again", "ek baar aur" and
+  "a little more" for 15 seconds after one; tabs, back, reload, find and zoom; "press" a key, "type" into the box with the
+  cursor, and click, double click or right click where the pointer is. Enter is never pressed, and keys that delete or
+  close ask first.
+- "Undo", said or typed right after something Cay did, takes that back; otherwise it is the app's own undo.
+- "Set volume to 30" sets the volume.
 
 ### Changed
 
+- Cay won't type a command that could delete or change things into a terminal; that is refused, with no card to confirm.
 - The rules router leaves any double reading to the model instead of picking the pattern with more
   fixed words, and ignores carrier words such as "please" and "zara" around a command.

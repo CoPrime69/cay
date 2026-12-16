@@ -1,0 +1,19 @@
+# A shortcut the user named by what it does. Most run only in a browser, where these keys are known.
+id          = "app.keys"
+short       = "5"
+summary     = "Use a common shortcut in the window in front"
+examples    = ["next tab", "go back", "zoom in", "reload the page"]
+patterns    = ["{action}", "{action} karo", "go to the {action}", "switch to the {action}", "open a {action}", "open {action}"]
+side_effect = "local_write"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 8000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+action = { kind = "enum", values = ["go back", "go forward", "reload", "new tab", "find on page", "next tab", "previous tab", "zoom in", "zoom out", "undo"], description = "the shortcut" }
+
+[verify]
+kind = "custom"

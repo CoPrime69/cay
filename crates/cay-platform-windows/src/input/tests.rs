@@ -327,6 +327,30 @@ fn click_moves_presses_and_releases_in_one_send() {
 }
 
 #[test]
+fn scroll_moves_over_the_point_and_turns_the_wheel_in_one_send() {
+    let e = engine();
+    e.scroll(&locks(), Point { x: 500, y: 250 }, -3).unwrap();
+    let w = world(&e);
+    assert_eq!(w.sent.len(), 1);
+    assert!(matches!(
+        w.sent[0][..],
+        [Event::MoveTo { .. }, Event::Wheel(-3)]
+    ));
+}
+
+#[test]
+fn scroll_needs_the_lock_and_a_point_on_the_desktop() {
+    let e = engine();
+    let on = Point { x: 0, y: 0 };
+    assert_eq!(
+        e.scroll(&HeldLocks::none(), on, 1),
+        Err(PlatformError::NoLock)
+    );
+    assert!(e.scroll(&locks(), Point { x: 9000, y: 0 }, 1).is_err());
+    assert!(world(&e).sent.is_empty());
+}
+
+#[test]
 fn swapped_buttons_send_the_other_physical_button() {
     let e = engine();
     world(&e).swapped = true;
@@ -489,7 +513,7 @@ proptest! {
             match ev {
                 Event::Down(p) => down.push(*p),
                 Event::Up(p) => down.retain(|h| h != p),
-                Event::MoveTo { .. } => {}
+                Event::MoveTo { .. } | Event::Wheel(_) => {}
             }
         }
         if down.is_empty() {
@@ -756,6 +780,14 @@ fn events_become_the_inputs_windows_expects() {
     assert_eq!(
         mi.dwFlags,
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    );
+
+    let wheel = super::to_input(&Event::Wheel(-2));
+    // SAFETY: a wheel event is a mouse event.
+    let mi = unsafe { wheel.Anonymous.mi };
+    assert_eq!(
+        (mi.dx, mi.mouseData.cast_signed(), mi.dwFlags),
+        (0, -240, MOUSEEVENTF_WHEEL)
     );
 
     for (b, down, up) in [

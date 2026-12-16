@@ -1,0 +1,25 @@
+# Not a read: it changes the sound or the screen. Undo none: the way back is the same step the other way.
+id          = "system.step"
+short       = "u"
+summary     = "Scroll, or turn the volume or brightness up or down"
+examples    = ["scroll down", "volume up", "awaaz kam karo", "scroll down half a page"]
+patterns    = [
+  "{what} {way}", "{what} {way} karo", "{what} {way} kar do", "{what} {way} {size}", "{what} {way} {amount}",
+  "{what} {way} by {amount}", "{what} {way} by {size}", "turn {what} {way}", "turn the {what} {way}",
+  "turn {way} {what}", "turn {way} the {what}", "turn {what} {way} {size}", "turn the {what} {way} {size}",
+  "{way} {what}", "{way} the {what}", "{way} {what} by {amount}", "{way} the {what} by {amount}",
+]
+side_effect = "local_write"
+timeout_ms  = 5000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+what   = { kind = "enum", values = ["scroll", "page", "volume", "brightness"], description = "what to move" }
+way    = { kind = "enum", values = ["up", "down"], description = "which way" }
+size   = { kind = "enum", values = ["a little", "a lot", "half a page", "a page"], optional = true, description = "how far" }
+amount = { kind = "int", min = 1, max = 100, optional = true, description = "percent, or notches of the wheel" }
+
+[verify]
+kind = "custom"

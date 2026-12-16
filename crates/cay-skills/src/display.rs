@@ -285,6 +285,12 @@ mod tests {
             *self.0.lock().unwrap() = m;
             Err(PlatformError::Os(31))
         }
+        fn brightness(&self) -> cay_platform::Result<u8> {
+            Err(PlatformError::Unsupported)
+        }
+        fn set_brightness(&self, _: u8) -> cay_platform::Result<()> {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     fn odd() -> World {

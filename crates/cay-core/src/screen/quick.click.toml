@@ -1,0 +1,19 @@
+# `runtime`: what is under the pointer decides whether it asks. A bare "click" answers a card.
+id          = "screen.point"
+short       = "U"
+summary     = "Click where the pointer is"
+examples    = ["click here", "right click", "double click here"]
+patterns    = ["{how}", "yahan {how}"]
+side_effect = "runtime"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+how = { kind = "enum", values = ["click here", "click there", "double click", "double click here", "right click", "right click here"], description = "which click" }
+
+[verify]
+kind = "custom"

@@ -18,10 +18,11 @@ use cay_core::input::{HotkeyMachine, Input, Output, Phase, Utterance};
 use cay_core::model::Line as ModelLine;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::reply::Reply as Heard;
-use cay_core::router::l0::{Context, L0Result, Rules, route};
+use cay_core::router::l0::{Context, L0Result, Repeat, Rules, route};
 use cay_core::sched::{
     FailWhy, Origin, SchedCmd, SchedEvent, Scheduler, TYPING_QUIET, TaskKind, TaskSpec, TaskState,
 };
+use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::is_silent;
 use cay_platform::{
@@ -48,6 +49,9 @@ const ISLAND_GESTURE: Duration = Duration::from_millis(300);
 /// How long a display change waits for "keep it" before it goes back by itself, since the change may
 /// have left the user with no screen to answer on.
 const KEEP_DISPLAY: Duration = Duration::from_secs(15);
+
+/// How long after a step "again", "a little more" and "undo" still mean it (est.).
+const REPEAT_WINDOW: Duration = Duration::from_secs(15);
 
 /// How the coordinator reaches the UI thread.
 pub struct UiLink {
@@ -125,6 +129,10 @@ pub struct Coord {
     tasks: HashMap<TaskId, Running>,
     /// The finished task the island may still offer Undo for.
     undoable: Option<(TaskId, SkillId, UndoRecord)>,
+    /// When that task ended. Undo by words only means it for a moment; the button has no such limit.
+    undoable_at: Option<Instant>,
+    /// The latest scroll, volume or brightness step as first asked for, and when it last ran.
+    last_step: Option<(Plan, Instant)>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
@@ -209,6 +217,8 @@ impl Coord {
             task_events,
             tasks: HashMap::new(),
             undoable: None,
+            undoable_at: None,
+            last_step: None,
             keep: None,
             next_task: 1,
             cards: Vec::new(),
@@ -812,6 +822,41 @@ impl Coord {
         self.route_line(text, started, to_cards, now);
     }
 
+    fn recent_step(&self, now: Instant) -> Option<&Plan> {
+        self.last_step
+            .as_ref()
+            .filter(|(_, at)| now.saturating_duration_since(*at) < REPEAT_WINDOW)
+            .map(|(plan, _)| plan)
+    }
+
+    /// "Again": half is always half of the step first asked for, so it never shrinks to nothing.
+    fn repeat(&mut self, how: Repeat, now: Instant) {
+        let Some(mut plan) = self.recent_step(now).cloned() else {
+            return;
+        };
+        self.last_step = Some((plan.clone(), now));
+        if how == Repeat::Half {
+            quick::halve(&mut plan);
+        }
+        self.submit(plan, self.target, now);
+    }
+
+    /// "Undo" means what Cay did last, if that can still be taken back, else the app's own undo.
+    fn undo_by_words(&mut self, plan: Plan, now: Instant) {
+        let recent = self
+            .undoable_at
+            .is_some_and(|at| now.saturating_duration_since(at) < REPEAT_WINDOW);
+        if let Some((_, skill, record)) = self.undoable.take_if(|_| recent) {
+            self.run_undo(skill, record, now);
+        } else if let Some(mut back) = self.recent_step(now).cloned() {
+            self.last_step = None;
+            quick::reverse(&mut back);
+            self.submit(back, self.target, now);
+        } else {
+            self.submit(plan, self.target, now);
+        }
+    }
+
     /// One command's words, typed or said: the rules, then the model router.
     fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
         let transcript = transcript(text);
@@ -820,10 +865,17 @@ impl Coord {
                 .cards
                 .iter()
                 .any(|c| matches!(c.accepts, Reply::Number(_))),
+            repeatable: !to_cards && self.recent_step(now).is_some(),
             ..Context::default()
         };
         match route(&transcript, &self.rules, &self.aliases, &ctx) {
-            L0Result::Plan(plan) => self.submit(plan, self.target, now),
+            L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
+            L0Result::Plan(plan) => {
+                // Whatever comes between a step and "again" makes it mean something else.
+                self.last_step = quick::is_step(&plan).then(|| (plan.clone(), now));
+                self.submit(plan, self.target, now);
+            }
+            L0Result::Repeat(how) => self.repeat(how, now),
             L0Result::Reply(reply) => self.on_reply_line(text, reply, started, to_cards, now),
             L0Result::ListPick(n) => {
                 self.on_reply_line(text, Heard::Number(n), started, to_cards, now)
@@ -1161,6 +1213,9 @@ impl Coord {
         if let Some(w) = &t.to_worker {
             let _ = w.send(WorkerCmd::Cancel);
         }
+        if self.tasks.is_empty() {
+            self.platform.a11y.release();
+        }
         if let Some(i) = self.cards.iter().position(|c| c.task == task) {
             let card = self.cards.remove(i);
             self.tell(UiEvent::CardGone(card.id));
@@ -1182,6 +1237,7 @@ impl Coord {
                     self.ask_to_keep(task, skill.clone(), record.clone(), now);
                 }
                 self.undoable = undo.map(|(skill, record)| (task, skill, record));
+                self.undoable_at = Some(now);
             }
             TaskState::Failed { why } => {
                 let line = match why {

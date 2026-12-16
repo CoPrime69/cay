@@ -8,6 +8,7 @@ use cay_platform::{Button, ClipSnapshot, Element, Key, Mods, PlatformError, Poin
 use cay_skill_api::notes::Entry;
 use cay_skill_api::skill::{Ctx, InputTurns, SkillError};
 
+use super::deny::denied;
 use super::said;
 use crate::exec::step::LOOK_FRESH;
 use crate::perception::same_text;
@@ -145,6 +146,11 @@ pub(super) fn put_text(
     check: Check,
 ) -> Result<(), SkillError> {
     let turns = turns(ctx)?;
+    if denied(text) && may_be_terminal(ctx, target) {
+        return Err(said(
+            "That text could delete or change things in a terminal, so I won't type it there.",
+        ));
+    }
     let a11y = &ctx.platform.a11y;
     let has_cursor = || a11y.refresh(target).is_ok_and(|e| e.focused && !e.password);
     if !has_cursor() {
@@ -174,6 +180,17 @@ pub(super) fn put_text(
     }
     turns.give_back();
     Ok(())
+}
+
+/// A window that is not on the list, or a list that can't be read, may be a terminal. An editor's own
+/// terminal is a box inside another app's window, which its name gives away.
+fn may_be_terminal(ctx: &Ctx, target: &Element) -> bool {
+    let listed = ctx.platform.windows.list().ok().and_then(|all| {
+        all.into_iter()
+            .find(|w| Some(w.window) == ctx.target)
+            .map(|w| w.terminal)
+    });
+    listed.unwrap_or(true) || target.name.to_lowercase().contains("terminal")
 }
 
 fn type_in(ctx: &Ctx, text: &str, check: Check) -> Result<(), SkillError> {

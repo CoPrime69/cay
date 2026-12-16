@@ -5,6 +5,7 @@ mod cue;
 mod notify;
 mod policy;
 
+use std::ptr;
 use std::sync::{Mutex, PoisonError};
 
 use cay_platform::{
@@ -13,6 +14,7 @@ use cay_platform::{
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, RPC_E_CHANGED_MODE};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, UnknownFormFactor, eCapture,
@@ -128,6 +130,21 @@ impl Audio for WinAudio {
         Ok(list)
     }
 
+    fn volume(&self) -> Result<u8> {
+        let _com = Com::init()?;
+        // SAFETY: the interface is alive.
+        let level = unsafe { endpoint_volume()?.GetMasterVolumeLevelScalar() };
+        Ok((level.map_err(from_hresult)? * 100.0).round() as u8)
+    }
+
+    fn set_volume(&self, percent: u8) -> Result<()> {
+        let _com = Com::init()?;
+        let level = f32::from(percent.min(100)) / 100.0;
+        // SAFETY: the interface is alive, the level is 0 to 1 and the event context may be null.
+        unsafe { endpoint_volume()?.SetMasterVolumeLevelScalar(level, ptr::null()) }
+            .map_err(from_hresult)
+    }
+
     /// Makes a device the default for the given roles.
     fn set_default(&self, id: &DeviceId, roles: Roles) -> Result<()> {
         let _com = Com::init()?;
@@ -194,6 +211,18 @@ fn active_device(e: &IMMDeviceEnumerator, id: &DeviceId) -> Result<IMMDevice> {
         return Err(PlatformError::NotFound);
     }
     Ok(device)
+}
+
+/// The volume control of the default output, which is the one the taskbar's slider moves.
+fn endpoint_volume() -> Result<IAudioEndpointVolume> {
+    // SAFETY: COM is initialised on this thread; both results are owned interfaces.
+    unsafe {
+        enumerator()?
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(from_hresult)?
+            .Activate(CLSCTX_INPROC_SERVER, None)
+            .map_err(from_hresult)
+    }
 }
 
 fn enumerator() -> Result<IMMDeviceEnumerator> {

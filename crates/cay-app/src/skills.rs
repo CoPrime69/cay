@@ -6,11 +6,13 @@ use std::sync::Arc;
 use cay_core::router::alias::Aliases;
 use cay_core::router::l0::Rules;
 use cay_core::router::normalise::Lexicon;
+use cay_core::screen::Screens;
+use cay_core::screen::quick::{quick_manifests, quick_skills};
 use cay_core::skills::SkillRegistry;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::skill::{MemoryView, Skill};
 use cay_skills::apps::Launch;
-use cay_skills::audio::SwitchOutput;
+use cay_skills::audio::{SetVolume, SwitchOutput};
 use cay_skills::display::Topology;
 use cay_skills::fs::Mkdir;
 
@@ -20,6 +22,7 @@ const MANIFESTS: &[&str] = &[
     include_str!("../../../skills/fs.mkdir.toml"),
     include_str!("../../../skills/display.topology.toml"),
     include_str!("../../../skills/audio.output.toml"),
+    include_str!("../../../skills/audio.volume.toml"),
 ];
 
 const LEXICON: &str = include_str!("../../../evals/lexicon.tsv");
@@ -30,17 +33,20 @@ pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
     let manifests: Vec<Manifest> = MANIFESTS
         .iter()
         .map(|t| Manifest::from_toml(t).expect("a built-in manifest parses"))
+        .chain(quick_manifests())
         .collect();
     let set = ManifestSet::new(manifests).expect("the built-in manifests agree");
     let lexicon = Lexicon::parse(LEXICON).expect("the built-in lexicon parses");
     let rules = Rules::new(&set, lexicon);
     let aliases = Aliases::new(Vec::new(), rules.lexicon());
-    let skills: Vec<Arc<dyn Skill>> = vec![
+    let mut skills: Vec<Arc<dyn Skill>> = vec![
         Arc::new(Launch::default()),
         Arc::new(Mkdir),
         Arc::new(Topology),
         Arc::new(SwitchOutput),
+        Arc::new(SetVolume),
     ];
+    skills.extend(quick_skills(&Screens::new(Vec::new(), None)));
     let Ok(registry) = SkillRegistry::new(skills, set) else {
         unreachable!("every built-in skill has its manifest");
     };

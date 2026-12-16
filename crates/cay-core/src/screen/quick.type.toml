@@ -1,0 +1,19 @@
+# The argument is `literal`, not `text`: words that read like a task ("a reply to Anna") are the model's.
+id          = "screen.type"
+short       = "H"
+summary     = "Type words where the cursor is"
+examples    = ["type hello"]
+patterns    = ["type {literal}"]
+side_effect = "local_write"
+locks       = ["input"]
+needs_foreground = true
+timeout_ms  = 15000
+route       = "skill"
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+literal = { kind = "span", description = "the words exactly" }
+
+[verify]
+kind = "custom"

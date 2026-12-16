@@ -4,7 +4,8 @@ use cay_platform::{Chord, HotkeyId, Key};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
     VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 
 /// A chord as `RegisterHotKey` takes it.
@@ -16,11 +17,13 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// `None` for a key no virtual-key code names: a `Char` other than an ASCII letter or digit,
+    /// `None` for a key no virtual-key code names: a `Char` other than an ASCII letter, a digit, `=` or `-`,
     /// or a function key outside 1 to 24.
     pub fn of(chord: Chord) -> Option<Keys> {
         let vk = match chord.key {
             Key::Char(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase() as VIRTUAL_KEY,
+            Key::Char('=') => VK_OEM_PLUS,
+            Key::Char('-') => VK_OEM_MINUS,
             Key::Char(_) => return None,
             Key::F(n @ 1..=24) => VK_F1 + VIRTUAL_KEY::from(n - 1),
             Key::F(_) => return None,

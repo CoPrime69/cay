@@ -1100,6 +1100,17 @@ impl cay_platform::Input for ReleaseSpy {
     ) -> cay_platform::Result<()> {
         Ok(())
     }
+    fn scroll(
+        &self,
+        _: &cay_skill_api::lock::HeldLocks,
+        _: cay_platform::Point,
+        _: i32,
+    ) -> cay_platform::Result<()> {
+        Ok(())
+    }
+    fn pointer(&self) -> Option<cay_platform::Point> {
+        None
+    }
     fn release_all(&self) {
         let cancelled = self
             .token
