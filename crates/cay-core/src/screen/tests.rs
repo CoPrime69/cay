@@ -513,9 +513,12 @@ fn changes_on_click(mut a: App) -> App {
 fn navigation_runs_without_a_card_and_is_read_back() {
     let app = changes_on_click(with_button("link", "Settings"));
     let mut c = ByName(VecDeque::from([("click", "Settings")]), 0);
-    let (r, s, _) = run_loop(&goal(), Setup::new(app), &mut c);
+    let (r, s, f) = run_loop(&goal(), Setup::new(app), &mut c);
     assert!(r.titles.is_empty());
     assert_eq!(s.with(|a| a.invoked.clone()), [K_EXTRA]);
+    let calls = f.overlay.log.calls();
+    let points = calls.iter().filter(|c| c.starts_with("point(")).count();
+    assert_eq!(points, 1, "the user sees what was pressed: {calls:?}");
     assert_eq!(r.verified, ["Yes"]);
     assert_eq!(r.state, Some(TaskState::Done));
     assert_eq!(s.with(|a| a.released), 1, "the reader closes at the end");
