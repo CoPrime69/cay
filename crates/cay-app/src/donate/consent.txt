@@ -1,0 +1,13 @@
+Help Cay learn to hear you
+
+What is kept: a recording of each command you speak to Cay, and of any sentence you read aloud for it. Not the words Cay heard, your screen, your files, your name or your email.
+
+What a recording can hold: commands can have names and private things in them, and people near you can be heard. Don't record anyone who hasn't agreed.
+
+What it is for: training Cay's own speech model, which is free and runs on people's own PCs. Nothing else.
+
+Who keeps it: for now, only you. Recordings stay on this PC, locked to your Windows account. Sending them to Cay's maintainer (github.com/CoPrime69) isn't built yet, and you will be asked again before it starts.
+
+How long: 30 days. After that Cay deletes a recording the next time it starts or hears you. You can play or delete any recording before then.
+
+Changing your mind: turn this off at any time. That deletes every recording.

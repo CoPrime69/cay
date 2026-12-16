@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::iter;
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use base64::Engine;
@@ -144,11 +145,7 @@ impl<'p> Driver<'p> {
     /// and returns the client that matches. The port is free now, not reserved: if something takes
     /// it first the child fails to start, which counts as a failed load.
     fn add_port_and_key(&self, line: &mut LaunchSpec) -> Option<ChildClient> {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .ok()?
-            .local_addr()
-            .ok()?
-            .port();
+        let port = free_port()?;
         let mut bytes = [0u8; 32];
         self.platform.crypto.random(&mut bytes);
         let key = BASE64.encode(bytes);
@@ -213,6 +210,24 @@ impl<'p> Driver<'p> {
 const MAX_STEPS: usize = 64;
 
 const MIB: u64 = 1 << 20;
+
+/// A free loopback port, and none of the last ones given out: those children may not have taken theirs yet.
+fn free_port() -> Option<u16> {
+    const KEPT: usize = 256;
+    static GIVEN: Mutex<VecDeque<u16>> = Mutex::new(VecDeque::new());
+    let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let port = listener.local_addr().ok()?.port();
+        if !given.contains(&port) {
+            given.push_back(port);
+            if given.len() > KEPT {
+                given.pop_front();
+            }
+            return Some(port);
+        }
+    }
+}
 
 fn mib_ceil(bytes: u64) -> u32 {
     u32::try_from(bytes.div_ceil(MIB)).unwrap_or(u32::MAX)

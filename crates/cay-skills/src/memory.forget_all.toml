@@ -1,0 +1,14 @@
+id          = "memory.forget_all"
+short       = "0"
+taught      = false
+summary     = "Forget everything Cay remembers"
+examples    = ["forget everything"]
+route       = "skill"
+side_effect = "destructive"
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+
+[verify]
+kind = "custom"

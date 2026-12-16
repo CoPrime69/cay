@@ -27,6 +27,10 @@ pub const ALIAS_KINDS: &[&str] = &[
     "notion_page",
 ];
 
+fn yes() -> bool {
+    true
+}
+
 fn default_timeout_ms() -> u32 {
     8000
 }
@@ -42,6 +46,10 @@ pub struct Manifest {
     pub phrases: Vec<String>,
     #[serde(default)]
     pub patterns: Vec<String>,
+    /// `false` for a skill only the rules reach: the model router was never trained on it, so its
+    /// `short` names nothing and need not be its own.
+    #[serde(default = "yes")]
+    pub taught: bool,
     pub route: Route,
     pub site: Option<String>,
     /// Declared by plain skills; never by a composite, whose class is computed from its steps.
@@ -763,7 +771,9 @@ impl ManifestSet {
             if by_id.contains_key(&id) {
                 return Err(ManifestError::DuplicateId(id.to_string()));
             }
-            if let Some(other) = shorts.insert(m.short, id.clone()) {
+            if m.taught
+                && let Some(other) = shorts.insert(m.short, id.clone())
+            {
                 return Err(ManifestError::DuplicateShort {
                     id: id.to_string(),
                     short: m.short,

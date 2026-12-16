@@ -6,6 +6,7 @@ mod known;
 mod latency;
 mod migrate;
 pub mod seal;
+mod undo;
 
 pub use episodes::EpisodeRow;
 pub use known::{
@@ -14,6 +15,7 @@ pub use known::{
 };
 pub use latency::{InputMode, Label, LatencyRow, PathStats, percentile};
 pub use seal::{Column, Plain, Reading, RowKey, Sealer, Table};
+pub use undo::Undoable;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

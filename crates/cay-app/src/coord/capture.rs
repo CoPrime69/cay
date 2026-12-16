@@ -33,7 +33,8 @@ const MIN_STILL_RMS: f64 = 100.0;
 /// This long with no speech, 6 s, ends it with nothing heard.
 const NO_SPEECH_FRAMES: usize = 300;
 
-/// What one press heard. Only in memory, and never in a log: it has no `Debug`.
+/// What one press heard. Never in a log: it has no `Debug`. Only in memory, unless the user donates
+/// their voice (`crate::donate`).
 pub struct Captured {
     pub utt: u64,
     /// `None`: the microphone could not be opened. Empty: nobody spoke.
