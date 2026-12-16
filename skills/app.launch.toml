@@ -1,4 +1,5 @@
 # The launched window comes forward, so this is a foreground step and takes the input lock.
+# timeout_ms covers a launcher that has to sign in to another account first (est.).
 id          = "app.launch"
 short       = "o"
 summary     = "Open an app"
@@ -9,6 +10,7 @@ side_effect = "read"
 locks       = ["input"]
 needs_foreground = true
 trigger_ok  = true
+timeout_ms  = 120000
 languages   = ["en", "hi-Latn"]
 
 [args]

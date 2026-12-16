@@ -12,8 +12,9 @@ use crossbeam_channel::never;
 use crate::audio::WinAudio;
 use crate::files::WinFiles;
 use crate::{
-    WinA11y, WinClipboard, WinCrypto, WinDisplay, WinGpu, WinHotkeys, WinInput, WinIpc, WinMemory,
-    WinProcesses, WinRadios, WinSecrets, WinSettings, WinShell, WinWindows,
+    WinA11y, WinClipboard, WinCrypto, WinDisplay, WinGpu, WinHotkeys, WinInput, WinIpc,
+    WinLaunchers, WinMemory, WinProcesses, WinRadios, WinSecrets, WinSettings, WinShell,
+    WinWindows,
 };
 
 struct Unbuilt;
@@ -72,6 +73,7 @@ pub fn build_platform(overlay: Box<dyn Overlay>, tray: Box<dyn Tray>) -> Result<
         crypto: Box::new(WinCrypto),
         ipc: Box::new(WinIpc::default()),
         shell: Box::new(WinShell),
+        launchers: Box::new(WinLaunchers),
         crash: Box::new(Unbuilt),
         session: Box::new(Unbuilt),
         caps: Capabilities::default(),
