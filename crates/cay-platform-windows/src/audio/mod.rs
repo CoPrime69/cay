@@ -84,6 +84,10 @@ impl Audio for WinAudio {
         capture::opt_out_of_ducking(&enumerator()?)
     }
 
+    fn play_wav(&self, wav: &[u8]) -> Result<()> {
+        cue::play_wav(wav)
+    }
+
     fn play_cue(&self, cue: Cue) {
         cue::play(cue);
     }

@@ -454,6 +454,8 @@ pub struct AudioState {
     /// Sends here reach `device_changes` receivers.
     pub changes: Channel<()>,
     pub volume: u8,
+    /// Every file given to `play_wav`.
+    pub played: Vec<Vec<u8>>,
     open_mics: usize,
 }
 
@@ -465,6 +467,7 @@ impl Default for AudioState {
             mic: Channel::default(),
             changes: Channel::default(),
             volume: 50,
+            played: Vec::new(),
             open_mics: 0,
         }
     }
@@ -561,6 +564,12 @@ impl Audio for FakeAudio {
 
     fn play_cue(&self, cue: Cue) {
         self.log.record("play_cue", format!("{cue:?}"));
+    }
+
+    fn play_wav(&self, wav: &[u8]) -> Result<()> {
+        self.log.act("play_wav", format!("{} bytes", wav.len()))?;
+        self.state().played.push(wav.to_vec());
+        Ok(())
     }
 }
 
