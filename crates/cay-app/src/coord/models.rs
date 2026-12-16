@@ -80,14 +80,24 @@ pub struct RouteAsk {
     pub locks: Arc<HeldLocks>,
 }
 
+/// Where a press was when its audio was sent to be decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Still speaking. Nobody waits for it: it is dropped if Srota isn't loaded or runs on the CPU, where
+    /// it would hold up the decode that counts, and a failure is never said.
+    SoFar,
+    /// In a pause, before the speaker is known to have finished. On the CPU it waits for
+    /// [`ToModels::Wanted`], since a decode nobody wants would hold up the one after it.
+    Paused,
+    Finished,
+}
+
 /// One press's audio, to decode and romanise. Only in memory, and never in a log.
 pub struct SpeechAsk {
     pub id: u64,
     pub samples: Vec<i16>,
     pub spoken: Spoken,
-    /// Asked in a pause, before the speaker is known to have finished. On the CPU it waits for
-    /// [`ToModels::Wanted`], since a decode nobody wants would hold up the one after it.
-    pub early: bool,
+    pub stage: Stage,
     /// The user turned cloud speech on: OpenAI hears it, and Srota only if OpenAI can't.
     pub cloud: bool,
 }
@@ -256,6 +266,7 @@ fn run(
         clouds: HashMap::new(),
         hears_waiting: VecDeque::new(),
         hears: HashMap::new(),
+        parts: BTreeSet::new(),
         xlits: HashMap::new(),
         layout: setup.layout,
         manifest: setup.manifest,
@@ -446,6 +457,8 @@ struct Host<'p> {
     /// Audio waiting for Srota to load.
     hears_waiting: VecDeque<SpeechAsk>,
     hears: HashMap<ReqId, Hear>,
+    /// Decodes of words so far, which never woke the machine, so their end isn't told to it.
+    parts: BTreeSet<u64>,
     /// Transcripts at the speech worker, with when they must be back.
     xlits: HashMap<u64, Instant>,
     layout: Layout,
@@ -533,12 +546,20 @@ impl Host<'_> {
                     self.reply(ask.id, Routed::Unavailable);
                 }
             }
+            ToModels::Hear(ask) if ask.stage == Stage::SoFar => {
+                self.parts.insert(ask.id);
+                if ask.cloud {
+                    self.ask_cloud(ask, now);
+                } else {
+                    self.hear_part(ask, now);
+                }
+            }
             ToModels::Hear(ask) if ask.cloud => self.ask_cloud(ask, now),
             ToModels::Hear(ask) => self.hear_here(ask, now),
             ToModels::Wanted(id) => {
                 let waiting = self.hears_waiting.iter_mut().find(|a| a.id == id);
                 if let Some(ask) = waiting.or_else(|| self.clouds.get_mut(&id)) {
-                    ask.early = false;
+                    ask.stage = Stage::Finished;
                 }
             }
             ToModels::Cancel(id) => self.cancel(id, now),
@@ -665,6 +686,15 @@ impl Host<'_> {
         }
     }
 
+    /// Srota takes it only if it can at once.
+    fn hear_part(&mut self, ask: SpeechAsk, now: Instant) {
+        if self.srota() == Some(true) && self.placement(Child::Srota) == Placement::Gpu {
+            self.submit_hear(ask, now);
+        } else {
+            self.heard(ask.id, Decoded::Unavailable);
+        }
+    }
+
     /// Sends the audio to OpenAI on a thread of its own. It needs no child, so nothing is woken for it;
     /// the press already warmed the router.
     fn ask_cloud(&mut self, ask: SpeechAsk, now: Instant) {
@@ -683,6 +713,15 @@ impl Host<'_> {
         if spawned.is_err()
             && let Some(ask) = self.clouds.remove(&id)
         {
+            self.not_from_cloud(ask, now);
+        }
+    }
+
+    /// OpenAI gave no words, or words only Srota's path can finish.
+    fn not_from_cloud(&mut self, ask: SpeechAsk, now: Instant) {
+        if ask.stage == Stage::SoFar {
+            self.heard(ask.id, Decoded::Unavailable);
+        } else {
             self.hear_here(ask, now);
         }
     }
@@ -695,18 +734,22 @@ impl Host<'_> {
                 .trim_end_matches(['.', '!', '?', ','])
                 .to_owned(),
             Err(why) => {
-                self.tell(FromModels::Refused(why));
-                return self.hear_here(ask, now);
+                if ask.stage != Stage::SoFar {
+                    self.tell(FromModels::Refused(why));
+                }
+                return self.not_from_cloud(ask, now);
             }
         };
         if !has_devanagari(&text) {
             self.heard(ask.id, Decoded::Text(UserText(text)));
         } else if self.send_xlit(ask.id, text) {
-            self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+            if ask.stage != Stage::SoFar {
+                self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+            }
             self.xlits.insert(ask.id, now + XLIT_LIMIT);
         } else {
             // No worker runs to write it in Latin letters. Srota's path starts one, or says what is missing.
-            self.hear_here(ask, now);
+            self.not_from_cloud(ask, now);
         }
     }
 
@@ -952,7 +995,7 @@ impl Host<'_> {
             Some(true) => {
                 let on_gpu = self.placement(Child::Srota) == Placement::Gpu;
                 for ask in std::mem::take(&mut self.hears_waiting) {
-                    if on_gpu || !ask.early {
+                    if on_gpu || ask.stage == Stage::Finished {
                         self.submit_hear(ask, now);
                     } else {
                         self.hears_waiting.push_back(ask);
@@ -975,8 +1018,13 @@ impl Host<'_> {
         } else {
             HEAR_ON_CPU
         };
+        let kind = if ask.stage == Stage::SoFar {
+            CallKind::Partial
+        } else {
+            CallKind::FinalTranscript
+        };
         let req = GpuRequest::new(
-            CallKind::FinalTranscript,
+            kind,
             true,
             None,
             body,
@@ -1314,7 +1362,8 @@ impl Host<'_> {
             return;
         }
         if self.clouds.remove(&id).is_some() {
-            return self.heard(id, Decoded::Cancelled);
+            self.heard(id, Decoded::Cancelled);
+            return;
         }
         if self.xlits.remove(&id).is_some() {
             self.finish_hear(id, Decoded::Cancelled, now);
@@ -1353,12 +1402,16 @@ impl Host<'_> {
 
     /// A decode that reached the machine is over: its `Wake` is balanced here.
     fn finish_hear(&mut self, id: u64, result: Decoded, now: Instant) {
-        self.heard(id, result);
-        self.feed(now, Event::CommandDone);
+        if !self.heard(id, result) {
+            self.feed(now, Event::CommandDone);
+        }
     }
 
-    fn heard(&self, id: u64, result: Decoded) {
+    /// Returns whether it was only words so far.
+    fn heard(&mut self, id: u64, result: Decoded) -> bool {
+        let part = self.parts.remove(&id);
         self.tell(FromModels::Heard { id, result });
+        part
     }
 
     fn reply(&self, id: u64, result: Routed) {

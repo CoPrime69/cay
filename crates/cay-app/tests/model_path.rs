@@ -1018,6 +1018,73 @@ fn words_after_a_pause_replace_what_was_begun_in_it() {
     assert_eq!((srota.requests().len(), router.requests().len()), (2, 1));
 }
 
+/// A press with both models up before the first word.
+fn listening_with(a: &App, router: &Llama, srota: &Llama) {
+    a.press();
+    a.serve_router_and_srota(router, srota);
+    wait_until("Srota to load", || {
+        srota.health_checks.load(Ordering::SeqCst) > 0
+    });
+    thread::sleep(Duration::from_millis(300));
+    // The quiet room speech is told from.
+    mic(a, 0, 15);
+}
+
+#[test]
+fn words_are_decoded_while_they_are_spoken_and_only_the_last_ones_run() {
+    let a = speech_app("so-far", |f| rtx(f, 6));
+    let srota = Llama::new(&[
+        Answer::Line("open chrome"),
+        Answer::Line("open notepad"),
+        Answer::Line("open notepad"),
+    ]);
+    listening_with(&a, &Llama::new(&[]), &srota);
+    for n in 1..=2 {
+        mic(&a, 3000, 30);
+        wait_until("a decode of the words so far", || {
+            srota.requests().len() == n
+        });
+        thread::sleep(Duration::from_millis(100));
+    }
+    only_listening(&a);
+    assert!(a.apps_opened().is_empty());
+    mic(&a, 0, 60);
+    let (shown, result) = a.shown_and_result();
+    assert_eq!(shown, ["", "open notepad"]);
+    assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!(srota.requests().len(), 3);
+}
+
+#[test]
+fn a_decode_of_the_words_so_far_never_holds_up_the_command() {
+    let a = speech_app("so-far-slow", |f| rtx(f, 6));
+    let srota = Llama::new(&[Answer::Hang, Answer::Line("open notepad")]);
+    listening_with(&a, &Llama::new(&[]), &srota);
+    mic(&a, 3000, 30);
+    wait_until("a decode of the words so far", || {
+        srota.requests().len() == 1
+    });
+    mic(&a, 3000, 60);
+    mic(&a, 0, 60);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert_eq!(srota.requests().len(), 2, "one at a time");
+    assert_eq!(srota.hung_up.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn without_a_gpu_nothing_is_decoded_while_they_speak() {
+    let a = speech_app("so-far-cpu", |_| {});
+    let srota = Llama::new(&[Answer::Line("open notepad")]);
+    listening_with(&a, &Llama::new(&[]), &srota);
+    mic(&a, 3000, 90);
+    thread::sleep(Duration::from_millis(300));
+    assert!(srota.requests().is_empty());
+    mic(&a, 0, 60);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+}
+
 #[test]
 fn a_decode_that_fails_in_the_pause_is_tried_again_at_the_end() {
     let a = speech_app("early-fails", |f| rtx(f, 6));
@@ -1163,6 +1230,28 @@ fn cloud_speech_sends_the_clip_and_runs_the_words_without_srota() {
     for part in ["gpt-transcribe", "RIFF", "filename=\"clip.wav\""] {
         assert!(came[0].contains(part), "{part}");
     }
+}
+
+#[test]
+fn openai_failing_on_the_words_so_far_says_nothing_and_is_not_asked_again_until_the_end() {
+    let (cloud, came) = openai(
+        Duration::ZERO,
+        &[("500 Oops", "{}"), ("200 OK", r#"{"text":"open notepad"}"#)],
+    );
+    let a = speech_app_at(cloud, "cloud-so-far", with_key);
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    let srota = Llama::new(&[]);
+    listening_with(&a, &Llama::new(&[]), &srota);
+    mic(&a, 3000, 30);
+    wait_until("the words so far sent", || came.lock().unwrap().len() == 1);
+    thread::sleep(Duration::from_millis(200));
+    mic(&a, 3000, 120);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(came.lock().unwrap().len(), 1);
+    mic(&a, 0, 60);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert!(srota.requests().is_empty());
 }
 
 #[test]

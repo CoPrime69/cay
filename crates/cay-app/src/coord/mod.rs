@@ -14,6 +14,7 @@ pub mod models;
 mod routines;
 mod settings;
 mod setup;
+mod so_far;
 mod worker;
 
 use std::cell::Cell;
@@ -55,7 +56,10 @@ use self::agents::titled;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
 use self::early::{Ahead, Early};
-use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
+use self::models::{
+    Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, Stage, ToModels,
+};
+use self::so_far::SoFar;
 use self::worker::{Job, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
@@ -263,6 +267,7 @@ pub struct Coord {
     captured: Receiver<FromMic>,
     /// Work begun in a pause of the open capture, and a plan begun that way for the words it gave.
     early: Option<Early>,
+    so_far: Option<SoFar>,
     ahead: Option<Ahead>,
     spoken: Spoken,
     /// OpenAI hears the audio first (`crate::cloud`).
@@ -398,6 +403,7 @@ impl Coord {
             captured_tx,
             captured,
             early: None,
+            so_far: None,
             ahead: None,
             spoken: if w.switches.english {
                 Spoken::English
@@ -749,6 +755,9 @@ impl Coord {
                 self.say(s(line, &[]));
             }
             FromModels::Heard { id, result } => {
+                if self.heard_part(id, &result, now) {
+                    return;
+                }
                 let Some(press) = self.hearing.remove(&id) else {
                     return self.heard_early(id, result, now);
                 };
@@ -812,6 +821,7 @@ impl Coord {
             return;
         };
         let early = self.take_early(&c);
+        self.end_so_far();
         let mut decoded = None;
         let mut donated = None;
         let line = match c.audio {
@@ -880,7 +890,7 @@ impl Coord {
     /// Passes audio on and shows the island thinking, as Enter does for a typed line. Returns the line to
     /// say instead when the model thread is gone.
     fn hear(&mut self, samples: Vec<i16>, press: Held) -> Option<&'static str> {
-        let Some(id) = self.ask_to_hear(samples, false) else {
+        let Some(id) = self.ask_to_hear(samples, Stage::Finished) else {
             return Some(strings::ERROR_MODELS_UNAVAILABLE);
         };
         self.hearing.insert(id, press);
@@ -889,13 +899,13 @@ impl Coord {
     }
 
     /// Returns the decode's id; `None` when the model thread is gone.
-    fn ask_to_hear(&mut self, samples: Vec<i16>, early: bool) -> Option<u64> {
+    fn ask_to_hear(&mut self, samples: Vec<i16>, stage: Stage) -> Option<u64> {
         let id = self.next_route;
         let ask = SpeechAsk {
             id,
             samples,
             spoken: self.spoken,
-            early,
+            stage,
             cloud: self.cloud,
         };
         self.models.as_ref()?.tx.send(ToModels::Hear(ask)).ok()?;
@@ -1088,6 +1098,7 @@ impl Coord {
                     Output::StopCapture => {
                         self.capture = None;
                         self.drop_early();
+                        self.end_so_far();
                         self.tell(UiEvent::ListeningEnded);
                     }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
@@ -1199,6 +1210,7 @@ impl Coord {
         self.clear_outlines();
         self.routing.clear();
         self.early = None;
+        self.so_far = None;
         self.ahead = None;
         self.undonate();
         if self.reading.take().is_some() {
