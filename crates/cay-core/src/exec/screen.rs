@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
-use cay_skill_api::plan::PlanLine;
+use cay_skill_api::plan::{Plan, PlanLine};
 use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
+use cay_skill_api::web;
 
 use super::TaskProvenance;
 use super::composite::Step;
@@ -34,6 +35,8 @@ const READ_LIMIT: Duration = Duration::from_secs(8);
 const WAIT: Duration = Duration::from_secs(1);
 /// How much of a window's text a planner gets, in characters (est.).
 const MAX_TEXT: usize = 6000;
+/// How many "open"s may fail before a goal ends.
+const MISSES: u32 = 2;
 
 /// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
 /// what came from the screen has had control characters and the grammar's symbols taken out.
@@ -136,7 +139,8 @@ impl Executor<'_> {
         let mut still = 0;
         let mut looked_again = false;
         // An "open" failed once already.
-        let mut missed = false;
+        let mut missed = 0;
+        let mut on_the_web = false;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
         let spent = || {
@@ -162,9 +166,13 @@ impl Executor<'_> {
                     self.doing(run, format!("Opening {}", clean(&name.0)));
                     match self.open(run, prov, steps as usize, line) {
                         Ok(_) if self.previewing() => break End::Done,
-                        Ok(window) => target = window,
+                        Ok((window, no_app)) => {
+                            target = window;
+                            on_the_web = no_app;
+                        }
                         // A planner may know another way, or another name.
-                        Err(Stop::Failed(why)) if wide && !std::mem::replace(&mut missed, true) => {
+                        Err(Stop::Failed(why)) if wide && missed < MISSES => {
+                            missed += 1;
                             self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                             steps += 1;
                             did.push(UserText(format!(
@@ -179,7 +187,14 @@ impl Executor<'_> {
                     steps += 1;
                     still = 0;
                     screens.moved(run.id, wide);
-                    did.push(UserText(format!("Opened {}", clean(&name.0))));
+                    let name = clean(&name.0);
+                    did.push(UserText(if wide && on_the_web && !web::is_address(&name) {
+                        format!(
+                            "No app is called {name}, so opened it or a search for it on the web"
+                        )
+                    } else {
+                        format!("Opened {name}")
+                    }));
                     continue;
                 }
                 Some(Choice::Ask(why)) => break End::Asked(why),
@@ -313,24 +328,35 @@ impl Executor<'_> {
         });
     }
 
-    /// Runs one opening step, and returns the window that is in front after it.
+    /// Runs one opening step, and returns the window that is in front after it, and whether the name was
+    /// no app's.
     fn open(
         &self,
         run: &TaskRun,
         prov: &mut TaskProvenance,
         i: usize,
         mut line: PlanLine,
-    ) -> Result<Option<WindowId>, Stop> {
+    ) -> Result<(Option<WindowId>, bool), Stop> {
         // It needs no window of its own, and the one worked in may have closed.
         let run = &at(run, None);
+        let mut no_app = false;
         // A name no app here has is a site's.
         if &*line.skill.0 == LAUNCH {
             let none = HeldLocks::none();
             let ctx = self.ctx(run, &none, Instant::now() + READ_LIMIT);
             let app = self.reg.get(&line.skill);
-            let no_app = app.is_none_or(|a| {
+            no_app = app.is_none_or(|a| {
                 matches!(a.check(&line.args, &ctx), Err(SkillError::Precondition(_)))
             });
+            // One the user never said is the planner's guess, such as "Paint" for "Painter".
+            if no_app
+                && let Some(ArgValue::Text(name)) = line.args.0.get("app").map(Arg::value)
+                && !said(run.plan, name)
+            {
+                return Err(Stop::Failed(UserText(
+                    "no app has that name. Use the name in the goal, or a website's address".into(),
+                )));
+            }
             if no_app && let Some(name) = line.args.0.remove("app") {
                 line.args.0.insert("site".into(), name);
                 line.skill = SkillId(BROWSE.into());
@@ -341,8 +367,18 @@ impl Executor<'_> {
             fields: BTreeMap::new(),
         };
         self.run_line(run, prov, i, &step, &[])?;
-        Ok(self.platform.windows.foreground())
+        Ok((self.platform.windows.foreground(), no_app))
     }
+}
+
+/// Whether the user's own words hold every word of `name`.
+fn said(plan: &Plan, name: &str) -> bool {
+    let word = |w: &str| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    name.split_whitespace()
+        .all(|n| plan.transcript.words.iter().any(|w| word(&w.w) == word(n)))
 }
 
 /// The same task, working in `target`.
