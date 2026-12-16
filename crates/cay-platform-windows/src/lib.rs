@@ -8,6 +8,8 @@
 #[cfg(all(windows, feature = "full"))]
 mod a11y;
 #[cfg(all(windows, feature = "full"))]
+mod app_icon;
+#[cfg(all(windows, feature = "full"))]
 pub mod audio;
 #[cfg(all(windows, feature = "full"))]
 mod clipboard;

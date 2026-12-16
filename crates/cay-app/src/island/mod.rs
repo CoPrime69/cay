@@ -4,7 +4,7 @@
 
 mod field;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -124,6 +124,8 @@ pub enum UiEvent {
     /// Show this card, or show it again if its id is already shown, armed anew.
     Card(Box<Card>),
     CardGone(CardId),
+    /// The icon of the app this card is about has been read.
+    Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
     Progress {
@@ -146,6 +148,10 @@ pub enum UiEvent {
     /// The emergency stop fired.
     Stopped,
     Hide,
+    /// A game has the whole screen, or no longer: nothing shows, and what comes waits.
+    Withhold(bool),
+    /// A task ended that shows nothing over a game.
+    Quiet(TaskId),
     /// Open the Settings window, or bring it to the front.
     OpenSettings(Box<State>),
     /// What Settings shows has changed.
@@ -166,6 +172,7 @@ impl fmt::Debug for UiEvent {
             Self::Thinking { .. } => "Thinking",
             Self::Card(_) => "Card",
             Self::CardGone(_) => "CardGone",
+            Self::Icon(..) => "Icon",
             Self::Note(_) => "Note",
             Self::Progress { .. } => "Progress",
             Self::StepDone { .. } => "StepDone",
@@ -173,6 +180,8 @@ impl fmt::Debug for UiEvent {
             Self::Error { .. } => "Error",
             Self::Stopped => "Stopped",
             Self::Hide => "Hide",
+            Self::Withhold(_) => "Withhold",
+            Self::Quiet(_) => "Quiet",
             Self::OpenSettings(_) => "OpenSettings",
             Self::Settings(_) => "Settings",
             Self::Download(_) => "Download",
@@ -251,6 +260,10 @@ pub enum UiCommand {
     Stop,
     /// The island no longer needs focus: put it back where it was.
     ReleaseFocus,
+    /// The island has been hidden for minutes.
+    Dormant,
+    /// A program took the whole screen or gave it back: see if it is a game.
+    LookAtFront,
     Quit,
 }
 
@@ -284,6 +297,8 @@ impl fmt::Debug for UiCommand {
             Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
+            Self::Dormant => "Dormant",
+            Self::LookAtFront => "LookAtFront",
             Self::Quit => "Quit",
         })
     }
@@ -331,6 +346,8 @@ enum Base {
 /// A card and when the user could first see it.
 struct Shown {
     card: Box<Card>,
+    /// Its app's icon, once read; until then it has a letter.
+    icon: Option<Icon>,
     /// `None` while it waits behind the text box or the listening island. Its first frame's time
     /// once that frame has been presented.
     shown_at: Option<Instant>,
@@ -363,6 +380,12 @@ pub struct Island {
     version: u64,
     /// What is on screen; `None` while hidden.
     on_screen: Option<View>,
+    /// A game has the whole screen.
+    withheld: bool,
+    /// What ended behind it, shown one after the other when the island is back.
+    later: VecDeque<Base>,
+    /// Focus asked for while withheld, as by a click on the tray that takes the game away.
+    focus_due: bool,
 }
 
 impl Default for Island {
@@ -389,6 +412,9 @@ impl Island {
             next_anchor: Anchor::Primary,
             version: 0,
             on_screen: None,
+            withheld: false,
+            later: VecDeque::new(),
+            focus_due: false,
         }
     }
 
@@ -459,7 +485,7 @@ impl Island {
             UiEvent::OpenTextBox => self.open_text_box(&mut out),
             UiEvent::FocusIsland => {
                 if !self.cards.is_empty() {
-                    out.push(Effect::TakeFocus);
+                    self.take_focus(&mut out);
                 }
             }
             UiEvent::Thinking { transcript } => self.base = Base::Thinking { transcript },
@@ -468,13 +494,17 @@ impl Island {
                 self.note = None;
                 let shown = Shown {
                     card,
+                    icon: None,
                     shown_at: None,
                     framed: false,
                     held: HashSet::new(),
                     full_seen: false,
                 };
                 match self.cards.iter_mut().find(|c| c.card.id == id) {
-                    Some(c) => *c = shown,
+                    Some(c) => {
+                        let icon = c.icon.take();
+                        *c = Shown { icon, ..shown };
+                    }
                     None => self.cards.push(shown),
                 }
             }
@@ -493,6 +523,12 @@ impl Island {
                     }
                 }
             }
+            // One for a card that has gone came too late.
+            UiEvent::Icon(id, icon) => {
+                if let Some(c) = self.cards.iter_mut().find(|c| c.card.id == id) {
+                    c.icon = Some(icon);
+                }
+            }
             UiEvent::Note(line) => self.note = Some(line),
             UiEvent::Progress { task, title, steps } => {
                 self.base = Base::Progress {
@@ -509,6 +545,30 @@ impl Island {
                     step.1 = true;
                 }
             }
+            UiEvent::Done { task, line, undo } if self.withheld => {
+                self.ended_unseen(Some(task));
+                self.wait(Base::Done {
+                    task,
+                    line,
+                    undo_until: undo.then_some(now + UNDO_WINDOW),
+                    since: now,
+                });
+            }
+            UiEvent::Error { line } if self.withheld => {
+                self.ended_unseen(None);
+                self.wait(Base::Error { line, since: now });
+            }
+            UiEvent::Quiet(task) => self.ended_unseen(Some(task)),
+            UiEvent::Withhold(on) => {
+                self.withheld = on;
+                if on {
+                    // The window has gone already, and what was typed on a card with it.
+                    self.on_screen = None;
+                    self.reply = None;
+                } else if std::mem::take(&mut self.focus_due) {
+                    out.push(Effect::TakeFocus);
+                }
+            }
             UiEvent::Done { task, line, undo } => {
                 let other = matches!(&self.base, Base::Progress { task: t, .. } if *t != task);
                 if !other {
@@ -522,7 +582,8 @@ impl Island {
             }
             UiEvent::Error { line } => self.base = Base::Error { line, since: now },
             UiEvent::Stopped => {
-                let showing = !self.cards.is_empty() || matches!(self.base, Base::Progress { .. });
+                let showing = !self.withheld
+                    && (!self.cards.is_empty() || matches!(self.base, Base::Progress { .. }));
                 self.open = Open::None;
                 self.cards.clear();
                 self.reply = None;
@@ -622,7 +683,7 @@ impl Island {
                 if self.cards.is_empty() {
                     self.open_text_box(&mut out);
                 } else {
-                    out.push(Effect::TakeFocus);
+                    self.take_focus(&mut out);
                 }
             }
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
@@ -632,6 +693,8 @@ impl Island {
             IslandInput::Tray(TRAY_CLOUD) => out.push(Effect::Send(UiCommand::ToggleCloud)),
             IslandInput::Tray(TRAY_SETTINGS) => out.push(Effect::Send(UiCommand::OpenSettings)),
             IslandInput::Tray(_) => {}
+            IslandInput::Dormant => out.push(Effect::Send(UiCommand::Dormant)),
+            IslandInput::ScreenTaken => out.push(Effect::Send(UiCommand::LookAtFront)),
             // The Settings window is not the island's (`crate::ui`).
             IslandInput::Page(_) => {}
         }
@@ -653,7 +716,62 @@ impl Island {
         if !matches!(self.open, Open::Typing(_)) {
             self.open = Open::Typing(TextField::default());
         }
-        out.push(Effect::TakeFocus);
+        self.take_focus(out);
+    }
+
+    fn take_focus(&mut self, out: &mut Vec<Effect>) {
+        if self.withheld {
+            self.focus_due = true;
+        } else {
+            out.push(Effect::TakeFocus);
+        }
+    }
+
+    /// A task, or a command that became none, ended behind a game: it is no longer under way, and an
+    /// older one waiting there can no longer be undone.
+    fn ended_unseen(&mut self, ended: Option<TaskId>) {
+        if !matches!(&self.base, Base::Progress { task, .. } if ended != Some(*task)) {
+            self.base = Base::Hidden;
+        }
+        if ended.is_some() {
+            for b in &mut self.later {
+                if let Base::Done { undo_until, .. } = b {
+                    *undo_until = None;
+                }
+            }
+        }
+    }
+
+    /// Keeps what ended for later. The same thing said twice is said once.
+    fn wait(&mut self, b: Base) {
+        let said = |b: &Base| match b {
+            Base::Done { line, .. } | Base::Error { line, .. } => Some(line.clone()),
+            _ => None,
+        };
+        self.later.retain(|old| said(old) != said(&b));
+        self.later.push_back(b);
+    }
+
+    /// What waited behind a game, once nothing else shows.
+    fn show_waiting(&mut self, now: Instant) {
+        let free = matches!((&self.open, &self.base), (Open::None, Base::Hidden));
+        if self.withheld || !free || !self.cards.is_empty() {
+            return;
+        }
+        let Some(mut next) = self.later.pop_front() else {
+            return;
+        };
+        match &mut next {
+            Base::Done {
+                since, undo_until, ..
+            } => {
+                *since = now;
+                undo_until.take_if(|u| now >= *u);
+            }
+            Base::Error { since, .. } => *since = now,
+            _ => {}
+        }
+        self.base = next;
     }
 
     /// A new command hides what the last one finished with.
@@ -923,7 +1041,8 @@ impl Island {
     /// Brings the screen and focus into line with the state. While the island has focus and a key is
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
-        let on_top = self.on_top_cards();
+        self.show_waiting(now);
+        let on_top = self.on_top_cards() && !self.withheld;
         // A card that goes back on top starts again: it may have changed nothing, but it was gone.
         let mut needs_frame = false;
         for c in &mut self.cards {
@@ -938,7 +1057,7 @@ impl Island {
             }
         }
         let view = self.view();
-        let visible = view != View::Empty;
+        let visible = view != View::Empty && !self.withheld;
         let wants_focus = matches!(self.open, Open::Typing(_))
             || self.on_top_cards()
             || (self.click_focus && matches!(self.base, Base::Thinking { .. }));
@@ -1036,7 +1155,7 @@ impl Island {
                     .cards
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| card_view(i, &c.card))
+                    .map(|(i, c)| card_view(i, c))
                     .collect(),
                 note: self.note.clone(),
                 reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
@@ -1126,7 +1245,9 @@ fn capitalised(text: &str) -> String {
     }
 }
 
-fn card_view(index: usize, card: &Card) -> CardView {
+fn card_view(index: usize, shown: &Shown) -> CardView {
+    let card = &shown.card;
+    let letter = || Icon::Letter(card.title.0.chars().next().unwrap_or('?'));
     let body = match &card.body {
         CardBody::FullText(text) => text.0.clone(),
         CardBody::Preview(lines) => lines
@@ -1155,7 +1276,7 @@ fn card_view(index: usize, card: &Card) -> CardView {
     }
     CardView {
         number: card.number,
-        icon: Icon::Letter(card.title.0.chars().next().unwrap_or('?')),
+        icon: shown.icon.clone().unwrap_or_else(letter),
         title: card.title.0.clone(),
         body,
         options: options

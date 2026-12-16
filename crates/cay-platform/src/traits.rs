@@ -9,7 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 
 use crate::error::{PlatformError, Result};
-use crate::island::{Meter, Scene};
+use crate::island::{Icon, Meter, Scene};
 use crate::lock::HeldLocks;
 use crate::page::Page;
 use crate::types::*;
@@ -96,6 +96,8 @@ pub trait Windows: Send + Sync {
     /// The visible top-level windows, topmost first, each with the app a person would say it is. One
     /// whose process can't be told apart from another run of it is left out.
     fn list(&self) -> Result<Vec<WindowInfo>>;
+    /// Whether a window covers the whole of its monitor, the taskbar too.
+    fn fullscreen(&self, w: WindowId) -> Result<bool>;
     /// Focus, fullscreen and resize changes.
     fn events(&self) -> Receiver<WindowEvent>;
     /// Lets a process take the foreground.
@@ -141,6 +143,9 @@ pub trait Overlay: Send + Sync {
     fn show(&self, anchor: Anchor, scene: Scene) -> Result<()>;
     /// Hides the island.
     fn hide(&self);
+    /// While on, nothing of Cay's is drawn over the other windows: what shows goes at once, with no
+    /// animation. For a game that has the whole screen.
+    fn withhold(&self, on: bool);
     /// Asks for keyboard focus, which only a hotkey tap, a click or a tray action may cause. The
     /// answer comes back as [`IslandInput::Focus`](crate::IslandInput::Focus): not focused, if the OS
     /// refuses.
@@ -388,6 +393,9 @@ pub trait Shell: Send + Sync {
     /// Opens an https address, or a new window with none, in one of a browser's profiles, named by its
     /// folder. `Denied` for a folder or an address [`browser_args`](crate::browser_args) refuses.
     fn open_in_browser(&self, browser: Browser, profile: &str, url: Option<&str>) -> Result<()>;
+    /// An app's own icon, about `size` pixels a side; `NotFound` when it has none. It reads the disk, so
+    /// never call it on the UI thread.
+    fn icon(&self, of: &IconOf, size: u32) -> Result<Icon>;
 }
 
 /// The crash path: panic hook, exception filter, minidump, relaunch helper.

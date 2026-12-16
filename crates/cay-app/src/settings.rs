@@ -9,7 +9,7 @@ use cay_platform::{
 };
 
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
-use crate::donate::{CONSENT, Clip, ClipId, Ticked, Wish};
+use crate::donate::{self, Clip, ClipId, Ticked, Wish};
 use crate::island::{Switches, UiCommand};
 use crate::keys::Provider;
 use crate::strings::{self as k, s};
@@ -55,6 +55,10 @@ pub struct Donation {
     pub reading: bool,
     /// The newest first.
     pub clips: Vec<Clip>,
+    /// Recordings go to Cay's maintainer.
+    pub sends: bool,
+    /// They agreed to an earlier text, and may want what was recorded then deleted.
+    pub agreed_before: bool,
 }
 
 /// One thing the model path needs.
@@ -522,7 +526,14 @@ impl Window {
         blocks.push(Block::Row(if self.sure {
             Row {
                 title: s(k::DONATE_SURE, &[("n", &n)]),
-                detail: s(k::DONATE_SURE_DETAIL, &[]),
+                detail: s(
+                    if d.sends {
+                        k::DONATE_SURE_SENT
+                    } else {
+                        k::DONATE_SURE_DETAIL
+                    },
+                    &[],
+                ),
                 dot: Some(Dot::Attention),
                 end: End::Button(control(WITHDRAW_SURE, k::DONATE_DELETE_ALL, false)),
                 ..Row::default()
@@ -530,7 +541,14 @@ impl Window {
         } else {
             Row {
                 title: s(k::DONATE_ON, &[]),
-                detail: s(k::DONATE_ON_DETAIL, &[]),
+                detail: s(
+                    if d.sends {
+                        k::DONATE_ON_SENDS
+                    } else {
+                        k::DONATE_ON_DETAIL
+                    },
+                    &[],
+                ),
                 dot: Some(Dot::Good),
                 end: End::Button(control(WITHDRAW, k::DONATE_OFF, false)),
                 ..Row::default()
@@ -577,7 +595,8 @@ impl Window {
     }
 
     fn consent(&self, page: &mut Page) {
-        let text = CONSENT.replace('\r', "");
+        let d = &self.state.donation;
+        let text = donate::consent(d.sends);
         page.blocks
             .extend(text.trim().split("\n\n").map(|p| Block::Text(p.into())));
         for (id, title, on) in [
@@ -598,6 +617,19 @@ impl Window {
             }));
         } else {
             page.blocks.push(Block::Text(s(k::DONATE_TICK_BOTH, &[])));
+        }
+        if d.agreed_before {
+            let (id, label) = if self.sure {
+                (WITHDRAW_SURE, k::DONATE_DELETE_ALL)
+            } else {
+                (WITHDRAW, k::DONATE_DELETE)
+            };
+            page.blocks.push(Block::Row(Row {
+                title: s(k::DONATE_EARLIER, &[]),
+                detail: s(k::DONATE_EARLIER_DETAIL, &[]),
+                end: End::Button(control(id, label, false)),
+                ..Row::default()
+            }));
         }
     }
 
@@ -994,9 +1026,29 @@ mod tests {
         std::fs::remove_dir_all(&data).unwrap();
         Donation {
             sentence: Some("open notepad"),
-            reading: false,
             clips,
+            ..Donation::default()
         }
+    }
+
+    #[test]
+    fn someone_who_agreed_to_other_words_can_still_delete_everything() {
+        let mut w = window();
+        go(&mut w, Group::Donation);
+        let offered = |w: &Window| {
+            let page = w.page();
+            rows(&page)
+                .iter()
+                .any(|r| matches!(&r.end, End::Button(c) if c.id == WITHDRAW))
+        };
+        assert!(!offered(&w));
+        w.state.donation.agreed_before = true;
+        assert!(offered(&w));
+        assert_eq!(press(&mut w, WITHDRAW), Act::Redraw);
+        assert_eq!(
+            press(&mut w, WITHDRAW_SURE),
+            Act::Send(UiCommand::Donate(Wish::Withdraw))
+        );
     }
 
     #[test]

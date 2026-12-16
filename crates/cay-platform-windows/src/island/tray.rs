@@ -18,7 +18,7 @@ use windows::core::{PCWSTR, w};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::w as ws;
 
-use super::WM_TRAY;
+use super::{WM_TRAY, screen};
 
 const SIZE: usize = 32;
 
@@ -242,6 +242,7 @@ impl TrayIconState {
         if !self.added {
             self.replace_icon();
             self.apply(hwnd, NIM_ADD);
+            screen::listen(hwnd);
             self.added = true;
         }
     }
@@ -252,12 +253,15 @@ impl TrayIconState {
             self.replace_icon();
             self.apply(hwnd, NIM_MODIFY);
             self.apply(hwnd, NIM_ADD);
+            // Refused while Explorer still has it.
+            screen::listen(hwnd);
         }
     }
 
     pub fn remove(&mut self, hwnd: HWND) {
         if self.added {
             self.apply(hwnd, NIM_DELETE);
+            screen::stop(hwnd);
             self.added = false;
         }
     }

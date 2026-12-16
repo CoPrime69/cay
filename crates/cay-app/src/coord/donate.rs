@@ -27,6 +27,8 @@ impl Coord {
             sentence,
             reading: self.reading.is_some(),
             clips: d.clips().unwrap_or_default(),
+            sends: d.sends(),
+            agreed_before: d.agreed_before(),
         }
     }
 
@@ -34,6 +36,7 @@ impl Coord {
         let Some(d) = self.donations.clone() else {
             return self.show_settings(Some(s(strings::DONATE_FAILED, &[])));
         };
+        let taken_back = matches!(wish, Wish::Withdraw | Wish::Delete(_));
         let done = match wish {
             Wish::Agree(ticked) => d.agree(ticked, SystemTime::now()),
             Wish::Withdraw => {
@@ -63,8 +66,11 @@ impl Coord {
                     .name("playback".into())
                     .spawn(move || platform.audio.play_wav(&wav));
             }),
-            Wish::Delete(id) => d.delete(&id),
+            Wish::Delete(id) => d.delete(&id, SystemTime::now()),
         };
+        if taken_back {
+            d.send_soon(true);
+        }
         self.show_settings(done.err().map(|_| s(strings::DONATE_FAILED, &[])));
     }
 

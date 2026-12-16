@@ -810,6 +810,15 @@ pub fn is_safe_url(u: &str) -> bool {
     })
 }
 
+/// Where an app's icon is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IconOf {
+    /// An entry of the OS's app list, by [`InstalledApp::id`].
+    App(String),
+    /// A program file's own icon.
+    File(PathBuf),
+}
+
 /// A well-known user folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KnownFolder {
