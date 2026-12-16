@@ -1,6 +1,7 @@
 //! The parts of `cay.exe` that hold no OS code: the island's state machine, the coordinator, the
 //! model path's files and the strings.
 
+pub mod agents;
 pub mod args;
 pub mod coord;
 pub mod doctor;

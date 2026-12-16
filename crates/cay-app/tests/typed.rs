@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cay_app::agents::mcp;
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::{Coord, UiLink, Wiring};
+use cay_app::install::own_folder;
 use cay_app::island::{UiCommand, UiEvent};
 use cay_app::skills::{Places, builtin};
 use cay_platform::fakes::{self, Fakes};
 use cay_platform::{
-    AudioDevice, DeviceId, DisplayMode, InstalledApp, KnownFolder, ProcInfo, Roles,
+    AppInstance, AudioDevice, DeviceId, DisplayMode, InstalledApp, KnownFolder, ProcInfo, Rect,
+    Roles, WindowId, WindowInfo,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
@@ -230,6 +233,108 @@ fn preview_only_undoes_nothing() {
     a.typed("undo");
     assert!(a.result().unwrap_err().contains("undid nothing"));
     assert_eq!(a.f.audio.state().volume, 60);
+}
+
+/// What `cay.exe mcp` would get back for one tool call.
+fn agent(a: &App, tool: &str, args: serde_json::Value) -> (bool, String) {
+    let folder = own_folder();
+    a.f.ipc.state().client_image = folder.join("cay.exe");
+    let call = serde_json::json!({"name": tool, "arguments": args});
+    mcp::relay(&a.f.ipc, &folder, &call)
+}
+
+fn with_agents(prepare: impl FnOnce(&Fakes)) -> App {
+    let a = app(prepare);
+    a.cmd.send(UiCommand::ToggleAgents).unwrap();
+    let on = Instant::now() + Duration::from_secs(10);
+    while agent(&a, "observe", serde_json::json!({})).0 {
+        assert!(Instant::now() < on, "the pipe never opened");
+        thread::sleep(Duration::from_millis(10));
+    }
+    a
+}
+
+fn run(text: &str) -> serde_json::Value {
+    serde_json::json!({"command": text})
+}
+
+#[test]
+fn agents_are_off_until_the_user_turns_them_on() {
+    let a = app(|_| {});
+    let (error, text) = agent(&a, "run_task", run("volume up"));
+    assert!(error && text.contains("tray menu"));
+    assert_eq!(a.f.audio.state().volume, 50);
+}
+
+#[test]
+fn an_agents_command_runs_and_its_end_comes_back() {
+    let a = with_agents(|_| {});
+    assert_eq!(
+        agent(&a, "run_task", run("volume up")),
+        (false, "Task 1 is done: Done".to_string())
+    );
+    assert_eq!(a.f.audio.state().volume, 60);
+    let (error, text) = agent(&a, "run_task", run("open nothing here"));
+    assert!(error && text.contains("can't find"), "{text}");
+    // "Again" after an agent's step is not the user's to repeat.
+    a.typed("again");
+    assert_eq!(a.f.audio.state().volume, 60);
+}
+
+#[test]
+fn an_agent_never_answers_a_card_or_turns_preview_off() {
+    let a = with_agents(|_| {});
+    for text in ["yes", "send it", "keep it", "cancel"] {
+        assert!(agent(&a, "run_task", run(text)).0, "{text}");
+    }
+    assert!(!agent(&a, "preview_only", serde_json::json!({})).0);
+    assert!(!agent(&a, "preview_only", serde_json::json!({})).0);
+    let (_, text) = agent(&a, "run_task", run("volume up"));
+    assert!(text.contains("Preview only: Turn the volume up"), "{text}");
+    assert_eq!(a.f.audio.state().volume, 50);
+}
+
+#[test]
+fn a_card_an_agent_causes_says_so_and_waits_for_the_user() {
+    let a = with_agents(|f| f.windows.state().foreground = Some(WindowId(5)));
+    let (error, text) = agent(&a, "run_task", run("press delete"));
+    assert!(!error && text.contains("waits for the user"), "{text}");
+    let card = loop {
+        if let UiEvent::Card(c) = a.ui.recv_timeout(Duration::from_secs(5)).unwrap() {
+            break c;
+        }
+    };
+    assert!(card.title.0.starts_with("A coding agent asks"));
+    let (_, text) = agent(&a, "stop", serde_json::json!({}));
+    assert!(text.contains("Stopped 1"), "{text}");
+    assert!(a.f.input.log.calls().is_empty());
+    assert!(agent(&a, "task_status", serde_json::json!({"task": 1})).0);
+}
+
+#[test]
+fn an_agent_sees_program_names_only() {
+    let a = with_agents(|f| {
+        f.windows.state().list = vec![WindowInfo {
+            window: WindowId(5),
+            app: AppInstance { pid: 1, started: 1 },
+            program: "chrome".into(),
+            rect: Rect::default(),
+            on_screen: true,
+            terminal: false,
+        }];
+    });
+    let (_, text) = agent(&a, "observe", serde_json::json!({}));
+    let seen: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(seen["open_programs"], serde_json::json!(["chrome"]));
+    assert_eq!(seen.as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn another_program_on_the_pipe_is_not_answered() {
+    let a = with_agents(|_| {});
+    a.f.ipc.state().client_image = "C:/elsewhere/cay.exe".into();
+    let call = serde_json::json!({"name": "observe"});
+    assert!(mcp::relay(&a.f.ipc, &own_folder(), &call).0);
 }
 
 #[test]

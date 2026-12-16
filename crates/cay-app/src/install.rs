@@ -233,6 +233,14 @@ pub fn builds_for(adapters: &[Adapter]) -> Vec<Build> {
     builds
 }
 
+/// The folder `cay.exe` runs from; empty, which trusts nothing, if the OS won't say.
+pub fn own_folder() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned))
+        .unwrap_or_default()
+}
+
 /// Cay's data folder and what lives in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {

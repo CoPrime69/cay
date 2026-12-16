@@ -3,6 +3,7 @@
 //! talks to everything else through channels, and it waits only in `select!`, so with nothing to do
 //! it never wakes.
 
+mod agents;
 mod capture;
 pub mod models;
 mod worker;
@@ -41,7 +42,8 @@ use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use self::capture::{Capture, Captured};
 use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
 use self::worker::Job;
-use crate::island::{Switches, UiCommand, UiEvent, tray_menu};
+use crate::agents::{Asked, Server, Stand};
+use crate::island::{Switches, UiCommand, UiEvent};
 use crate::strings::{self, s};
 
 /// Input this soon after the island's own or the hotkey's is the same gesture, such as Enter coming
@@ -85,6 +87,13 @@ pub struct Wiring {
     pub switches: Switches,
 }
 
+/// A command the model thread is routing: the window it was given over, and the agent's number for it.
+#[derive(Clone, Copy)]
+struct Pending {
+    target: Option<WindowId>,
+    agent: Option<u32>,
+}
+
 /// When and over which window a press began. A reply begun before a card armed never counts, and the
 /// command means that window, wherever focus has gone since.
 #[derive(Clone, Copy)]
@@ -110,6 +119,8 @@ struct Running {
     declined: Option<String>,
     /// Preview only: what each step would have done.
     would: Vec<String>,
+    /// The number a coding agent knows it by, if one asked for it.
+    agent: Option<u32>,
 }
 
 pub struct Coord {
@@ -139,6 +150,11 @@ pub struct Coord {
     undoable: Option<(TaskId, SkillId, UndoRecord)>,
     /// Preview only, which every worker reads.
     preview: Arc<AtomicBool>,
+    /// The pipe for coding agents, while that is on.
+    agents: Option<Server>,
+    asked_tx: Sender<Asked>,
+    asked: Receiver<Asked>,
+    agent_tasks: agents::Tasks,
     /// The outlines on the screen, and when they go.
     outlines: Vec<Badge>,
     outlines_until: Option<Instant>,
@@ -160,7 +176,7 @@ pub struct Coord {
     models: Option<Link>,
     /// Commands the model thread is routing, each with the window it was given over; a result for any
     /// other was taken back.
-    routing: HashMap<u64, Option<WindowId>>,
+    routing: HashMap<u64, Pending>,
     next_route: u64,
     /// The press the microphone is open for.
     capture: Option<(Held, Capture)>,
@@ -199,6 +215,7 @@ impl Coord {
             .filter(|f| Some(*f) != w.own_window);
         let sched = Scheduler::new();
         let (captured_tx, captured) = unbounded();
+        let (asked_tx, asked) = unbounded();
         let models = w.models.and_then(|m| {
             models::start(
                 m,
@@ -231,6 +248,10 @@ impl Coord {
             tasks: HashMap::new(),
             undoable: None,
             preview: Arc::new(AtomicBool::new(w.switches.preview)),
+            agents: None,
+            asked_tx,
+            asked,
+            agent_tasks: agents::Tasks::default(),
             outlines: Vec::new(),
             outlines_until: None,
             undoable_at: None,
@@ -255,7 +276,10 @@ impl Coord {
         };
         c.main_id = c.register(w.hotkey);
         c.stop_id = c.register(w.stop);
-        c.platform.tray.menu(&tray_menu(w.switches));
+        if w.switches.agents {
+            c.toggle_agents();
+        }
+        c.show_switches();
         c
     }
 
@@ -279,6 +303,7 @@ impl Coord {
         let commands = self.commands.clone();
         let tasks = self.task_events.clone();
         let captured = self.captured.clone();
+        let asked = self.asked.clone();
         let mut from_models = self.models.as_ref().map_or_else(never, |m| m.rx.clone());
         while !self.quit {
             let timer = match self.next_wake() {
@@ -314,6 +339,11 @@ impl Coord {
                 recv(captured) -> c => {
                     if let Ok(c) = c {
                         self.on_captured(c, Instant::now());
+                    }
+                },
+                recv(asked) -> a => {
+                    if let Ok(a) = a {
+                        self.on_asked(a, Instant::now());
                     }
                 },
                 recv(timer) -> _ => self.on_timer(Instant::now()),
@@ -442,7 +472,9 @@ impl Coord {
             }
             UiCommand::ListeningToTyping => self.machine_step(Input::Esc, now),
             UiCommand::CancelThinking => {
-                for (id, _) in self.routing.drain() {
+                for (id, p) in self.routing.drain() {
+                    self.agent_tasks
+                        .end(p.agent, Stand::Failed(s(strings::STOPPED, &[])));
                     if let Some(link) = &self.models {
                         let _ = link.tx.send(ToModels::Cancel(id));
                     }
@@ -456,9 +488,12 @@ impl Coord {
             }
             UiCommand::Undo(task) => self.start_undo(task, now),
             UiCommand::TogglePreview => {
-                let preview = !self.preview.load(Ordering::SeqCst);
-                self.preview.store(preview, Ordering::SeqCst);
-                self.platform.tray.menu(&tray_menu(Switches { preview }));
+                self.preview.fetch_xor(true, Ordering::SeqCst);
+                self.show_switches();
+            }
+            UiCommand::ToggleAgents => {
+                self.toggle_agents();
+                self.show_switches();
             }
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
             UiCommand::ReleaseFocus => {
@@ -484,18 +519,23 @@ impl Coord {
     pub fn on_models(&mut self, m: FromModels, now: Instant) {
         match m {
             FromModels::Routed { id, result } => {
-                let Some(target) = self.routing.remove(&id) else {
+                let Some(Pending { target, agent }) = self.routing.remove(&id) else {
                     return;
                 };
                 let line = match result {
                     // Focus may have moved while it was routed; the command meant the window it began over.
-                    Routed::Plan(plan) => return self.submit(plan, target, now),
-                    Routed::Cancelled => return,
+                    Routed::Plan(plan) => return self.submit_for(plan, target, agent, now),
+                    Routed::Cancelled => {
+                        self.agent_tasks
+                            .end(agent, Stand::Failed(s(strings::STOPPED, &[])));
+                        return;
+                    }
                     Routed::NoSkill => strings::ERROR_NO_SKILL,
                     Routed::NotUnderstood => strings::MISHEARD,
                     Routed::TooSlow => strings::ERROR_TIMEOUT,
                     Routed::Unavailable => strings::ERROR_MODELS_UNAVAILABLE,
                 };
+                self.agent_tasks.end(agent, Stand::Failed(s(line, &[])));
                 self.say(s(line, &[]));
             }
             FromModels::Heard { id, result } => {
@@ -589,10 +629,12 @@ impl Coord {
                 }
                 self.sched_do(cmd, now);
             }
-            TaskEvent::Card(card) => {
+            TaskEvent::Card(mut card) => {
                 if self.stopping_task(card.task) {
                     return;
                 }
+                let agent = self.tasks.get(&card.task).and_then(|t| t.agent);
+                card.title.0 = self.titled(card.title.0, agent);
                 self.show_card(*card, now);
             }
             TaskEvent::Would {
@@ -798,6 +840,7 @@ impl Coord {
     /// Every worker is told first, since both calls after it can wait: `release_all` behind a
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
+        self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
         self.clear_outlines();
         self.routing.clear();
         self.capture = None;
@@ -841,8 +884,10 @@ impl Coord {
 
     /// The rules missed: the router child takes the command, under the scheduler's grant for a request
     /// with no step. The result arrives through `on_models`.
-    fn route_model(&mut self, text: &str) {
+    fn route_model(&mut self, text: &str, agent: Option<u32>) {
+        let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
         let Some(link) = &self.models else {
+            self.agent_tasks.end(agent, unavailable);
             self.say_models_unavailable();
             return;
         };
@@ -854,8 +899,10 @@ impl Coord {
         };
         if link.tx.send(ToModels::Route(ask)).is_ok() {
             self.next_route += 1;
-            self.routing.insert(id, self.target);
+            let target = self.target;
+            self.routing.insert(id, Pending { target, agent });
         } else {
+            self.agent_tasks.end(agent, unavailable);
             self.say_models_unavailable();
         }
     }
@@ -938,7 +985,7 @@ impl Coord {
                 if !to_cards && !self.cards.is_empty() {
                     self.tell(UiEvent::Hide);
                 }
-                self.route_model(text);
+                self.route_model(text, None);
             }
         }
     }
@@ -954,7 +1001,7 @@ impl Coord {
         if !to_cards {
             // From the text box, where no card shows: not a reply, whatever it says.
             if self.cards.is_empty() {
-                self.route_model(text);
+                self.route_model(text, None);
             } else {
                 self.tell(UiEvent::Hide);
             }
@@ -1116,6 +1163,16 @@ impl Coord {
     }
 
     fn submit(&mut self, plan: Plan, target: Option<WindowId>, now: Instant) {
+        self.submit_for(plan, target, None, now);
+    }
+
+    fn submit_for(
+        &mut self,
+        plan: Plan,
+        target: Option<WindowId>,
+        agent: Option<u32>,
+        now: Instant,
+    ) {
         self.clear_outlines();
         let task = self.new_task();
         let titles: Vec<String> = plan
@@ -1130,13 +1187,20 @@ impl Coord {
             .collect();
         self.tell(UiEvent::Progress {
             task,
-            title: titles.first().cloned().unwrap_or_default(),
+            title: self.titled(titles.first().cloned().unwrap_or_default(), agent),
             steps: titles,
         });
-        self.add_task(task, Job::Plan(plan), target, now);
+        self.add_task(task, Job::Plan(plan), target, agent, now);
     }
 
-    fn add_task(&mut self, task: TaskId, job: Job, target: Option<WindowId>, now: Instant) {
+    fn add_task(
+        &mut self,
+        task: TaskId,
+        job: Job,
+        target: Option<WindowId>,
+        agent: Option<u32>,
+        now: Instant,
+    ) {
         self.tasks.insert(
             task,
             Running {
@@ -1149,6 +1213,7 @@ impl Coord {
                 undo: None,
                 declined: None,
                 would: Vec::new(),
+                agent,
             },
         );
         self.sched_do(
@@ -1185,7 +1250,7 @@ impl Coord {
             title: s(strings::UNDOING, &[]),
             steps: vec![s(strings::UNDOING, &[])],
         });
-        self.add_task(new, Job::Undo(skill, record), self.target, now);
+        self.add_task(new, Job::Undo(skill, record), self.target, None, now);
     }
 
     /// A display change waits to be kept. With one already waiting, the way back stays the oldest:
@@ -1312,6 +1377,7 @@ impl Coord {
                 {
                     self.outlines_until = Some(now + OUTLINE_SHOWS);
                 }
+                self.agent_tasks.end(t.agent, Stand::Done(line.clone()));
                 self.tell(UiEvent::Done {
                     task,
                     line,
@@ -1331,9 +1397,12 @@ impl Coord {
                         .map_or_else(|| s(strings::ERROR_TIMEOUT, &[]), |u| u.0),
                     FailWhy::StepTimedOut => s(strings::ERROR_TIMEOUT, &[]),
                 };
+                self.agent_tasks.end(t.agent, Stand::Failed(line.clone()));
                 self.tell(UiEvent::Error { line });
             }
             TaskState::Stopped if !self.stopping => {
+                self.agent_tasks
+                    .end(t.agent, Stand::Failed(s(strings::NOT_DONE, &[])));
                 if let Some(line) = t.declined.take() {
                     self.tell(UiEvent::Done {
                         task,

@@ -35,6 +35,9 @@ release may change behaviour when its entry says so.
 - Preview only, a switch in the tray or `--preview on`: Cay does nothing, says what it would do and whether it would ask
   first, and outlines the place on the screen.
 - "Where is the Export button" outlines it and clicks nothing.
+- Coding agents on this PC can ask Cay for tasks through `cay.exe mcp`, once you turn it on in the tray or with
+  `--agents on`. Only you answer what Cay asks, and they get program names but nothing from the screen
+  ([how to set it up](docs/coding-agents.md)).
 
 ### Changed
 

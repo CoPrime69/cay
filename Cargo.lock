@@ -104,6 +104,7 @@ dependencies = [
  "cay-skills",
  "crossbeam-channel",
  "proptest",
+ "serde_json",
  "toml",
  "ureq",
 ]

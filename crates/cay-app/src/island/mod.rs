@@ -38,12 +38,15 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
 pub const TRAY_OPEN: u32 = 1;
 pub const TRAY_QUIT: u32 = 2;
 pub const TRAY_PREVIEW: u32 = 3;
+pub const TRAY_AGENTS: u32 = 4;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Switches {
     /// Say what would be done and do nothing.
     pub preview: bool,
+    /// Let coding agents on this PC ask for tasks.
+    pub agents: bool,
 }
 
 pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
@@ -55,6 +58,7 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
     vec![
         item(TRAY_OPEN, strings::TRAY_OPEN, false),
         item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
+        item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ]
 }
@@ -175,6 +179,8 @@ pub enum UiCommand {
     Undo(TaskId),
     /// The tray's Preview only item.
     TogglePreview,
+    /// The tray's coding agents item.
+    ToggleAgents,
     /// The stop button.
     Stop,
     /// The island no longer needs focus: put it back where it was.
@@ -194,6 +200,7 @@ impl fmt::Debug for UiCommand {
             Self::CancelThinking => "CancelThinking",
             Self::Undo(_) => "Undo",
             Self::TogglePreview => "TogglePreview",
+            Self::ToggleAgents => "ToggleAgents",
             Self::Stop => "Stop",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Quit => "Quit",
@@ -541,6 +548,7 @@ impl Island {
             }
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
+            IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
             IslandInput::Tray(_) => {}
         }
         self.settle(now, &mut out);

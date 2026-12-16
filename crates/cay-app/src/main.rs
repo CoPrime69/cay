@@ -29,6 +29,9 @@ fn main() -> std::process::ExitCode {
     if argv.peek().is_some_and(|a| a == "doctor") {
         return doctor(argv.skip(1));
     }
+    if argv.peek().is_some_and(|a| a == "mcp") {
+        return mcp();
+    }
     let Some(options) = cay_app::args::parse(argv) else {
         return ExitCode::from(2);
     };
@@ -85,6 +88,23 @@ fn main() -> std::process::ExitCode {
     // The hotkeys are freed before the process ends, so none is left behind.
     let _ = thread.join();
     ExitCode::SUCCESS
+}
+
+/// `cay mcp`: a coding agent starts it and talks to it over stdin and stdout.
+#[cfg(windows)]
+fn mcp() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::agents::mcp;
+    use cay_platform_windows::WinIpc;
+
+    let folder = cay_app::install::own_folder();
+    let ipc = WinIpc::default();
+    let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+    match mcp::run(input, output, |p| mcp::relay(&ipc, &folder, p)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// `cay doctor`: runs in the console of whatever started it, and needs no second copy's permission.
