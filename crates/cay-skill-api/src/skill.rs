@@ -13,9 +13,11 @@ use thiserror::Error;
 use crate::args::Args;
 use crate::card::Fingerprint;
 use crate::class::ActionClass;
-use crate::ids::{AliasId, ElemId, ListVersion, ProfileId, TabId, TaskId, WindowId};
+use crate::ids::{ElemId, ListVersion, ProfileId, TabId, TaskId, WindowId};
 use crate::lock::{HeldLocks, Lock};
 use crate::manifest::Manifest;
+use crate::memory::{MemoryId, MemoryRow};
+pub use crate::memory::MemoryView;
 use crate::text::{Redacted, UserText, redacted};
 
 /// One skill. The executor calls `check`, then `preview`, shows the gate the manifest's class needs, then
@@ -70,16 +72,6 @@ pub trait InputTurns {
     /// Comes back holding `input`, waiting for it if it was given or taken back, with the target
     /// window still in front if the step needs that: `Denied` if it is not, `Cancelled` on a stop.
     fn ensure(&self) -> Result<(), PlatformError>;
-}
-
-/// The read side of Cay's memory. Writes go through the executor, never through a skill.
-pub trait MemoryView: Send + Sync {
-    /// A saved fact by key.
-    fn fact(&self, key: &str) -> Option<String>;
-    /// The alias rows of one table: id, spoken form, target, and whether it is a "not this one" row.
-    fn aliases(&self, kind: &str) -> Vec<(AliasId, String, String, bool)>;
-    /// Where the user keeps an app's things, optionally for one account.
-    fn place(&self, app: &str, account: Option<&str>) -> Option<String>;
 }
 
 /// Requests to the Chrome extension for one profile.
@@ -468,6 +460,10 @@ pub enum UndoRecord {
     CreatedPath(PathBuf),
     /// Several of these from one step, undone from the last.
     Many(Vec<UndoRecord>),
+    /// Something kept in memory. Undo forgets it.
+    Learned(MemoryId),
+    /// What was forgotten. Undo keeps it again.
+    Forgot(Vec<MemoryRow>),
     /// A file or folder moved or renamed.
     Moved {
         from: PathBuf,
@@ -506,6 +502,8 @@ impl fmt::Debug for UndoRecord {
                 .field("size", size)
                 .finish(),
             Self::Many(all) => f.debug_tuple("Many").field(all).finish(),
+            Self::Learned(_) => f.write_str("Learned(..)"),
+            Self::Forgot(rows) => write!(f, "Forgot({} rows)", rows.len()),
             Self::Moved { .. } => f.debug_struct("Moved").finish_non_exhaustive(),
             Self::CreatedPath(_) => f.debug_tuple("CreatedPath").field(&Redacted).finish(),
             Self::Topology(_) => f.debug_tuple("Topology").field(&Redacted).finish(),
@@ -563,6 +561,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::ids::AliasId;
     use crate::args::{Arg, ArgProvenance, ArgValue};
     use crate::ids::ShortId;
 

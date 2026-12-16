@@ -83,6 +83,15 @@ fn matching<'a>(apps: &'a [InstalledApp], wanted: &str) -> Vec<&'a InstalledApp>
         .collect()
 }
 
+/// The one installed app these words name, by the name Windows has for it.
+pub(crate) fn only(name: &str, ctx: &Ctx) -> Result<Option<String>, SkillError> {
+    let apps = ctx.platform.shell.installed_apps()?;
+    Ok(match matching(&apps, name)[..] {
+        [one] => Some(one.name.clone()),
+        _ => None,
+    })
+}
+
 impl Launch {
     fn find(&self, args: &Args, ctx: &Ctx) -> Result<InstalledApp, SkillError> {
         let name = wanted(args, ctx)?;

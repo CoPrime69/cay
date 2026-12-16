@@ -5,6 +5,7 @@ pub mod audio;
 pub mod display;
 pub mod files;
 pub mod fs;
+pub mod memory;
 
 #[cfg(test)]
 mod test_support;

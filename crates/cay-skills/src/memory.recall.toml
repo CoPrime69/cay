@@ -1,0 +1,15 @@
+id          = "memory.recall"
+short       = "0"
+taught      = false
+summary     = "Say what Cay remembers, about everything or about one thing"
+examples    = ["what do you know about my bills"]
+route       = "skill"
+side_effect = "read"
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+about = { kind = "span", description = "what it is about", optional = true }
+
+[verify]
+kind = "custom"

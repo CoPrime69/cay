@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod fetch;
 pub mod install;
 pub mod island;
+pub mod memory;
 pub mod routines;
 pub mod skills;
 pub mod strings;

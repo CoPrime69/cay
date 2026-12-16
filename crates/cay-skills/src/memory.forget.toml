@@ -1,0 +1,16 @@
+id          = "memory.forget"
+short       = "0"
+taught      = false
+summary     = "Forget one thing Cay remembers"
+examples    = ["forget my bills folder"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+what = { kind = "span", description = "what to forget" }
+
+[verify]
+kind = "custom"

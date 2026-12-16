@@ -297,6 +297,13 @@ fn direct(text: &str, ctx: &Ctx) -> Option<PathBuf> {
     if path.is_absolute() && path.exists() {
         return Some(path.to_path_buf());
     }
+    // "documents/uni" starts at a folder that has a name.
+    if let Some((first, rest)) = text.split_once(['/', '\\'])
+        && let Some(at) = direct(first, ctx)
+    {
+        return Some(rest.split(['/', '\\']).fold(at, |p, part| p.join(part)))
+            .filter(|p| p.exists() && !rest.contains(".."));
+    }
     let names = wanted(text);
     let alias = ctx
         .memory

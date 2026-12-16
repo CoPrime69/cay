@@ -1,0 +1,16 @@
+id          = "memory.save"
+short       = "0"
+taught      = false
+summary     = "Remember something the user says: a preference, a fact, or their name for a folder, app, profile or account"
+examples    = ["remember that I keep my bills in Documents"]
+route       = "skill"
+side_effect = "local_write"
+undo        = "custom"
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+
+[args]
+what = { kind = "span", description = "what to remember, in their words" }
+
+[verify]
+kind = "custom"

@@ -15,11 +15,14 @@ use cay_skills::apps::Launch;
 use cay_skills::audio::{SetVolume, SwitchOutput};
 use cay_skills::display::Topology;
 use cay_skills::fs::Mkdir;
+use cay_skills::{files, memory};
 
 /// The manifests of the skills below; each skill reads the same file.
 const MANIFESTS: &[&str] = &[
     include_str!("../../../skills/app.launch.toml"),
     include_str!("../../../skills/fs.mkdir.toml"),
+    include_str!("../../../skills/fs.recycle.toml"),
+    include_str!("../../../skills/fs.zip.toml"),
     include_str!("../../../skills/display.topology.toml"),
     include_str!("../../../skills/audio.output.toml"),
     include_str!("../../../skills/audio.volume.toml"),
@@ -27,17 +30,22 @@ const MANIFESTS: &[&str] = &[
 
 const LEXICON: &str = include_str!("../../../evals/lexicon.tsv");
 
+pub fn lexicon() -> Lexicon {
+    Lexicon::parse(LEXICON).expect("the built-in lexicon parses")
+}
+
 /// The registry, its rules and the empty alias table. A built-in file that does not load is a bug in
 /// this build; tests load them all.
 pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
     let manifests: Vec<Manifest> = MANIFESTS
         .iter()
+        .chain(files::MANIFESTS)
+        .chain(memory::MANIFESTS)
         .map(|t| Manifest::from_toml(t).expect("a built-in manifest parses"))
         .chain(quick_manifests())
         .collect();
     let set = ManifestSet::new(manifests).expect("the built-in manifests agree");
-    let lexicon = Lexicon::parse(LEXICON).expect("the built-in lexicon parses");
-    let rules = Rules::new(&set, lexicon);
+    let rules = Rules::new(&set, lexicon());
     let aliases = Aliases::new(Vec::new(), rules.lexicon());
     let mut skills: Vec<Arc<dyn Skill>> = vec![
         Arc::new(Launch::default()),
@@ -46,6 +54,8 @@ pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
         Arc::new(SwitchOutput),
         Arc::new(SetVolume),
     ];
+    skills.extend(files::skills());
+    skills.extend(memory::skills());
     skills.extend(quick_skills(&Screens::new(Vec::new(), None)));
     let Ok(registry) = SkillRegistry::new(skills, set) else {
         unreachable!("every built-in skill has its manifest");
@@ -53,18 +63,12 @@ pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
     (registry, rules, aliases)
 }
 
-/// Memory is not wired yet, so the only thing known is where projects go, if the command line said.
+/// A memory that knows only where projects go, for tests; `cay.exe` has `crate::memory::Store`.
 pub struct Places {
     pub projects: Option<String>,
 }
 
 impl MemoryView for Places {
-    fn fact(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn aliases(&self, _: &str) -> Vec<(cay_skill_api::ids::AliasId, String, String, bool)> {
-        Vec::new()
-    }
     fn place(&self, app: &str, _: Option<&str>) -> Option<String> {
         (app == "projects").then(|| self.projects.clone()).flatten()
     }
