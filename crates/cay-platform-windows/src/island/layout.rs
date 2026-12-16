@@ -1,29 +1,87 @@
 //! Where everything on the island goes, in device-independent pixels, for any measure of text. The
-//! look lives here and in `draw`; nothing here knows what a control does.
+//! look lives here, in `draw` and in `motion`; nothing here knows what a control does.
 
-use cay_platform::{Control, ControlId, Icon, Scene, StepState, View};
+use cay_platform::{CardView, Control, ControlId, Icon, Scene, StepState, StepView, View};
 
-/// The island's one width.
-pub const WIDTH: f32 = 420.0;
+use super::companion::Mood;
+use super::motion::{BOX, CARD, COLLAPSE, MORPH, Token, WAKE};
+
+/// The widest the island gets, while it listens.
+pub const WIDTH_MAX: f32 = 380.0;
 /// The height it grows to; past this the body scrolls.
 pub const HEIGHT_MAX: f32 = 360.0;
-/// The height of a one-line island.
-pub const HEIGHT_MIN: f32 = 72.0;
+/// The height of a one-line island, and of the top row of a taller one.
+pub const ROW: f32 = 44.0;
 
-const PAD: f32 = 14.0;
-const GAP: f32 = 8.0;
-const INNER: f32 = WIDTH - 2.0 * PAD;
-const BUTTON_H: f32 = 32.0;
-const BUTTON_PAD: f32 = 14.0;
-const TILE: f32 = 22.0;
+const CARD_W: f32 = 360.0;
+/// From the island's edge to text.
+const PAD: f32 = 20.0;
+/// From the last content to the bottom edge.
+const BOTTOM: f32 = 12.0;
+const CARD_TOP: f32 = 14.0;
+const GAP: f32 = 10.0;
+/// Where text starts beside a companion at the left, and what one at the right takes.
+const AFTER_LEFT: f32 = 52.0;
+const BESIDE_RIGHT: f32 = 54.0;
+const INSET_RIGHT: f32 = 12.0;
+const LINE: f32 = 20.0;
+const TITLE_LINE: f32 = 22.0;
+const BUTTON_H: f32 = 36.0;
+const BUTTON_PAD: f32 = 16.0;
+const BUTTON_GAP: f32 = 8.0;
+const TILE: f32 = 20.0;
 const GLYPH: f32 = 16.0;
-const CARD_GAP: f32 = 12.0;
+const PANEL_PAD: (f32, f32) = (14.0, 12.0);
+const OPTION_H: f32 = 36.0;
+const KEY: f32 = 20.0;
+const HINT_GAP: f32 = 12.0;
+const SEND: f32 = 28.0;
+
+const HEARD_LEFT: f32 = 76.0;
+const HEARD_TOP: f32 = 22.0;
+const HEARD_LABEL: f32 = 15.0;
+const HEARD_LINE: f32 = 24.0;
+const HEARD_LINES: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Body,
+    /// What the top row says.
+    Lead,
     Small,
     Title,
+    /// What you are saying.
+    Heard,
+    /// The small capitals over it.
+    Label,
+    Button,
+    /// The button that answers a card.
+    Primary,
+}
+
+/// What a colour is for; `draw` picks the colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ink {
+    #[default]
+    Text,
+    Soft,
+    Meta,
+    Faint,
+    Accent,
+    Ask,
+    Good,
+    Bad,
+}
+
+/// Where the companion stands in the top row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Side {
+    #[default]
+    Center,
+    Left,
+    Right {
+        inset: f32,
+    },
 }
 
 /// How long text is, by whatever draws it.
@@ -52,49 +110,50 @@ impl Rc {
 
 /// One thing to draw.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Item {
+pub struct Item {
+    pub at: Rc,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
     Text {
-        at: Rc,
         text: String,
         style: Style,
-        dim: bool,
+        ink: Ink,
+        /// One line that ends in "…" where it runs out of room.
+        one_line: bool,
     },
-    Icon {
-        at: Rc,
-        icon: Icon,
-    },
+    Icon(Icon),
+    /// The raised surface behind a card's text.
+    Panel,
+    /// The line between the top row and a card.
+    Rule,
     Button {
-        at: Rc,
         id: ControlId,
         label: String,
         primary: bool,
     },
+    /// The round button with an arrow.
+    Send(ControlId),
     /// A numbered option: a row that is itself a control.
     Option {
-        at: Rc,
         id: ControlId,
+        n: usize,
         label: String,
     },
-    Bars {
-        at: Rc,
-    },
-    Tick {
-        at: Rc,
-    },
-    Spinner {
-        at: Rc,
-    },
-    Dot {
-        at: Rc,
-    },
-    Caret {
-        at: Rc,
-    },
+    /// A card's number, in a circle.
+    Number(u8),
+    Tick,
+    Spinner,
+    Dot,
+    Caret,
 }
 
-/// A laid-out frame. `header` and `footer` stay put; `body` scrolls inside its view.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A laid-out view. `header` and `footer` stay put; `body` scrolls inside its view.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    pub width: f32,
     pub height: f32,
     pub header: Vec<Item>,
     pub body: Vec<Item>,
@@ -104,6 +163,42 @@ pub struct Layout {
     pub body_content: f32,
     /// Keep the newest text in view: a live transcript and the text field.
     pub follow_end: bool,
+    pub mood: Mood,
+    pub side: Side,
+    /// The top of the companion's box, and its size about the middle of that box.
+    pub companion_top: f32,
+    pub scale: f32,
+    /// How the island grows to this view; it always shrinks the same way.
+    pub spring: Token,
+    pub breathes: bool,
+    pub blinks: bool,
+    pub shimmers: bool,
+    pub spins: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout {
+            width: 0.0,
+            height: 0.0,
+            header: Vec::new(),
+            body: Vec::new(),
+            footer: Vec::new(),
+            body_top: 0.0,
+            body_view: 0.0,
+            body_content: 0.0,
+            follow_end: false,
+            mood: Mood::Idle,
+            side: Side::Center,
+            companion_top: (ROW - BOX) / 2.0,
+            scale: 1.0,
+            spring: MORPH,
+            breathes: false,
+            blinks: false,
+            shimmers: false,
+            spins: false,
+        }
+    }
 }
 
 impl Layout {
@@ -136,123 +231,166 @@ impl Layout {
 }
 
 fn hit(item: &Item, x: f32, y: f32) -> Option<ControlId> {
-    match item {
-        Item::Button { at, id, .. } | Item::Option { at, id, .. } if at.holds(x, y) => Some(*id),
+    match item.kind {
+        Kind::Button { id, .. } | Kind::Option { id, .. } | Kind::Send(id)
+            if item.at.holds(x, y) =>
+        {
+            Some(id)
+        }
         _ => None,
     }
 }
 
-/// Stacks items down a column; `y` is the next free line.
+fn text(at: Rc, text: &str, style: Style, ink: Ink, one_line: bool) -> Item {
+    Item {
+        at,
+        kind: Kind::Text {
+            text: text.to_string(),
+            style,
+            ink,
+            one_line,
+        },
+    }
+}
+
+/// Stacks items down a card; `y` is the next free line.
 struct Column<'a> {
     m: &'a mut dyn Measure,
     items: Vec<Item>,
     y: f32,
 }
 
+const INNER: f32 = CARD_W - 2.0 * PAD;
+
 impl Column<'_> {
-    fn text(&mut self, text: &str, style: Style, dim: bool) {
-        self.text_at(PAD, INNER, text, style, dim);
+    fn push(&mut self, x: f32, w: f32, h: f32, kind: Kind) {
+        let at = Rc { x, y: self.y, w, h };
+        self.items.push(Item { at, kind });
+    }
+
+    /// Wrapped text, moving `y` past it without the gap.
+    fn text_at(&mut self, x: f32, w: f32, s: &str, style: Style, ink: Ink) -> f32 {
+        let h = self.m.height(s, style, w);
+        self.items
+            .push(text(Rc { x, y: self.y, w, h }, s, style, ink, false));
+        self.y += h;
+        h
+    }
+
+    fn text(&mut self, s: &str, style: Style, ink: Ink) {
+        self.text_at(PAD, INNER, s, style, ink);
         self.y += GAP;
     }
 
-    /// Text in a part of the column, moving `y` past it without the gap.
-    fn text_at(&mut self, x: f32, w: f32, text: &str, style: Style, dim: bool) {
-        let h = self.m.height(text, style, w);
-        self.items.push(Item::Text {
-            at: Rc { x, y: self.y, w, h },
-            text: text.to_string(),
-            style,
-            dim,
-        });
-        self.y += h;
-    }
-
-    /// A row of buttons at the right edge.
+    /// A row of buttons at the right edge; one that doesn't fit starts another row.
     fn buttons(&mut self, buttons: &[&Control]) {
-        let mut right = WIDTH - PAD;
+        let mut right = CARD_W - PAD;
         for b in buttons.iter().rev() {
-            let w = (self.m.width(&b.label, Style::Body) + 2.0 * BUTTON_PAD).min(INNER);
+            let style = if b.primary {
+                Style::Primary
+            } else {
+                Style::Button
+            };
+            let w = (self.m.width(&b.label, style) + 2.0 * BUTTON_PAD).min(INNER);
+            if right - w < PAD && right < CARD_W - PAD {
+                right = CARD_W - PAD;
+                self.y += BUTTON_H + BUTTON_GAP;
+            }
             right -= w;
-            self.items.push(Item::Button {
-                at: Rc {
-                    x: right,
-                    y: self.y,
-                    w,
-                    h: BUTTON_H,
+            self.push(
+                right,
+                w,
+                BUTTON_H,
+                Kind::Button {
+                    id: b.id,
+                    label: b.label.clone(),
+                    primary: b.primary,
                 },
-                id: b.id,
-                label: b.label.clone(),
-                primary: b.primary,
-            });
-            right -= GAP;
+            );
+            right -= BUTTON_GAP;
         }
-        self.y += BUTTON_H + GAP;
+        if !buttons.is_empty() {
+            self.y += BUTTON_H + GAP;
+        }
     }
 
-    /// A leading glyph or tile with text beside it, which may wrap.
-    fn glyph_line(&mut self, glyph: Item, side: f32, text: &str, style: Style, dim: bool) {
+    fn card_head(&mut self, card: &CardView) {
         let top = self.y;
-        self.items.push(glyph);
-        self.text_at(PAD + side + GAP, INNER - side - GAP, text, style, dim);
-        self.y = self.y.max(top + side) + GAP;
-    }
-
-    fn glyph_at(&self, side: f32) -> Rc {
-        Rc {
-            x: PAD,
-            y: self.y,
-            w: side,
-            h: side,
+        let mut x = PAD;
+        if let Some(n) = card.number {
+            self.push(x, TITLE_LINE, TITLE_LINE, Kind::Number(n));
+            x += TITLE_LINE + BUTTON_GAP;
         }
+        // A question is not about an app, so it has no tile.
+        if card.options.is_empty() {
+            self.y = top + (TITLE_LINE - TILE) / 2.0;
+            self.push(x, TILE, TILE, Kind::Icon(card.icon.clone()));
+            x += TILE + BUTTON_GAP;
+            self.y = top;
+        }
+        self.text_at(x, CARD_W - PAD - x, &card.title, Style::Title, Ink::Text);
+        self.y = self.y.max(top + TITLE_LINE) + GAP;
     }
 
-    fn card_head(&mut self, number: Option<u8>, icon: &Icon, title: &str) {
-        let at = self.glyph_at(TILE);
-        let shown = match number {
-            Some(n) => format!("{n}. {title}"),
-            None => title.to_string(),
+    /// The full text a card is about, on its own surface.
+    fn panel(&mut self, s: &str) {
+        let (side, top) = PANEL_PAD;
+        let h = self.m.height(s, Style::Body, INNER - 2.0 * side);
+        self.push(PAD, INNER, h + 2.0 * top, Kind::Panel);
+        let at = Rc {
+            x: PAD + side,
+            y: self.y + top,
+            w: INNER - 2.0 * side,
+            h,
         };
-        self.glyph_line(
-            Item::Icon {
-                at,
-                icon: icon.clone(),
-            },
-            TILE,
-            &shown,
-            Style::Title,
-            false,
-        );
+        self.items.push(text(at, s, Style::Body, Ink::Soft, false));
+        self.y += h + 2.0 * top + GAP;
     }
 
     fn options(&mut self, options: &[Control]) {
         for (i, o) in options.iter().enumerate() {
-            let label = format!("{}. {}", i + 1, o.label);
-            let h = self.m.height(&label, Style::Body, INNER - 2.0 * GAP) + GAP;
-            self.items.push(Item::Option {
-                at: Rc {
-                    x: PAD,
-                    y: self.y,
-                    w: INNER,
-                    h,
+            let w = INNER - KEY - 3.0 * GAP;
+            let h = (self.m.height(&o.label, Style::Body, w) + 16.0).max(OPTION_H);
+            self.push(
+                PAD,
+                INNER,
+                h,
+                Kind::Option {
+                    id: o.id,
+                    n: i + 1,
+                    label: o.label.clone(),
                 },
-                id: o.id,
-                label,
-            });
-            self.y += h + GAP / 2.0;
+            );
+            self.y += h + 4.0;
+        }
+        if !options.is_empty() {
+            self.y += GAP - 4.0;
         }
     }
-}
 
-/// The three parts of a view before they are put together.
-#[derive(Default)]
-struct Parts {
-    header: Vec<Item>,
-    header_h: f32,
-    body: Vec<Item>,
-    body_h: f32,
-    footer: Vec<Item>,
-    footer_h: f32,
-    follow_end: bool,
+    fn step(&mut self, s: &StepView) {
+        let top = self.y;
+        let (kind, ink) = match s.state {
+            StepState::Done => (Kind::Tick, Ink::Text),
+            StepState::Running => (Kind::Spinner, Ink::Text),
+            StepState::Todo => (Kind::Dot, Ink::Meta),
+        };
+        self.y = top + (LINE - GLYPH) / 2.0;
+        self.push(PAD, GLYPH, GLYPH, kind);
+        self.y = top;
+        let x = PAD + GLYPH + GAP;
+        self.text_at(x, CARD_W - PAD - x, &s.line, Style::Body, ink);
+        self.y = self.y.max(top + LINE) + 8.0;
+    }
+
+    fn footer_lines(&mut self, note: &Option<String>, reply: &Option<String>) {
+        if let Some(n) = note {
+            self.text(n, Style::Small, Ink::Meta);
+        }
+        if let Some(r) = reply {
+            self.text(r, Style::Body, Ink::Text);
+        }
+    }
 }
 
 /// Runs `f` on an empty column and returns its items and height, without the trailing gap.
@@ -271,187 +409,388 @@ fn column(m: &mut dyn Measure, f: impl FnOnce(&mut Column)) -> (Vec<Item>, f32) 
     (c.items, h)
 }
 
-pub fn layout(scene: &Scene, m: &mut dyn Measure) -> Layout {
-    let mut p = Parts::default();
+/// The three parts of a card before they are put together.
+#[derive(Default)]
+struct Parts {
+    header: (Vec<Item>, f32),
+    body: (Vec<Item>, f32),
+    footer: (Vec<Item>, f32),
+}
+
+/// `hover`: the pointer is on the island, which opens a running task into its steps.
+pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
     match &scene.view {
-        View::Empty => {}
+        View::Empty => Layout::default(),
         View::Listening {
             session,
             transcript,
-        } => {
-            (p.header, p.header_h) = column(m, |c| {
-                let at = c.glyph_at(GLYPH);
-                let label = if *session { "session" } else { "" };
-                c.glyph_line(Item::Bars { at }, GLYPH, label, Style::Small, true);
-            });
-            (p.body, p.body_h) = column(m, |c| {
-                if !transcript.is_empty() {
-                    c.text(transcript, Style::Body, false);
-                }
-            });
-            p.follow_end = true;
-        }
+        } => listening(scene, *session, transcript, m),
         View::Typing {
             text,
             caret,
             placeholder,
             send,
-        } => {
-            (p.body, p.body_h) = column(m, |c| {
-                let shown = if text.is_empty() { placeholder } else { text };
-                let (x, y, h) = c.m.caret(text, *caret, Style::Body, INNER);
-                c.items.push(Item::Caret {
-                    at: Rc {
-                        x: PAD + x,
-                        y,
-                        w: 1.0,
-                        h,
-                    },
-                });
-                c.text(shown, Style::Body, text.is_empty());
-            });
-            (p.footer, p.footer_h) = column(m, |c| c.buttons(&[send]));
-            p.follow_end = true;
-        }
-        View::Thinking { transcript } => {
-            (p.body, p.body_h) = column(m, |c| c.text(transcript, Style::Body, true));
-        }
+        } => typing(text, *caret, placeholder, send, m),
+        View::Thinking { transcript } if transcript.is_empty() => Layout {
+            width: 168.0,
+            height: ROW,
+            mood: Mood::Think,
+            shimmers: true,
+            ..Layout::default()
+        },
+        View::Thinking { transcript } => Layout {
+            shimmers: true,
+            ..pill(340.0, 340.0, transcript, &scene.hint, Mood::Think, m)
+        },
         View::Cards {
-            header,
             cards,
             note,
             reply_line,
+            ..
         } => {
-            if let [only] = cards.as_slice() {
-                (p.header, p.header_h) = column(m, |c| {
-                    c.card_head(only.number, &only.icon, &only.title);
-                });
-                (p.body, p.body_h) = column(m, |c| {
-                    if !only.body.is_empty() {
-                        c.text(&only.body, Style::Body, false);
-                    }
-                    c.options(&only.options);
-                    c.y += GAP / 2.0;
-                });
-                (p.footer, p.footer_h) = column(m, |c| {
-                    footer_lines(c, note, reply_line);
-                    c.buttons(&only.buttons.iter().collect::<Vec<_>>());
-                });
-            } else {
-                (p.header, p.header_h) = column(m, |c| {
-                    if let Some(h) = header {
-                        c.text(h, Style::Small, true);
-                    }
-                });
-                (p.body, p.body_h) = column(m, |c| {
-                    for card in cards {
-                        c.card_head(card.number, &card.icon, &card.title);
-                        if !card.body.is_empty() {
-                            c.text(&card.body, Style::Body, false);
-                        }
-                        c.options(&card.options);
-                        c.buttons(&card.buttons.iter().collect::<Vec<_>>());
-                        c.y += CARD_GAP;
-                    }
-                });
-                (p.footer, p.footer_h) = column(m, |c| footer_lines(c, note, reply_line));
-            }
+            let p = cards_parts(cards, note, reply_line, m);
+            let l = card(&scene.status, Ink::Ask, Mood::Need, p);
+            Layout { blinks: true, ..l }
+        }
+        View::Progress { steps, .. } if !hover && !steps.is_empty() => {
+            let now = steps
+                .iter()
+                .find(|s| s.state == StepState::Running)
+                .or(steps.last());
+            let line = now.map_or("", |s| &s.line);
+            pill(300.0, CARD_W, line, &scene.hint, Mood::Work, m)
         }
         View::Progress { title, steps, stop } => {
-            (p.header, p.header_h) = column(m, |c| c.text(title, Style::Title, false));
-            (p.body, p.body_h) = column(m, |c| {
-                for s in steps {
-                    let at = c.glyph_at(GLYPH);
-                    let (glyph, dim) = match s.state {
-                        StepState::Done => (Item::Tick { at }, false),
-                        StepState::Running => (Item::Spinner { at }, false),
-                        StepState::Todo => (Item::Dot { at }, true),
-                    };
-                    c.glyph_line(glyph, GLYPH, &s.line, Style::Body, dim);
-                }
-            });
-            (p.footer, p.footer_h) = column(m, |c| c.buttons(&[stop]));
+            let p = Parts {
+                header: column(m, |c| c.text(title, Style::Title, Ink::Text)),
+                body: column(m, |c| {
+                    for s in steps {
+                        c.step(s);
+                    }
+                    c.y += GAP - 8.0;
+                }),
+                footer: column(m, |c| c.buttons(&[stop])),
+            };
+            Layout {
+                spins: true,
+                ..card(&scene.status, Ink::Meta, Mood::Work, p)
+            }
         }
+        View::Done {
+            line,
+            receipt: None,
+            undo: None,
+        } => said(line, Ink::Text, Mood::Done, m),
         View::Done {
             line,
             receipt,
             undo,
         } => {
-            (p.body, p.body_h) = column(m, |c| {
-                let at = c.glyph_at(GLYPH);
-                c.glyph_line(Item::Tick { at }, GLYPH, line, Style::Body, false);
-                if let Some(r) = receipt {
-                    c.text(r, Style::Small, true);
-                }
-            });
-            (p.footer, p.footer_h) = column(m, |c| {
-                if let Some(u) = undo {
-                    c.buttons(&[u]);
-                }
-            });
+            let p = Parts {
+                header: column(m, |c| c.text(line, Style::Title, Ink::Text)),
+                body: column(m, |c| {
+                    if let Some(r) = receipt {
+                        c.text(r, Style::Small, Ink::Meta);
+                    }
+                }),
+                footer: column(m, |c| c.buttons(&undo.iter().collect::<Vec<_>>())),
+            };
+            card(&scene.status, Ink::Good, Mood::Done, p)
         }
-        View::Error { line } => {
-            (p.body, p.body_h) = column(m, |c| {
-                let at = c.glyph_at(GLYPH);
-                c.glyph_line(Item::Dot { at }, GLYPH, line, Style::Body, false);
-            });
-        }
-    }
-    assemble(p)
-}
-
-fn footer_lines(c: &mut Column, note: &Option<String>, reply_line: &Option<String>) {
-    if let Some(n) = note {
-        c.text(n, Style::Small, true);
-    }
-    if let Some(r) = reply_line {
-        c.text(r, Style::Body, false);
+        View::Error { line } => said(line, Ink::Bad, Mood::Oops, m),
     }
 }
 
-/// Puts the parts together: the body gets what the header and footer leave, up to the maximum.
-fn assemble(p: Parts) -> Layout {
-    let gaps =
-        f32::from(u8::from(p.header_h > 0.0)) * GAP + f32::from(u8::from(p.footer_h > 0.0)) * GAP;
-    let fixed = 2.0 * PAD + p.header_h + p.footer_h + gaps;
-    let body_view = p.body_h.min(HEIGHT_MAX - fixed).max(0.0);
-    let height = (fixed + body_view).clamp(HEIGHT_MIN, HEIGHT_MAX);
-    let body_top = PAD + p.header_h + if p.header_h > 0.0 { GAP } else { 0.0 };
-    let footer_top = height - PAD - p.footer_h;
-    let shift = |items: Vec<Item>, by: f32| -> Vec<Item> {
-        items
-            .into_iter()
-            .map(|mut i| {
-                let (Item::Text { at, .. }
-                | Item::Icon { at, .. }
-                | Item::Button { at, .. }
-                | Item::Option { at, .. }
-                | Item::Bars { at }
-                | Item::Tick { at }
-                | Item::Spinner { at }
-                | Item::Dot { at }
-                | Item::Caret { at }) = &mut i;
-                at.y += by;
-                i
-            })
-            .collect()
+fn listening(scene: &Scene, session: bool, transcript: &str, m: &mut dyn Measure) -> Layout {
+    let base = Layout {
+        mood: Mood::Listen,
+        breathes: true,
+        ..Layout::default()
+    };
+    // Just the companion, looking up. A session says so, since it goes on listening.
+    if transcript.is_empty() && !session {
+        return Layout {
+            width: 200.0,
+            height: 76.0,
+            companion_top: (76.0 - BOX) / 2.0,
+            scale: 1.7,
+            spring: WAKE,
+            ..base
+        };
+    }
+    let w = WIDTH_MAX - HEARD_LEFT - PAD;
+    let label = Rc {
+        x: HEARD_LEFT,
+        y: HEARD_TOP,
+        w,
+        h: HEARD_LABEL,
+    };
+    let header = vec![text(label, &scene.status, Style::Label, Ink::Accent, true)];
+    let (shown, ink) = if transcript.is_empty() {
+        (scene.hint.as_str(), Ink::Faint)
+    } else {
+        (transcript, Ink::Text)
+    };
+    let content = m.height(shown, Style::Heard, w).max(HEARD_LINE);
+    let view = content.min(HEARD_LINES * HEARD_LINE);
+    let top = HEARD_TOP + HEARD_LABEL + 4.0;
+    let at = Rc {
+        x: HEARD_LEFT,
+        y: 0.0,
+        w,
+        h: content,
     };
     Layout {
+        width: WIDTH_MAX,
+        height: top + view + BOTTOM,
+        header,
+        body: vec![text(at, shown, Style::Heard, ink, false)],
+        body_top: top,
+        body_view: view,
+        body_content: content,
+        follow_end: true,
+        side: Side::Left,
+        companion_top: 26.0,
+        scale: 1.5,
+        ..base
+    }
+}
+
+/// The text field: one row that grows a line at a time.
+fn typing(
+    typed: &str,
+    caret: usize,
+    placeholder: &str,
+    send: &Control,
+    m: &mut dyn Measure,
+) -> Layout {
+    let width = 340.0;
+    let inset = INSET_RIGHT + SEND + 6.0;
+    let w = width - PAD - inset - BOX - BUTTON_GAP;
+    let (x, y, h) = m.caret(typed, caret, Style::Body, w);
+    let content = m.height(typed, Style::Body, w).max(LINE);
+    let margin = (ROW - LINE) / 2.0;
+    let view = content.min(HEIGHT_MAX - 2.0 * margin);
+    let (shown, ink, one_line) = if typed.is_empty() {
+        (placeholder, Ink::Faint, true)
+    } else {
+        (typed, Ink::Text, false)
+    };
+    let field = Rc {
+        x: PAD,
+        y: 0.0,
+        w,
+        h: content,
+    };
+    Layout {
+        width,
+        height: view + 2.0 * margin,
+        body: vec![
+            text(field, shown, Style::Body, ink, one_line),
+            Item {
+                at: Rc {
+                    x: PAD + x,
+                    y: y + (LINE - h) / 2.0,
+                    w: 1.5,
+                    h,
+                },
+                kind: Kind::Caret,
+            },
+        ],
+        footer: vec![Item {
+            at: Rc {
+                x: width - INSET_RIGHT - SEND,
+                y: (ROW - SEND) / 2.0,
+                w: SEND,
+                h: SEND,
+            },
+            kind: Kind::Send(send.id),
+        }],
+        body_top: margin,
+        body_view: view,
+        body_content: content,
+        follow_end: true,
+        mood: Mood::Type,
+        side: Side::Right { inset },
+        blinks: true,
+        ..Layout::default()
+    }
+}
+
+/// One row with the companion at its left: what Cay is doing, and a quiet note at the right.
+fn pill(min: f32, max: f32, line: &str, hint: &str, mood: Mood, m: &mut dyn Measure) -> Layout {
+    let hint_w = if hint.is_empty() {
+        0.0
+    } else {
+        m.width(hint, Style::Small) + HINT_GAP
+    };
+    let wanted = AFTER_LEFT + m.width(line, Style::Lead) + hint_w + 18.0;
+    let width = wanted.clamp(min, max);
+    let room = width - AFTER_LEFT - hint_w - 18.0;
+    let at = Rc {
+        x: AFTER_LEFT,
+        y: (ROW - LINE) / 2.0,
+        w: room,
+        h: LINE,
+    };
+    let mut header = vec![text(at, line, Style::Lead, Ink::Text, true)];
+    if !hint.is_empty() {
+        let at = Rc {
+            x: width - 18.0 - hint_w + HINT_GAP,
+            y: (ROW - GLYPH) / 2.0,
+            w: hint_w - HINT_GAP,
+            h: GLYPH,
+        };
+        header.push(text(at, hint, Style::Small, Ink::Faint, true));
+    }
+    Layout {
+        width,
+        height: ROW,
+        header,
+        mood,
+        side: Side::Left,
+        ..Layout::default()
+    }
+}
+
+/// How an outcome reads: one row when it fits, and wrapped when it doesn't, since it is never cut.
+fn said(line: &str, ink: Ink, mood: Mood, m: &mut dyn Measure) -> Layout {
+    let done = mood == Mood::Done;
+    let (min, left, right) = if done {
+        (220.0, AFTER_LEFT, PAD)
+    } else {
+        (320.0, PAD, BESIDE_RIGHT)
+    };
+    let width = (left + m.width(line, Style::Lead) + right + 1.0).clamp(min, CARD_W);
+    let w = width - left - right;
+    let content = m.height(line, Style::Lead, w).max(LINE);
+    let margin = (ROW - LINE) / 2.0;
+    let view = content.min(HEIGHT_MAX - 2.0 * margin);
+    let at = Rc {
+        x: left,
+        y: 0.0,
+        w,
+        h: content,
+    };
+    Layout {
+        width,
+        height: view + 2.0 * margin,
+        body: vec![text(at, line, Style::Lead, ink, false)],
+        body_top: margin,
+        body_view: view,
+        body_content: content,
+        mood,
+        side: if done {
+            Side::Left
+        } else {
+            Side::Right { inset: INSET_RIGHT }
+        },
+        spring: if done { COLLAPSE } else { MORPH },
+        ..Layout::default()
+    }
+}
+
+fn cards_parts(
+    cards: &[CardView],
+    note: &Option<String>,
+    reply: &Option<String>,
+    m: &mut dyn Measure,
+) -> Parts {
+    if let [only] = cards {
+        return Parts {
+            header: column(m, |c| c.card_head(only)),
+            body: column(m, |c| {
+                if !only.body.is_empty() {
+                    c.panel(&only.body);
+                }
+                c.options(&only.options);
+            }),
+            footer: column(m, |c| {
+                c.footer_lines(note, reply);
+                c.buttons(&only.buttons.iter().collect::<Vec<_>>());
+            }),
+        };
+    }
+    Parts {
+        header: (Vec::new(), 0.0),
+        body: column(m, |c| {
+            for (i, card) in cards.iter().enumerate() {
+                if i > 0 {
+                    c.y += 4.0;
+                    c.push(0.0, CARD_W, 1.0, Kind::Rule);
+                    c.y += CARD_TOP;
+                }
+                c.card_head(card);
+                if !card.body.is_empty() {
+                    c.panel(&card.body);
+                }
+                c.options(&card.options);
+                c.buttons(&card.buttons.iter().collect::<Vec<_>>());
+            }
+        }),
+        footer: column(m, |c| c.footer_lines(note, reply)),
+    }
+}
+
+/// A card under a row that says what it is, with the companion at that row's right. The body gets what
+/// the header and footer leave, up to the maximum.
+fn card(status: &str, ink: Ink, mood: Mood, p: Parts) -> Layout {
+    let ((header, header_h), (body, body_h), (footer, footer_h)) = (p.header, p.body, p.footer);
+    let after = |h: f32| if h > 0.0 { GAP } else { 0.0 };
+    let top = ROW + CARD_TOP;
+    let header_gap = if body_h + footer_h > 0.0 {
+        after(header_h)
+    } else {
+        0.0
+    };
+    let body_gap = if body_h > 0.0 { after(footer_h) } else { 0.0 };
+    let fixed = top + header_h + header_gap + body_gap + footer_h + BOTTOM;
+    let body_view = body_h.min(HEIGHT_MAX - fixed).max(0.0);
+    let height = (fixed + body_view).min(HEIGHT_MAX);
+    let row = Rc {
+        x: PAD,
+        y: (ROW - LINE) / 2.0,
+        w: CARD_W - PAD - BESIDE_RIGHT,
+        h: LINE,
+    };
+    let rule = Rc {
+        x: 0.0,
+        y: ROW,
+        w: CARD_W,
+        h: 1.0,
+    };
+    let mut all = vec![
+        text(row, status, Style::Lead, ink, true),
+        Item {
+            at: rule,
+            kind: Kind::Rule,
+        },
+    ];
+    let down = |items: Vec<Item>, by: f32| {
+        items.into_iter().map(move |mut i| {
+            i.at.y += by;
+            i
+        })
+    };
+    all.extend(down(header, top));
+    Layout {
+        width: CARD_W,
         height,
-        header: shift(p.header, PAD),
-        body: p.body,
-        footer: shift(p.footer, footer_top),
-        body_top,
+        header: all,
+        body,
+        footer: down(footer, height - BOTTOM - footer_h).collect(),
+        body_top: top + header_h + header_gap,
         body_view,
-        body_content: p.body_h,
-        follow_end: p.follow_end,
+        body_content: body_h,
+        mood,
+        side: Side::Right { inset: INSET_RIGHT },
+        spring: CARD,
+        ..Layout::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cay_platform::{CardView, StepView};
-
     use super::*;
 
     /// 8 px a character, 20 px a line, wrapping at the width.
@@ -477,7 +816,17 @@ mod tests {
     }
 
     fn of(view: View) -> Layout {
-        layout(&Scene { version: 1, view }, &mut Fixed)
+        laid(view, false)
+    }
+
+    fn laid(view: View, hover: bool) -> Layout {
+        let scene = Scene {
+            version: 1,
+            status: "Check this first".into(),
+            hint: "step 1 of 2".into(),
+            view,
+        };
+        layout(&scene, hover, &mut Fixed)
     }
 
     fn button(id: u32, label: &str, primary: bool) -> Control {
@@ -517,7 +866,7 @@ mod tests {
 
     #[test]
     fn a_short_island_is_the_minimum_height() {
-        assert_eq!(of(View::Error { line: "x".into() }).height, HEIGHT_MIN);
+        assert_eq!(of(View::Error { line: "x".into() }).height, ROW);
     }
 
     #[test]
@@ -547,14 +896,12 @@ mod tests {
     #[test]
     fn buttons_stay_put_while_the_body_scrolls() {
         let l = of(cards(vec![send_card(&"a".repeat(20_000))]));
-        let Some(Item::Button { at, id, .. }) = l
+        let at = l
             .footer
             .iter()
-            .find(|i| matches!(i, Item::Button { primary: true, .. }))
-        else {
-            panic!("the primary button is in the footer");
-        };
-        assert_eq!(*id, ControlId(16));
+            .find(|i| matches!(i.kind, Kind::Button { primary: true, .. }))
+            .expect("the primary button is in the footer")
+            .at;
         for scroll in [0.0, l.max_scroll()] {
             assert_eq!(l.hit(at.x + 1.0, at.y + 1.0, scroll), Some(ControlId(16)));
         }
@@ -580,17 +927,12 @@ mod tests {
             reply_line: None,
         });
         assert_eq!(l.height, HEIGHT_MAX);
-        let Some(Item::Button { at, .. }) = l.body.iter().find(|i| {
-            matches!(
-                i,
-                Item::Button {
-                    id: ControlId(32),
-                    ..
-                }
-            )
-        }) else {
-            panic!("the second card's button is in the body");
-        };
+        let at = l
+            .body
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == ControlId(32)))
+            .expect("the second card's button is in the body")
+            .at;
         let y = at.y + 1.0 - l.max_scroll() + l.body_top;
         assert_eq!(l.hit(at.x + 1.0, y, l.max_scroll()), Some(ControlId(32)));
         // Scrolled away, it cannot be pressed through what shows in its place.
@@ -613,14 +955,58 @@ mod tests {
     #[test]
     fn the_text_field_has_a_caret_and_a_send_control() {
         let l = of(typing("abc"));
-        assert!(l.body.iter().any(|i| matches!(i, Item::Caret { .. })));
-        assert!(l.footer.iter().any(|i| matches!(
-            i,
-            Item::Button {
-                id: ControlId(1),
+        assert!(l.body.iter().any(|i| i.kind == Kind::Caret));
+        assert!(l.footer.iter().any(|i| i.kind == Kind::Send(ControlId(1))));
+    }
+
+    fn progress() -> View {
+        let step = |line: &str, state| StepView {
+            line: line.into(),
+            state,
+        };
+        View::Progress {
+            title: "Zip the project".into(),
+            steps: vec![
+                step("Find it", StepState::Done),
+                step("Zip it", StepState::Running),
+            ],
+            stop: button(2, "Stop", false),
+        }
+    }
+
+    #[test]
+    fn a_running_task_is_one_row_until_the_pointer_opens_it() {
+        let closed = laid(progress(), false);
+        assert_eq!(closed.height, ROW);
+        assert!(
+            closed
+                .header
+                .iter()
+                .any(|i| matches!(&i.kind, Kind::Text { text, .. } if text == "Zip it"),)
+        );
+        let open = laid(progress(), true);
+        assert!(open.height > ROW);
+        assert!(
+            open.footer
+                .iter()
+                .any(|i| matches!(i.kind, Kind::Button { id, .. } if id == ControlId(2)),)
+        );
+    }
+
+    #[test]
+    fn an_outcome_too_long_for_one_row_wraps_and_is_never_cut() {
+        let l = of(View::Error {
+            line: "a".repeat(200),
+        });
+        assert!(l.height > ROW);
+        assert!(l.at_end(0.0));
+        assert!(matches!(
+            l.body[0].kind,
+            Kind::Text {
+                one_line: false,
                 ..
             }
-        )));
+        ));
     }
 
     #[test]
@@ -656,22 +1042,17 @@ mod tests {
             let name = format!("{v:?}");
             let l = of(v);
             assert!(
-                (HEIGHT_MIN..=HEIGHT_MAX).contains(&l.height),
+                (ROW..=HEIGHT_MAX).contains(&l.height),
                 "{name} {}",
                 l.height
             );
             assert!(!(l.header.is_empty() && l.body.is_empty()), "{name}");
             for i in l.header.iter().chain(&l.body).chain(&l.footer) {
-                let (Item::Text { at, .. }
-                | Item::Icon { at, .. }
-                | Item::Button { at, .. }
-                | Item::Option { at, .. }
-                | Item::Bars { at }
-                | Item::Tick { at }
-                | Item::Spinner { at }
-                | Item::Dot { at }
-                | Item::Caret { at }) = i;
-                assert!(at.x >= 0.0 && at.x + at.w <= WIDTH + 0.01, "{name} {at:?}");
+                let at = i.at;
+                assert!(
+                    at.x >= 0.0 && at.x + at.w <= l.width + 0.01,
+                    "{name} {at:?}"
+                );
             }
         }
     }

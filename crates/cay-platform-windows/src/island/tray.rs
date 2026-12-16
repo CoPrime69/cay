@@ -1,4 +1,4 @@
-//! The tray icon, drawn at run time as one solid shape, and its menu.
+//! The tray icon, the mark in one solid colour drawn at run time, and its menu.
 
 use std::sync::OnceLock;
 
@@ -15,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, TrackPopupMenu, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 use windows::core::{PCWSTR, w};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::w as ws;
 
 use super::WM_TRAY;
 
@@ -27,33 +29,137 @@ pub(super) fn taskbar_created() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
-/// A filled rounded square in BGRA, with its AND mask all clear.
-fn pixels(look: TrayIcon) -> Vec<u8> {
-    let (b, g, r, a): (u8, u8, u8, u8) = match look {
-        TrayIcon::Idle => (0x80, 0x78, 0x70, 0xff),
-        TrayIcon::Active => (0xc0, 0x67, 0x00, 0xff),
-        TrayIcon::Paused => (0x40, 0x3c, 0x38, 0x80),
-        TrayIcon::Dot => (0x00, 0xa0, 0xc8, 0xff),
+/// The mark, an eye half shut, in a 16 by 16 box: an outline and the cut in it, each a start and then
+/// three points for every curve. A straight side is a curve too.
+const MARK: [&[(f32, f32)]; 2] = [
+    &[
+        (5.0, 5.0),
+        (7.5, 5.0),
+        (9.0, 3.5),
+        (12.0, 3.5),
+        (14.0, 3.5),
+        (15.0, 5.0),
+        (15.0, 7.0),
+        (15.0, 7.5),
+        (15.0, 8.0),
+        (15.0, 8.5),
+        (15.0, 10.433),
+        (13.433, 12.0),
+        (11.5, 12.0),
+        (9.333, 12.0),
+        (7.167, 12.0),
+        (5.0, 12.0),
+        (3.067, 12.0),
+        (1.5, 10.433),
+        (1.5, 8.5),
+        (1.5, 6.567),
+        (3.067, 5.0),
+        (5.0, 5.0),
+    ],
+    &[
+        (10.0, 7.0),
+        (10.667, 7.0),
+        (11.333, 7.0),
+        (12.0, 7.0),
+        (13.333, 7.0),
+        (13.333, 9.0),
+        (12.0, 9.0),
+        (11.333, 9.0),
+        (10.667, 9.0),
+        (10.0, 9.0),
+        (8.667, 9.0),
+        (8.667, 7.0),
+        (10.0, 7.0),
+    ],
+];
+/// Samples across one pixel, each way.
+const FINE: usize = 4;
+
+/// The outline as short straight lines.
+fn flat(curve: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out = vec![curve[0]];
+    for (i, c) in curve[1..].as_chunks::<3>().0.iter().enumerate() {
+        let from = curve[i * 3];
+        for n in 1..=8 {
+            let t = n as f32 / 8.0;
+            let u = 1.0 - t;
+            let mix = |a: f32, b: f32, c: f32, d: f32| {
+                u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+            };
+            out.push((
+                mix(from.0, c[0].0, c[1].0, c[2].0),
+                mix(from.1, c[0].1, c[1].1, c[2].1),
+            ));
+        }
+    }
+    out
+}
+
+/// Whether a point is in the mark: an odd number of its edges lie to the right.
+fn inside(edges: &[Vec<(f32, f32)>], x: f32, y: f32) -> bool {
+    edges
+        .iter()
+        .flat_map(|e| e.windows(2))
+        .filter(|p| {
+            let ((ax, ay), (bx, by)) = (p[0], p[1]);
+            (ay > y) != (by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+/// Whether the taskbar is light; the registry keeps the value in memory.
+fn light_taskbar() -> bool {
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: the names are NUL-terminated and `value` is valid for `size` bytes.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            ws!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            ws!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    r == 0 && value != 0
+}
+
+/// The icon in BGRA, with its AND mask all clear: the mark, or a dot while a game has the screen.
+fn pixels(look: TrayIcon, light: bool) -> Vec<u8> {
+    let plain = if light { [0x1B; 3] } else { [0xFF; 3] };
+    let ([b, g, r], strength) = match look {
+        TrayIcon::Idle | TrayIcon::Dot => (plain, 1.0),
+        // The accent, dark enough to see on a light taskbar.
+        TrayIcon::Active if light => ([0x71, 0x78, 0x00], 1.0),
+        TrayIcon::Active => ([0xCE, 0xDA, 0x00], 1.0),
+        TrayIcon::Paused => (plain, 0.5),
+    };
+    let edges = MARK.map(flat);
+    let covers = |x: f32, y: f32| match look {
+        TrayIcon::Dot => (x - 8.0).hypot(y - 8.0) <= 2.5,
+        _ => inside(&edges, x, y),
     };
     let mut out = Vec::with_capacity(SIZE * SIZE * 4);
-    let radius = 7i32;
-    for y in 0..SIZE as i32 {
-        for x in 0..SIZE as i32 {
-            let last = SIZE as i32 - 1;
-            let dx = (radius - x).max(x - (last - radius)).max(0);
-            let dy = (radius - y).max(y - (last - radius)).max(0);
-            if dx * dx + dy * dy <= radius * radius {
-                out.extend([b, g, r, a]);
-            } else {
-                out.extend([0, 0, 0, 0]);
-            }
+    let step = 16.0 / (SIZE * FINE) as f32;
+    let place = |pixel: usize, n: usize| ((pixel * FINE + n) as f32 + 0.5) * step;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let hits = (0..FINE * FINE)
+                .filter(|n| covers(place(x, n % FINE), place(y, n / FINE)))
+                .count();
+            let a = hits as f32 / (FINE * FINE) as f32 * strength * 255.0;
+            out.extend([b, g, r, a.round() as u8]);
         }
     }
     out
 }
 
 fn make_icon(look: TrayIcon) -> Option<HICON> {
-    let xor = pixels(look);
+    let xor = pixels(look, light_taskbar());
     let and = [0u8; SIZE * SIZE / 8];
     // SAFETY: the buffers hold exactly what a 32 by 32 icon with 32 bits per pixel needs, and live
     // for the call; a null name asks for this module.
@@ -139,9 +245,11 @@ impl TrayIconState {
         }
     }
 
-    /// Explorer restarted.
+    /// Explorer restarted, or the taskbar may have changed colour.
     pub fn add_again(&mut self, hwnd: HWND) {
         if self.added {
+            self.replace_icon();
+            self.apply(hwnd, NIM_MODIFY);
             self.apply(hwnd, NIM_ADD);
         }
     }
@@ -192,5 +300,30 @@ impl TrayIconState {
             let _ = DestroyMenu(menu);
             (chosen.0 > 0).then_some(chosen.0 as u32)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alpha(look: TrayIcon, x: usize, y: usize) -> u8 {
+        pixels(look, false)[(y * SIZE + x) * 4 + 3]
+    }
+
+    #[test]
+    fn the_mark_is_solid_with_a_cut_and_clear_corners() {
+        assert_eq!(alpha(TrayIcon::Idle, 8, 17), 255);
+        assert_eq!(alpha(TrayIcon::Idle, 22, 16), 0, "the cut");
+        assert_eq!(alpha(TrayIcon::Idle, 0, 0), 0);
+        assert_eq!(alpha(TrayIcon::Paused, 8, 17), 128);
+        assert_eq!(alpha(TrayIcon::Dot, 16, 16), 255);
+        assert_eq!(alpha(TrayIcon::Dot, 8, 17), 0);
+    }
+
+    #[test]
+    fn the_icon_is_dark_on_a_light_taskbar() {
+        assert_eq!(pixels(TrayIcon::Idle, true)[0], 0x1B);
+        assert_eq!(pixels(TrayIcon::Idle, false)[0], 0xFF);
     }
 }

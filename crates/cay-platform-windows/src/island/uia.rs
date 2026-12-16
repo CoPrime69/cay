@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cay_platform::{ControlId, IslandInput, Scene, StepState, View};
 use crossbeam_channel::Sender;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
@@ -193,14 +194,18 @@ impl Shared {
     }
 
     fn rect(&self) -> UiaRect {
-        let mut r = RECT::default();
-        // SAFETY: `r` is valid for writing; a dead handle fails and leaves it empty.
-        let _ = unsafe { GetWindowRect(self.hwnd(), &mut r) };
+        // The window is larger than the island; its region is the part that shows.
+        let (mut window, mut part) = (RECT::default(), RECT::default());
+        // SAFETY: both are valid for writing; a dead handle fails and leaves them empty.
+        unsafe {
+            let _ = GetWindowRect(self.hwnd(), &mut window);
+            let _ = GetWindowRgnBox(self.hwnd(), &mut part);
+        }
         UiaRect {
-            left: f64::from(r.left),
-            top: f64::from(r.top),
-            width: f64::from(r.right - r.left),
-            height: f64::from(r.bottom - r.top),
+            left: f64::from(window.left + part.left),
+            top: f64::from(window.top + part.top),
+            width: f64::from(part.right - part.left),
+            height: f64::from(part.bottom - part.top),
         }
     }
 
@@ -631,7 +636,14 @@ mod tests {
     fn provider(view: View) -> Arc<Shared> {
         let (actions, _) = crossbeam_channel::unbounded();
         let shared = Shared::new(HWND(std::ptr::null_mut()), actions);
-        shared.update(&Scene { version: 1, view }, false);
+        shared.update(
+            &Scene {
+                version: 1,
+                view,
+                ..Scene::default()
+            },
+            false,
+        );
         shared
     }
 
@@ -722,7 +734,11 @@ mod tests {
 
     /// The tree as text, one element a line, indented under its parent.
     fn dump(view: View) -> String {
-        let list = nodes(&Scene { version: 1, view });
+        let list = nodes(&Scene {
+            version: 1,
+            view,
+            ..Scene::default()
+        });
         list.iter()
             .map(|n| {
                 let indent = if n.parent.is_some() { "  " } else { "" };
@@ -746,6 +762,7 @@ mod tests {
                 receipt: None,
                 undo: None,
             },
+            ..Scene::default()
         });
         assert_eq!(live_node(&list), Some(0));
         let list = nodes(&Scene {
@@ -756,6 +773,7 @@ mod tests {
                 placeholder: String::new(),
                 send: control(1, "Send"),
             },
+            ..Scene::default()
         });
         assert_eq!(live_node(&list), None);
     }
