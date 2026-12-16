@@ -653,12 +653,11 @@ impl Host<'_> {
 
     /// Srota takes it.
     fn hear_here(&mut self, ask: SpeechAsk, now: Instant) {
-        let can_route = self.rescan(now);
+        // With no router, the rules and a planner can still take what it hears.
+        self.rescan(now);
         let installed = self.installed.borrow().components();
         if !installed.contains(&Component::Srota) {
             self.heard(ask.id, Decoded::NotInstalled);
-        } else if !can_route {
-            self.heard(ask.id, Decoded::Unavailable);
         } else {
             self.feed(now, Event::Wake(WakeReason::HotkeyDown));
             self.hears_waiting.push_back(ask);

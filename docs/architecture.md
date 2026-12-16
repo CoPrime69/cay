@@ -740,10 +740,11 @@ the offload line, spill detection and game detection are not here: they arrive a
   the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
   tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
 - **Speech.** Hinglish through Srota on both GPU tiers. English only, through Moonshine inside
-  `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, Srota
-  runs on the CPU unless the user turns `srota_on_cpu` off (it is on by default, since Hinglish
-  is the default), else Moonshine; if Srota fails to load there, Moonshine takes over until the
-  next warming.
+  `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, or without
+  Moonshine, which Cay can't install yet, Srota runs on the CPU unless the user turns `srota_on_cpu` off (it is on
+  by default, since Hinglish is the default), else Moonshine; if Srota fails to load there, Moonshine takes over
+  until the next warming. With neither, `cay-stt` still runs, to write the Hindi of cloud speech in Latin letters,
+  so every install has IndicXlit.
 - **RAM cap.** Once nothing is loading after a spawn, the driver sums private commit minus
   dedicated and shared GPU memory over `cay.exe` and its children, all from `Processes::memory`
   ("Windows backend", Memory, says why the GPU figures are subtracted and when they read 0). A

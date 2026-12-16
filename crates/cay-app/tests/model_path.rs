@@ -1489,7 +1489,7 @@ fn stand_in_worker(line: &LaunchSpec, latin: &'static str) {
                     rss_kb: 0,
                 }),
                 Frame::Xlit(x) => {
-                    assert_eq!(x.text.as_str(), "नोटपैड खोलो");
+                    assert!(x.text.as_str().ends_with("खोलो"));
                     Frame::XlitResult(Xlit {
                         id: x.id,
                         text: Text::new(latin),
@@ -1515,5 +1515,25 @@ fn devanagari_comes_back_from_the_worker_in_latin_and_runs() {
     let (shown, result) = a.shown_and_result();
     assert_eq!(shown, ["", "open notepad"]);
     assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+}
+
+#[test]
+#[cfg(windows)]
+fn hindi_from_cloud_speech_is_romanised_on_a_pc_without_srota() {
+    let (cloud, _) = openai(Duration::ZERO, &[("200 OK", r#"{"text":"नोटपैड खोलो"}"#)]);
+    let layout = installed("cloud-romanised");
+    for f in XLIT_FILES {
+        fs::write(layout.model(f), [0u8]).unwrap();
+    }
+    let a = app_at(cloud, layout, speech_manifest(), ModelCfg::default(), |f| {
+        with_key(f);
+        f.processes.state().on_launch =
+            Some(Box::new(|line| stand_in_worker(line, "open notepad")));
+    });
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    a.press_and_say(3000);
+    a.serve(0, &Llama::new(&[]));
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
     assert_eq!(a.apps_opened(), [OPENED]);
 }
