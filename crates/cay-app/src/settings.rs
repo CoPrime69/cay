@@ -2,11 +2,14 @@
 //! on the UI thread and only draws what the coordinator last said is true, so a switch moves when the
 //! change has happened. It lists only what this version can do.
 
+use std::time::{Duration, SystemTime};
+
 use cay_platform::{
     Block, Chord, Control, ControlId, Dot, End, Field, Key, Mods, Page, PageInput, Row,
 };
 
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
+use crate::donate::{CONSENT, Clip, ClipId, Ticked, Wish};
 use crate::island::{Switches, UiCommand};
 use crate::keys::Provider;
 use crate::strings::{self as k, s};
@@ -36,8 +39,20 @@ pub struct State {
     pub download: Download,
     /// The first run isn't over.
     pub setup: Option<Setup>,
+    pub donation: Donation,
     /// Why the last change did not happen or was not kept.
     pub trouble: Option<String>,
+}
+
+/// What the voice donation page shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Donation {
+    /// The sentence to read next; `None` until the user agrees.
+    pub sentence: Option<&'static str>,
+    /// It is being recorded.
+    pub reading: bool,
+    /// The newest first.
+    pub clips: Vec<Clip>,
 }
 
 /// One thing the model path needs.
@@ -70,15 +85,17 @@ enum Group {
     General,
     Hotkeys,
     Voice,
+    Donation,
     Agents,
     Models,
     About,
 }
 
-const GROUPS: [(Group, &str); 6] = [
+const GROUPS: [(Group, &str); 7] = [
     (Group::General, k::SET_GENERAL),
     (Group::Hotkeys, k::SET_HOTKEYS),
     (Group::Voice, k::SET_VOICE),
+    (Group::Donation, k::SET_DONATION),
     (Group::Agents, k::SET_AGENTS),
     (Group::Models, k::SET_MODELS),
     (Group::About, k::SET_ABOUT),
@@ -99,6 +116,20 @@ const AGENTS: ControlId = ControlId(29);
 const OPEN_SOURCE: ControlId = ControlId(30);
 const OPEN_DATA: ControlId = ControlId(31);
 const FETCH: ControlId = ControlId(32);
+const ADULT: ControlId = ControlId(50);
+const IN_INDIA: ControlId = ControlId(51);
+const AGREE: ControlId = ControlId(52);
+const READ: ControlId = ControlId(53);
+const SKIP: ControlId = ControlId(54);
+const WITHDRAW: ControlId = ControlId(55);
+const WITHDRAW_SURE: ControlId = ControlId(56);
+const PLAY: ControlId = ControlId(57);
+const DELETE: ControlId = ControlId(58);
+const MORE: ControlId = ControlId(59);
+/// Each recording by its place, far past any number of microphones.
+const CLIP: u32 = 10_000;
+/// How many recordings show before "Show more".
+const SHOWN: usize = 20;
 /// Windows' own microphone, and then each one by its place.
 const MIC: u32 = 100;
 
@@ -125,6 +156,13 @@ pub struct Window {
     refused: Option<&'static str>,
     /// The first run, until it is over.
     flow: Option<setup::Flow>,
+    ticked: Ticked,
+    /// Turning donation off was pressed once, and deletes everything when pressed again.
+    sure: bool,
+    /// The recording whose buttons show.
+    clip: Option<ClipId>,
+    /// How many more than [`SHOWN`] show.
+    more: usize,
 }
 
 impl Window {
@@ -156,6 +194,7 @@ impl Window {
     fn on_press(&mut self, id: ControlId) -> Act {
         let was_asking = self.asking.take();
         self.refused = None;
+        let was_sure = std::mem::take(&mut self.sure);
         if let Some(flow) = &mut self.flow {
             if let Some(act) = flow.on_press(id) {
                 self.state.trouble = None;
@@ -164,6 +203,8 @@ impl Window {
         } else if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize))
         {
             self.group = *group;
+            self.ticked = Ticked::default();
+            self.more = 0;
             self.state.trouble = None;
             return Act::Redraw;
         }
@@ -185,6 +226,39 @@ impl Window {
                 } else {
                     Which::Stop
                 });
+                return Act::Redraw;
+            }
+            ADULT | IN_INDIA => {
+                let tick = if id == ADULT {
+                    &mut self.ticked.adult
+                } else {
+                    &mut self.ticked.in_india
+                };
+                *tick = !*tick;
+                return Act::Redraw;
+            }
+            AGREE => UiCommand::Donate(Wish::Agree(std::mem::take(&mut self.ticked))),
+            READ if self.state.donation.reading => UiCommand::Donate(Wish::Finish),
+            READ => UiCommand::Donate(Wish::Read),
+            SKIP => UiCommand::Donate(Wish::Skip),
+            WITHDRAW => {
+                self.sure = !was_sure;
+                return Act::Redraw;
+            }
+            WITHDRAW_SURE => UiCommand::Donate(Wish::Withdraw),
+            PLAY | DELETE => match self.clip.clone() {
+                Some(clip) if id == PLAY => UiCommand::Donate(Wish::Play(clip)),
+                Some(clip) => UiCommand::Donate(Wish::Delete(clip)),
+                None => return Act::Nothing,
+            },
+            MORE => {
+                self.more += SHOWN;
+                return Act::Redraw;
+            }
+            ControlId(n) if n >= CLIP => {
+                let picked = self.state.donation.clips.get((n - CLIP) as usize);
+                let picked = picked.map(|c| c.id.clone());
+                self.clip = picked.filter(|p| self.clip.as_ref() != Some(p));
                 return Act::Redraw;
             }
             ControlId(MIC) => UiCommand::SetMic(None),
@@ -246,6 +320,7 @@ impl Window {
             Group::General => self.general(&mut page),
             Group::Hotkeys => self.hotkeys(&mut page),
             Group::Voice => self.voice(&mut page),
+            Group::Donation => self.donation(&mut page),
             Group::Agents => page.blocks.push(switch(
                 AGENTS,
                 k::SET_AGENTS_ON,
@@ -392,6 +467,103 @@ impl Window {
         }
     }
 
+    fn donation(&self, page: &mut Page) {
+        let d = &self.state.donation;
+        let Some(sentence) = d.sentence else {
+            return self.consent(page);
+        };
+        let row = |title, detail: String, id, label| {
+            Block::Row(Row {
+                title,
+                detail,
+                end: End::Button(control(id, label, false)),
+                ..Row::default()
+            })
+        };
+        let n = d.clips.len().to_string();
+        let blocks = &mut page.blocks;
+        blocks.push(Block::Row(if self.sure {
+            Row {
+                title: s(k::DONATE_SURE, &[("n", &n)]),
+                detail: s(k::DONATE_SURE_DETAIL, &[]),
+                dot: Some(Dot::Attention),
+                end: End::Button(control(WITHDRAW_SURE, k::DONATE_DELETE_ALL, false)),
+                ..Row::default()
+            }
+        } else {
+            Row {
+                title: s(k::DONATE_ON, &[]),
+                detail: s(k::DONATE_ON_DETAIL, &[]),
+                dot: Some(Dot::Good),
+                end: End::Button(control(WITHDRAW, k::DONATE_OFF, false)),
+                ..Row::default()
+            }
+        }));
+        blocks.push(Block::Section(s(k::DONATE_READ, &[])));
+        blocks.push(Block::Text(s(k::DONATE_READ_ABOUT, &[])));
+        let (detail, label) = if d.reading {
+            (k::DONATE_LISTENING, k::DONATE_DONE)
+        } else {
+            (k::DONATE_READY, k::DONATE_RECORD)
+        };
+        blocks.push(row(sentence.into(), s(detail, &[]), READ, label));
+        if !d.reading {
+            let title = s(k::DONATE_ANOTHER, &[]);
+            blocks.push(row(title, String::new(), SKIP, k::DONATE_SKIP));
+        }
+        blocks.push(Block::Section(s(k::DONATE_CLIPS, &[("n", &n)])));
+        if d.clips.is_empty() {
+            blocks.push(Block::Text(s(k::DONATE_NONE, &[])));
+        }
+        let now = SystemTime::now();
+        let shown = SHOWN + self.more;
+        for (c, id) in d.clips.iter().zip(CLIP..).take(shown) {
+            let open = self.clip.as_ref() == Some(&c.id);
+            let title = c
+                .read
+                .map_or_else(|| s(k::DONATE_COMMAND, &[]), str::to_owned);
+            let seconds = c.length.as_secs().max(1).to_string();
+            let age = age(now.duration_since(c.at).unwrap_or_default());
+            let detail = s(k::DONATE_CLIP, &[("age", &age), ("seconds", &seconds)]);
+            let label = if open { k::DONATE_HIDE } else { k::DONATE_SHOW };
+            blocks.push(row(title, detail, ControlId(id), label));
+            if open {
+                let title = s(k::DONATE_PLAY_IT, &[]);
+                blocks.push(row(title, String::new(), PLAY, k::DONATE_PLAY));
+                let title = s(k::DONATE_DELETE_IT, &[]);
+                blocks.push(row(title, String::new(), DELETE, k::DONATE_DELETE));
+            }
+        }
+        if d.clips.len() > shown {
+            page.footer.push(control(MORE, k::DONATE_MORE, false));
+        }
+    }
+
+    fn consent(&self, page: &mut Page) {
+        let text = CONSENT.replace('\r', "");
+        page.blocks
+            .extend(text.trim().split("\n\n").map(|p| Block::Text(p.into())));
+        for (id, title, on) in [
+            (ADULT, k::DONATE_ADULT, self.ticked.adult),
+            (IN_INDIA, k::DONATE_IN_INDIA, self.ticked.in_india),
+        ] {
+            page.blocks.push(Block::Row(Row {
+                title: s(title, &[]),
+                end: End::Switch { id, on },
+                ..Row::default()
+            }));
+        }
+        if self.ticked.adult && self.ticked.in_india {
+            page.blocks.push(Block::Row(Row {
+                title: s(k::DONATE_KEEP, &[]),
+                end: End::Button(control(AGREE, k::DONATE_AGREE, true)),
+                ..Row::default()
+            }));
+        } else {
+            page.blocks.push(Block::Text(s(k::DONATE_TICK_BOTH, &[])));
+        }
+    }
+
     fn models(&self, page: &mut Page) {
         page.blocks.push(Block::Text(s(k::SET_MODELS_ABOUT, &[])));
         for p in &self.state.parts {
@@ -475,6 +647,18 @@ pub fn chord_name(c: Chord) -> String {
     };
     let parts: Vec<String> = chord_text(c).split('+').map(capital).collect();
     parts.join("+")
+}
+
+/// How long ago, in its largest unit.
+fn age(d: Duration) -> String {
+    let minutes = d.as_secs() / 60;
+    let (n, one, many) = match minutes {
+        0 => return s(k::AGE_NOW, &[]),
+        m if m < 60 => (m, k::AGE_MINUTE, k::AGE_MINUTES),
+        m if m < 24 * 60 => (m / 60, k::AGE_HOUR, k::AGE_HOURS),
+        m => (m / (24 * 60), k::AGE_DAY, k::AGE_DAYS),
+    };
+    s(if n == 1 { one } else { many }, &[("n", &n.to_string())])
 }
 
 pub fn size(bytes: u64) -> String {
@@ -639,6 +823,128 @@ mod tests {
         assert!(rows(&w.page()).iter().any(|r| r.title == "Old one"));
     }
 
+    fn donating() -> Donation {
+        let data = std::env::temp_dir().join(format!(
+            "cay-window-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let platform = std::sync::Arc::new(cay_platform::fakes::platform().0);
+        let d = crate::donate::Donations::new(&data, platform);
+        let now = SystemTime::now();
+        let ticked = Ticked {
+            adult: true,
+            in_india: true,
+        };
+        d.agree(ticked, now).unwrap();
+        for _ in 0..SHOWN + 5 {
+            d.keep(&[1; 320], now).unwrap();
+        }
+        let clips = d.clips().unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
+        Donation {
+            sentence: Some("open notepad"),
+            reading: false,
+            clips,
+        }
+    }
+
+    #[test]
+    fn agreeing_takes_both_ticks_and_neither_is_made_for_the_user() {
+        let mut w = window();
+        go(&mut w, Group::Donation);
+        let agree = |w: &Window| {
+            let page = w.page();
+            rows(&page)
+                .iter()
+                .any(|r| matches!(&r.end, End::Button(c) if c.id == AGREE))
+        };
+        let ticked = |w: &Window| {
+            let page = w.page();
+            let on = |r: &&&Row| matches!(r.end, End::Switch { on: true, .. });
+            rows(&page).iter().filter(on).count()
+        };
+        assert_eq!((agree(&w), ticked(&w)), (false, 0));
+        press(&mut w, ADULT);
+        assert_eq!((agree(&w), ticked(&w)), (false, 1));
+        press(&mut w, IN_INDIA);
+        assert_eq!((agree(&w), ticked(&w)), (true, 2));
+        let both = Ticked {
+            adult: true,
+            in_india: true,
+        };
+        assert_eq!(
+            press(&mut w, AGREE),
+            Act::Send(UiCommand::Donate(Wish::Agree(both)))
+        );
+        // Coming back later starts with nothing ticked.
+        press(&mut w, ADULT);
+        go(&mut w, Group::Voice);
+        go(&mut w, Group::Donation);
+        assert_eq!(ticked(&w), 0);
+    }
+
+    #[test]
+    fn deleting_everything_takes_two_presses_in_a_row() {
+        let mut w = window();
+        w.state.donation = donating();
+        go(&mut w, Group::Donation);
+        let sure = |w: &Window| {
+            let page = w.page();
+            rows(&page)
+                .iter()
+                .any(|r| matches!(&r.end, End::Button(c) if c.id == WITHDRAW_SURE))
+        };
+        assert_eq!(press(&mut w, WITHDRAW), Act::Redraw);
+        assert!(sure(&w));
+        press(&mut w, ControlId(CLIP));
+        assert!(!sure(&w), "anything else keeps them");
+        press(&mut w, WITHDRAW);
+        assert_eq!(
+            press(&mut w, WITHDRAW_SURE),
+            Act::Send(UiCommand::Donate(Wish::Withdraw))
+        );
+    }
+
+    #[test]
+    fn a_chosen_recording_stays_the_chosen_one_when_a_new_one_comes() {
+        let mut w = window();
+        let all = donating();
+        w.state.donation = Donation {
+            clips: all.clips[1..].to_vec(),
+            ..all.clone()
+        };
+        go(&mut w, Group::Donation);
+        assert_eq!(press(&mut w, DELETE), Act::Nothing);
+        press(&mut w, ControlId(CLIP + 2));
+        let chosen = all.clips[3].id.clone();
+        w.state.donation = all;
+        assert_eq!(
+            press(&mut w, DELETE),
+            Act::Send(UiCommand::Donate(Wish::Delete(chosen)))
+        );
+        let shown = |w: &Window| {
+            let page = w.page();
+            let clip = |r: &&&Row| matches!(&r.end, End::Button(c) if c.id.0 >= CLIP);
+            rows(&page).iter().filter(clip).count()
+        };
+        assert_eq!(shown(&w), SHOWN);
+        press(&mut w, MORE);
+        assert_eq!(shown(&w), SHOWN + 5);
+    }
+
+    #[test]
+    fn an_age_reads_well() {
+        for (seconds, want) in [
+            (59, "just now"),
+            (60, "a minute ago"),
+            (7199, "an hour ago"),
+            (3 * 86_400, "3 days ago"),
+        ] {
+            assert_eq!(age(Duration::from_secs(seconds)), want);
+        }
+    }
+
     #[test]
     fn every_id_on_a_page_is_there_once() {
         let mut w = window();
@@ -655,6 +961,10 @@ mod tests {
                 Vec::new()
             };
             w.state.hotkey = None;
+            if saved {
+                w.state.donation = donating();
+                w.clip = Some(w.state.donation.clips[0].id.clone());
+            }
             for (g, _) in GROUPS {
                 go(&mut w, g);
                 let p = w.page();
