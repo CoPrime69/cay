@@ -1,0 +1,24 @@
+name = "cay-voice-store"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Request logs would hold addresses.
+[observability]
+enabled = false
+
+[vars]
+# Anything but "yes" refuses new recordings. Deleting still works.
+OPEN = "no"
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[r2_buckets]]
+binding = "CLIPS"
+bucket_name = "cay-voice"
+
+[[ratelimits]]
+name = "PER_ADDRESS"
+namespace_id = "1"
+simple = { limit = 20, period = 60 }

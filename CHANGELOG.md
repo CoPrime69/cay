@@ -19,6 +19,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A settings window (the tray, or Ctrl+, in the island): start with Windows, hotkeys, microphone, speech, OpenAI key and models.
 - The island: a black shape at the top of the screen that shows what Cay is doing, with each step under the pointer. It follows
   Windows' animation and high-contrast settings.
+- A card shows the real icon of the app it is about, read from the app on your PC.
 
 #### Voice and typing
 
@@ -58,6 +59,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Joined commands: "open Word and as soon as it opens put it on the left", "turn Wi-Fi off for now and back on after 2 hours".
 - Opening apps, windows, display, sound, Wi-Fi and Bluetooth can wait for an app to open or close, or for a time. Quitting Cay drops what is waiting.
 - Cay unloads its models while a game runs, so the game has the memory.
+- The island stays out of sight while a game has the whole screen. What needs you waits, with one soft sound, until you leave the game.
 
 #### Windows and display
 
