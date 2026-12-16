@@ -64,6 +64,7 @@ impl Coord {
             preview: self.preview.load(Ordering::SeqCst),
             agents: self.agents.is_some(),
             english: self.spoken == Spoken::English,
+            cloud: self.cloud,
             ..Switches::default()
         }));
     }

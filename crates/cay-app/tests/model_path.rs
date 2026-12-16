@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
+use cay_app::cloud::Cloud;
 use cay_app::coord::models::ModelSetup;
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::install::{Build, Layout, Manifest, Pinned, SpeechPins, mark_build};
@@ -222,6 +223,17 @@ fn app_with(layout: Layout, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App 
 }
 
 fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnce(&Fakes)) -> App {
+    // Nothing listens on port 1.
+    app_at(Cloud::stand_in(1), layout, manifest, cfg, prepare)
+}
+
+fn app_at(
+    cloud: Cloud,
+    layout: Layout,
+    manifest: Manifest,
+    cfg: ModelCfg,
+    prepare: impl FnOnce(&Fakes),
+) -> App {
     let (platform, f) = fakes::platform();
     f.shell.state().apps = vec![InstalledApp {
         name: "Notepad".into(),
@@ -261,6 +273,7 @@ fn app_on(layout: Layout, manifest: Manifest, cfg: ModelCfg, prepare: impl FnOnc
             cfg,
             own_pid: 1,
             stt_exe: "cay-stt.exe".into(),
+            cloud,
         }),
     });
     App {
@@ -809,13 +822,23 @@ fn speech_manifest() -> Manifest {
 
 /// A data folder with the routers, Srota and IndicXlit.
 fn speech_app(name: &str, prepare: impl FnOnce(&Fakes)) -> App {
+    speech_app_at(Cloud::stand_in(1), name, prepare)
+}
+
+fn speech_app_at(cloud: Cloud, name: &str, prepare: impl FnOnce(&Fakes)) -> App {
     let layout = installed(name);
     fs::write(layout.model("srota.gguf"), [0u8; 4]).unwrap();
     fs::write(layout.model("mmproj.gguf"), [0u8; 5]).unwrap();
     for f in XLIT_FILES {
         fs::write(layout.model(f), [0u8]).unwrap();
     }
-    app_on(layout, speech_manifest(), ModelCfg::default(), prepare)
+    app_at(
+        cloud,
+        layout,
+        speech_manifest(),
+        ModelCfg::default(),
+        prepare,
+    )
 }
 
 impl App {
@@ -1051,6 +1074,135 @@ fn english_only_tells_srota_so_from_the_next_press() {
     assert!(
         reqs[1].contains("language English<asr_text>") && reqs[1].contains("spoken, in English.")
     );
+}
+
+const SAVED_KEY: &str = "sk-test-not-a-key";
+
+/// Stands in for OpenAI: gives each request the next answer, after `wait`, and keeps what came.
+fn openai(
+    wait: Duration,
+    answers: &'static [(&'static str, &'static str)],
+) -> (Cloud, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cloud = Cloud::stand_in(listener.local_addr().unwrap().port());
+    let came: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = came.clone();
+    thread::spawn(move || {
+        for (mut stream, (status, body)) in listener.incoming().flatten().zip(answers) {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            while !head.ends_with("\r\n\r\n") {
+                let from = head.len();
+                reader.read_line(&mut head).unwrap();
+                if let Some(v) = head[from..].to_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            seen.lock()
+                .unwrap()
+                .push(head + &String::from_utf8_lossy(&sent));
+            thread::sleep(wait);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (cloud, came)
+}
+
+fn with_key(f: &Fakes) {
+    cay_app::cloud::save_key(&f.secrets, SAVED_KEY).unwrap();
+}
+
+#[test]
+fn cloud_speech_sends_the_clip_and_runs_the_words_without_srota() {
+    let (cloud, came) = openai(Duration::ZERO, &[("200 OK", r#"{"text":"ओपन नोटपैड।"}"#)]);
+    let a = speech_app_at(cloud, "cloud", with_key);
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    let (router, srota) = (Llama::new(&[]), Llama::new(&[]));
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&router, &srota);
+    let (shown, result) = a.shown_and_result();
+    assert_eq!(shown, ["", "open Notepad"]);
+    assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
+    assert!(srota.requests().is_empty());
+    let came = came.lock().unwrap();
+    assert_eq!(came.len(), 1);
+    assert!(came[0].starts_with("POST /v1/audio/transcriptions HTTP/1.1"));
+    let head = came[0].to_lowercase();
+    assert!(head.contains(&format!("authorization: bearer {SAVED_KEY}")));
+    for part in ["gpt-transcribe", "RIFF", "filename=\"clip.wav\""] {
+        assert!(came[0].contains(part), "{part}");
+    }
+}
+
+#[test]
+fn a_saved_key_sends_nothing_until_cloud_speech_is_on() {
+    let (cloud, came) = openai(Duration::ZERO, &[("200 OK", r#"{"text":"open notepad"}"#)]);
+    let a = speech_app_at(cloud, "cloud-off", with_key);
+    let srota = Llama::new(&[Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    assert!(a.result().is_ok());
+    assert_eq!(srota.requests().len(), 1);
+    assert!(came.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_key_falls_back_to_srota_says_so_and_turns_cloud_speech_off() {
+    let no = r#"{"error":{"code":"invalid_api_key","message":"sk-..."}}"#;
+    let (cloud, came) = openai(
+        Duration::ZERO,
+        Box::leak(Box::new([("401 Unauthorized", no), ("200 OK", "{}")])),
+    );
+    let a = speech_app_at(cloud, "cloud-refused", with_key);
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    let srota = Llama::new(&[Answer::Line("open notepad"), Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    let (done, why) = (
+        s(strings::DONE_GENERIC, &[]),
+        s(strings::CLOUD_BAD_KEY, &[]),
+    );
+    assert_eq!(a.result(), Ok(format!("{done} {why}")));
+    thread::sleep(cay_core::input::REPRESS_GUARD);
+    a.press_and_say(3000);
+    assert_eq!(a.result(), Ok(done));
+    assert_eq!(srota.requests().len(), 2);
+    assert_eq!(came.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn without_a_key_cloud_speech_stays_off() {
+    let (cloud, came) = openai(Duration::ZERO, &[("200 OK", "{}")]);
+    let a = speech_app_at(cloud, "cloud-no-key", |_| {});
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    assert_eq!(a.result(), Err(s(strings::CLOUD_NO_KEY, &[])));
+    let srota = Llama::new(&[Answer::Line("open notepad")]);
+    a.press_and_say(3000);
+    a.serve_router_and_srota(&Llama::new(&[]), &srota);
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert!(came.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_stop_while_openai_listens_runs_nothing() {
+    let (cloud, came) = openai(
+        Duration::from_millis(500),
+        &[("200 OK", r#"{"text":"open notepad"}"#)],
+    );
+    let a = speech_app_at(cloud, "cloud-stop", with_key);
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    a.press_and_say(3000);
+    wait_until("the clip sent", || came.lock().unwrap().len() == 1);
+    a.cmd.send(UiCommand::Stop).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert!(a.apps_opened().is_empty());
 }
 
 #[test]

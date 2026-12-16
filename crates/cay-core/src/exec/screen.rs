@@ -191,7 +191,6 @@ fn end_of(stop: Stop) -> End {
     match stop {
         Stop::Quiet => End::Quiet,
         Stop::Failed(why) => End::Asked(why),
-        Stop::Choose(choice) => End::Asked(choice.question),
     }
 }
 
