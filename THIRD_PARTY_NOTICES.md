@@ -14,6 +14,9 @@ upstream projects built them; Cay does not sign them.
 [rustls/webpki-roots](https://github.com/rustls/webpki-roots)) is linked into `cay.exe` through `ureq`.
 Cay never reads it: downloads use the operating system's certificate store.
 
+The Urbanist font (SIL Open Font License 1.1, [its text](website/assets/fonts/OFL.txt); source
+[coreyhu/Urbanist](https://github.com/coreyhu/Urbanist)), its Latin part, is the text of Cay's windows.
+
 ## Ideas and code from other projects
 
 The instant commands, the terminal rules, Preview only, saved routines and the coding agent tools follow

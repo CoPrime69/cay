@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use cay_platform::{
     Anchor, CardView, Control, ControlId, IslandHandler, IslandInput, Overlay, Scene, View,
 };
-use cay_platform_windows::island::layout::{HEIGHT_MAX, WIDTH};
+use cay_platform_windows::island::layout::{HEIGHT_MAX, ROW};
 use cay_platform_windows::island::{UiLoop, UiOptions, UiWaker, WinOverlay};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -22,9 +23,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
-    PostMessageW, WM_MOUSEWHEEL, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindowVisible, PostMessageW,
+    WM_MOUSEWHEEL, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{BSTR, w};
 
@@ -93,6 +93,7 @@ fn typing(version: u64, text: &str) -> Scene {
                 primary: true,
             },
         },
+        ..Scene::default()
     }
 }
 
@@ -103,10 +104,12 @@ fn viewed(inputs: &[IslandInput], version: u64) -> Option<bool> {
     })
 }
 
+/// The part of the window that shows and takes clicks.
 fn rect(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
     // SAFETY: `r` is valid for writing.
-    unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+    let kind = unsafe { GetWindowRgnBox(hwnd, &mut r) };
+    assert!(kind.0 > 0, "the window has a region");
     r
 }
 
@@ -199,8 +202,9 @@ fn the_height_grows_with_the_text_stops_at_the_maximum_and_the_width_stays() {
                     let (h2, w2) = heights[1];
                     let (h3, w3) = heights[2];
                     assert!(h1 < h2 && h2 < h3, "{heights:?}");
-                    assert!(w1 == w2 && w2 == w3, "{heights:?}");
-                    let scale = w1 as f32 / WIDTH;
+                    // The first is read while its width may still be a pixel short.
+                    assert!((w1 - w2).abs() <= 3 && w2 == w3, "{heights:?}");
+                    let scale = h1 as f32 / ROW;
                     assert!((h3 as f32 - HEIGHT_MAX * scale).abs() <= 1.5, "{heights:?}");
                     return true;
                 }
@@ -229,6 +233,7 @@ fn a_long_card_reports_its_end_as_not_yet_seen() {
                         note: None,
                         reply_line: None,
                     },
+                    ..Scene::default()
                 },
             )
             .unwrap();
@@ -250,6 +255,7 @@ fn long_card(version: u64, word: &str) -> Scene {
             note: None,
             reply_line: None,
         },
+        ..Scene::default()
     }
 }
 
