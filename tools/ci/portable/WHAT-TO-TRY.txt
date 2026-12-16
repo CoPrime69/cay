@@ -1,40 +1,96 @@
-Cay test release. Windows 10 or 11, 64-bit. Nothing is installed: delete the folder and
-%LOCALAPPDATA%\Cay to remove it.
+Cay: what to try
+Windows 10 (1809 or later) or 11, 64-bit.
 
-SET UP
-1. Unzip this folder anywhere.
-2. Double-click fetch-models.cmd. It lists what it will download and the size first: about
-   2.2 GB on an NVIDIA PC, about 0.4 GB on a PC with no separate graphics card. If it stops,
-   run it again and it picks up where it left off. Rule commands work without it.
-3. Start cay.exe. It sits in the tray; right-click the tray icon to quit.
+START
+1. From the zip: unzip it anywhere and keep the files together. Then start cay.exe.
+   From the installer: start Cay from the Start menu.
+2. Cay isn't code-signed yet, so Windows may warn you. Choose More info, then Run anyway.
+3. The first start opens a short setup. It looks at your PC and downloads what suits it:
+     NVIDIA graphics card             about 3.0 GB, voice and typing
+     another separate graphics card   about 2.4 GB, voice and typing
+     no separate graphics card        about 0.4 GB, typing only
+   With no separate card you can add voice under Customise: about 0.9 GB more, and slower.
+   If the download stops, start Cay again and it carries on. The hotkeys work once setup is done.
+4. After that Cay lives in the tray, by the clock. Right-click its icon for Settings and Quit.
 
-USE
-Press Ctrl+Space once and speak; no need to hold it. It stops by itself about a second after
-you finish, and a second press sends at once. Nothing said for 6 seconds: it says so and stops.
-To type instead, press Esc while it listens, or right-click the tray icon and choose Open Cay.
-Type a command and press Enter. Esc closes the box.
-Ctrl+Alt+Shift+Backspace stops everything at any time.
+HOTKEYS (change them in Settings)
+  Ctrl+Space                 Press once and speak; don't hold it. Cay stops listening about a
+                             second after you do. Press again to send at once.
+  Esc while it listens       Type instead. Enter runs it, Esc closes the box.
+  Click the tray icon        Type, without the microphone.
+  Ctrl+Alt+Shift+Backspace   Stop everything, at any time.
 
-TRY THESE (rules: instant, no models needed)
+When Cay asks before doing something, say, type or click your answer.
+
+TRY THESE, by voice or by typing
+
+Apps and windows
   open notepad
-  make a folder called cay test      (start it with: cay.exe --projects C:\some\folder)
-  extend my display                  (this really changes your display; Undo puts it back)
-  switch audio to my headphones      (this really changes your audio output)
+  split screen between Chrome and Notepad
+  open Word and as soon as it opens put it on the left
 
-TRY THESE (the model: anything the rules don't know)
-  launch notepad
-  put the display on extend
-The first one after a while takes a few seconds while the model loads, and the first after
-starting Cay a few more while it checks the downloaded files. After five idle minutes the
-model unloads, and the next command loads it again.
+Files (use a folder you don't mind losing)
+  make a folder called cay test
+  open the cay test folder
+  zip the cay test folder
+  delete the cay test folder       shows the path and size, and waits for "yes"
+  undo your last change
 
-WHAT WILL GO WRONG
-- The router isn't fine-tuned yet. It often picks the right action but the wrong words:
-  "launch notepad for me" may look for an app called "me". It can act on a wrong reading, so
-  stick to Undo-able commands and tell us what it did.
-- Voice needs the download above. Without it the hotkey says speech isn't installed; typing
-  still works from the tray.
-- The browser extension isn't in this release, so nothing works on web pages yet.
+Sound, screen and radios
+  volume up                        then: again, a little more, undo that
+  set volume to 30
+  extend my display                goes back after 15 seconds unless you keep it
+  turn wifi off for now and back on after 2 hours
+
+Websites, with Chrome or Edge in front
+  open github.com
+  search youtube for lofi
+  pause the video
+  find pricing on this page
+  scroll down half a page
+
+In any app
+  where is the export button       outlines it and clicks nothing
+  type hello                       click in a text box first
+
+Memory
+  remember that I like window seats
+  my thesis folder is documents/uni/final
+  what do you know about me
+  forget my thesis folder
+
+Routines
+  save the last three commands as my morning routine
+  run my morning routine
+
+To see what Cay would do without doing it, turn on Preview only in the tray menu.
+
+KNOWN LIMITS
+- Cay can get a command wrong. In our own test set the larger model picked the right action for
+  about 91 of 100 English commands and 85 of 100 Hinglish ones. Read what it asks before "yes".
+- It can't find a person and message them, write an email, or work inside apps such as Notion.
+  It says "I can't do that yet."
+- It never presses pay, buy or log in buttons, and never presses Enter for you when you ask for a key.
+- It looks for files in your projects folder, Desktop, Documents, Downloads and the top of your
+  home folder, and only a few folders deep.
+- The first command after a while takes about 10 seconds more on the test laptop while the models
+  load. They unload after 5 idle minutes.
+- During a game the models are unloaded, so expect only simple typed commands to work.
+- Commands that wait for a time or an app are dropped when you quit Cay.
+- Speed was measured on one laptop with an NVIDIA RTX 3060. Yours may differ.
+- Speech was tested on computer-made voices, so real ones may do worse. If you never mix in
+  Hindi, turn on "I speak only English to Cay" in the tray menu. Cloud speech, on your own
+  OpenAI key, makes fewer mistakes, but sends your spoken commands to OpenAI.
+
+REMOVE CAY
+Installed: Windows Settings, Apps, Cay, Uninstall. It asks whether to delete your data too.
+From the zip:
+1. In Cay's Settings, turn off Start with Windows. Setup turns it on unless you untick it.
+2. Right-click the tray icon and choose Quit.
+3. Delete the folder you unzipped.
+4. Delete %LOCALAPPDATA%\Cay. It holds the models, settings, routines and memory.
+5. Open Credential Manager, Windows Credentials, and remove the entries that start with Cay/.
 
 TELL US
-https://github.com/CoPrime69/cay/issues : what you typed, what you expected, what happened.
+https://github.com/CoPrime69/cay/issues : what you typed or said, what you expected, what happened.
+Leave out anything private.
