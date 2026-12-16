@@ -35,6 +35,9 @@ fn main() -> std::process::ExitCode {
     if argv.peek().is_some_and(|a| a == "timings") {
         return timings(argv.skip(1));
     }
+    if argv.peek().is_some_and(|a| a == "openai-key") {
+        return openai_key(argv.skip(1));
+    }
     let Some(options) = cay_app::args::parse(argv) else {
         return ExitCode::from(2);
     };
@@ -81,6 +84,7 @@ fn main() -> std::process::ExitCode {
                 .ok()
                 .and_then(|me| Some(me.parent()?.join("cay-stt.exe")))
                 .unwrap_or_default(),
+            cloud: cay_app::cloud::Cloud::openai(),
         }),
     });
     let Ok(thread) = std::thread::Builder::new()
@@ -130,6 +134,43 @@ fn timings(args: impl Iterator<Item = String>) -> std::process::ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             println!("cay timings stopped: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `cay openai-key save` and `cay openai-key remove`. The key comes from a variable, since a command line
+/// is kept in the shell's history and shown to other programs.
+#[cfg(windows)]
+fn openai_key(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use cay_app::cloud::{KEY_VARIABLE, forget_key, save_key};
+    use cay_platform_windows::{WinSecrets, attach_parent_console};
+
+    attach_parent_console();
+    let args: Vec<String> = args.collect();
+    let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["save"] => match std::env::var(KEY_VARIABLE) {
+            Ok(key) => save_key(&WinSecrets, &key).map(|()| "Saved in Windows Credential Manager."),
+            Err(_) => {
+                println!("Put your OpenAI API key in the variable {KEY_VARIABLE} first.");
+                return ExitCode::FAILURE;
+            }
+        },
+        ["remove"] => forget_key(&WinSecrets).map(|()| "Cay no longer has an OpenAI key."),
+        _ => {
+            println!("usage: cay openai-key save | remove");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("cay openai-key stopped: {e}");
             ExitCode::FAILURE
         }
     }

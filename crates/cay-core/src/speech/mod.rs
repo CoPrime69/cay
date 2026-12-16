@@ -1,6 +1,7 @@
 //! The `cay.exe` side of speech: the pipe protocol it speaks with the `cay-stt` worker
 //! (docs/protocol-stt.md).
 
+pub mod names;
 pub mod proto;
 
 /// What Srota is told. The names help it spell them; these are the apps and folders it was measured

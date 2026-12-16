@@ -26,15 +26,17 @@ use cay_core::prompt;
 use cay_core::router::l2::{self, Attempt, Verdict};
 use cay_core::screen::quick::taught;
 use cay_core::skills::SkillRegistry;
+use cay_core::speech::names::english_words;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
 use cay_core::speech::{Spoken, has_devanagari, trim_window, wav};
-use cay_platform::{LaunchSpec, PipeHandle, Platform};
+use cay_platform::{LaunchSpec, PipeHandle, Platform, Secrets};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, UserText};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
+use crate::cloud::{self, Cloud, Refused};
 use crate::install::{Installed, Layout, Manifest, Verified};
 
 /// How long a route may take once its stream starts, on the GPU and on the CPU, where the first
@@ -66,6 +68,7 @@ pub struct ModelSetup {
     pub own_pid: u32,
     /// The speech worker's program, beside `cay.exe`.
     pub stt_exe: PathBuf,
+    pub cloud: Cloud,
 }
 
 /// One command the rules missed.
@@ -84,6 +87,8 @@ pub struct SpeechAsk {
     /// Asked in a pause, before the speaker is known to have finished. On the CPU it waits for
     /// [`ToModels::Wanted`], since a decode nobody wants would hold up the one after it.
     pub early: bool,
+    /// The user turned cloud speech on: OpenAI hears it, and Srota only if OpenAI can't.
+    pub cloud: bool,
 }
 
 pub enum ToModels {
@@ -138,6 +143,8 @@ pub enum FromModels {
         id: u64,
         result: Decoded,
     },
+    /// OpenAI gave no words, so Srota has the audio.
+    Refused(Refused),
     /// A status line for the island.
     Show(Line),
     /// The lifecycle moved; nothing in the coordinator depends on it, the tests do.
@@ -234,6 +241,9 @@ fn run(
         router_merged,
         stt_pipes,
         stt: None,
+        cloud: setup.cloud,
+        secrets: &*platform.secrets,
+        clouds: HashMap::new(),
         hears_waiting: VecDeque::new(),
         hears: HashMap::new(),
         xlits: HashMap::new(),
@@ -403,6 +413,11 @@ enum Inner {
         pid: u32,
         frame: Frame,
     },
+    /// OpenAI's answer for a decode.
+    Cloud {
+        id: u64,
+        result: Result<String, Refused>,
+    },
 }
 
 struct Host<'p> {
@@ -414,6 +429,10 @@ struct Host<'p> {
     /// The pipes the launch line named, until the worker they belong to has started.
     stt_pipes: Rc<RefCell<Option<SttPipes>>>,
     stt: Option<SttLink>,
+    cloud: Cloud,
+    secrets: &'p dyn Secrets,
+    /// Audio OpenAI has, kept for Srota in case no words come back.
+    clouds: HashMap<u64, SpeechAsk>,
     /// Audio waiting for Srota to load.
     hears_waiting: VecDeque<SpeechAsk>,
     hears: HashMap<ReqId, Hear>,
@@ -504,20 +523,11 @@ impl Host<'_> {
                     self.reply(ask.id, Routed::Unavailable);
                 }
             }
-            ToModels::Hear(ask) => {
-                let can_route = self.rescan(now);
-                let installed = self.installed.borrow().components();
-                if !installed.contains(&Component::Srota) {
-                    self.heard(ask.id, Decoded::NotInstalled);
-                } else if !can_route {
-                    self.heard(ask.id, Decoded::Unavailable);
-                } else {
-                    self.feed(now, Event::Wake(WakeReason::HotkeyDown));
-                    self.hears_waiting.push_back(ask);
-                }
-            }
+            ToModels::Hear(ask) if ask.cloud => self.ask_cloud(ask, now),
+            ToModels::Hear(ask) => self.hear_here(ask, now),
             ToModels::Wanted(id) => {
-                if let Some(ask) = self.hears_waiting.iter_mut().find(|a| a.id == id) {
+                let waiting = self.hears_waiting.iter_mut().find(|a| a.id == id);
+                if let Some(ask) = waiting.or_else(|| self.clouds.get_mut(&id)) {
                     ask.early = false;
                 }
             }
@@ -528,8 +538,13 @@ impl Host<'_> {
                     self.cancel(id, now);
                 }
                 let ids: Vec<u64> = self.hears_waiting.iter().map(|a| a.id).collect();
-                let at_worker: Vec<u64> = self.xlits.keys().copied().collect();
-                for id in ids.into_iter().chain(at_worker) {
+                let elsewhere: Vec<u64> = self
+                    .xlits
+                    .keys()
+                    .chain(self.clouds.keys())
+                    .copied()
+                    .collect();
+                for id in ids.into_iter().chain(elsewhere) {
                     self.cancel(id, now);
                 }
                 for r in self.routes.values_mut() {
@@ -608,8 +623,73 @@ impl Host<'_> {
                     self.on_stt(frame, now);
                 }
             }
+            // One taken back is no longer here, so its answer counts for nothing.
+            Inner::Cloud { id, result } => {
+                if let Some(ask) = self.clouds.remove(&id) {
+                    self.cloud_done(ask, result, now);
+                }
+            }
         }
         self.settle(now);
+    }
+
+    /// Srota takes it.
+    fn hear_here(&mut self, ask: SpeechAsk, now: Instant) {
+        let can_route = self.rescan(now);
+        let installed = self.installed.borrow().components();
+        if !installed.contains(&Component::Srota) {
+            self.heard(ask.id, Decoded::NotInstalled);
+        } else if !can_route {
+            self.heard(ask.id, Decoded::Unavailable);
+        } else {
+            self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+            self.hears_waiting.push_back(ask);
+        }
+    }
+
+    /// Sends the audio to OpenAI on a thread of its own. It needs no child, so nothing is woken for it;
+    /// the press already warmed the router.
+    fn ask_cloud(&mut self, ask: SpeechAsk, now: Instant) {
+        let Some(key) = cloud::key(self.secrets) else {
+            return self.cloud_done(ask, Err(Refused::NoKey), now);
+        };
+        let (id, spoken, clip) = (ask.id, ask.spoken, wav(&ask.samples));
+        let (cloud, tx) = (self.cloud.clone(), self.inner.clone());
+        self.clouds.insert(id, ask);
+        let spawned = thread::Builder::new()
+            .name("cloud-speech".into())
+            .spawn(move || {
+                let result = cloud.transcribe(key, spoken, &clip);
+                let _ = tx.send(Inner::Cloud { id, result });
+            });
+        if spawned.is_err()
+            && let Some(ask) = self.clouds.remove(&id)
+        {
+            self.hear_here(ask, now);
+        }
+    }
+
+    fn cloud_done(&mut self, ask: SpeechAsk, result: Result<String, Refused>, now: Instant) {
+        let text = match result {
+            // It writes sentences, and a full stop would end up in the name of the last thing said.
+            Ok(text) => english_words(&text)
+                .trim()
+                .trim_end_matches(['.', '!', '?', ','])
+                .to_owned(),
+            Err(why) => {
+                self.tell(FromModels::Refused(why));
+                return self.hear_here(ask, now);
+            }
+        };
+        if !has_devanagari(&text) {
+            self.heard(ask.id, Decoded::Text(UserText(text)));
+        } else if self.send_xlit(ask.id, text) {
+            self.feed(now, Event::Wake(WakeReason::HotkeyDown));
+            self.xlits.insert(ask.id, now + XLIT_LIMIT);
+        } else {
+            // No worker runs to write it in Latin letters. Srota's path starts one, or says what is missing.
+            self.hear_here(ask, now);
+        }
     }
 
     fn is_current(&self, child: Child, pid: u32) -> bool {
@@ -1214,6 +1294,9 @@ impl Host<'_> {
             self.hears_waiting.remove(at);
             self.finish_hear(id, Decoded::Cancelled, now);
             return;
+        }
+        if self.clouds.remove(&id).is_some() {
+            return self.heard(id, Decoded::Cancelled);
         }
         if self.xlits.remove(&id).is_some() {
             self.finish_hear(id, Decoded::Cancelled, now);

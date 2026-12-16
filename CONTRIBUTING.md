@@ -31,9 +31,9 @@ These hold for every change. The PR template's "Risk" section asks which of them
   while Dormant.
 - Nothing async, no C++, no WebView and no ONNX Runtime in `cay.exe`. `windows-rs` is used only in
   `crates/cay-platform-windows`.
-- No cloud model, no API key option, no telemetry, and no network call except model downloads,
-  update checks and the skills' own APIs. Nothing a user says, types, reads or sees leaves the PC
-  or enters a log.
+- No cloud model but the opt-in cloud speech of ADR-0026, no telemetry, and no network call except
+  that, model downloads, update checks and the skills' own APIs. Nothing else a user says, types,
+  reads or sees leaves the PC, and none of it enters a log.
 - Anything sent as the user (a message, an email, a post) is shown in full and sent only on
   "send it"; "yes" never confirms a send. Pay, buy and login buttons are never clicked. Deletes go
   to the Recycle Bin.

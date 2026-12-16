@@ -866,6 +866,13 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   it would gain almost nothing ([benchmarks](benchmarks.md)), and the end of a plan can change what it does.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
   Srota's instructions, from the next press. It is off at every start, as the other switches are.
+- **Cloud speech** (ADR-0026). Off unless the user turns it on in the tray or with `--cloud-speech on`. The
+  model thread then gives the audio to `crate::cloud` instead of Srota, at the pause as well, on a thread of
+  its own outside the GPU queue. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
+  gives up after 6 s (est.). A missing or refused key, or an empty account, turns the switch off; any failure
+  hands the same audio to Srota, and the command's last line says why. `speech::names` then puts app names
+  and command words written in Devanagari back into English, the speech worker romanises what is left, and
+  the closing full stop goes, since it would end up in a name.
 - **Clarifications.** An utterance whose press began while the island had a question open is
   routed as the answer to that question, even if the question closes before its transcript is ready.
 - **Games.** While a fullscreen game is in front, a press captures without warming the models (the
