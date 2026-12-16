@@ -1344,7 +1344,11 @@ impl Coord {
             let by = By::User(Some(text.to_owned()));
             return self.submit_for(plan, self.target, by, now);
         }
-        match self.by_rules(text, to_cards, now) {
+        let found = self.by_rules(text, to_cards, now);
+        if !to_cards && self.opens_nothing(&found) && self.plain_commands(text, now) {
+            return;
+        }
+        match found {
             L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
             L0Result::Plan(plan) => {
                 // Whatever comes between a step and "again" makes it mean something else.

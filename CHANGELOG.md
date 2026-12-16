@@ -51,6 +51,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 - Open anything installed, including games from Steam, Epic, GOG and Ubisoft Connect. Cay asks when more than one fits.
 - Open a Steam game on another of your accounts. "Not the work one" is an answer.
+- Several commands in one sentence: "open Word and Excel", "set the volume to 30 and turn Bluetooth off".
+  "Play" and "start" open an installed game.
 - Joined commands: "open Word and as soon as it opens put it on the left", "turn Wi-Fi off for now and back on after 2 hours".
 - Opening apps, windows, display, sound, Wi-Fi and Bluetooth can wait for an app to open or close, or for a time. Quitting Cay drops what is waiting.
 - Cay unloads its models while a game runs, so the game has the memory.

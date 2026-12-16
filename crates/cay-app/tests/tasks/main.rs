@@ -15,7 +15,9 @@ use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::island::{Switches, UiCommand, UiEvent};
 use cay_app::memory::Store;
-use cay_app::skills::builtin;
+use cay_app::planner::{Choice, Picked};
+use cay_app::skills::builtin_with;
+use cay_core::screen::Screens;
 use cay_platform::fakes::{FakeCrypto, FakeSecrets};
 use cay_platform::{DisplayMode, RadioState, Rect};
 use cay_skill_api::card::{Card, CardBody};
@@ -29,8 +31,10 @@ const SOON: Duration = Duration::from_secs(20);
 /// How long the world has to settle once the last command has ended. A closed game counts as closed only
 /// after 8 seconds.
 const SETTLE: Duration = Duration::from_secs(15);
-/// Tasks at a time.
-const AT_ONCE: usize = 4;
+/// The same with a planner, which has 4 minutes of its own.
+const PLANNED: Duration = Duration::from_secs(6 * 60);
+/// Tasks at a time, with no model and with a planner.
+const AT_ONCE: (usize, usize) = (4, 2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +147,7 @@ fn has(text: &str, parts: &str) -> bool {
 }
 
 impl App {
-    fn start(task: &Task, setting: &Setting) -> App {
+    fn start(task: &Task, setting: &Setting, who: Option<&Choice>) -> App {
         let (w, platform) = World::new(&fresh(), setting);
         for name in &task.open {
             w.open_app(name);
@@ -154,13 +158,19 @@ impl App {
             Arc::new(FakeCrypto::default()),
             Arc::new(FakeSecrets::default()),
         );
-        let (registry, rules, aliases) = builtin();
+        let platform = Arc::new(platform);
+        let screens = Screens::new(Vec::new(), None);
+        let (registry, rules, aliases) = builtin_with(&screens);
         let (ui_tx, ui) = unbounded();
         let (cmd, commands) = unbounded();
         let c = Coord::new(Wiring {
+            planner: None,
+            screens: cay_core::screen::Screens::new(Vec::new(), None),
             switches: Switches::default(),
             data: None,
-            platform: Arc::new(platform),
+            planner: who.map(|c| Picked::new(c.clone(), &platform)),
+            screens,
+            platform,
             registry: Arc::new(registry),
             rules,
             aliases,
@@ -404,13 +414,15 @@ impl App {
 }
 
 /// Runs one task. An error says what went wrong.
-fn run(task: &Task, setting: &Setting) -> Result<(), String> {
-    let mut a = App::start(task, setting);
-    for text in &task.by_hand {
+fn run(task: &Task, setting: &Setting, who: Option<&Choice>) -> Result<(), String> {
+    let mut a = App::start(task, setting, who);
+    let by_hand = who.map_or(&task.by_hand[..], |_| &[]);
+    let limit = who.map_or(SOON, |_| PLANNED);
+    for text in by_hand {
         a.says(text, false, SOON)?;
     }
     for step in &task.steps {
-        if !task.by_hand.is_empty() {
+        if !by_hand.is_empty() {
             // Commands by hand say nothing of the answer itself.
             let said = Vec::new();
             let then = step.then.clone();
@@ -421,7 +433,7 @@ fn run(task: &Task, setting: &Setting) -> Result<(), String> {
             a.w.close(name);
         }
         if let Some(text) = &step.say {
-            a.says(text, step.refused, SOON)?;
+            a.says(text, step.refused, limit)?;
         }
         a.settled(&step.then)?;
     }
@@ -439,7 +451,7 @@ fn load<T: for<'a> Deserialize<'a>>(name: &str) -> T {
 }
 
 /// Runs every task whose name holds `CAY_TASK`, or all of them, a few at a time.
-fn report() -> (usize, Vec<String>) {
+fn report(who: Option<&Choice>) -> (usize, Vec<String>) {
     let setting: Setting = load("world.toml");
     let mut tasks = load::<Suite>("tasks.toml").task;
     if let Ok(only) = std::env::var("CAY_TASK") {
@@ -450,7 +462,7 @@ fn report() -> (usize, Vec<String>) {
     let work = || {
         while let Some(t) = tasks.get(next.fetch_add(1, Ordering::SeqCst)) {
             let began = Instant::now();
-            let end = catch_unwind(AssertUnwindSafe(|| run(t, &setting)));
+            let end = catch_unwind(AssertUnwindSafe(|| run(t, &setting, who)));
             let end = end.unwrap_or_else(|_| Err("it panicked".into()));
             let secs = began.elapsed().as_secs_f32();
             match end {
@@ -463,7 +475,7 @@ fn report() -> (usize, Vec<String>) {
         }
     };
     thread::scope(|s| {
-        for _ in 0..AT_ONCE {
+        for _ in 0..who.map_or(AT_ONCE.0, |_| AT_ONCE.1) {
             s.spawn(work);
         }
     });
@@ -474,7 +486,19 @@ fn report() -> (usize, Vec<String>) {
 
 #[test]
 fn every_task_ends_as_it_should() {
-    let (ran, failed) = report();
+    let (ran, failed) = report(None);
+    assert!(ran > 0, "no task has that name");
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The sentences themselves, with the planner `CAY_PLANNER` names, as `--planner` takes it. Everything in
+/// the world is made up, and all of it may go to that planner.
+#[test]
+#[ignore = "needs a planner and takes minutes"]
+fn every_task_with_a_planner() {
+    let who = std::env::var("CAY_PLANNER").expect("CAY_PLANNER says who plans");
+    let who = Choice::read(&who).expect("a planner, as --planner takes it");
+    let (ran, failed) = report(Some(&who));
     assert!(ran > 0, "no task has that name");
     assert!(failed.is_empty(), "{failed:#?}");
 }
