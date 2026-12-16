@@ -135,6 +135,8 @@ impl Executor<'_> {
         let mut steps = 0;
         let mut still = 0;
         let mut looked_again = false;
+        // An "open" failed once already.
+        let mut missed = false;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
         let spent = || {
@@ -161,6 +163,17 @@ impl Executor<'_> {
                     match self.open(run, prov, steps as usize, line) {
                         Ok(_) if self.previewing() => break End::Done,
                         Ok(window) => target = window,
+                        // A planner may know another way, or another name.
+                        Err(Stop::Failed(why)) if wide && !std::mem::replace(&mut missed, true) => {
+                            self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
+                            steps += 1;
+                            did.push(UserText(format!(
+                                "Could not open {}: {}",
+                                clean(&name.0),
+                                clean(&why.0)
+                            )));
+                            continue;
+                        }
                         Err(stop) => break end_of(stop),
                     }
                     steps += 1;

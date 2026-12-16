@@ -4,7 +4,14 @@
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Line {
     Click(u8),
-    Type(u8, String),
+    /// `kept`: with the text kept earlier after it.
+    Type {
+        at: u8,
+        text: String,
+        kept: bool,
+    },
+    /// Remember the window's text.
+    Keep,
     Enter,
     Scroll {
         down: bool,
@@ -75,10 +82,16 @@ fn line(s: &str) -> Option<Line> {
         "click" => Some(Line::Click(number(rest)?.0)),
         "type" => {
             let (n, after) = number(rest)?;
-            Some(Line::Type(n, quoted(after)?.0))
+            let (text, after) = quoted(after)?;
+            Some(Line::Type {
+                at: n,
+                text,
+                kept: after.trim().eq_ignore_ascii_case("kept"),
+            })
         }
         "enter" => alone(Line::Enter),
         "here" => alone(Line::Here),
+        "keep" => alone(Line::Keep),
         "wait" => alone(Line::Wait),
         "scroll" => match rest.to_lowercase().as_str() {
             "up" => Some(Line::Scroll { down: false }),
@@ -118,9 +131,20 @@ mod tests {
             ("`enter`", Line::Enter),
             (
                 "type 3 \"a \\\"b\\\" c\"",
-                Line::Type(3, "a \"b\" c".into()),
+                Line::Type {
+                    at: 3,
+                    text: "a \"b\" c".into(),
+                    kept: false,
+                },
             ),
-            ("type 3 \"\"", Line::Type(3, String::new())),
+            (
+                "type 3 \"\"",
+                Line::Type {
+                    at: 3,
+                    text: String::new(),
+                    kept: false,
+                },
+            ),
             ("scroll up", Line::Scroll { down: false }),
             ("scroll down", Line::Scroll { down: true }),
             ("open \"github.com\"", open("github.com", None)),
@@ -154,6 +178,16 @@ mod tests {
     #[test]
     fn commands_are_found_between_other_words() {
         let reply = "Sure:\n```\ntype 2 \"otters\"\nenter\n```";
-        assert_eq!(lines(reply), [Line::Type(2, "otters".into()), Line::Enter]);
+        assert_eq!(
+            lines(reply),
+            [
+                Line::Type {
+                    at: 2,
+                    text: "otters".into(),
+                    kept: false
+                },
+                Line::Enter
+            ]
+        );
     }
 }
