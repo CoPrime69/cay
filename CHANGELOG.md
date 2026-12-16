@@ -9,6 +9,8 @@ release may change behaviour when its entry says so.
 
 ### Added
 
+- Cloud speech, off by default: your commands can go to OpenAI on your own key, with far fewer mistakes than the PC's own speech, which
+  still takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - "I speak only English to Cay", a switch in the tray or `--speech english`: fewer mistakes for someone who never mixes in Hindi.
 - Cay works out a spoken command while you pause, so on the test laptop it acts about 0.6 s sooner. Nothing
   happens until you have finished, and if you go on speaking it starts over ([benchmarks](docs/benchmarks.md)).
