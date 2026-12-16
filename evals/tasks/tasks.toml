@@ -256,5 +256,4 @@ answers = [["", "yes"]]
 by_hand = ["click Message Team lunch", "type I will be ten minutes late", "click send"]
 [[task.steps]]
 say = "tell the team lunch chat in Quill that I will be ten minutes late"
-then.typed = [["Message Team lunch", "ten minutes late"]]
-then.pressed = ["Send"]
+then.sent = [["Message Team lunch", "ten minutes late"]]
