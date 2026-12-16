@@ -267,6 +267,21 @@ fn stop_ends_what_was_still_waiting_and_says_so() {
 }
 
 #[test]
+fn after_a_wait_even_a_plain_next_step_needs_a_skill_that_may_run_alone() {
+    let mut h = start();
+    h.say(
+        "turn wifi off in 10 minutes and then make a folder called demo",
+        false,
+    );
+    h.until("wait", |h| h.told("turn wifi off"));
+    let wake = h.c.chains.next_wake().expect("a timer");
+    h.now = wake;
+    h.c.on_timer(wake);
+    h.until("refusal", |h| h.told("while you are here"));
+    assert!(h.did("set_wifi"));
+}
+
+#[test]
 fn a_step_that_fails_takes_the_rest_with_it() {
     let mut h = start();
     h.say("launch nosuchthing and turn wifi off when it opens", false);

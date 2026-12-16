@@ -1434,8 +1434,8 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   one" (`cay_skills::names`) run the same plan again with the pick in place. Unanswered, it ends as not done.
 - **Joined commands** (`chains`, `coord::chains`). A line with a condition becomes steps that wait: until an app opens
   or closes, for a time, or until a time of day. "Later" is asked about. Each step is the user's own words, routed
-  afresh under `By::Chain` when its turn comes; one that runs because its condition came true may only use skills
-  whose manifest says `trigger_ok`. A step that fails drops the ones after it, and the island names them, as does a
+  afresh under `By::Chain` when its turn comes; once the line has waited for something, its steps may only use
+  skills whose manifest says `trigger_ok`. A step that fails drops the ones after it, and the island names them, as does a
   stop. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
   its process. Waiting steps are kept in memory only, so quitting Cay drops them.
 - **Games.** When a window comes to the front, Cay asks whether its program sits in a launcher title's folder or has the

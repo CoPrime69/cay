@@ -56,6 +56,8 @@ struct Chain {
     app: Option<String>,
     /// The app it last saw open, so that one gone by the next look counts as closed.
     seen: Option<String>,
+    /// It has waited for something, so the user may not be looking any more.
+    alone: bool,
     /// When its next step's time comes.
     at: Option<Instant>,
     /// Dropping this ends the thread that watches an app for it.
@@ -204,6 +206,7 @@ impl Coord {
                 left: steps.into(),
                 app: None,
                 seen: None,
+                alone: false,
                 at: None,
                 _watch: None,
             });
@@ -302,7 +305,8 @@ impl Coord {
         let Some(step) = c.left.pop_front() else {
             return;
         };
-        let alone = step.when != When::Next;
+        c.alone |= step.when != When::Next;
+        let alone = c.alone;
         if !self.route_quietly(&step.line, By::Chain { id, alone }, now) {
             self.chains.all.retain(|c| c.id != id);
             self.say(s(strings::CHAIN_BAD_LINE, &[("line", &step.line)]));

@@ -110,8 +110,8 @@ enum By {
     Agent(u32),
     /// The routine that is running.
     Routine,
-    /// A step of this line of joined commands. `alone`: it ran because its condition came true, when
-    /// the user may not be looking.
+    /// A step of this line of joined commands. `alone`: the line has waited for something, so the
+    /// user may not be looking.
     Chain { id: u32, alone: bool },
 }
 
