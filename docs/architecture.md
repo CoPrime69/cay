@@ -823,7 +823,8 @@ with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulk
 - **Resume.** Bytes collect in `<file>.part`, a run resumes it with `Range`, and a server that answers
   200 starts the file over. The whole file is hashed at the end, so a tampered part file fails too.
 - **Builds.** A build's zips unpack through the system's `tar` into a temporary folder, which must hold
-  `llama-server.exe`; its files are recorded in its marker, and only then does it take the build's name.
+  `llama-server.exe`; the Visual C++ runtime that ships beside `cay.exe` is copied in, its files are recorded
+  in its marker, and only then does it take the build's name.
   The zips are deleted then. `tar` refuses a `..` entry, strips a drive letter and, without the privilege,
   a link (checked on Windows 11's bsdtar 3.8.9), and its failure stops the swap.
 - **The merged router.** `Manifest::merged_router` is `None` until the fine-tuned file is built and
