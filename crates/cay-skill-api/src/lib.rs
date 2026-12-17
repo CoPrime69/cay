@@ -3,6 +3,7 @@
 pub mod args;
 pub mod card;
 pub mod class;
+pub mod files;
 pub mod ids;
 pub mod lock;
 pub mod manifest;

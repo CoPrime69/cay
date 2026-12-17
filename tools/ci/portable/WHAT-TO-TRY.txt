@@ -34,6 +34,7 @@ Files (use a folder you don't mind losing)
   make a folder called cay test
   open the cay test folder
   zip the cay test folder
+  find the latest pdf in downloads     or: the zip I downloaded on 2 November
   delete the cay test folder       shows the path and size, and waits for "yes"
   undo your last change
 
