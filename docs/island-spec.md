@@ -151,7 +151,7 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | Thinking | A final transcript, or Enter | Island with the shimmer and the transcript; after `hint_delay`, a one-word hint of the stage | The stop hotkey; Esc while the island has focus cancels the task before any step | A plan: Progress, Question or Confirm. A rule hit with no card: Progress at once |
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
-| Progress | A step runs | One line with the running step and "step 2 of 4"; with the pointer on it, a card: one line per step, a tick as each verifies, a spinner on the current one, lock waits named ("waiting: you're typing"), a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
+| Progress | A step runs | One line with the running step and "step 2 of 4"; with the pointer on it, a card: one line per step, a tick as each verifies, a spinner on the current one, what it waits for named ("waiting: you're typing") in place of the step count, a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
 | Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; Esc; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
 | Error | A step failed, a precondition failed, a platform refusal | Card: one plain sentence, at most one action, "Show details" expanding to the error code and the step | The action; Esc; a new command | `error_hide` with no pointer over it: Hidden; the chip stays "failed" until dismissed |
 
@@ -359,8 +359,7 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
   A single word too long for the chip breaks across its lines instead.
 - **Status chip.** Left of the task chips, only when something is off normal, on one line, as wide as
   its text: "GPU busy: slower mode" whenever the VRAM check picked a lower tier or a vision task
-  makes routed commands wait; "game mode", offering "this isn't a game" (which adds the process to
-  the deny-list); "no mic" when capture failed; "Chrome not connected" when a browser task needs a
+  makes routed commands wait; "game mode"; "no mic" when capture failed; "Chrome not connected" when a browser task needs a
   profile with no bridge; "update ready" after a staged update (clicking it restarts Cay to update).
   Hovering explains in one sentence; clicking any other status opens the relevant setting.
 - **Pending chip.** "{n} waiting on you": overdue items, a goal waiting on you, a memory to confirm.
@@ -582,7 +581,9 @@ Listening and Thinking show only as a `tray_dot` dot on the tray icon. Rule comm
 nothing. A routed command's result is queued as a card that appears when the game loses the foreground,
 and the Needs you cue plays once so you know a card waits. A confirm card is never shown over a game,
 so nothing is ever confirmed by a game's keystroke. In a borderless-window game the same applies if
-game detection says game; "this isn't a game" on the status chip fixes a false detection.
+game detection says game. After the island has gone away for a program, the tray menu has "{app} isn't a
+game" for it, which brings the island back at once and is remembered by the program's file name, as
+`not_games` in `settings.toml`. Settings, General lists those, each with "Remove".
 
 ## Copy
 
@@ -658,7 +659,6 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `status_gpu_tier2` | GPU busy |
 | `status_memory_limit` | memory limit: slower mode |
 | `status_game` | game mode |
-| `status_not_game` | this isn't a game |
 | `status_update` | update ready |
 | `remembered` | Remembered: {spoken} → {target} |
 | `restarted_after_crash` | Cay restarted after a crash. Nothing was sent or changed. Show the folder |
@@ -685,7 +685,6 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `page_changed_which` | The page changed; which one did you mean? |
 | `chip_queued` | queued |
 | `chip_queued_more` | +{n} queued |
-| `chip_waiting_typing` | waiting: you're typing |
 | `chip_waiting_chrome` | waiting for Chrome |
 | `chip_tap_to_send` | Tap the hotkey to send |
 | `error_stuck_task` | I stopped a stuck task. |
@@ -737,6 +736,12 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
 | `keep_display_title` | Keep this display? |
 | `keep_display_body` | It goes back by itself in {seconds} seconds. |
+| `waiting_typing` | waiting: you're typing |
+| `waiting_game` | waiting: game |
+| `waiting_task` | waiting for another task |
+| `tray_not_game` | {app} isn't a game |
+| `set_not_games` | Not games |
+| `set_not_games_detail` | Cay stays on screen while this has the whole screen. |
 | `tray_error` | Show the last error |
 | `tray_settings` | Settings |
 | `set_title` | Cay settings |

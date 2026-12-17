@@ -120,6 +120,8 @@ pub struct Wiring {
     pub stop: Chord,
     /// Part of the name of the microphone to use.
     pub mic: Option<String>,
+    /// Programs that are never taken for a game, by file name in lower case.
+    pub not_games: Vec<String>,
     /// The model path. Without it (no data folder), only rule commands run.
     pub models: Option<ModelSetup>,
     pub switches: Switches,
@@ -172,6 +174,8 @@ struct Running {
     target: Option<WindowId>,
     /// The sentence for a failed step.
     why: Option<UserText>,
+    /// The string for what it waits for.
+    waits: Option<&'static str>,
     /// What the worker said of that step, for "Show details".
     failed: Option<Failed>,
     /// What it needs the user to pick, and the plan line that asked.
@@ -394,7 +398,7 @@ impl Coord {
             routines: routines::Routines::new(w.data.as_deref()),
             chains: Chains::new(),
             icons: Icons::default(),
-            front: Front::default(),
+            front: Front::new(w.not_games.clone()),
             timings: w
                 .data
                 .as_deref()
@@ -726,6 +730,8 @@ impl Coord {
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
             UiCommand::SetSounds(sounds) => self.set_sounds(sounds),
+            UiCommand::NotAGame => self.not_a_game(now),
+            UiCommand::MayBeAGame(name) => self.may_be_a_game(&name),
             UiCommand::ShowLastError => {
                 if let Some((line, details)) = self.last_error.clone() {
                     self.tell(UiEvent::Details(details));
@@ -1712,6 +1718,7 @@ impl Coord {
                 target,
                 why: None,
                 failed: None,
+                waits: None,
                 choice: None,
                 unsure: None,
                 undo: Vec::new(),
@@ -1847,13 +1854,31 @@ impl Coord {
         }
     }
 
+    /// Says what a task waits for, or that it no longer does.
+    fn waits(&mut self, task: TaskId, why: Option<&'static str>) {
+        if let Some(t) = self.tasks.get_mut(&task)
+            && t.waits != why
+        {
+            t.waits = why;
+            self.tell(UiEvent::Waiting { task, why });
+        }
+    }
+
     fn on_state(&mut self, task: TaskId, state: TaskState, now: Instant) {
         if !matches!(
             state,
             TaskState::Done | TaskState::Failed { .. } | TaskState::Stopped
         ) {
-            return;
+            let why = match state {
+                TaskState::WaitingYou => Some(strings::WAITING_TYPING),
+                TaskState::WaitingGame => Some(strings::WAITING_GAME),
+                TaskState::WaitingLocks { .. } => Some(strings::WAITING_TASK),
+                // Every task is queued for a moment, so saying so would flash.
+                _ => None,
+            };
+            return self.waits(task, why);
         }
+        self.waits(task, None);
         let Some(mut t) = self.tasks.remove(&task) else {
             return;
         };

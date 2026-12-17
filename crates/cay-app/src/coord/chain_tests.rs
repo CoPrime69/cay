@@ -65,6 +65,7 @@ fn start() -> H {
             key,
         },
         mic: None,
+        not_games: Vec::new(),
         models: None,
     });
     f.launchers.state().titles.push(Title {
