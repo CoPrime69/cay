@@ -245,6 +245,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
         "Search",
         "Search or start new chat",
         "search mail",
+        "Find a book",
         "khoj",
         "यहां खोजें",
     ] {
@@ -253,6 +254,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
     for name in [
         "Message #research-team",
         "Message Search",
+        "Message Find my keys",
         "Reply to Khoj",
         "Researchers",
         "Type a message",

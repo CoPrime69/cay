@@ -113,6 +113,8 @@ struct Session {
     target: Option<step::Target>,
     /// The chat a send's latest look found.
     chat: Option<ChatRead>,
+    /// What the task has sent, and where: the app, the chat's name and the text's words.
+    sent: Vec<(String, String, String)>,
     /// How many times the text showed in the chat before the send.
     shown_before: usize,
     /// Whether the last step's read-back saw a change.
@@ -243,6 +245,7 @@ impl Screens {
         self.with(task, |s| {
             *s = Session {
                 wide,
+                sent: std::mem::take(&mut s.sent),
                 ..Session::default()
             };
         });
