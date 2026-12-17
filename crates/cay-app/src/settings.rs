@@ -12,6 +12,7 @@ use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
 use crate::donate::{self, Clip, ClipId, Ticked, Wish};
 use crate::island::{Switches, UiCommand};
 use crate::keys::Provider;
+use crate::prefs::Sounds;
 use crate::strings::{self as k, s};
 
 mod setup;
@@ -141,6 +142,8 @@ const WITHDRAW_SURE: ControlId = ControlId(56);
 const PLAY: ControlId = ControlId(57);
 const DELETE: ControlId = ControlId(58);
 const MORE: ControlId = ControlId(59);
+/// This plus a choice's place in `Sounds::EVERY`.
+const SOUNDS: u32 = 60;
 /// Each recording by its place, far past any number of microphones.
 const CLIP: u32 = 10_000;
 /// How many recordings show before "Show more".
@@ -301,6 +304,9 @@ impl Window {
                 self.clip = picked.filter(|p| self.clip.as_ref() != Some(p));
                 return Act::Redraw;
             }
+            ControlId(n @ SOUNDS..=62) => {
+                UiCommand::SetSounds(Sounds::EVERY[(n - SOUNDS) as usize])
+            }
             ControlId(MIC) => UiCommand::SetMic(None),
             ControlId(n) => {
                 let picked = n.checked_sub(MIC + 1);
@@ -399,6 +405,23 @@ impl Window {
             k::SET_PREVIEW_DETAIL,
             self.state.switches.preview,
         ));
+        page.blocks.push(Block::Section(s(k::SET_SOUNDS, &[])));
+        for (sounds, id) in Sounds::EVERY.into_iter().zip(SOUNDS..) {
+            let (title, detail) = match sounds {
+                Sounds::All => (k::SET_SOUNDS_ALL, k::SET_SOUNDS_ALL_DETAIL),
+                Sounds::Safety => (k::SET_SOUNDS_SAFETY, k::SET_SOUNDS_SAFETY_DETAIL),
+                Sounds::None => (k::SET_SOUNDS_NONE, k::SET_SOUNDS_NONE_DETAIL),
+            };
+            page.blocks.push(Block::Row(Row {
+                title: s(title, &[]),
+                detail: s(detail, &[]),
+                end: End::Pick {
+                    id: ControlId(id),
+                    on: self.state.switches.sounds == sounds,
+                },
+                ..Row::default()
+            }));
+        }
     }
 
     fn hotkeys(&self, page: &mut Page) {
@@ -986,6 +1009,26 @@ mod tests {
             press(&mut w, REMOVE_PLANNER),
             Act::Send(UiCommand::SetPlanner(None))
         );
+    }
+
+    #[test]
+    fn the_sounds_are_picked_by_their_row_and_the_one_in_use_is_marked() {
+        let mut w = window();
+        w.state.switches.sounds = Sounds::Safety;
+        go(&mut w, Group::General);
+        let page = w.page();
+        let on: Vec<_> = rows(&page)
+            .into_iter()
+            .filter(|r| matches!(r.end, End::Pick { on: true, .. }))
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(on, ["Only when Cay needs you or stops"]);
+        for (sounds, id) in Sounds::EVERY.into_iter().zip(SOUNDS..) {
+            assert_eq!(
+                press(&mut w, ControlId(id)),
+                Act::Send(UiCommand::SetSounds(sounds))
+            );
+        }
     }
 
     #[test]

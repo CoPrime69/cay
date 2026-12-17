@@ -72,6 +72,19 @@ work begun in the pause, the first step came 1521 ms after the last word at p50,
 3448 ms at worst, so the PC's own speech is still about half a second quicker. The whole set is 5 minutes
 of audio and cost about 2 cents.
 
+## Without a GPU
+
+Eight commands as WAV clips, on 17 December 2026, on the test laptop's CPU alone (6 threads): Srota, then the small
+router. The first step came 1.6 s to 3.5 s after the last word once the models were loaded. The first command after a load
+took 7.3 s with the router's prefix saved on disk. Without that it took 56 s, and before the read had a
+limit of its own it ended in "That took too long".
+
+| The small router's prefix, 2,311 tokens | Time |
+| --- | --- |
+| Read | 37 s |
+| Saved to disk, 141 MB | 0.13 s |
+| Put back | 0.07 s |
+
 ## Running them again
 
 The timing comes from an ignored test that runs the real models on WAV files you give it. The variables it

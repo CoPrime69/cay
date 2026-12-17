@@ -205,7 +205,7 @@ stateDiagram-v2
 | Progress | A step failed | | One sentence, optional action, "Show details" | Error |
 | Done | `done_hide` with no pointer; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
 | Done | Undo | Within `undo_window` | Undo as a step | Progress |
-| Error | `error_hide` with no pointer | | Hide; chip stays "failed" | Hidden |
+| Error | `error_hide` with no pointer and no focus | | Hide; chip stays "failed" | Hidden |
 | Any | A fullscreen game comes to the front | | Withhold the window; tray dot; cards queue; "needs you" cue once | Same state, withheld |
 | Any | Emergency stop hotkey | | Every task stops; "stop" cue | Hidden, or Done with "Stopped" if a card was showing |
 
@@ -221,6 +221,10 @@ confirm a card; they take focus only on a hotkey press or a click into them. A p
 question shows brings the island forward with focus, so a keyboard-only user can answer any card
 after one press; it also listens, so the answer can be spoken. A click on the Thinking island or on an
 Error card gives it focus without changing the state.
+
+Once a step has failed, the tray menu has "Show the last error", which shows its card again with focus, so its
+details can be reached with no mouse and after the card has gone. An Error card with focus doesn't hide; `error_hide`
+starts again when it loses it. The last error is kept in memory only, until the next one or until Cay closes.
 
 "Show details" is on an Error card only when a step failed. It opens to the step's number with its
 skill's summary, and the error code: fixed words and numbers, never a name, a path or anything the user
@@ -379,8 +383,8 @@ either direction.
 
 Five short cues, 16-bit PCM in the executable, played with `PlaySound` and `SND_ASYNC |
 SND_NODEFAULT` on the default device, never ducking others. Volume follows the system. A setting
-mutes them or keeps only the two safety cues, Stop and Needs you. Until Settings shows it, that setting is
-the line `sounds = "all"`, `"safety"` or `"none"` in `settings.toml`, read when Cay starts.
+mutes them or keeps only the two safety cues, Stop and Needs you. It is in Settings, under General, and is
+the line `sounds = "all"`, `"safety"` or `"none"` in `settings.toml`.
 
 | Cue | When | Sound |
 | --- | --- | --- |
@@ -476,7 +480,7 @@ One settings window (Ctrl+, or the tray), grouped, 880 × 600 with Windows' own 
 Windows' apps are. Every setting has a one-line description and its default. Settings are stored in
 `%LOCALAPPDATA%\Cay\settings.toml`; tokens stay in Credential Manager. Every change applies at once.
 
-**Built so far:** General (start with Windows, which first run offers switched on; Preview only, which ends when Cay closes);
+**Built so far:** General (start with Windows, which first run offers switched on; Preview only, which ends when Cay closes; sounds);
 Hotkeys, where a shortcut another app holds leaves the old one working; Voice (cloud speech with the OpenAI
 key, English only, microphone); Planner (who plans, and each company's key); Agents (let coding agents use Cay); Models (what is installed); About. The
 window lists only what works, so the rest of this table joins it as it is built.
@@ -733,6 +737,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
 | `keep_display_title` | Keep this display? |
 | `keep_display_body` | It goes back by itself in {seconds} seconds. |
+| `tray_error` | Show the last error |
 | `tray_settings` | Settings |
 | `set_title` | Cay settings |
 | `set_general` | General |
@@ -837,6 +842,13 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_language` | Language |
 | `set_english` | I speak only English to Cay |
 | `set_english_detail` | Fewer mistakes if you never mix in Hindi. Default: off |
+| `set_sounds` | Sounds |
+| `set_sounds_all` | All sounds |
+| `set_sounds_all_detail` | When Cay listens, has heard you, finishes, needs you or stops. Default |
+| `set_sounds_safety` | Only when Cay needs you or stops |
+| `set_sounds_safety_detail` | The rest stays quiet. |
+| `set_sounds_none` | No sounds |
+| `set_sounds_none_detail` | Cay only shows what it does, so a waiting question is easier to miss. |
 | `set_mic` | Microphone |
 | `set_mic_default` | Windows' default |
 | `set_mic_gone` | Not connected, so Cay can't hear you through it. |

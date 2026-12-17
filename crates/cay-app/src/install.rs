@@ -210,7 +210,7 @@ impl Manifest {
     }
 
     /// The text a build's marker file holds, so a changed pin counts as not installed.
-    fn build_marker(&self, build: Build) -> String {
+    pub(crate) fn build_marker(&self, build: Build) -> String {
         self.zips(build)
             .iter()
             .map(|z| z.sha256.as_str())

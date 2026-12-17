@@ -351,7 +351,10 @@ impl Pump {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+    use std::fs::File;
     use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use cay_platform::{Key, Mods};
@@ -368,8 +371,20 @@ mod tests {
         win: false,
     };
 
+    /// Waits until no other run of these tests has the chords, then keeps them until this process ends.
+    /// Windows gives a chord to one program at a time, and several checkouts may be tested at once.
+    fn my_turn() {
+        static TURN: OnceLock<File> = OnceLock::new();
+        TURN.get_or_init(|| {
+            let file = File::create(env::temp_dir().join("cay-hotkey-tests.lock")).unwrap();
+            file.lock().unwrap();
+            file
+        });
+    }
+
     /// Ctrl+Alt+Shift+F`n`: unused by other software, and never typed by these tests.
     fn chord(n: u8) -> Chord {
+        my_turn();
         Chord {
             mods: ALL_MODS,
             key: Key::F(n),
@@ -378,6 +393,7 @@ mod tests {
 
     /// Ctrl+Alt+F`n`, for tests that need more chords than [`chord`] leaves free.
     fn ctrl_alt(n: u8) -> Chord {
+        my_turn();
         Chord {
             mods: Mods {
                 shift: false,
@@ -416,6 +432,13 @@ mod tests {
         let mut msg = MSG::default();
         // SAFETY: `msg` is a valid out-pointer; the window belongs to this thread.
         unsafe { PeekMessageW(&mut msg, window, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 }
+    }
+
+    /// Whether no more ticks come. Stopping the timer leaves one that was already marked, so that one
+    /// is taken first.
+    fn stopped(window: HWND) -> bool {
+        ticked(window);
+        !ticked(window)
     }
 
     /// Posts what Windows posts when a chord goes down, without touching the keyboard.
@@ -481,7 +504,7 @@ mod tests {
         // The chord's keys are not down, so the poll sees the release and stops the timer.
         pump.poll();
         assert_eq!(events.try_iter().collect::<Vec<_>>(), [HotkeyEvent::Up(id)]);
-        assert!(!ticked(window), "the poll timer outlived the release");
+        assert!(stopped(window), "the poll timer outlived the release");
         pump.unregister(id);
         // SAFETY: the window belongs to this thread.
         unsafe { DestroyWindow(window) };
@@ -508,7 +531,7 @@ mod tests {
         assert!(ticked(window), "the poll stopped while a chord was down");
         pump.poll();
         assert_eq!(events.try_iter().collect::<Vec<_>>(), [HotkeyEvent::Up(b)]);
-        assert!(!ticked(window), "the poll timer outlived the release");
+        assert!(stopped(window), "the poll timer outlived the release");
         pump.unregister(b);
         // SAFETY: the window belongs to this thread.
         unsafe { DestroyWindow(window) };
