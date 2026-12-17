@@ -536,3 +536,34 @@ fn a_card_comes_back_from_behind_a_game_with_no_ring_and_no_key_answers_it_meanw
     assert_eq!(t.i.scene().focus, None);
     assert!(commands(&t.space()).is_empty(), "not armed yet");
 }
+
+// The tray's "Show the last error".
+
+#[test]
+fn the_last_error_comes_back_with_the_keyboard_and_stays_while_it_has_it() {
+    let mut t = T::new();
+    let out = t.input(IslandInput::Tray(TRAY_ERROR));
+    assert!(matches!(commands(&out)[..], [UiCommand::ShowLastError]));
+    assert!(!takes_focus(&failed(&mut t)), "never by itself");
+    assert!(takes_focus(&t.ev(UiEvent::FocusIsland)));
+    t.focus();
+    assert_eq!(t.i.next_wake(), None);
+    t.tick(ERROR_HIDE * 2);
+    assert!(!hides(&t.fired()));
+    assert_eq!(t.tab(), Some(CONTROL_DETAILS));
+    t.space();
+    assert_eq!(error_view(&t).0.len(), 2);
+    t.input(IslandInput::Focus {
+        focused: false,
+        held: Vec::new(),
+    });
+    assert_eq!(t.i.next_wake(), Some(t.now + ERROR_HIDE));
+    t.tick(ERROR_HIDE);
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn a_press_with_nothing_to_answer_takes_no_focus() {
+    let mut t = T::new();
+    assert!(!takes_focus(&t.ev(UiEvent::FocusIsland)));
+}
