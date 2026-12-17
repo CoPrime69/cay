@@ -102,3 +102,11 @@ TELL US
 If a step fails, its card has Show details. "Show the last error" in the tray brings it back.
 https://github.com/CoPrime69/cay/issues : what you typed or said, what you expected, what happened.
 Leave out anything private.
+
+DEBUG LOG
+Off by default. It writes what Cay heard, chose and did to a file, so a problem is easier to find.
+1. Open %LOCALAPPDATA%\Cay\settings.toml in Notepad and add this line at the very top:
+     debug_log = true
+2. Quit Cay from the tray icon and start it again. The log goes to %LOCALAPPDATA%\Cay\debug.
+It holds your own words, and can quote what was on your screen. It stays on this PC and Cay never
+sends it, so read it before you share it. Delete the line and restart Cay to turn it off.
