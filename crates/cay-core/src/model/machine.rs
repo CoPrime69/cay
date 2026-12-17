@@ -472,10 +472,11 @@ impl Machine {
         self.reconcile(true);
     }
 
-    /// Speech in CPU mode: English-only where a usable GPU is busy; on a PC without one, Srota
-    /// on the CPU when allowed.
+    /// Speech in CPU mode: English-only where a usable GPU is busy; on a PC without one, or without
+    /// Moonshine, Srota on the CPU when allowed.
     fn cpu_speech(&self) -> Speech {
-        if !self.gpu_usable && self.cfg.srota_on_cpu && self.installed.contains(&Component::Srota) {
+        let english = self.gpu_usable && self.installed.contains(&Component::Moonshine);
+        if !english && self.cfg.srota_on_cpu && self.installed.contains(&Component::Srota) {
             Speech::Srota(Placement::Cpu)
         } else {
             Speech::Moonshine
@@ -613,12 +614,14 @@ impl Machine {
                 })
             }
         };
+        // Without Moonshine the speech worker still runs, to write cloud speech's Hindi in Latin letters.
+        let english = self.installed.contains(&Component::Moonshine);
         let mut specs = match (life, router) {
             (Lifecycle::GameMode { pair }, _) if pair != PairState::Unloaded => {
                 let low = ProcPriority::BelowNormal;
                 vec![
                     spec(Child::SmallRouter, cpu, false, low),
-                    spec(Child::Stt, cpu, true, low),
+                    spec(Child::Stt, cpu, english, low),
                 ]
             }
             (_, None) => Vec::new(),
@@ -628,12 +631,15 @@ impl Machine {
                     spec(Child::Srota, on, false, normal),
                     spec(Child::Stt, cpu, false, normal),
                 ],
-                Speech::Moonshine => vec![router, spec(Child::Stt, cpu, true, normal)],
+                Speech::Moonshine => vec![router, spec(Child::Stt, cpu, english, normal)],
             },
         };
+        let stt = specs.iter().any(|s| s.kind == Child::Stt);
+        let srota = specs.iter().any(|s| s.kind == Child::Srota);
         let missing = specs
             .iter()
             .filter_map(ChildSpec::component)
+            .chain((stt && !srota).then_some(Component::Moonshine))
             .filter(|c| !self.installed.contains(c))
             .collect();
         specs.retain(|s| s.component().is_none_or(|c| self.installed.contains(&c)));

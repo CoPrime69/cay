@@ -535,13 +535,20 @@ impl World {
         all.any(|c| c.on && c.name == name)
     }
 
-    /// What every box called `name` holds, and what was sent from it.
+    /// What went out of every box called `name`.
+    pub fn sent(&self, name: &str) -> Vec<String> {
+        let s = self.lock();
+        let of_it = s.sent.iter().filter(|(n, _)| n == name);
+        of_it.map(|(_, t)| t.clone()).collect()
+    }
+
+    /// The same, with what every such box still holds.
     pub fn typed(&self, name: &str) -> Vec<String> {
+        let mut all = self.sent(name);
         let s = self.lock();
         let boxes = s.tabs.iter().flat_map(|t| &t.page.controls);
-        let held = boxes.filter(|c| c.name == name).map(|c| c.value.clone());
-        let sent = s.sent.iter().filter(|(n, _)| n == name);
-        held.chain(sent.map(|(_, t)| t.clone())).collect()
+        all.extend(boxes.filter(|c| c.name == name).map(|c| c.value.clone()));
+        all
     }
 
     fn elements(&self, window: WindowId) -> Option<Vec<Element>> {

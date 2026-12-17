@@ -96,6 +96,8 @@ struct Want {
     on: Vec<String>,
     /// A box, and a part of what was typed or sent in it.
     typed: Vec<[String; 2]>,
+    /// The same, once it has gone out with Enter or a button.
+    sent: Vec<[String; 2]>,
     copied: Option<String>,
     /// Parts of what Cay said, in any line or question. `a|b` takes either.
     said: Vec<String>,
@@ -352,6 +354,11 @@ impl App {
             let typed = w.typed(name);
             let fine = typed.iter().any(|t| has(t, part));
             must(fine, format!("{name} got {typed:?}, not {part}"));
+        }
+        for [name, part] in &want.sent {
+            let sent = w.sent(name);
+            let fine = sent.iter().any(|t| has(t, part));
+            must(fine, format!("{name} sent {sent:?}, not {part}"));
         }
         if let Some(part) = &want.copied {
             let now = w.f.clipboard.state().text.clone().unwrap_or_default();
