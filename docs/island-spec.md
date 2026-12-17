@@ -66,7 +66,8 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `question_park` | An unanswered question parks after (not here yet: a question folds after `send_fold`, as a send card does) | 20 s (est.) |
 | `send_fold` | A send card or a question folds to a chip after | 10 min (est.) |
 | `yes_expiry` | A "yes" card expires after | 10 min (est.) |
-| `done_hide` | Done hides after, with no pointer over it | 3 s (est.) |
+| `done_hide` | Done hides after, with no pointer over it; a long line stays 60 ms a character instead | 3 s (est.) |
+| `hover_hold` | A pointer over Done or Error keeps it this much longer, and no longer than that | 30 s (est.) |
 | `undo_window` | Undo stays available for | 30 s (est.) |
 | `error_hide` | Error hides after, with no pointer over it | 8 s (est.) |
 | `chip_done_fade` | A done chip fades after | 10 s (est.) |
@@ -152,7 +153,7 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
 | Progress | A step runs | One line with the running step and "step 2 of 4"; with the pointer on it, a card: one line per step, a tick as each verifies, a spinner on the current one, what it waits for named ("waiting: you're typing") in place of the step count, a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
-| Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; Esc; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
+| Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; a click on the card closes it, as Esc does with the cursor in it; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
 | Error | A step failed, a precondition failed, a platform refusal | Card: one plain sentence, at most one action, "Show details" expanding to the error code and the step | The action; Esc; a new command | `error_hide` with no pointer over it: Hidden; the chip stays "failed" until dismissed |
 
 ```mermaid
@@ -203,9 +204,9 @@ stateDiagram-v2
 | Confirm | `yes_expiry` | "Yes" card | The task ends with "not done" | Done |
 | Progress | Every step verified | | Tick; Undo if the class allows; "done" cue | Done |
 | Progress | A step failed | | One sentence, optional action, "Show details" | Error |
-| Done | `done_hide` with no pointer; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
+| Done | `done_hide` with no pointer, `hover_hold` more with one; a click; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
 | Done | Undo | Within `undo_window` | Undo as a step | Progress |
-| Error | `error_hide` with no pointer and no focus | | Hide; chip stays "failed" | Hidden |
+| Error | `error_hide` with no pointer and no focus, `hover_hold` more with a pointer | | Hide; chip stays "failed" | Hidden |
 | Any | A fullscreen game comes to the front | | Withhold the window; tray dot; cards queue; "needs you" cue once | Same state, withheld |
 | Any | Emergency stop hotkey | | Every task stops; "stop" cue | Hidden, or Done with "Stopped" if a card was showing |
 

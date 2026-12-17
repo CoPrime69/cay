@@ -32,6 +32,10 @@ pub const DONE_HIDE: Duration = Duration::from_secs(3);
 /// A longer line stays this much per character instead (est., about 200 words a minute).
 const READ_PER_CHAR: Duration = Duration::from_millis(60);
 
+/// A pointer over a finished card keeps it this much longer, from when it came up or the pointer last
+/// left. Not for good: one that only rests there isn't reading.
+pub const HOVER_HOLD: Duration = Duration::from_secs(30);
+
 fn done_hide(line: &str) -> Duration {
     DONE_HIDE.max(READ_PER_CHAR * line.chars().count() as u32)
 }
@@ -576,22 +580,23 @@ impl Island {
         if !matches!(self.open, Open::None) || !self.cards.is_empty() {
             return None;
         }
+        let undo_ends = match &self.base {
+            Base::Done { undo_until, .. } => *undo_until,
+            _ => None,
+        };
+        self.hides_at().into_iter().chain(undo_ends).min()
+    }
+
+    /// When a finished card goes by itself.
+    fn hides_at(&self) -> Option<Instant> {
+        let held = if self.pointer {
+            HOVER_HOLD
+        } else {
+            Duration::ZERO
+        };
         match &self.base {
-            Base::Done {
-                undo_until,
-                since,
-                line,
-                ..
-            } => {
-                let hide = (!self.pointer).then_some(*since + done_hide(line));
-                match (hide, undo_until) {
-                    (Some(h), Some(u)) => Some(h.min(*u)),
-                    (h, u) => h.or(*u),
-                }
-            }
-            Base::Error { since, .. } => {
-                (!self.pointer && !self.focused).then_some(*since + ERROR_HIDE)
-            }
+            Base::Done { since, line, .. } => Some(*since + done_hide(line) + held),
+            Base::Error { since, .. } if !self.focused => Some(*since + ERROR_HIDE + held),
             _ => None,
         }
     }
@@ -599,16 +604,9 @@ impl Island {
     /// The time from `next_wake` came, or something else woke the UI thread.
     pub fn on_wake(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
-        if matches!(self.open, Open::None) && self.cards.is_empty() && !self.pointer {
-            match &self.base {
-                Base::Done { since, line, .. } if now >= *since + done_hide(line) => {
-                    self.base = Base::Hidden;
-                }
-                Base::Error { since, .. } if !self.focused && now >= *since + ERROR_HIDE => {
-                    self.base = Base::Hidden;
-                }
-                _ => {}
-            }
+        let on_top = matches!(self.open, Open::None) && self.cards.is_empty();
+        if on_top && self.hides_at().is_some_and(|at| now >= at) {
+            self.base = Base::Hidden;
         }
         if let Base::Done { undo_until, .. } = &mut self.base
             && undo_until.is_some_and(|u| now >= u)
@@ -1210,6 +1208,8 @@ impl Island {
         } else if matches!(self.base, Base::Thinking { .. } | Base::Error { .. }) {
             self.click_focus = true;
             out.push(Effect::TakeFocus);
+        } else if matches!(self.base, Base::Done { .. }) {
+            self.base = Base::Hidden;
         } else if self.shows_folded() {
             out.push(Effect::Send(UiCommand::Unfold));
         }
@@ -1342,6 +1342,10 @@ impl Island {
         }
         let view = self.view();
         let visible = view != View::Empty && !self.withheld;
+        if !visible {
+            // Windows doesn't say that the pointer left a window that went away under it.
+            self.pointer = false;
+        }
         let wants_focus = self.wants_focus();
         let ringed = self.ringed(&view).filter(|_| wants_focus);
         let waiting = self.waiting();
