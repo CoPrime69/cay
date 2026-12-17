@@ -3,6 +3,7 @@
 //! screen, at a press and before a card: never on a timer.
 
 use std::cell::Cell;
+use std::path::Path;
 use std::time::Instant;
 
 use cay_core::exec::gate::ARM_DELAY;
@@ -12,6 +13,7 @@ use cay_skill_api::plan::PlanSource;
 
 use super::worker::Job;
 use super::{Coord, Running, UiEvent};
+use crate::prefs;
 
 #[derive(Default)]
 pub(super) struct Front {
@@ -22,6 +24,10 @@ pub(super) struct Front {
     back: Option<Instant>,
     /// The cue has said that something waits behind this game.
     cued: Cell<bool>,
+    /// The last program the island went away for: its file name and its process.
+    pub(super) last: Option<(String, u32)>,
+    /// What the user said is no game, by file name in lower case.
+    pub(super) not: Vec<String>,
 }
 
 /// Whether the island stays away: a game is in front and nothing else is on its screen. One in a window
@@ -37,13 +43,52 @@ fn can_answer(withheld: bool, back: Option<Instant>, at: Instant) -> bool {
 }
 
 impl Front {
+    pub(super) fn new(not: Vec<String>) -> Self {
+        Self {
+            not,
+            ..Self::default()
+        }
+    }
+
     /// Whether the cue is due for something that waits behind the game: once for each game in front.
     fn cue(&self, waits: bool) -> bool {
         self.withheld && waits && !self.cued.replace(true)
     }
 }
 
+/// What a program is known by here.
+pub(super) fn file_name(exe: &Path) -> String {
+    let name = exe.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 impl Coord {
+    /// The tray's "{app} isn't a game": from now on it is like any other program.
+    pub(super) fn not_a_game(&mut self, now: Instant) {
+        let Some((name, pid)) = self.front.last.take() else {
+            return;
+        };
+        self.show_tray();
+        self.front.not.push(name.to_lowercase());
+        self.game_over(pid, now);
+        self.keep_not_games();
+    }
+
+    /// Settings' "Remove": it may be a game again, from the next time it comes to the front.
+    pub(super) fn may_be_a_game(&mut self, name: &str) {
+        self.front.not.retain(|n| n != name);
+        self.keep_not_games();
+    }
+
+    fn keep_not_games(&mut self) {
+        let names = &self.front.not;
+        let trouble = self.keep(
+            prefs::NOT_GAMES,
+            (!names.is_empty()).then(|| names.clone().into()),
+        );
+        self.show_settings(trouble);
+    }
+
     /// This window is in front now. Cay's own never counts as a game.
     pub(super) fn now_in_front(&mut self, w: WindowId, now: Instant) {
         let game = if self.own_windows.contains(&w) {
@@ -87,6 +132,13 @@ impl Coord {
         self.front.cued.set(false);
         if on {
             self.clear_outlines();
+            let exe =
+                |(w, pid)| Some((file_name(&self.platform.windows.process(w).ok()?.exe), pid));
+            let last = self.front.game.and_then(exe);
+            if last.is_some() && last != self.front.last {
+                self.front.last = last;
+                self.show_tray();
+            }
             self.platform.tray.set_icon(TrayIcon::Dot);
         } else {
             self.front.back = Some(now);

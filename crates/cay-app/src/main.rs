@@ -106,6 +106,7 @@ fn main() -> std::process::ExitCode {
         hotkey: options.hotkey,
         stop: options.stop,
         mic: options.mic,
+        not_games: options.not_games,
         switches: options.switches,
         locked,
         data: layout.as_ref().map(|l| l.root.clone()),

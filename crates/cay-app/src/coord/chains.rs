@@ -23,6 +23,7 @@ use cay_skills::close::{self, Close};
 use cay_skills::{names, radio, windows};
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 
+use super::front::file_name;
 use super::models::ToModels;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
@@ -811,14 +812,17 @@ impl Coord {
                 self.say(s(strings::CHAIN_NOT_SEEN, &[("lines", &lines.join("; "))]));
             }
             Signal::Icon(about, icon) => self.icon_read(about, icon),
-            Signal::GameEnded(pid) => {
-                if self.chains.playing.remove(&pid) {
-                    self.to_models(ToModels::Game { pid, on: false });
-                    self.game_gone(pid, now);
-                    if self.chains.playing.is_empty() {
-                        self.sched_do(SchedCmd::GameEnded, now);
-                    }
-                }
+            Signal::GameEnded(pid) => self.game_over(pid, now),
+        }
+    }
+
+    /// This process is no game any more: it ended, or the user said it never was one.
+    pub(super) fn game_over(&mut self, pid: u32, now: Instant) {
+        if self.chains.playing.remove(&pid) {
+            self.to_models(ToModels::Game { pid, on: false });
+            self.game_gone(pid, now);
+            if self.chains.playing.is_empty() {
+                self.sched_do(SchedCmd::GameEnded, now);
             }
         }
     }
@@ -834,6 +838,9 @@ impl Coord {
             self.chains.folders = Some((now, folders));
         }
         let p = self.platform.windows.process(w).ok()?;
+        if self.front.not.contains(&file_name(&p.exe).to_lowercase()) {
+            return None;
+        }
         let known = self.chains.folders.iter().flat_map(|(_, f)| f);
         let is_game = known.into_iter().any(|f| inside(&p.exe, f))
             || self.platform.shell.notification_state() == Ok(NotifState::FullscreenD3d);

@@ -40,6 +40,8 @@ pub struct Options {
     pub planner: Option<Choice>,
     /// What the tray's switches start as.
     pub switches: Switches,
+    /// Programs that are never taken for a game, by file name in lower case; no flag sets it.
+    pub not_games: Vec<String>,
     /// Whether the first run was finished, if it ever began (`crate::prefs`); no flag sets it.
     pub setup_done: Option<bool>,
 }
@@ -61,6 +63,7 @@ impl Default for Options {
             data_dir: None,
             planner: None,
             switches: Switches::default(),
+            not_games: Vec::new(),
             setup_done: None,
         }
     }

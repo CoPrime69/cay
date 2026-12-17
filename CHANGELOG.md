@@ -67,6 +67,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Opening apps, windows, display, sound, Wi-Fi and Bluetooth can wait for an app to open or close, or for a time. Quitting Cay drops what is waiting.
 - Cay unloads its models while a game runs, so the game has the memory.
 - The island stays out of sight while a game has the whole screen. What needs you waits, with one soft sound, until you leave the game.
+  If Cay takes an app for a game by mistake, the tray menu has "isn't a game" for it.
+- A task that is paused says what it waits for, such as "waiting: you're typing".
 
 #### Windows and display
 
