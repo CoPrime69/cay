@@ -21,6 +21,26 @@ goes out; nothing here publishes by itself.
 
 Nothing is code-signed yet, so SmartScreen warns on the first run.
 
+## Launch risk: a browser may block the download
+
+On 17 December 2026 Chrome showed "Dangerous download blocked" for the zip of 0.1.0-rc.5, and had let
+0.1.0-rc.3 through the same day. Both were artifacts of the `package` workflow.
+
+- **What differed.** Both hold the same files, packed the same way, with the same dependencies. `cay.exe`,
+  `cay-stt.exe` and the notes were built anew, as in every build, and the sizes differ by under 2%, the notes
+  aside. Microsoft Defender found nothing in rc.5 (signatures of the same day), and the files match the run's
+  hashes.
+- **Why.** Not known: Chrome gives no reason. The likeliest one is that each unsigned build is a file nobody has
+  seen before, from no known publisher. If so, any release can be hit, and one that downloads well today says
+  little about the next.
+- **What may help.** Signing gives every build the same publisher, though signed files
+  [have been flagged too](https://groups.google.com/a/chromium.org/g/chromium-bugs/c/MYP3avobeLs). For a site
+  we own, Search Console lists such warnings under Security issues and takes a request for a review, which can
+  take days. [Google's page on blocked downloads](https://support.google.com/chrome/answer/6261569) is the one
+  to link for users.
+- **What not to do.** Don't tell users to turn off the browser's protection. Give the hashes, and say how to
+  compare them.
+
 ## Checklist for v0.1.0
 
 Before the version is set:
@@ -48,7 +68,8 @@ Cutting it:
 - [ ] Make a draft from those same files, then read it over:
       `gh release create v0.1.0 --draft --target <merged commit> --title "Cay 0.1.0" --notes-file <notes> <files>`
 - [ ] The maintainer publishes the draft.
-- [ ] Download the installer from the release page in a browser, compare its hash and install it.
+- [ ] Download the installer from the release page in Chrome and in Edge, compare its hash and install it. If
+      one blocks it, see the launch risk above before the website points there.
 - [ ] Point the website's download button at the release.
 
 If something is badly wrong after it is out, mark the release as a pre-release or delete its files, say so
