@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use cay_platform::Element;
 use cay_platform::fakes::Fakes;
+use cay_platform::{ElemState, Element};
 use cay_skill_api::plan::{Plan, PlanSource};
 
 use super::*;
@@ -483,6 +483,52 @@ fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
     let (_, s, _) = run("play this video", player(), &planner, &planner);
     s.with(|a| assert!(a.invoked.is_empty()));
     assert!(planner.asked()[2].contains("does not ask for full screen"));
+}
+
+#[test]
+fn a_video_made_full_screen_is_not_made_so_again() {
+    let mut app = links(&[]);
+    let button = element(K_EXTRA, "button", "Full screen (f)", (20, 100, 80, 20));
+    app.extra = vec![button];
+    app.invokable = vec![K_EXTRA];
+    let planner = Scripted::new(&[
+        "here",
+        "fullscreen on",
+        "wait",
+        "scroll down",
+        "fullscreen on",
+        "done \"It does\"",
+        "yes",
+    ]);
+    let (r, s, _) = run("play this video in full screen", app, &planner, &planner);
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert!(
+        planner.asked()[5].contains("full screen already"),
+        "{:?}",
+        planner.asked()
+    );
+    // The same when it was full screen before Cay came.
+    let mut app = links(&[]);
+    let mut on = element(K_EXTRA, "button", "Full screen (f)", (20, 100, 80, 20));
+    on.state = Some(ElemState::On);
+    app.extra = vec![on];
+    app.invokable = vec![K_EXTRA];
+    let planner = Scripted::new(&[
+        "here",
+        "fullscreen on",
+        "fullscreen on",
+        "done \"It does\"",
+        "yes",
+    ]);
+    let (r, s, _) = run("play this video in full screen", app, &planner, &planner);
+    s.with(|a| assert!(a.invoked.is_empty()));
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert!(
+        planner.asked()[3].contains("full screen already"),
+        "{:?}",
+        planner.asked()
+    );
 }
 
 #[test]

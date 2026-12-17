@@ -451,6 +451,17 @@ impl<'a> Planner<'a> {
                 if !asks_full_screen(self.goal) {
                     return Err("The goal does not ask for full screen.".into());
                 }
+                // The skill refuses when there is nothing to change, and too many of those end the goal.
+                let mut did = seen.did.iter().rev().map(|d| d.0.as_str());
+                let last = did.find(|d| !matches!(*d, "Waited" | "Scrolled"));
+                let full = |d: &str| {
+                    d.starts_with("Made it full screen") || d.contains("already full screen")
+                };
+                if *on && last.is_some_and(full) {
+                    return Err(
+                        "It is full screen already. If that was the goal, write done.".into(),
+                    );
+                }
                 Choice::Act(Action::FullScreen(*on))
             }
             Line::Wait | Line::Here => Choice::Act(Action::Wait),
