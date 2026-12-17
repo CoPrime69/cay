@@ -1088,6 +1088,77 @@ fn clicking_an_option_picks_it() {
 }
 
 #[test]
+fn chat_about_this_opens_a_line_to_type_the_answer_in() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    let View::Cards { cards, .. } = t.view() else {
+        panic!("cards");
+    };
+    let chat = cards[0].options[2].id;
+    t.tick(ARM);
+    let out = t.input(IslandInput::Control(chat));
+    assert!(commands(&out).is_empty());
+    assert!(out.iter().any(|e| matches!(e, Effect::TakeFocus)));
+    let hint =
+        |v: View| matches!(v, View::Cards { note: Some(n), .. } if n == "Type or say your answer");
+    assert!(hint(t.view()));
+    t.focus();
+    for c in ['2', 'n', 'd'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let sent = t.key(Key::Enter);
+    let [UiCommand::Line { text, to_cards, .. }] = &commands(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((text.as_str(), *to_cards), ("2nd", true));
+}
+
+#[test]
+fn the_number_of_chat_about_this_opens_the_line_too() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    t.focus();
+    t.tick(ARM);
+    for (c, typed) in [('3', ""), ('3', "3")] {
+        let out = t.input(IslandInput::Char { c, repeat: false });
+        assert!(commands(&out).is_empty());
+        let View::Cards { reply_line, .. } = t.view() else {
+            panic!("cards");
+        };
+        assert_eq!(reply_line.as_deref(), Some(typed));
+    }
+}
+
+#[test]
+fn a_question_with_no_options_takes_words_and_says_so() {
+    let mut t = T::new();
+    let now = t.now;
+    let mut c = card(1, CardKind::Question, Reply::Words(0), now);
+    c.body = CardBody::Options(Vec::new());
+    t.ev(UiEvent::Card(c));
+    let View::Cards { cards, note, .. } = t.view() else {
+        panic!("cards");
+    };
+    assert!(cards[0].question && cards[0].options.is_empty());
+    assert_eq!(note.as_deref(), Some("Type or say your answer"));
+    t.focus();
+    t.tick(ARM);
+    // No option has that number, so it begins the answer.
+    for c in ['5', 'p', 'm'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let View::Cards {
+        note, reply_line, ..
+    } = t.view()
+    else {
+        panic!("cards");
+    };
+    assert_eq!((note, reply_line.as_deref()), (None, Some("5pm")));
+}
+
+#[test]
 fn two_cards_show_their_numbers_and_enter_answers_neither() {
     let mut t = T::new();
     let now = t.now;
@@ -1901,7 +1972,7 @@ fn a_task_that_waits_says_for_what_in_place_of_its_step() {
 #[test]
 fn the_tray_names_what_the_island_went_away_for() {
     let has = |game| {
-        let menu = tray_menu(Switches::default(), false, game, 0);
+        let menu = tray_menu(Switches::default(), false, game, &[]);
         menu.into_iter().find(|i| i.id == TRAY_NOT_GAME)
     };
     assert!(has(None).is_none());
@@ -1911,7 +1982,7 @@ fn the_tray_names_what_the_island_went_away_for() {
 #[test]
 fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works() {
     let mut t = two_tasks();
-    t.ev(UiEvent::Folded(vec![TaskId(2)]));
+    t.ev(UiEvent::Folded(vec![(TaskId(2), CardKind::Send)]));
     let (title, others, _) = running(&t);
     assert_eq!(title, "Task 1");
     assert_eq!(others[0].note, "1 message waiting");
@@ -1937,8 +2008,18 @@ fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works(
         assert!(matches!(commands(&out)[..], [UiCommand::Unfold]));
         assert!(!takes_focus(&out));
     }
-    let menu = tray_menu(Switches::default(), true, None, 2);
-    assert_eq!(menu[0].label, "2 messages waiting");
+    for (kinds, label) in [
+        (&[CardKind::Send; 2][..], "2 messages waiting"),
+        (&[CardKind::Question], "1 question waiting"),
+        (&[CardKind::Question; 2], "2 questions waiting"),
+        (
+            &[CardKind::Send, CardKind::Question],
+            "2 things waiting for you",
+        ),
+    ] {
+        let menu = tray_menu(Switches::default(), true, None, kinds);
+        assert_eq!(menu[0].label, label);
+    }
     t.ev(UiEvent::Folded(Vec::new()));
     assert!(matches!(t.view(), View::Progress { .. }));
 }

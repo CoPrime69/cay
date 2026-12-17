@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
-use cay_skill_api::plan::{Plan, PlanLine};
+use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
 use cay_skill_api::{trail, web};
@@ -41,6 +41,8 @@ const MAX_TEXT: usize = 6000;
 /// How much of an address with its profile, or of why a step failed, the planner is told: cut short, it
 /// can't tell which profile a page is in.
 const NOTE_CHARS: usize = 200;
+/// How many questions a planner may ask with no step between them.
+const ROUNDS: u32 = 2;
 /// How many of a planner's steps may fail in a row before its goal ends.
 const MISSES: u32 = 3;
 
@@ -98,8 +100,13 @@ pub enum Choice {
     Finished(UserText),
     /// The goal is these commands, for Cay to run in order. Only ever an opening.
     Hand(Vec<UserText>),
-    /// It isn't sure, and says why.
+    /// It can't go on, and says why.
     Ask(UserText),
+    /// Only the user can say. With answers to pick from, the likeliest first; their own words do too.
+    Question {
+        question: UserText,
+        options: Vec<UserText>,
+    },
 }
 
 /// Picks the next step. The router path fills this with the model; tests script it. It runs with no
@@ -111,6 +118,9 @@ pub trait StepChooser {
     fn opening(&mut self) -> Option<Choice> {
         None
     }
+
+    /// What the user said to its question.
+    fn answered(&mut self, _answer: &UserText) {}
 
     /// The step it chose last did not happen.
     fn missed(&mut self) {}
@@ -160,7 +170,9 @@ impl Executor<'_> {
                 .elapsed()
                 .saturating_sub(self.waited.get() - waited_before)
         };
-        let far_enough = || End::Asked(UserText("I got this far. Keep going?".into()));
+        let far_enough = || End::Asked(UserText("I got this far, then stopped.".into()));
+        // How many questions in a row, with no step between them.
+        let mut rounds = 0;
         // An "open" moves the task to the window that comes up.
         let mut target = run.target;
         let wide = chooser.wide();
@@ -198,6 +210,7 @@ impl Executor<'_> {
                         Err(stop) => break end_of(stop),
                     }
                     steps += 1;
+                    rounds = 0;
                     still = 0;
                     screens.moved(run.id, wide);
                     let name = clean_to(&name.0, NOTE_CHARS);
@@ -211,6 +224,28 @@ impl Executor<'_> {
                     continue;
                 }
                 Some(Choice::Ask(why)) => break End::Asked(why),
+                Some(Choice::Question { question, options }) => {
+                    if rounds == ROUNDS {
+                        break End::Asked(UserText("I'll leave this one with you.".into()));
+                    }
+                    rounds += 1;
+                    let answer = match self.ask_user(run, &question, &options) {
+                        Ok(Some(answer)) => answer,
+                        Ok(None) | Err(_) => break End::Quiet,
+                    };
+                    prov.answered(&answer);
+                    chooser.answered(&answer);
+                    steps += 1;
+                    did.push(UserText(format!(
+                        "Asked the user: {} Their answer: {}",
+                        clean_to(&question.0, NOTE_CHARS),
+                        clean_to(&answer.0, NOTE_CHARS)
+                    )));
+                    // They may have used the window meanwhile.
+                    screens.moved(run.id, wide);
+                    still = 0;
+                    continue;
+                }
                 Some(Choice::Hand(commands)) => {
                     self.send(TaskEvent::Commands {
                         task: run.id,
@@ -271,8 +306,8 @@ impl Executor<'_> {
                 Choice::Ask(why) => break End::Asked(why),
                 // A chooser that used up the time does not get to act on what it read back then.
                 Choice::Act(_) if over_limit(steps, spent()) => break far_enough(),
-                Choice::Act(open @ Action::Open(..)) => {
-                    opening = Some(Choice::Act(open));
+                next @ (Choice::Act(Action::Open(..)) | Choice::Question { .. }) => {
+                    opening = Some(next);
                     continue;
                 }
                 Choice::Act(Action::Wait) => {
@@ -335,6 +370,7 @@ impl Executor<'_> {
                 Err(stop) => break end_of(stop),
             }
             steps += 1;
+            rounds = 0;
             missed = 0;
             did.push(UserText(summary(&action, &read)));
             if own {
@@ -402,7 +438,7 @@ impl Executor<'_> {
             // One the user never said is the planner's guess, such as "Paint" for "Painter".
             if no_app
                 && let Some(ArgValue::Text(name)) = line.args.0.get("app").map(Arg::value)
-                && !said(run.plan, name)
+                && !prov.said(name)
             {
                 let why = "no app has that name. Use the name in the goal, or a website's address";
                 return Err(Stop::Failed(UserText(why.into()), "precondition".into()));
@@ -419,16 +455,6 @@ impl Executor<'_> {
         self.run_line(run, prov, i, &step, &[])?;
         Ok((self.platform.windows.foreground(), no_app))
     }
-}
-
-/// Whether the user's own words hold every word of `name`.
-fn said(plan: &Plan, name: &str) -> bool {
-    let word = |w: &str| {
-        w.trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase()
-    };
-    name.split_whitespace()
-        .all(|n| plan.transcript.words.iter().any(|w| word(&w.w) == word(n)))
 }
 
 /// The same task, working in `target`.

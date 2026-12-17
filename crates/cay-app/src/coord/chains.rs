@@ -36,8 +36,6 @@ const OPENS: Duration = Duration::from_secs(5 * 60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Some apps hand over to another process of theirs: gone means gone for this long (est.).
 const GONE_FOR: Duration = Duration::from_secs(8);
-/// How long a question waits for an answer.
-const ASKS_FOR: Duration = Duration::from_secs(120);
 /// How old the list of game folders may be when a window comes to the front.
 const FOLDERS_KEPT: Duration = Duration::from_secs(10 * 60);
 const APP_LAUNCH: &str = "app.launch";
@@ -732,6 +730,11 @@ impl Coord {
     fn ask(&mut self, title: String, options: Vec<ChoiceOption>, then: Then, now: Instant) {
         if let Some(old) = self.chains.asking.take() {
             self.cards.retain(|c| c.id != old.card);
+            self.later.retain(|c| c.id != old.card);
+            if self.folded.iter().any(|c| c.id == old.card) {
+                self.folded.retain(|c| c.id != old.card);
+                self.say_folded();
+            }
             self.tell(UiEvent::CardGone(old.card));
             self.not_answered(old.then, now);
         }
@@ -747,7 +750,7 @@ impl Coord {
             number: None,
             armed_at: now,
             target_fingerprint: Fingerprint::None,
-            expires: Some(now + ASKS_FOR),
+            expires: None,
         };
         self.chains.asking = Some(Asking {
             card: id,

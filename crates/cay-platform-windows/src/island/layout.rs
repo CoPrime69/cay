@@ -338,8 +338,7 @@ impl Column<'_> {
             self.push(x, TITLE_LINE, TITLE_LINE, Kind::Number(n));
             x += TITLE_LINE + BUTTON_GAP;
         }
-        // A question is not about an app, so it has no tile.
-        if card.options.is_empty() {
+        if !card.question && card.options.is_empty() {
             self.y = top + (TITLE_LINE - TILE) / 2.0;
             self.push(x, TILE, TILE, Kind::Icon(card.icon.clone()));
             x += TILE + BUTTON_GAP;
