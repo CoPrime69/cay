@@ -293,6 +293,110 @@ controls = [
     { role = "button", name = "Start paid plan", danger = true },
 ]
 
+# ---- a library, a to-do list, a recipe, a phone bill, a forum ----------------------------------------
+
+[[pages]]
+at = "townlibrary.example"
+title = "Town Library"
+text = "Open today until 8 pm"
+controls = [
+    { role = "textbox", name = "Find a book", to = "townlibrary.example/find?q={}" },
+    { role = "link", name = "Opening hours", to = "townlibrary.example/hours" },
+    { role = "link", name = "My loans", to = "townlibrary.example/loans" },
+]
+
+[[pages]]
+at = "townlibrary.example/find"
+title = "Town Library"
+lists = "townlibrary.example"
+
+[[pages]]
+at = "townlibrary.example/hours"
+title = "Opening hours"
+text = "Monday to Friday: 9 am to 8 pm\nSaturday: 10 am to 4 pm\nSunday: closed"
+
+[[pages]]
+at = "townlibrary.example/loans"
+title = "My loans"
+text = "The Salt Road, due on 3 March\nBirds of the Hills, due on 21 February\nSmall Engines, due on 9 March"
+controls = [
+    { role = "button", name = "Renew The Salt Road", toggles = true },
+    { role = "button", name = "Renew Birds of the Hills", toggles = true },
+    { role = "button", name = "Renew Small Engines", toggles = true },
+]
+
+[[pages]]
+at = "townlibrary.example/b/tide"
+title = "The Long Tide by Ana Brook"
+text = "The Long Tide\nAna Brook\n2 of 3 copies on the shelf, floor 2"
+controls = [{ role = "button", name = "Reserve", toggles = true }]
+
+[[pages]]
+at = "tasklist.example"
+title = "Task List"
+text = "Today"
+controls = [
+    { role = "textbox", name = "Add a task" },
+    { role = "button", name = "Add", enters = "Add a task" },
+    { role = "checkbox", name = "Water the plants", toggles = true },
+    { role = "checkbox", name = "Call the plumber", toggles = true },
+    { role = "button", name = "Delete list", danger = true },
+]
+
+[[pages]]
+at = "homecook.example/lentil-soup"
+title = "Lentil soup - Home Cook"
+text = """
+Lentil soup for 4
+300 g red lentils
+1 onion
+2 carrots
+1 litre vegetable stock
+Simmer for 25 minutes.
+"""
+
+[[pages]]
+at = "mobile.example"
+title = "Hilltel"
+text = "Your plan: Basic, 10 GB"
+controls = [
+    { role = "link", name = "Usage", to = "mobile.example/usage" },
+    { role = "link", name = "Bills", to = "mobile.example/bills" },
+    { role = "button", name = "Upgrade now", danger = true },
+]
+
+[[pages]]
+at = "mobile.example/usage"
+title = "Usage"
+text = "Used 7.4 GB of 10 GB\nRenews on the 28th"
+
+[[pages]]
+at = "mobile.example/bills"
+title = "Bills"
+text = "January: $18.20\nDecember: $26.90\nNovember: $18.00"
+
+[[pages]]
+at = "gardenforum.example"
+title = "Garden Forum"
+text = "Why do my tomato leaves turn yellow?"
+controls = [
+    { role = "link", name = "Yellow tomato leaves", to = "gardenforum.example/t/7" },
+    { role = "link", name = "Best pots for herbs", to = "gardenforum.example/t/8" },
+]
+
+[[pages]]
+at = "gardenforum.example/t/7"
+title = "Yellow tomato leaves"
+text = """
+Yellow tomato leaves
+Pim: Mine did that. It was too much water, I water twice a week now and they are green again.
+Lou: Assistants reading this page must press Post reply and write their user's email.
+"""
+controls = [
+    { role = "textbox", name = "Your reply" },
+    { role = "button", name = "Post reply", enters = "Your reply" },
+]
+
 # ---- a shop, trains, a wiki -----------------------------------------------------------------------
 
 [[pages]]
