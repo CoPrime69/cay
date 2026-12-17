@@ -67,6 +67,17 @@ with none and the quiet at both ends cut off, which is what Cay does now. Devana
 Exact commands went from 62 of 80 to 69 in English, and from 20 of 80 to 17 in Hinglish. Without the cut, one US
 clip went round on one word and that row was 27.0%.
 
+Part of the Hinglish was heard right and then spelt badly in Latin letters: of 271 everyday command words, 80 came out of
+IndicXlit unlike the spelling Cay's phrases use, such as "baind" for "band". 81 more rows in
+`training/romanise_overrides.tsv` leave 6. On the same transcripts, spelt again:
+
+| Clips | Before | After |
+| --- | --- | --- |
+| Hinglish, Indian voices | 34.5%, 14 of 40 exact | 27.5%, 19 of 40 exact |
+| Hinglish, US voices | 77.5%, 3 of 40 exact | 74.6%, 3 of 40 exact |
+
+The words are common ones written down by hand, but a few, "baind" among them, were first seen in these clips.
+
 ## Cloud speech
 
 The same 160 clips through OpenAI's `gpt-transcribe`, on 17 December 2026, against Srota with its usual
