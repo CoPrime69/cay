@@ -517,10 +517,10 @@ impl cay_core::planner::Mind for Told {
 }
 
 #[test]
-fn a_planner_is_told_what_was_opened_while_a_goal_was_being_said() {
+fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     let mut h = start();
     let mind = Told::default();
-    let says = ["here", "ask \"which one?\""];
+    let says = ["open \"painter\"", "here", "ask \"which one?\""];
     mind.0.lock().unwrap().0.extend(says);
     h.c.planner = Some(crate::planner::Picked {
         choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
@@ -529,9 +529,13 @@ fn a_planner_is_told_what_was_opened_while_a_goal_was_being_said() {
             checker: Box::new(mind.clone()),
         }),
     });
-    h.hears("open painter and make", 0);
-    h.hears("open painter and draw", 0);
-    h.hears("open painter and play", 0);
+    // A command Cay knows by itself stays here.
+    h.hears("turn the volume up", 0);
+    h.hears("turn the volume up now", 0);
+    assert!(mind.0.lock().unwrap().1.is_empty());
+    h.hears("make my painter", 0);
+    h.hears("make my painter drawing", 0);
+    h.hears("make my painter drawing look", 0);
     h.until("launch", |h| h.launches("Painter") == 1);
     h.opens(4, r"C:\Apps\Painter.exe", 14);
     let mut a11y = h.f.a11y.state();
@@ -540,11 +544,13 @@ fn a_planner_is_told_what_was_opened_while_a_goal_was_being_said() {
         .insert(WindowId(14), cay_platform::Integrity::Medium);
     drop(a11y);
     h.c.on_window(WindowEvent::FocusChanged(WindowId(14)), h.now);
-    h.ends("Open painter and play with my old drawing");
+    h.ends("Make my painter drawing look old");
     h.until("question", |h| h.told("which one?"));
     let asked = mind.0.lock().unwrap().1.clone();
-    assert_eq!(asked.len(), 2, "{asked:?}");
-    for later in &asked {
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[0], "Goal: make my painter drawing");
+    assert!(asked[1].contains("look old"), "{asked:?}");
+    for later in &asked[1..] {
         let done = "already did this much of it: open painter";
         assert!(later.contains(done), "{later}");
     }
