@@ -1359,7 +1359,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
-  also holds the first 3,000 characters (est.) of each of the last two windows left, so a fact read in one can be used in the next. The same text
+  also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
   is not typed twice in a row into a box, and nothing is sent from an empty message box.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.

@@ -49,7 +49,7 @@ const MAX_PLACES: usize = 6;
 /// How much text it keeps from one window to use in another, in characters (est.).
 const MAX_KEPT: usize = 12_000;
 /// The windows it still knows the text of after leaving them, and how much of each.
-const MAX_LEFT: usize = 2;
+const MAX_LEFT: usize = 6;
 const LEFT_CHARS: usize = 3_000;
 /// Why a second "send" is refused.
 const SENT: &str = "The message box is empty: what you typed there has been sent. If that was the goal, write done.";

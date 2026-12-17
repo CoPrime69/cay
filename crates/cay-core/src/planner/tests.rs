@@ -499,6 +499,15 @@ fn what_the_last_windows_said_stays_known() {
     // Cay would refuse this press and end the goal, so the planner hears of it first.
     assert!(matches!(p.choose(&seen("Note", "Empty")), Choice::Ask(_)));
     assert!(mind.asked()[5].contains("never presses"));
+    // Two sites of a few pages each still fit, and no more than six windows are kept.
+    for title in ["Trains", "Times", "Chat"] {
+        p.look(&seen(title, "Words"));
+    }
+    let now = |p: &Planner| p.context(&seen("Chat", "Words"));
+    assert!(now(&p).contains("the window Shop said"));
+    p.look(&seen("Other", "Words"));
+    p.look(&seen("Last", "Words"));
+    assert!(!now(&p).contains("the window Shop said"));
 }
 
 #[test]
