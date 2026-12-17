@@ -5,10 +5,11 @@
 //! unless the user turns it on.
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
@@ -134,6 +135,7 @@ impl Minds {
                     exe: program(),
                     model: model.clone(),
                     folder: folder.clone(),
+                    spare: Mutex::new(None),
                 }),
             }
         };
@@ -361,12 +363,14 @@ fn said(why: Refused, who: &str, model: &str) -> UserText {
     UserText(s(key, &[("who", who)]))
 }
 
-/// The command-line program the user is signed in to, run once for each question with no tools, no
+/// The command-line program the user is signed in to, a new one for each question, with no tools, no
 /// settings and no saved session, so all it can do is answer.
 struct Program {
     exe: Option<PathBuf>,
     model: String,
     folder: Option<PathBuf>,
+    /// Started ahead of the next question of a goal.
+    spare: Mutex<Option<Session>>,
 }
 
 /// The program itself, not the script beside it: a script can't take a line break in an argument.
@@ -388,7 +392,13 @@ impl Program {
         c.args(["-p", "--model", &self.model, "--effort", "low"])
             .args(["--tools", "", "--strict-mcp-config"])
             .args(["--setting-sources", "", "--disable-slash-commands"])
-            .args(["--no-session-persistence", "--output-format", "json"])
+            .args(["--no-session-persistence", "--verbose"])
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ])
             .args(["--system-prompt", system])
             // The sign-in is what the user picked, not a key some other program left here.
             .env_remove("ANTHROPIC_API_KEY")
@@ -415,62 +425,112 @@ impl Program {
         c
     }
 
-    fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
+    fn start(&self, system: &str) -> Result<Session, Refused> {
         let exe = self.exe.as_deref().ok_or(Refused::NoKey)?;
         let mut child = self
-            .command(exe, ask.system)
+            .command(exe, system)
             .spawn()
             .map_err(|_| Refused::NoKey)?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        // Each on its own thread, so neither pipe can fill up and hold the other.
-        let question = ask.user.to_owned();
-        let asking = spawn(move || stdin.map(|mut i| i.write_all(question.as_bytes())));
-        let reading = spawn(move || {
-            let mut out = Vec::new();
-            let _ = stdout.map(|o| o.take(MAX_REPLY).read_to_end(&mut out));
-            out
-        });
-        let ended = wait(&mut child, cancel);
-        let _ = asking.join();
-        let out = reading.join().unwrap_or_default();
-        if !ended {
-            return Err(Refused::Unreachable);
-        }
-        let answer: Value = serde_json::from_slice(&out).map_err(|_| Refused::Unreachable)?;
-        let text = answer["result"].as_str().unwrap_or_default();
-        if answer["stop_reason"] == "refusal" {
-            return Err(Refused::Declined);
-        }
-        if answer["is_error"] != false {
-            return Err(match answer["api_error_status"].as_u64() {
-                Some(429 | 529) => Refused::Busy,
-                Some(404) => Refused::Model,
-                Some(500..) => Refused::Unreachable,
-                Some(_) => Refused::Key,
-                None if text.contains("limit") && !text.contains("login") => Refused::Busy,
-                None => Refused::Key,
+        let stdin = child.stdin.take();
+        let (said, lines) = channel();
+        if let Some(out) = child.stdout.take() {
+            spawn(move || {
+                let mut out = BufReader::new(out.take(MAX_REPLY));
+                let mut line = Vec::new();
+                while matches!(out.read_until(b'\n', &mut line), Ok(1..)) {
+                    let event = serde_json::from_slice::<Value>(&line).ok();
+                    line.clear();
+                    let result = event.filter(|e| e["type"] == "result");
+                    if result.is_some_and(|r| said.send(r).is_err()) {
+                        break;
+                    }
+                }
             });
         }
-        Ok(text.to_owned())
+        Ok(Session {
+            system: system.to_owned(),
+            child,
+            stdin,
+            lines,
+        })
+    }
+
+    fn spare(&self) -> MutexGuard<'_, Option<Session>> {
+        self.spare.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
+        let spare = self.spare().take_if(|s| s.system == ask.system);
+        // One that waited may have ended by itself; then a new one is asked.
+        if let Some(Ok(answer)) = spare.map(|s| s.ask(ask, cancel)) {
+            return read(&answer);
+        }
+        if cancel.is_cancelled() {
+            return Err(Refused::Unreachable);
+        }
+        read(&self.start(ask.system)?.ask(ask, cancel)?)
     }
 }
 
-/// Waits for the child to end. One that takes too long, or whose task was stopped, is ended here.
-fn wait(child: &mut Child, cancel: &CancelToken) -> bool {
-    let until = Instant::now() + LIMIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) if !cancel.is_cancelled() && Instant::now() < until => {
-                sleep(Duration::from_millis(20));
+/// The program, started and waiting for its one question. Starting takes it longer than answering.
+struct Session {
+    system: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Value>,
+}
+
+impl Session {
+    /// One that takes too long, or whose task was stopped, is ended.
+    fn ask(mut self, ask: &Ask, cancel: &CancelToken) -> Result<Value, Refused> {
+        let message = json!({"role": "user", "content": ask.user});
+        let question = format!("{}\n", json!({"type": "user", "message": message}));
+        let mut stdin = self.stdin.take().ok_or(Refused::Unreachable)?;
+        // On its own thread, so a full pipe can't hold up a stop. It stays open until the answer.
+        let (done, open) = channel::<()>();
+        spawn(move || {
+            let _ = stdin.write_all(question.as_bytes());
+            let _ = stdin.flush();
+            let _ = open.recv();
+        });
+        let until = Instant::now() + LIMIT;
+        let answer = loop {
+            match self.lines.recv_timeout(Duration::from_millis(20)) {
+                Ok(v) => break Ok(v),
+                Err(RecvTimeoutError::Timeout)
+                    if !cancel.is_cancelled() && Instant::now() < until => {}
+                Err(_) => break Err(Refused::Unreachable),
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
+        };
+        drop(done);
+        answer
     }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The text of the program's last event.
+fn read(answer: &Value) -> Result<String, Refused> {
+    let text = answer["result"].as_str().unwrap_or_default();
+    if answer["stop_reason"] == "refusal" {
+        return Err(Refused::Declined);
+    }
+    if answer["is_error"] != false {
+        return Err(match answer["api_error_status"].as_u64() {
+            Some(429 | 529) => Refused::Busy,
+            Some(404) => Refused::Model,
+            Some(500..) => Refused::Unreachable,
+            Some(_) => Refused::Key,
+            None if text.contains("limit") && !text.contains("login") => Refused::Busy,
+            None => Refused::Key,
+        });
+    }
+    Ok(text.to_owned())
 }
 
 impl Mind for Program {
@@ -483,11 +543,21 @@ impl Mind for Program {
             }
         })
     }
+
+    fn ready(&self, system: &str) {
+        let mut spare = self.spare();
+        if spare.as_ref().is_none_or(|s| s.system != system) {
+            *spare = self.start(system).ok();
+        }
+    }
+
+    fn rest(&self) {
+        self.spare().take();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     use cay_platform::fakes;
@@ -656,12 +726,29 @@ mod tests {
     }
 
     #[test]
+    fn what_the_program_says_is_wrong_is_told_apart() {
+        let said = |v: Value| read(&v);
+        let fine = json!({"result": "click 1", "is_error": false, "stop_reason": "end_turn"});
+        assert_eq!(said(fine), Ok("click 1".into()));
+        let status = |n: u16| json!({"is_error": true, "api_error_status": n});
+        assert_eq!(said(status(529)), Err(Refused::Busy));
+        assert_eq!(said(status(404)), Err(Refused::Model));
+        assert_eq!(said(status(401)), Err(Refused::Key));
+        let limit = json!({"is_error": true, "result": "You've hit your limit"});
+        assert_eq!(said(limit), Err(Refused::Busy));
+        let refusal = json!({"is_error": false, "stop_reason": "refusal"});
+        assert_eq!(said(refusal), Err(Refused::Declined));
+    }
+
+    #[test]
     fn a_missing_program_says_so() {
         let p = Program {
             exe: None,
             model: "m".into(),
             folder: None,
+            spare: Mutex::new(None),
         };
+        p.ready("plan");
         let why = p.ask(&ASK, &CancelToken::new()).unwrap_err().0;
         assert_eq!(why, s(strings::PLANNER_NO_PROGRAM, &[]));
     }

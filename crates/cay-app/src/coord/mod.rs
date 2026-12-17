@@ -1121,6 +1121,8 @@ impl Coord {
             TaskEvent::Told { task, line } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.said.push(line.0);
+                    // It looked at the window to say so, which says more than a step's own check.
+                    t.unsure = None;
                 }
             }
             TaskEvent::Commands { task, commands } => {
@@ -2008,7 +2010,7 @@ impl Coord {
                         t.said.push(s(strings::DONE_GENERIC, &[]));
                     }
                     t.said.extend(learned);
-                    t.said.join(". ")
+                    sentences(&t.said)
                 } else {
                     s(strings::PREVIEWED, &[("steps", &t.would.join("; "))])
                 };
@@ -2165,6 +2167,19 @@ fn goal(text: &str) -> Plan {
         list_version: None,
         wants_draft: false,
     }
+}
+
+/// What each step said, as sentences of one line.
+fn sentences(said: &[String]) -> String {
+    let mut out = String::new();
+    for line in said.iter().map(|l| l.trim()) {
+        if !out.is_empty() {
+            let ended = out.ends_with(['.', '!', '?', '…', '।']);
+            out.push_str(if ended { " " } else { ". " });
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 fn transcript(text: &str) -> Transcript {

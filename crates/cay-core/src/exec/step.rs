@@ -24,7 +24,7 @@ use cay_skill_api::text::UserText;
 use super::composite::{Step, expand_plan, output_field};
 use super::gate::{Gate, gate_for};
 use super::{StepContext, StepPlan, TaskProvenance};
-use crate::classifier::classify;
+use crate::classifier::{classify, classify_in_goal};
 use crate::sched::SchedCmd;
 use crate::skills::SkillRegistry;
 
@@ -852,10 +852,15 @@ fn judge(
     preview: &Preview,
     fingerprint: Fingerprint,
 ) -> Result<Gate, Stop> {
+    let class = if prov.is_goal() {
+        classify_in_goal
+    } else {
+        classify
+    };
     let classified = precheck
         .looked_at
         .as_ref()
-        .map(|l| classify(&l.element, l.form.as_ref()));
+        .map(|l| class(&l.element, l.form.as_ref()));
     let step = StepPlan::new(m, args.clone(), classified, false);
     let sc = StepContext {
         task: run.id,

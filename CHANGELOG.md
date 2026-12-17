@@ -45,6 +45,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
   on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words, the first of them while you are still speaking, and what the window shows, but never a window with a password box
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
+  It searches, clicks and types on the way without asking, and still waits for "send it" before a send and "yes" before a delete or a post.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.
