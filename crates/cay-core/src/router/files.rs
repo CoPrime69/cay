@@ -13,6 +13,7 @@ use cay_skill_api::ids::SkillId;
 use cay_skill_api::manifest::{ArgKind, ManifestSet};
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::text::Transcript;
+use cay_skill_api::web::is_address;
 
 use super::alias::Aliases;
 use super::l0::{self, Context, L0Result, Rules};
@@ -326,7 +327,7 @@ impl<'t> Sentence<'t> {
     /// more of what the command before them names: "delete a, b and c".
     fn clauses(&self, rules: &Rules, aliases: &Aliases, set: &ManifestSet) -> Option<Vec<Clause>> {
         let all = 0..self.words.len();
-        if all.is_empty() || self.has(&all, NOT_HERE) {
+        if all.is_empty() || self.has(&all, NOT_HERE) || all.clone().any(|i| self.is_site(i)) {
             return None;
         }
         let mut cuts: Vec<Range<usize>> = Vec::new();
@@ -412,6 +413,26 @@ impl<'t> Sentence<'t> {
             to: None,
             other: Some(other),
         })
+    }
+
+    /// Whether word `i` is a web address. One with no path, such as "my.site", is one only where it is
+    /// opened and nothing beside it calls it a file: "github.com", and not "the my.site folder".
+    fn is_site(&self, i: usize) -> bool {
+        let w = &self.t.words[i].w;
+        if !is_address(w) {
+            return false;
+        }
+        if w.contains('/') {
+            return true;
+        }
+        let opens = |act: &Act| matches!(act, Act::Open | Act::Go);
+        let before = |(v, act): &(Vec<String>, Act)| {
+            opens(act) && v != &["in"] && v != &["inside"] && self.words[..i].ends_with(v)
+        };
+        let after =
+            |(v, act): &(Vec<String>, Act)| opens(act) && self.words[i + 1..].starts_with(v);
+        (self.verbs_first.iter().any(before) || self.verbs_last.iter().any(after))
+            && !self.has(&(i + 1..(i + 2).min(self.words.len())), FILES)
     }
 
     /// Whether the words say a file or a folder is meant, by a noun, a path or an extension.
@@ -1100,6 +1121,38 @@ mod tests {
             ("message mom on my way and delete the notes folder", "model"),
             ("delete karo", "model"),
             ("delete its venv", "rules"),
+        ]);
+    }
+
+    #[test]
+    fn a_web_address_is_no_file() {
+        for text in [
+            "open homecook.example/lentil-soup and write the ingredients into Notepad",
+            "open https://news.example.org/a/b.html, find the date and zip the notes folder",
+            "go to github.com and write the top story into Notepad",
+            "zip the notes folder and open github.com",
+            "copy example.com/a/b into Notepad",
+            "github.com kholo aur top story copy karo",
+        ] {
+            assert_eq!(read(text), "model", "{text}");
+        }
+        check(&[
+            (
+                "open main.cpp and zip it",
+                "file.open(op=open | what=main.cpp); file.zip(what=main.cpp)",
+            ),
+            (
+                "open documents/uni/notes.txt and zip it",
+                "file.open(op=open | what=documents/uni/notes.txt); file.zip(what=documents/uni/notes.txt)",
+            ),
+            (
+                "open the my.site folder and zip it",
+                "file.open(op=open | what=the my.site folder); file.zip(what=the my.site folder)",
+            ),
+            (
+                "move data.parquet to documents",
+                "file.put(op=move | to=documents | what=data.parquet)",
+            ),
         ]);
     }
 }
