@@ -1513,6 +1513,7 @@ fn a_command_spoken_while_reading_is_never_kept_as_the_sentence() {
     a.press_and_say(3000);
     a.serve_router_and_srota(&Llama::new(&[]), &srota);
     assert!(a.result().is_ok());
+    wait_until("the recording kept", || d.clips().unwrap().len() == 1);
     let clips = d.clips().unwrap();
     assert_eq!(clips.len(), 1);
     assert_eq!(clips[0].read, None);
