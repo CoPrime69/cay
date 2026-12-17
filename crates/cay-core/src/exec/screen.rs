@@ -304,7 +304,7 @@ impl Executor<'_> {
                     self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                     steps += 1;
                     did.push(UserText(format!(
-                        "No full screen: {}",
+                        "Pressed nothing. {}",
                         clean_to(&why.0, NOTE_CHARS)
                     )));
                     screens.moved(run.id, wide);
