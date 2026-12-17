@@ -283,6 +283,42 @@ fn files_go_where_they_are_told_in_any_words() {
 }
 
 #[test]
+fn memories_written_in_settings_are_kept_changed_and_deleted() {
+    let h = Home::new("by-hand");
+    let a = h.start();
+    let all = || {
+        a.cmd.send(UiCommand::OpenSettings).unwrap();
+        loop {
+            if let UiEvent::OpenSettings(state) = a.next() {
+                return state.memories;
+            }
+        }
+    };
+    let lines = || -> Vec<String> { all().iter().map(|m| m.what.shown()).collect() };
+    let write = |text: &str, instead| {
+        let keep = UiCommand::Remember(text.into(), instead);
+        a.cmd.send(keep).unwrap();
+        a.result().unwrap()
+    };
+    write("I like window seats", None);
+    write("when I say mummy I mean Mata Z on WhatsApp", None);
+    let was = [
+        "mummy is Mata Z on WhatsApp".to_owned(),
+        "I like window seats".to_owned(),
+    ];
+    assert_eq!(lines(), was);
+    let name = all()[0].id.clone();
+    write("when I say mum I mean Mata Z on WhatsApp", Some(name));
+    assert_eq!(lines()[0], "mum is Mata Z on WhatsApp");
+    assert_eq!(lines().len(), 2);
+    a.says("undo").unwrap();
+    assert_eq!(lines(), was);
+    let note = all()[1].id.clone();
+    a.cmd.send(UiCommand::Forget(note)).unwrap();
+    assert_eq!(lines(), was[..1]);
+}
+
+#[test]
 fn what_is_told_is_used_kept_shown_and_forgotten() {
     let h = Home::new("told");
     h.file("Documents/uni/final/notes.txt");

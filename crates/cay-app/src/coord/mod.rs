@@ -51,6 +51,7 @@ use cay_skill_api::args::Args;
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
@@ -258,6 +259,8 @@ pub struct Coord {
     undoable_at: Option<Instant>,
     /// The latest scroll, volume or brightness step as first asked for, and when it last ran.
     last_step: Option<(Plan, Instant)>,
+    /// The task that keeps a changed memory, and the one it takes the place of.
+    changing: Option<(TaskId, MemoryId)>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
@@ -408,6 +411,7 @@ impl Coord {
             outlines_until: None,
             undoable_at: None,
             last_step: None,
+            changing: None,
             keep: None,
             next_task: 1,
             cards: Vec::new(),
@@ -740,6 +744,11 @@ impl Coord {
                 }
             }
             UiCommand::SetPlanner(text) => self.set_planner(text),
+            UiCommand::Remember(text, instead) => self.remember(&text, instead, now),
+            UiCommand::Forget(id) => {
+                self.memory.forget(&id);
+                self.refresh_names();
+            }
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Donate(wish) => self.on_wish(wish),
@@ -1914,8 +1923,9 @@ impl Coord {
                     return self.run_planned(t.commands, t.by, now);
                 }
                 let verified = t.would.is_empty() && t.unsure.is_none();
-                let undo = std::mem::take(&mut t.undo);
+                let mut undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
+                self.take_place(task, &mut undo);
                 let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
                 let line = if t.would.is_empty() {
                     t.said.extend(t.unsure.take().map(|u| u.0));

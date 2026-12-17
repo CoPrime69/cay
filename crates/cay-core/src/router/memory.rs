@@ -14,6 +14,12 @@ const NAMED: &[&str] = &["folder", "directory", "profile", "account", "app"];
 /// Which words are the skill's one argument, by position.
 type Found = (&'static str, &'static str, Option<(usize, usize)>);
 
+/// The plan that keeps a statement, whether or not it says "remember".
+pub fn save(t: &Transcript) -> Option<Plan> {
+    let told = plan(t).filter(|p| &*p.lines[0].skill.0 == "memory.save");
+    told.or_else(|| finish(t, ("memory.save", "what", Some((0, t.words.len())))))
+}
+
 pub fn plan(t: &Transcript) -> Option<Plan> {
     let words: Vec<String> = t
         .words
