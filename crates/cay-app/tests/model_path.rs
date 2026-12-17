@@ -1360,7 +1360,8 @@ fn a_command_taken_back_before_its_words_came_is_not_kept() {
         a.press_and_say(3000);
         a.serve_router_and_srota(&Llama::new(&[]), &srota);
         wait_until("the request", || !srota.requests().is_empty());
-        assert_eq!(d.clips().unwrap().len(), 1);
+        // It is saved after the request goes out.
+        wait_until("the recording kept", || d.clips().unwrap().len() == 1);
         a.cmd.send(back).unwrap();
         wait_until("the recording gone", || d.clips().unwrap().is_empty());
     }
