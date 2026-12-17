@@ -24,6 +24,8 @@ pub const NAME_CHARS: usize = 40;
 const SHOWN_NAME_CHARS: usize = 80;
 /// A chat's header sits in a band this high at the top of the compose box's column, in pixels.
 const HEADER_BAND: i32 = 64;
+/// The tallest a window's own strip of buttons is, in pixels (est.): 32 at 100 %, twice that at 200 %.
+const CAPTION_HEIGHT: i32 = 64;
 /// A box whose name starts with one of these is a search box: Enter there is navigation.
 const SEARCH_FIRST_WORDS: &[&str] = &["search", "find", "khoj", "khojo", "खोज", "खोजें"];
 /// Hindi puts the verb last.
@@ -514,6 +516,9 @@ pub struct ChatRead {
     pub header: Element,
     /// The header is the one the user named.
     pub matched: bool,
+    /// The box's own name ends with the header's, as "Type a message to Asha" does: a send from it
+    /// carries what it holds and nothing else.
+    pub box_says_who: bool,
     pub compose_text: String,
 }
 
@@ -544,7 +549,8 @@ fn writable_box(e: &Element, area: Option<Rect>) -> bool {
 /// other chats beside it and the messages below the band do not count. With `wanted`, the element in
 /// that band that names them is taken if nothing named sits over it, so a button beside the name does
 /// not hide it and a status line under someone else's name does not pass for it; nothing below the band
-/// can be picked, whatever it says.
+/// can be picked, whatever it says. The window's own buttons are not in it, though a page may reach under
+/// them, and a short name on a wide header button is, though the box starts further right.
 pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
     let area = content_rect(raw);
     let boxes = raw.iter().filter(|e| writable_box(e, area));
@@ -555,6 +561,7 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
             .unwrap_or(f),
         None => boxes.max_by_key(|e| e.rect.y)?,
     };
+    let caption = caption_strips(raw);
     let above: Vec<&Element> = raw
         .iter()
         .filter(|e| {
@@ -563,27 +570,62 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
                 && within(area, e.rect)
                 && has_box(e.rect)
                 && e.rect.y + e.rect.h <= compose.rect.y
-                && in_column(e.rect, compose.rect)
+                && !caption.iter().any(|c| within(Some(*c), e.rect))
         })
         .collect();
-    let top = above.iter().map(|e| e.rect.y).min()?;
+    let over_box = |e: &Element| in_column(e.rect, compose.rect);
+    let top = above.iter().filter(|e| over_box(e)).map(|e| e.rect.y);
+    let top = top.min()?;
+    let in_band = |e: &Element| e.rect.y < top + HEADER_BAND;
+    let on_header = |e: &Element| {
+        above.iter().any(|b| {
+            matches!(b.role.as_str(), "button" | "link")
+                && over_box(b)
+                && in_band(b)
+                && within(Some(b.rect), e.rect)
+        })
+    };
     let band: Vec<&&Element> = above
         .iter()
-        .filter(|e| e.rect.y < top + HEADER_BAND)
+        .filter(|e| in_band(e) && (over_box(e) || on_header(e)))
         .collect();
     let named = wanted.and_then(|w| {
         band.iter()
             .find(|e| names(&e.name, w) && !band.iter().any(|o| sits_over(o, e)))
     });
+    let box_words = name_words(&compose.name);
+    let said_by_box = band
+        .iter()
+        .filter(|e| e.role != "image")
+        .map(|e| (name_words(&e.name), e))
+        .filter(|(w, _)| !w.is_empty() && w.len() < box_words.len() && box_words.ends_with(w))
+        .max_by_key(|(w, _)| w.len())
+        .map(|(_, e)| e);
     let header = named
+        .or(said_by_box)
         .or_else(|| band.iter().find(|e| e.role == "text"))
         .or_else(|| band.first())?;
     Some(ChatRead {
         compose: compose.clone(),
         header: (**header).clone(),
         matched: named.is_some(),
+        box_says_who: said_by_box.is_some_and(|e| e.name == header.name),
         compose_text: text_in(raw, compose),
     })
+}
+
+/// Where the window's own buttons are: what is as low as a title bar and starts in it or right under it.
+fn caption_strips(raw: &[Element]) -> Vec<Rect> {
+    let Some(bar) = raw.iter().find(|e| e.role == "titlebar") else {
+        return Vec::new();
+    };
+    let bar = bar.rect;
+    raw.iter()
+        .filter(|e| e.role == "pane" && has_box(e.rect) && e.rect.h <= CAPTION_HEIGHT)
+        .map(|e| e.rect)
+        .filter(|r| r.y >= bar.y && r.y <= bar.y + bar.h)
+        .chain([bar])
+        .collect()
 }
 
 /// Named text directly above `e`: a line of its own, not a button beside it or an avatar.

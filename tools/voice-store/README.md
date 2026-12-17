@@ -9,7 +9,7 @@ node --test tools/voice-store/worker.test.mjs
 
 ## Turning it on
 
-1. Read [the privacy policy](../../docs/voice-donation-privacy.md), add the contact address, and publish it.
+1. Make sure anyone can open [the privacy policy](../../docs/voice-donation-privacy.md), and that it is still true.
 2. In this folder, signed in to Cloudflare with `npx wrangler login`:
 
    ```

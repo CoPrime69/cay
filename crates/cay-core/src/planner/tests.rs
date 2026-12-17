@@ -588,6 +588,39 @@ fn a_search_box_that_loses_its_name_when_filled_still_searches() {
 }
 
 #[test]
+fn a_send_card_shows_the_chats_name_and_only_the_message() {
+    // As WhatsApp for Windows shows itself: the window's buttons over the page, a search with no name
+    // left of the chat, and each box there twice.
+    let app = || {
+        let mut search = element(K_EXTRA, "textbox", "", (10, 60, 200, 24));
+        search.value = Some("asha".into());
+        let mut twice = search.clone();
+        twice.key += 1;
+        App {
+            header: "Asha".into(),
+            compose_name: "Type a message to Asha".into(),
+            extra: vec![
+                element(K_EXTRA + 2, "titlebar", "", (0, -5, 900, 5)),
+                element(K_EXTRA + 3, "pane", "", (600, 0, 150, 18)),
+                element(K_EXTRA + 4, "button", "Minimize", (600, 0, 50, 18)),
+                search,
+                twice,
+            ],
+            ..App::default()
+        }
+    };
+    let said = "text asha that I'll be late";
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run(said, app(), &look, &look);
+    let n = number(&look.asked()[1], "Type a message to Asha");
+    let steps = ["here", &format!("type {n} \"I'll be late\"\nenter")];
+    let planner = Scripted::new(&steps);
+    let (r, ..) = run(said, app(), &planner, &planner);
+    assert_eq!(r.bodies, ["I'll be late"], "{r:?}");
+    assert!(r.titles[0].ends_with("→ Asha"), "{r:?}");
+}
+
+#[test]
 fn a_plain_button_is_pressed_and_one_that_agrees_waits() {
     for (name, cards) in [("Collaboration channels", 0), ("Accept all", 1)] {
         let app = || {
