@@ -16,6 +16,8 @@ const BUTTON: f32 = 32.0;
 const FOOT: f32 = 34.0;
 const SWITCH: (f32, f32) = (40.0, 20.0);
 const PICK: f32 = 20.0;
+/// Between two buttons.
+const BETWEEN: f32 = 8.0;
 const DOT: f32 = 8.0;
 const BAR: f32 = 4.0;
 
@@ -296,11 +298,19 @@ impl Builder<'_> {
         }
     }
 
+    fn button_width(&mut self, c: &Control) -> f32 {
+        self.m.width(&c.label, style_of(c)) + 26.0
+    }
+
     fn row(&mut self, r: &Row) {
         let end = match &r.end {
             End::Nothing => 0.0,
             End::Text(t) => self.m.width(t, Style::Small).min(self.w * 0.4),
-            End::Button(c) => self.m.width(&c.label, style_of(c)) + 26.0,
+            End::Button(c) => self.button_width(c),
+            End::Buttons(all) => {
+                let widths = all.iter().map(|c| self.button_width(c) + BETWEEN);
+                (widths.sum::<f32>() - BETWEEN).max(0.0)
+            }
             End::Switch { .. } => SWITCH.0,
             End::Pick { .. } => PICK,
         };
@@ -400,6 +410,16 @@ impl Builder<'_> {
                 self.say(Role::Text, &name, None, card);
                 self.out.spoken.push(press(c, at, true));
             }
+            End::Buttons(all) => {
+                self.say(Role::Text, &name, None, card);
+                let mut at = right((end, BUTTON));
+                for c in all {
+                    at.w = self.button_width(c);
+                    self.part(at, What::Button(c.clone()));
+                    self.out.spoken.push(press(c, at, true));
+                    at.x += at.w + BETWEEN;
+                }
+            }
             End::Switch { id, on } => {
                 self.part(right(SWITCH), What::Switch(*on));
                 let state = if *on { "on" } else { "off" };
@@ -420,11 +440,11 @@ impl Builder<'_> {
     fn field(&mut self, f: &Field) {
         self.text(&f.label, Style::Small, Tone::Soft);
         self.y += 4.0;
-        let bw = self.m.width(&f.button.label, style_of(&f.button)) + 26.0;
+        let bw = self.button_width(&f.button);
         let at = Rc {
             x: 0.0,
             y: self.y,
-            w: self.w - bw - 8.0,
+            w: self.w - bw - BETWEEN,
             h: BUTTON,
         };
         self.part(at, What::FieldBox);
@@ -549,6 +569,34 @@ mod tests {
             Some(ControlId(101))
         );
         assert_eq!(l.hit(at.x - 4.0, at.y + 2.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_row_can_have_two_buttons_beside_its_text() {
+        let row = Row {
+            title: "word ".repeat(60),
+            end: End::Buttons(vec![control(5, "Edit"), control(6, "Delete")]),
+            ..Row::default()
+        };
+        let page = Page {
+            blocks: vec![Block::Row(row)],
+            ..Page::default()
+        };
+        let l = lay_out(&page, SIZE, &mut Plain);
+        let of = |id| {
+            let s = l.spoken.iter().find(|s| s.id == Some(ControlId(id)));
+            l.placed(s.unwrap(), 0.0)
+        };
+        let (edit, delete) = (of(5), of(6));
+        assert!(edit.x + edit.w < delete.x);
+        assert!(delete.x + delete.w < l.view.x + l.view.w);
+        for (id, at) in [(5, edit), (6, delete)] {
+            assert_eq!(l.hit(at.x + 1.0, at.y + 1.0, 0.0), Some(ControlId(id)));
+        }
+        let title = l.body.iter().find(|p| matches!(p.what, What::Text { .. }));
+        let title = title.unwrap().at;
+        assert!(l.view.x + title.x + title.w < edit.x);
+        assert_eq!(l.next(Some(ControlId(5)), false), Some(ControlId(6)));
     }
 
     #[test]

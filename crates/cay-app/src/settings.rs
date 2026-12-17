@@ -516,6 +516,7 @@ impl Window {
                 label: s(k::SET_KEY_PASTE, &[]),
                 secret: true,
                 button: control(SAVE_KEY, k::SET_SAVE, true),
+                ..Field::default()
             }));
         }
         page.blocks.push(Block::Section(s(k::SET_LANGUAGE, &[])));
@@ -693,6 +694,7 @@ impl Window {
                 label,
                 secret,
                 button: control(id, k::SET_SAVE, true),
+                ..Field::default()
             })
         };
         page.blocks.push(Block::Text(s(k::SET_PLANNER_ABOUT, &[])));

@@ -57,6 +57,7 @@ const STYLE: WINDOW_STYLE =
 /// text it takes.
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
+const EM_SETSEL: u32 = 0x00B1;
 const BULLET: usize = 0x25CF;
 /// Far longer than a key.
 const LIMIT: usize = 1024;
@@ -540,6 +541,12 @@ impl PageWindow {
             SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(LIMIT)), None);
             if f.secret {
                 SendMessageW(hwnd, EM_SETPASSWORDCHAR, Some(WPARAM(BULLET)), None);
+            }
+            if !f.text.is_empty() {
+                // One that cannot be filled starts empty, like any other.
+                let _ = SetWindowTextW(hwnd, &HSTRING::from(f.text.as_str()));
+                let end = WPARAM(usize::MAX >> 1);
+                SendMessageW(hwnd, EM_SETSEL, Some(end), Some(LPARAM(end.0 as isize)));
             }
             Some(Edit {
                 hwnd,
