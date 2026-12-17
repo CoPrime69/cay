@@ -14,6 +14,7 @@ use cay_skill_api::text::{Transcript, UserText, WordSpan};
 use cay_skill_api::web;
 
 use crate::classifier::classify;
+use crate::exec::asks_full_screen;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
 use crate::sched::LOOP_STEP_LIMIT;
 
@@ -67,6 +68,9 @@ do "open youtube and play some jazz"
 Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have.
 Cay's own commands look like: "#;
 
+/// Said once when an opening left out the profile.
+const FORGOT: &str = "Note: the goal names a browser profile. If the website belongs in it, write open \"address\" as \"who\".";
+
 /// Said with [`OPENING`] when part of the goal is done.
 const BEGUN: &str = "\nPart of the goal is done already. Give only what is still needed, never the same thing again; if that is nothing more to open, reply here.";
 
@@ -79,6 +83,7 @@ type 12 "text" kept     type the text and, after it, everything you kept; the li
 enter                   press Enter in the box that has the cursor
 scroll down             or scroll up, to see more
 open "name"             go to an app or an address, only one the goal or "You may open" names
+fullscreen on           only when the goal asks for full screen: make the video in the window fill the screen, or off; never click the player's button for it
 wait                    the window is still loading
 ask "question"          you need the user: something is unclear, or only they can do it
 done "summary"          the goal is met, and the window or the steps show it; if it asked for information, the summary holds the answer, from the window
@@ -241,6 +246,16 @@ impl<'a> Planner<'a> {
         let parts = words(what);
         let said = words(&said);
         !parts.is_empty() && parts.iter().all(|p| said.contains(p))
+    }
+
+    /// Whether an opening goes to a website and leaves out the browser profile the goal names.
+    fn forgot_profile(&self, reply: &str) -> bool {
+        let opens = lines(reply);
+        let named = |l: &Line| matches!(l, Line::Open { account: Some(_), .. });
+        let site = |l: &Line| matches!(l, Line::Open { what, .. } if web::is_address(what));
+        words(&self.said()).iter().any(|w| w == "profile")
+            && opens.iter().any(site)
+            && !opens.iter().any(named)
     }
 
     /// The step of an "open" or a "search". Its words came from the user's alone, or were checked against
@@ -441,6 +456,12 @@ impl<'a> Planner<'a> {
             }
             Line::Scroll { down: true } => Choice::Act(Action::ScrollDown),
             Line::Scroll { down: false } => Choice::Act(Action::ScrollUp),
+            Line::FullScreen { on } => {
+                if !asks_full_screen(self.goal) {
+                    return Err("The goal does not ask for full screen.".into());
+                }
+                Choice::Act(Action::FullScreen(*on))
+            }
             Line::Wait | Line::Here => Choice::Act(Action::Wait),
             place @ (Line::Open { .. } | Line::Search(_)) => {
                 let named = match place {
@@ -499,10 +520,16 @@ impl StepChooser for Planner<'_> {
             system.push_str(BEGUN);
         }
         let goal = format!("{goal}\n{}", self.done_before());
-        let reply = match self.ask(self.planner, &system, goal.trim_end()) {
+        let mut reply = match self.ask(self.planner, &system, goal.trim_end()) {
             Ok(r) => r,
             Err(why) => return Some(Choice::Ask(why)),
         };
+        if self.forgot_profile(&reply) {
+            let again = format!("{goal}\n{FORGOT}");
+            reply = self
+                .ask(self.planner, &system, &again)
+                .unwrap_or(reply);
+        }
         let answer = lines(&reply);
         if answer.first() == Some(&Line::Here) {
             return None;

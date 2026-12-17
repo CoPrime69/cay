@@ -26,6 +26,8 @@ use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT, SchedCmd};
 use crate::screen::{SCREEN_LIST, Screens};
 
 const STEP_SKILL: &str = "t16.step";
+/// The skill that presses a player's own button.
+pub(super) const MEDIA: &str = "page.media";
 /// Steps in a row that may change nothing before the loop asks.
 const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
@@ -35,7 +37,7 @@ const READ_LIMIT: Duration = Duration::from_secs(8);
 const WAIT: Duration = Duration::from_secs(1);
 /// How much of a window's text a planner gets, in characters (est.).
 const MAX_TEXT: usize = 6000;
-/// How many "open"s may fail before a goal ends.
+/// How many of a planner's steps may fail before its goal ends.
 const MISSES: u32 = 2;
 
 /// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
@@ -75,6 +77,8 @@ pub enum Action {
     ScrollDown,
     /// Opens an app or a page with its own skill, and works there from then on. With the name to say.
     Open(PlanLine, UserText),
+    /// Fills the screen with the player in the window, or leaves that, with the skill for it.
+    FullScreen(bool),
     /// Gives the screen a moment.
     Wait,
 }
@@ -138,7 +142,7 @@ impl Executor<'_> {
         let mut steps = 0;
         let mut still = 0;
         let mut looked_again = false;
-        // An "open" failed once already.
+        // How many opens, and other steps of Cay's own skills, did nothing.
         let mut missed = 0;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
@@ -278,6 +282,7 @@ impl Executor<'_> {
                 continue;
             };
             looked_again = false;
+            let own = matches!(action, Action::FullScreen(_));
             screens.choose(run.id, chosen(&action, &read));
             if wide {
                 self.doing(run, doing(&action, &read));
@@ -290,10 +295,25 @@ impl Executor<'_> {
                 // It did nothing, so the next look would see the same screen and choose the same step.
                 Ok(_) if self.previewing() => break End::Done,
                 Ok(_) => {}
+                // It pressed nothing, and the planner may see another way.
+                Err(Stop::Failed(why, _)) if own && missed < MISSES => {
+                    missed += 1;
+                    self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
+                    steps += 1;
+                    did.push(UserText(format!("No full screen: {}", clean(&why.0))));
+                    screens.moved(run.id, wide);
+                    continue;
+                }
                 Err(stop) => break end_of(stop),
             }
             steps += 1;
             did.push(UserText(summary(&action, &read)));
+            if own {
+                // That skill ended this task's look at the screen.
+                screens.moved(run.id, wide);
+                still = 0;
+                continue;
+            }
             still = if screens.changed(run.id) {
                 0
             } else {
@@ -428,9 +448,12 @@ fn end_of(stop: Stop) -> End {
 fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListElem> {
     match action {
         Action::Click(id) | Action::Type(id, _) => read.find(*id).cloned(),
-        Action::Enter | Action::ScrollUp | Action::ScrollDown | Action::Open(..) | Action::Wait => {
-            None
-        }
+        Action::Enter
+        | Action::ScrollUp
+        | Action::ScrollDown
+        | Action::Open(..)
+        | Action::FullScreen(_)
+        | Action::Wait => None,
     }
 }
 
@@ -445,6 +468,8 @@ fn doing(action: &Action, read: &ScreenRead) -> String {
         Action::Type(id, _) => format!("Typing into {}", name(id)),
         Action::Enter => "Pressing Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
+        Action::FullScreen(true) => "Going full screen".into(),
+        Action::FullScreen(false) => "Leaving full screen".into(),
         Action::Open(_, n) => format!("Opening {}", clean(&n.0)),
         Action::Wait => "Waiting".into(),
     }
@@ -460,6 +485,8 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
         Action::Type(id, _) => format!("Typed into {}", name(id)),
         Action::Enter => "Pressed Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolled".into(),
+        Action::FullScreen(true) => "Made it full screen, though its button may look the same".into(),
+        Action::FullScreen(false) => "Left full screen".into(),
         Action::Open(_, n) => format!("Opened {}", clean(&n.0)),
         Action::Wait => "Waited".into(),
     }
@@ -486,6 +513,7 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
         )
     };
     let mut args = BTreeMap::new();
+    let mut skill = STEP_SKILL;
     match action {
         Action::Click(id) => {
             args.insert("act1".into(), act("click")?);
@@ -505,10 +533,19 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
         Action::ScrollDown => {
             args.insert("act1".into(), act("scroll_down")?);
         }
+        Action::FullScreen(on) => {
+            skill = MEDIA;
+            let what = if *on {
+                "full screen"
+            } else {
+                "exit full screen"
+            };
+            args.insert("action".into(), act(what)?);
+        }
         Action::Open(..) | Action::Wait => return None,
     }
     Some(PlanLine {
-        skill: SkillId(STEP_SKILL.into()),
+        skill: SkillId(skill.into()),
         args: Args(args),
         refs: Vec::new(),
     })
