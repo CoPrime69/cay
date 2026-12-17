@@ -1,0 +1,17 @@
+# Reached by the parser in `close.rs` only, once the name is known to be an app's, so it has no patterns.
+id          = "window.close"
+short       = "6"
+summary     = "Close an app's windows"
+examples    = ["close Spotify", "Notepad band karo"]
+route       = "skill"
+side_effect = "local_write"
+trigger_ok  = true
+timeout_ms  = 15000
+languages   = ["en", "hi-Latn"]
+chainable   = false
+
+[args]
+app = { kind = "name", description = "the app" }
+
+[verify]
+kind = "custom"
