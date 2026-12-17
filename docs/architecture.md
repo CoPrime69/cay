@@ -1507,8 +1507,11 @@ The island is built in three layers, so its look can change without touching wha
 - **Several tasks.** `Island::put` sets a task that still runs aside when something else shows, and `settle` brings
   it back. `UiEvent::Ended` says that one is over, before what there is to say about it. Each keeps its own stop
   button's id for as long as it runs, so a click that comes late never stops another.
+- **Folded cards.** `coord::fold` takes a send card out of the waiting ones 10 minutes (est.) after it was last shown,
+  so no reply, key or agent can answer it, and the hotkey takes commands as if none waited. Its task waits on. Opening
+  it shows the card as new: the island arms it again, and what was said before then counts for nothing.
 - **Not here yet.** The chip row,
-  folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
+  parking a question, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip. A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.
 
