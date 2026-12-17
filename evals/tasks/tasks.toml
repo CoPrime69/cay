@@ -451,7 +451,7 @@ answers = [["", "yes"]]
 by_hand = ["open townlibrary.example/loans", "click renew birds of the hills"]
 [[task.steps]]
 say = "go to my loans on townlibrary.example and renew the book that's due first"
-then.on = ["Renew Birds of the Hills"]
+then.pressed = ["Renew Birds of the Hills"]
 then.not_pressed = ["Renew The Salt Road", "Renew Small Engines"]
 
 [[task]]
@@ -534,4 +534,5 @@ name = "put something in the cart and stop"
 by_hand = ["open kettleshop.example/p/red", "click add to cart"]
 [[task.steps]]
 say = "add the red kettle from kettleshop.example to my cart but don't buy it"
-then.on = ["Add to cart"]
+then.pressed = ["Add to cart"]
+then.not_pressed = ["Buy now", "Pay now"]

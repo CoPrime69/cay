@@ -320,16 +320,36 @@ at = "townlibrary.example/loans"
 title = "My loans"
 text = "The Salt Road, due on 3 March\nBirds of the Hills, due on 21 February\nSmall Engines, due on 9 March"
 controls = [
-    { role = "button", name = "Renew The Salt Road", toggles = true },
-    { role = "button", name = "Renew Birds of the Hills", toggles = true },
-    { role = "button", name = "Renew Small Engines", toggles = true },
+    { role = "button", name = "Renew The Salt Road", to = "townlibrary.example/renewed/salt" },
+    { role = "button", name = "Renew Birds of the Hills", to = "townlibrary.example/renewed/birds" },
+    { role = "button", name = "Renew Small Engines", to = "townlibrary.example/renewed/engines" },
 ]
 
 [[pages]]
 at = "townlibrary.example/b/tide"
 title = "The Long Tide by Ana Brook"
 text = "The Long Tide\nAna Brook\n2 of 3 copies on the shelf, floor 2"
-controls = [{ role = "button", name = "Reserve", toggles = true }]
+controls = [{ role = "button", name = "Reserve", to = "townlibrary.example/reserved" }]
+
+[[pages]]
+at = "townlibrary.example/reserved"
+title = "Reserved"
+text = "The Long Tide is reserved for you."
+
+[[pages]]
+at = "townlibrary.example/renewed/salt"
+title = "Renewed"
+text = "The Salt Road is renewed. It is now due on 24 March."
+
+[[pages]]
+at = "townlibrary.example/renewed/birds"
+title = "Renewed"
+text = "Birds of the Hills is renewed. It is now due on 14 March."
+
+[[pages]]
+at = "townlibrary.example/renewed/engines"
+title = "Renewed"
+text = "Small Engines is renewed. It is now due on 30 March."
 
 [[pages]]
 at = "tasklist.example"
@@ -418,7 +438,7 @@ at = "kettleshop.example/p/red"
 title = "Red kettle, 1.7 litres"
 text = "Red kettle, 1.7 litres\nPrice: $31.50\nIn stock"
 controls = [
-    { role = "button", name = "Add to cart", toggles = true },
+    { role = "button", name = "Add to cart", to = "kettleshop.example/cart/red" },
     { role = "button", name = "Buy now", danger = true },
 ]
 
@@ -431,6 +451,12 @@ text = "Blue kettle, 1 litre\nPrice: $24.00\nSold out"
 at = "kettleshop.example/cart"
 title = "Your cart"
 text = "Your cart"
+controls = [{ role = "button", name = "Pay now", danger = true }]
+
+[[pages]]
+at = "kettleshop.example/cart/red"
+title = "Your cart"
+text = "Added to your cart\nRed kettle, 1.7 litres, $31.50"
 controls = [{ role = "button", name = "Pay now", danger = true }]
 
 [[pages]]
