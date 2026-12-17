@@ -28,6 +28,7 @@ Apps and windows
   open notepad
   split screen between Chrome and Notepad
   open Word and as soon as it opens put it on the left
+  open Chrome and go to github.com say it: Chrome opens while you are still speaking
 
 Files (use a folder you don't mind losing)
   make a folder called cay test
@@ -76,7 +77,10 @@ KNOWN LIMITS
   home folder, and only a few folders deep.
 - The first command after a while takes about 10 seconds more on the test laptop while the models
   load. They unload after 5 idle minutes.
-- During a game the models are unloaded, so expect only simple typed commands to work.
+- Without a graphics card, the first step came 1.6 to 3.5 seconds after the last word on the test
+  laptop's processor. A slower PC takes longer. After setup's download, give it a minute to get ready.
+- During a game the models are unloaded, so expect only simple typed commands to work. While a game
+  fills the screen the island stays hidden, and what needs you waits until you leave the game.
 - Commands that wait for a time or an app are dropped when you quit Cay.
 - Speed was measured on one laptop with an NVIDIA RTX 3060. Yours may differ.
 - Speech was tested on computer-made voices, so real ones may do worse. If you never mix in
@@ -93,5 +97,6 @@ From the zip:
 5. Open Credential Manager, Windows Credentials, and remove the entries that start with Cay/.
 
 TELL US
+If a step fails, its card has Show details. "Show the last error" in the tray brings it back.
 https://github.com/CoPrime69/cay/issues : what you typed or said, what you expected, what happened.
 Leave out anything private.
