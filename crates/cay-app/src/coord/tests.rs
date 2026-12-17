@@ -1818,6 +1818,42 @@ fn a_saved_key_turns_nothing_on_and_removing_it_turns_cloud_speech_off() {
 }
 
 #[test]
+fn the_microphone_list_ticks_the_one_a_command_would_use() {
+    let mut h = start(Vec::new());
+    let device = |name: &str, output, loopback, default| cay_platform::AudioDevice {
+        id: cay_platform::DeviceId(name.into()),
+        name: name.into(),
+        output,
+        loopback,
+        default_for: cay_platform::Roles {
+            console: default,
+            ..Default::default()
+        },
+    };
+    h.f.audio.state().devices = vec![
+        device("Speakers", true, false, true),
+        device("Stereo Mix", false, true, false),
+        device("Array", false, false, true),
+        device("Headset (Buds)", false, false, false),
+    ];
+    let listed = |h: &mut H| {
+        h.ui(UiCommand::ListMics);
+        let last = h.events.iter().rev().find_map(|e| match e {
+            UiEvent::Mics(m) => Some(m.clone()),
+            _ => None,
+        });
+        last.unwrap()
+    };
+    let mics = listed(&mut h);
+    assert_eq!(mics.default.as_deref(), Some("Array"));
+    assert_eq!((mics.names.len(), mics.picked), (2, None));
+    h.ui(UiCommand::SetMic(Some("Headset (Buds)".into())));
+    assert_eq!(listed(&mut h).picked, Some(1));
+    h.ui(UiCommand::SetMic(Some("Gone".into())));
+    assert_eq!(listed(&mut h).picked, None);
+}
+
+#[test]
 fn a_choice_is_kept_for_the_next_start() {
     let data = std::env::temp_dir().join(format!("cay-kept-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);

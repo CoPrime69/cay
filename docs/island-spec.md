@@ -36,8 +36,7 @@ with the screen's resolution.
 | `island_height_max` | The height the island grows to with its content | 360 px |
 | `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
 | `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
-| `mic_menu_width` | Mic menu width | 280 px (est.) |
-| `mic_menu_rows` | Rows before the mic menu scrolls | 8 (est.) |
+| `mic_menu_rows` | Rows in the mic menu | 9, one for each digit |
 | `unknown_strip` | Height of the screenshot strip on an unknown-effect card | 160 px (est.) |
 | `chip_height` | Chip row height | 28 px (est.) |
 | `chip_width` | Task chip width, by label | 96–160 px (est.) |
@@ -259,29 +258,23 @@ unseen-app task shows the steps taken as dimmed lines above it.
 
 ### Mic menu
 
-A sub-state of Typing and of Listening in a session. The chevron opens a menu below the island,
-`mic_menu_width` wide and scrolling past `mic_menu_rows` rows:
+A sub-state of Typing. The round microphone button in the text box, or Alt+M, opens the list in the
+island's place, and what was typed is there again when it closes.
 
-1. **Windows default · {name}** and **Windows communications device · {name}**. These follow
-   Windows' role defaults as they change, so plugging in a headset moves them.
-2. A divider, then every present physical capture device by its Windows name. A tick marks the
-   active entry, whichever row it is.
-3. **Loopback inputs** ("Stereo Mix", "What U Hear", "Wave Out Mix", virtual audio cables), found by
-   the endpoint's form factor and a name list, are hidden because they would turn media or game
-   audio into commands. A last row, "Show all inputs", reveals them, each labelled "records PC
-   audio". Picking one shows a one-line warning on the row and needs a second click.
-4. A divider, then the **Hold to talk** toggle, on by default. On: press and hold the mic glyph to
-   talk and release to send, like holding the hotkey. Off: a click on the glyph starts a voice
-   session and a second click ends it. The hotkey keeps all three of its gestures either way.
+1. **Windows default · {name}** follows Windows' default as it changes, so plugging in a headset
+   moves it.
+2. Then every present microphone by its Windows name, up to `mic_menu_rows` rows in all; Settings,
+   Voice, Microphone lists the rest. The one in use has a tick in place of its number.
 
-The list is built from the capture devices the audio thread already tracks, so opening it does no
-device I/O on the UI thread and takes under `mic_menu_open`. The choice is the same setting as
-Settings, Voice, Microphone, and applies at once: the capture stream reopens on the new device in
-`mic_reopen`, the transcript so far is kept, echo cancellation is re-queried, a session keeps
-running, and the island shows "Using {name}" for `mic_using_line`. If the chosen device disappears,
-Cay falls back to the Windows default and says "{name} disconnected. Using {default}." Esc or a
-click outside closes the menu with no change. The menu takes keyboard focus like Typing does and
-returns it on close.
+A click, its number, or ↑, ↓ and Enter picks one, and it is used from the next command on. It is the
+same setting as in Settings. A chosen device that isn't connected falls back to the Windows default,
+which then has the tick. Esc closes the list with no change. Inputs that record what the PC plays
+("Stereo Mix", "What U Hear", "Wave Out Mix", virtual audio cables) are left out, because they would
+turn media or game audio into commands.
+
+Not here yet: the list while the island listens; the Windows communications device; "Show all inputs",
+which shows the inputs left out, each labelled "records PC audio", with a warning and a second click
+to pick one; and the **Hold to talk** toggle.
 
 ### First frame
 
@@ -437,10 +430,10 @@ game is in front.
 | Focused | F6 | Cycles between the card and the chip row |
 | Focused | Ctrl+, | Opens settings |
 | Focused | Ctrl+L | Opens "What Cay knows" |
-| Mic menu | Alt+M, or Tab to the chevron and Space, Enter or ↓ | Opens it |
+| Mic menu | Alt+M, or Tab to its button and Space | Opens it |
 | Mic menu | ↑ ↓ | Move |
-| Mic menu | Enter, Space | Pick a device or flip Hold to talk |
-| Mic menu | Esc | Closes it and returns focus |
+| Mic menu | Enter, Space, 1–9 | Pick a device |
+| Mic menu | Esc | Closes it and returns to the text box |
 
 ## Accessibility
 
@@ -451,10 +444,8 @@ game is in front.
   with `Invoke`, and the text field is `Edit` with `Value`. Every state change raises
   `UIA_LiveRegionChangedEventId` once, so Narrator says "Cay: WhatsApp to Mom, send it?" without
   reading the whole card.
-- **Mic menu.** The chevron is a `Button` with `ExpandCollapse`, named "Choose microphone, current:
-  {name}". The menu is a `Menu` of `MenuItem`s with `SelectionItem`; a loopback row is named "{name},
-  records PC audio"; the toggle is a `Button` with `Toggle`, named "Hold to talk". A change raises one
-  live-region event, "Microphone: {name}".
+- **Mic menu.** Its button is a `Button` named "Choose microphone". Opening it raises one live-region
+  event, "Choose microphone, current: {name}", and its rows are `ListItem`s.
 - **Names.** Every control has a name that reads as a sentence; icons are decorative and have none.
   Each overlay badge exposes a `Text` element with its id and target ("a, Send button").
 - **Voice-only use.** Every card can be answered by voice and every question by number. The stop is
@@ -618,6 +609,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | --- | --- |
 | `listening` | (no text; the waveform) |
 | `type_placeholder` | Type a command… |
+| `mic_button` | Choose microphone |
 | `mic_chevron_name` | Choose microphone, current: {name} |
 | `mic_menu_default` | Windows default · {name} |
 | `mic_menu_comms` | Windows communications device · {name} |

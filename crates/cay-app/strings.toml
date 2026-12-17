@@ -1,5 +1,8 @@
 # Every string the island shows, one key each; docs/island-spec.md, "Copy", holds the table.
 type_placeholder = "Type a command…"
+mic_button = "Choose microphone"
+mic_chevron_name = "Choose microphone, current: {name}"
+mic_menu_default = "Windows default · {name}"
 card_send_button = "Send it"
 card_delete_button = "Delete it"
 card_yes_button = "Yes"
