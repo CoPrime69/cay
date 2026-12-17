@@ -19,6 +19,7 @@ pub mod models;
 mod routines;
 mod settings;
 mod setup;
+mod small_talk;
 mod so_far;
 mod worker;
 
@@ -1491,6 +1492,17 @@ impl Coord {
         if to_cards && self.pick_by_words(text, now) {
             return;
         }
+        if !to_cards
+            && self.cards.is_empty()
+            && let Some(line) = small_talk::answer(text)
+        {
+            let task = self.new_task();
+            return self.tell(UiEvent::Done {
+                task,
+                line: s(line, &[]),
+                undo: false,
+            });
+        }
         if !to_cards && let Some(steps) = chain_said(text) {
             return self.start_chain(steps, now);
         }
@@ -1503,6 +1515,10 @@ impl Coord {
             L0Result::Plan(_) => "a plan".into(),
             other => format!("{other:?}"),
         });
+        if !to_cards && let Some(plan) = self.bare_app(text, &found) {
+            let by = By::User(Some(text.to_owned()));
+            return self.submit_for(plan, self.target, by, now);
+        }
         if !to_cards && self.opens_nothing(&found) && self.plain_commands(text, now) {
             return;
         }

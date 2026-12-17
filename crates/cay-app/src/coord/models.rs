@@ -28,7 +28,7 @@ use cay_core::screen::quick::taught;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::names::english_words;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
-use cay_core::speech::{Spoken, has_devanagari, trim_window, wav};
+use cay_core::speech::{Spoken, has_devanagari, is_stuck, trim_window, wav, without_quiet};
 use cay_platform::{Crypto, LaunchSpec, PipeHandle, Platform, Secrets};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
@@ -1047,7 +1047,10 @@ impl Host<'_> {
     }
 
     fn submit_hear(&mut self, ask: SpeechAsk, now: Instant) {
-        let body = Arc::new(Body::Transcript(ask.spoken, wav(trim_window(&ask.samples))));
+        let body = Arc::new(Body::Transcript(
+            ask.spoken,
+            wav(trim_window(without_quiet(&ask.samples))),
+        ));
         let deadline = if self.placement(Child::Srota) == Placement::Gpu {
             HEAR_ON_GPU
         } else {
@@ -1087,7 +1090,9 @@ impl Host<'_> {
             GpuOutcome::Done(_) => {
                 let text = reply.map_or_else(String::new, |r| r.text.trim().to_owned());
                 trail::note("hear.srota", || text.clone());
-                if !has_devanagari(&text) {
+                if is_stuck(&text) {
+                    Decoded::Text(UserText(String::new()))
+                } else if !has_devanagari(&text) {
                     Decoded::Text(UserText(text))
                 } else if self.send_xlit(id, text) {
                     self.xlits.insert(id, now + XLIT_LIMIT);
