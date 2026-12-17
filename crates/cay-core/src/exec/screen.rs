@@ -485,7 +485,9 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
         Action::Type(id, _) => format!("Typed into {}", name(id)),
         Action::Enter => "Pressed Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolled".into(),
-        Action::FullScreen(true) => "Made it full screen, though its button may look the same".into(),
+        Action::FullScreen(true) => {
+            "Made it full screen, though its button may look the same".into()
+        }
         Action::FullScreen(false) => "Left full screen".into(),
         Action::Open(_, n) => format!("Opened {}", clean(&n.0)),
         Action::Wait => "Waited".into(),

@@ -251,7 +251,15 @@ impl<'a> Planner<'a> {
     /// Whether an opening goes to a website and leaves out the browser profile the goal names.
     fn forgot_profile(&self, reply: &str) -> bool {
         let opens = lines(reply);
-        let named = |l: &Line| matches!(l, Line::Open { account: Some(_), .. });
+        let named = |l: &Line| {
+            matches!(
+                l,
+                Line::Open {
+                    account: Some(_),
+                    ..
+                }
+            )
+        };
         let site = |l: &Line| matches!(l, Line::Open { what, .. } if web::is_address(what));
         words(&self.said()).iter().any(|w| w == "profile")
             && opens.iter().any(site)
@@ -526,9 +534,7 @@ impl StepChooser for Planner<'_> {
         };
         if self.forgot_profile(&reply) {
             let again = format!("{goal}\n{FORGOT}");
-            reply = self
-                .ask(self.planner, &system, &again)
-                .unwrap_or(reply);
+            reply = self.ask(self.planner, &system, &again).unwrap_or(reply);
         }
         let answer = lines(&reply);
         if answer.first() == Some(&Line::Here) {

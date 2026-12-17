@@ -436,3 +436,66 @@ fn long_numbers_are_masked_and_short_ones_kept() {
         assert_eq!(masked(said), want);
     }
 }
+
+#[test]
+fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
+    let player = || {
+        let mut app = links(&[]);
+        app.extra = vec![element(
+            K_EXTRA,
+            "button",
+            "Full screen (f)",
+            (20, 100, 80, 20),
+        )];
+        app.invokable = vec![K_EXTRA];
+        app
+    };
+    let planner = Scripted::new(&[
+        "here",
+        "fullscreen on",
+        "done \"It fills the screen\"",
+        "yes",
+    ]);
+    let (r, s, _) = run(
+        "play this video in full-screen",
+        player(),
+        &planner,
+        &planner,
+    );
+    assert!(r.titles.is_empty(), "{r:?}");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    assert!(planner.asked()[2].contains("1. Made it full screen"));
+
+    let planner = Scripted::new(&["here", "fullscreen on", "ask \"what now?\""]);
+    let (_, s, _) = run("play this video", player(), &planner, &planner);
+    s.with(|a| assert!(a.invoked.is_empty()));
+    assert!(planner.asked()[2].contains("does not ask for full screen"));
+}
+
+#[test]
+fn a_goal_without_full_screen_may_not_use_the_players_skill() {
+    let holds = |text: &str| {
+        let p = crate::exec::TaskProvenance::for_goal(&goal(text));
+        format!("{p:?}").contains("page.media")
+    };
+    assert!(holds("play it Full Screen") && holds("play it fullscreen"));
+    assert!(!holds("play it"));
+}
+
+#[test]
+fn an_opening_that_forgets_the_profile_is_asked_for_once_more() {
+    let t = transcript("open my work profile and go to a.example");
+    let with = "open \"a.example\" as \"work\"";
+    let mind = Scripted::new(&["open \"a.example\"", with]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let Some(Choice::Act(Action::Open(line, _))) = p.opening() else {
+        panic!("it should open");
+    };
+    assert_eq!(line.args.text("account"), Some("work"));
+    assert!(mind.asked()[1].contains("names a browser profile"));
+
+    let mind = Scripted::new(&["open \"a.example\"", "open \"a.example\""]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    assert!(p.opening().is_some(), "a second miss is taken as it is");
+    assert_eq!(mind.asked().len(), 2);
+}
