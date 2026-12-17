@@ -12,4 +12,5 @@ pub mod plan;
 pub mod predicates;
 pub mod skill;
 pub mod text;
+pub mod trail;
 pub mod web;

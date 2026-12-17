@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use cay_core::speech::Spoken;
 use cay_platform::{Chord, HotkeyId, Secret, wipe};
+use cay_skill_api::trail;
 
 use super::Coord;
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
@@ -23,6 +24,7 @@ impl Coord {
             english: self.spoken == Spoken::English,
             cloud: self.cloud,
             timings: self.timings.is_some(),
+            debug_log: trail::on(),
             sounds: self.sounds,
         }
     }

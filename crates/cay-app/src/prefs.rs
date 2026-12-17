@@ -24,6 +24,8 @@ pub const PLANNER: &str = "planner";
 pub const SOUNDS: &str = "sounds";
 /// Programs the user said are not games, by file name.
 pub const NOT_GAMES: &str = "not_games";
+/// Write the debug log, which holds what the user says. No switch in the app turns it on.
+pub const DEBUG_LOG: &str = "debug_log";
 /// Whether the first run was finished; no line at all before it began.
 pub const SETUP_DONE: &str = "setup_done";
 
@@ -76,6 +78,7 @@ pub fn apply(file: &Path, o: &mut Options) {
     o.switches.english = on(ENGLISH_ONLY).unwrap_or(o.switches.english);
     o.switches.cloud = on(CLOUD_SPEECH).unwrap_or(o.switches.cloud);
     o.switches.agents = on(CODING_AGENTS).unwrap_or(o.switches.agents);
+    o.switches.debug_log = on(DEBUG_LOG).unwrap_or(o.switches.debug_log);
     o.switches.sounds = text(SOUNDS)
         .and_then(Sounds::named)
         .unwrap_or(o.switches.sounds);
@@ -171,6 +174,14 @@ mod tests {
         assert_eq!(Some(o.hotkey), chord("ctrl+alt+space"));
         set(&f, CLOUD_SPEECH, None).unwrap();
         assert!(!applied(&f).switches.cloud);
+    }
+
+    #[test]
+    fn the_debug_log_is_off_until_its_line_says_so() {
+        let f = temp("debug", Some("coding_agents = true\n"));
+        assert!(!applied(&f).switches.debug_log);
+        set(&f, DEBUG_LOG, Some(true.into())).unwrap();
+        assert!(applied(&f).switches.debug_log);
     }
 
     #[test]

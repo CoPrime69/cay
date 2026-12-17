@@ -15,6 +15,7 @@ use cay_skill_api::skill::{
     UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
+use cay_skill_api::trail;
 
 use crate::names;
 
@@ -403,6 +404,7 @@ impl Skill for Launch {
         if ctx.cancel.is_cancelled() {
             return Err(SkillError::Cancelled);
         }
+        trail::note("launch", || format!("{found:?}"));
         match &found {
             Found::App(app) => ctx.platform.shell.launch_app(app)?,
             Found::Title(t) => {
@@ -437,11 +439,13 @@ impl Skill for Launch {
                 }
                 let procs = ctx.platform.processes.enumerate()?;
                 if procs.iter().any(|p| found.runs_as(p)) {
+                    trail::note("launch.seen", || name.clone());
                     return Ok(Verified::Yes);
                 }
                 thread::sleep(LOOK_EVERY);
             }
         }
+        trail::note("launch.unseen", || name.clone());
         Ok(Verified::Unknown(UserText(match found {
             Some(Found::Title(t)) => {
                 format!(

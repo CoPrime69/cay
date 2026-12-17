@@ -64,6 +64,8 @@ pub struct Switches {
     pub cloud: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
+    /// Write the debug log (`cay_skill_api::trail`). It has no tray item.
+    pub debug_log: bool,
     /// Which cues play. It has no tray item.
     pub sounds: Sounds,
 }
