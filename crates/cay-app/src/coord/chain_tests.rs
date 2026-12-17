@@ -520,7 +520,7 @@ impl cay_core::planner::Mind for Told {
 fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     let mut h = start();
     let mind = Told::default();
-    let says = ["open \"painter\"", "here", "ask \"which one?\""];
+    let says = ["open \"painter\"", "here", "ask \"stuck\""];
     mind.0.lock().unwrap().0.extend(says);
     h.c.planner = Some(crate::planner::Picked {
         choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
@@ -545,7 +545,7 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     drop(a11y);
     h.c.on_window(WindowEvent::FocusChanged(WindowId(14)), h.now);
     h.ends("Make my painter drawing look old");
-    h.until("question", |h| h.told("which one?"));
+    h.until("question", |h| h.told("stuck"));
     let asked = mind.0.lock().unwrap().1.clone();
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert_eq!(asked[0], "Goal: make my painter drawing");

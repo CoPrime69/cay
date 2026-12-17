@@ -11,7 +11,7 @@ use cay_platform::{
     A11y, AppInstance, Button, Element, HeldLocks, Input, Integrity, Key, Lock, Mods, Platform,
     PlatformError, Point, Rect, Result, WindowId, WindowInfo,
 };
-use cay_skill_api::card::{Card, CardBody};
+use cay_skill_api::card::{Card, CardBody, Reply};
 use cay_skill_api::ids::TaskId;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::notes::AppNote;
@@ -492,7 +492,7 @@ pub struct Ran {
     pub state: Option<TaskState>,
     pub titles: Vec<String>,
     pub bodies: Vec<String>,
-    pub replies: Vec<cay_skill_api::card::Reply>,
+    pub replies: Vec<Reply>,
     pub failed: Vec<String>,
     pub changed: Vec<String>,
     pub asked: Vec<String>,
@@ -524,6 +524,8 @@ pub struct Setup {
     /// The program the window belongs to, and whether it is a terminal.
     pub program: &'static str,
     pub terminal: bool,
+    /// What the user says to each question, in order; with none left they cancel it.
+    pub says: Vec<&'static str>,
 }
 
 impl Setup {
@@ -542,6 +544,7 @@ impl Setup {
             on_top: None,
             program: "chat",
             terminal: false,
+            says: Vec::new(),
         }
     }
 
@@ -617,6 +620,7 @@ pub fn drive(
     let coord_stage = stage.clone();
     let grant_stage = stage.clone();
     let mut on_card = setup.on_card;
+    let mut says = setup.says.into_iter();
     let mut on_input_grant = setup.on_input_grant;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
@@ -684,6 +688,20 @@ pub fn drive(
                         .handle(cmd, Instant::now(), &mut out)
                         .expect("a command the scheduler takes");
                     deliver(out, &mut ran, &mut wake);
+                }
+                Ok(TaskEvent::Card(c)) if matches!(c.accepts, Reply::Words(_)) => {
+                    ran.asked.push(c.title.0.clone());
+                    let shown = c.armed_at;
+                    let _ = commands.send(match says.next() {
+                        Some(text) => WorkerCmd::Said {
+                            shown,
+                            text: cay_skill_api::text::UserText(text.into()),
+                        },
+                        None => WorkerCmd::Card {
+                            shown,
+                            answer: CardAnswer::Declined,
+                        },
+                    });
                 }
                 Ok(TaskEvent::Card(c)) => {
                     ran.titles.push(c.title.0.clone());

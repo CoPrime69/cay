@@ -1,13 +1,11 @@
-//! A message that waits for "send it" never runs out, but its card doesn't cover the screen for ever:
+//! A question, or a message that waits for "send it", never runs out, but its card doesn't cover the screen for ever:
 //! after a while it folds to one line. While it is folded no reply reaches it.
 
 use std::time::Instant;
 
-use cay_skill_api::card::Card;
-use cay_skill_api::ids::TaskId;
-
 use super::{Coord, SEND_FOLD};
 use crate::island::UiEvent;
+use cay_skill_api::card::Card;
 
 impl Coord {
     pub(super) fn next_fold(&self) -> Option<Instant> {
@@ -45,6 +43,10 @@ impl Coord {
         for card in std::mem::take(&mut self.folded) {
             // As it was built: the worker takes an answer only for the time it gave the card.
             self.open_since.insert(card.id, now);
+            if self.question_before(&card) {
+                self.later.push(card);
+                continue;
+            }
             self.cards.push(card.clone());
             self.tell(UiEvent::Card(Box::new(card.clone())));
             self.find_icon(&card);
@@ -58,8 +60,8 @@ impl Coord {
     }
 
     pub(super) fn say_folded(&self) {
-        let tasks: Vec<TaskId> = self.folded.iter().map(|c| c.task).collect();
-        self.tell(UiEvent::Folded(tasks));
+        let folded = self.folded.iter().map(|c| (c.task, c.kind)).collect();
+        self.tell(UiEvent::Folded(folded));
         self.show_tray();
     }
 }

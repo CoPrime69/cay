@@ -1367,7 +1367,12 @@ in Settings counts from the next command; a goal under way keeps its planner.
   also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
   is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
-  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
+  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
+- **Asking the user.** `ask "question?" "choice" "choice"` is `Choice::Question`, with up to four choices. The task gives up its
+  locks and waits on a card that never expires; the wait doesn't count towards its time. The answer, a choice or any
+  words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be
+  opened or typed. The gate and the send card stay as they are. Cancel or "stop" ends the task. A third question in a row, with
+  no step between, ends it too. An `ask` with no choices and no question mark only says why it can't go on (`Choice::Ask`).
 - **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
   goes back to the planner; the next "done" stands, and a checker that can't answer holds nothing up. The
   summary is the task's last line (`TaskEvent::Told`), and `TaskEvent::Doing` names each step on the island.

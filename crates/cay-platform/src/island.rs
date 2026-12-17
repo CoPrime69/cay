@@ -119,6 +119,8 @@ impl View {
 pub struct CardView {
     /// Its number when two or more wait.
     pub number: Option<u8>,
+    /// A question is not about an app, so its icon isn't drawn.
+    pub question: bool,
     pub icon: Icon,
     pub title: String,
     /// The full text or the preview lines.
