@@ -124,6 +124,7 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
                 out.push(live(n, false));
             }
         }
+        View::Folded(open) => out.push(button(open.id, &open.label, None)),
         View::Progress {
             title,
             steps,
@@ -1003,6 +1004,10 @@ mod tests {
                 reply_line: None,
             }),
             "Text \"2 waiting\" polite\nGroup \"WhatsApp â†’ Mom\"\n  Text \"hi\"\n  ListItem \"One\" invoke\n  Button \"Cancel\" invoke\n  Button \"Send it\" invoke\nText \"This card needs\" polite\n"
+        );
+        assert_eq!(
+            dump(View::Folded(control(8, "1 message waiting"))),
+            "Button \"1 message waiting\" invoke\n"
         );
         assert_eq!(
             dump(View::Progress {

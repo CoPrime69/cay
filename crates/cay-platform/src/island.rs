@@ -52,6 +52,8 @@ pub enum View {
         /// What the user has typed as a reply so far.
         reply_line: Option<String>,
     },
+    /// Cards that waited long, as one line to open them again.
+    Folded(Control),
     Progress {
         title: String,
         steps: Vec<StepView>,
@@ -101,6 +103,7 @@ impl View {
                 .flat_map(|c| c.options.iter().chain(&c.buttons))
                 .map(|c| c.id)
                 .collect(),
+            View::Folded(open) => vec![open.id],
             View::Progress { others, stops, .. } => {
                 let others = others.iter().map(|t| &t.stop);
                 others.chain(stops).map(|c| c.id).collect()
@@ -192,6 +195,7 @@ impl fmt::Debug for View {
             View::Typing { .. } => "Typing",
             View::Thinking { .. } => "Thinking",
             View::Cards { .. } => "Cards",
+            View::Folded(_) => "Folded",
             View::Progress { .. } => "Progress",
             View::Done { .. } => "Done",
             View::Error { .. } => "Error",

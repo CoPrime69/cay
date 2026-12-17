@@ -16,6 +16,7 @@ use cay_platform::{
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
@@ -50,6 +51,7 @@ pub const TRAY_CLOUD: u32 = 6;
 pub const TRAY_SETTINGS: u32 = 7;
 pub const TRAY_ERROR: u32 = 8;
 pub const TRAY_NOT_GAME: u32 = 9;
+pub const TRAY_FOLDED: u32 = 10;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,7 +73,7 @@ pub struct Switches {
 }
 
 /// `error`: there is a last error to show. `game`: what the island last went away for.
-pub fn tray_menu(on: Switches, error: bool, game: Option<&str>) -> Vec<MenuItem> {
+pub fn tray_menu(on: Switches, error: bool, game: Option<&str>, folded: usize) -> Vec<MenuItem> {
     let item = |id, key, checked| MenuItem {
         id,
         label: s(key, &[]),
@@ -99,7 +101,24 @@ pub fn tray_menu(on: Switches, error: bool, game: Option<&str>) -> Vec<MenuItem>
     if error {
         items.insert(1, item(TRAY_ERROR, strings::TRAY_ERROR, false));
     }
+    if folded > 0 {
+        items.insert(
+            0,
+            MenuItem {
+                id: TRAY_FOLDED,
+                label: messages_waiting(folded),
+                checked: false,
+            },
+        );
+    }
     items
+}
+
+fn messages_waiting(n: usize) -> String {
+    match n {
+        1 => s(strings::MESSAGE_WAITING, &[]),
+        _ => s(strings::MESSAGES_WAITING, &[("n", &n.to_string())]),
+    }
 }
 
 /// The menu before the first run is finished.
@@ -116,11 +135,13 @@ pub fn setup_menu() -> Vec<MenuItem> {
 }
 
 const CONTROL_SEND: ControlId = ControlId(1);
+/// Opens the folded cards.
+const CONTROL_OPEN: ControlId = ControlId(5);
 const CONTROL_STOP: ControlId = ControlId(2);
 const CONTROL_UNDO: ControlId = ControlId(3);
 const CONTROL_DETAILS: ControlId = ControlId(4);
 /// Each task's own stop button, by its slot.
-const TASK_BASE: u32 = 5;
+const TASK_BASE: u32 = 6;
 /// A card's controls: its index times this, plus the offset below.
 const CARD_CONTROLS: u32 = 16;
 const CARD_BASE: u32 = 16;
@@ -174,6 +195,8 @@ pub enum UiEvent {
     Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
+    /// The tasks whose card waited too long to stay open, every time that changes.
+    Folded(Vec<TaskId>),
     /// This task is over, however it went; what there is to say about it comes next.
     Ended(TaskId),
     /// What this task waits for, by its string, until it comes again with none.
@@ -232,6 +255,7 @@ impl fmt::Debug for UiEvent {
             Self::Progress { .. } => "Progress",
             Self::Waiting { .. } => "Waiting",
             Self::Ended(_) => "Ended",
+            Self::Folded(_) => "Folded",
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
@@ -309,6 +333,9 @@ pub enum UiCommand {
     ShowLastError,
     /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
     SetPlanner(Option<String>),
+    /// Something to keep in memory, in the place of the one given if it changes that.
+    Remember(String, Option<MemoryId>),
+    Forget(MemoryId),
     /// One of the user's keys, for Credential Manager.
     SaveKey(Provider, Secret),
     ForgetKey(Provider),
@@ -323,6 +350,8 @@ pub enum UiCommand {
     },
     /// The stop button.
     Stop,
+    /// Show the folded cards again.
+    Unfold,
     /// One task's own stop button.
     StopTask(TaskId),
     /// The island no longer needs focus: put it back where it was.
@@ -360,6 +389,8 @@ impl fmt::Debug for UiCommand {
             Self::NotAGame => "NotAGame",
             Self::MayBeAGame(_) => "MayBeAGame",
             Self::SetPlanner(_) => "SetPlanner",
+            Self::Remember(..) => "Remember",
+            Self::Forget(_) => "Forget",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
             Self::Donate(_) => "Donate",
@@ -367,6 +398,7 @@ impl fmt::Debug for UiCommand {
             Self::Download(_) => "Download",
             Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
+            Self::Unfold => "Unfold",
             Self::StopTask(_) => "StopTask",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Dormant => "Dormant",
@@ -448,6 +480,8 @@ pub struct Island {
     note: Option<String>,
     /// The tasks that run while something else shows, the latest last.
     behind: Vec<Run>,
+    /// The tasks whose card is folded away.
+    folded: Vec<TaskId>,
     /// What each waiting task waits for.
     waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
@@ -497,6 +531,7 @@ impl Island {
             cards: Vec::new(),
             note: None,
             behind: Vec::new(),
+            folded: Vec::new(),
             waits: Vec::new(),
             reply: None,
             ring: None,
@@ -659,6 +694,7 @@ impl Island {
                     }));
                 }
             }
+            UiEvent::Folded(tasks) => self.folded = tasks,
             UiEvent::Ended(task) => {
                 self.end(task);
             }
@@ -723,6 +759,7 @@ impl Island {
                 let showing =
                     !self.withheld && (!self.cards.is_empty() || self.runs().next().is_some());
                 self.behind.clear();
+                self.folded.clear();
                 self.open = Open::None;
                 self.cards.clear();
                 self.reply = None;
@@ -833,6 +870,7 @@ impl Island {
                     self.take_focus(&mut out);
                 }
             }
+            IslandInput::Tray(TRAY_FOLDED) => out.push(Effect::Send(UiCommand::Unfold)),
             IslandInput::Tray(TRAY_ERROR) => out.push(Effect::Send(UiCommand::ShowLastError)),
             IslandInput::Tray(TRAY_NOT_GAME) => out.push(Effect::Send(UiCommand::NotAGame)),
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
@@ -1071,6 +1109,7 @@ impl Island {
                     out.push(Effect::Send(UiCommand::StopTask(run.task)));
                 }
             }
+            CONTROL_OPEN => out.push(Effect::Send(UiCommand::Unfold)),
             CONTROL_UNDO => {
                 if let Base::Done {
                     task,
@@ -1137,6 +1176,8 @@ impl Island {
         } else if matches!(self.base, Base::Thinking { .. } | Base::Error { .. }) {
             self.click_focus = true;
             out.push(Effect::TakeFocus);
+        } else if self.shows_folded() {
+            out.push(Effect::Send(UiCommand::Unfold));
         }
     }
 
@@ -1236,10 +1277,20 @@ impl Island {
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
         self.show_waiting(now);
-        if matches!(self.base, Base::Hidden)
-            && let Some(run) = self.behind.pop()
-        {
-            self.base = Base::Progress(run);
+        // One that works goes before one whose card is folded.
+        let works = |r: &Run| !self.folded.contains(&r.task);
+        let next = self.behind.iter().rposition(works);
+        match &mut self.base {
+            Base::Hidden if !self.behind.is_empty() => {
+                let run = self.behind.remove(next.unwrap_or(self.behind.len() - 1));
+                self.base = Base::Progress(run);
+            }
+            Base::Progress(run) if !works(run) => {
+                if let Some(i) = next {
+                    std::mem::swap(run, &mut self.behind[i]);
+                }
+            }
+            _ => {}
         }
         let on_top = self.on_top_cards() && !self.withheld;
         // A card that goes back on top starts again: it may have changed nothing, but it was gone.
@@ -1303,8 +1354,23 @@ impl Island {
         }
     }
 
+    /// Whether the line for the folded cards shows, with nothing else to show.
+    fn shows_folded(&self) -> bool {
+        matches!(self.open, Open::None)
+            && self.cards.is_empty()
+            && !self.folded.is_empty()
+            && match &self.base {
+                Base::Hidden => true,
+                Base::Progress(run) => self.folded.contains(&run.task),
+                _ => false,
+            }
+    }
+
     /// Where a task stands in a few words: what it waits for, or the step it is on.
     fn stands(&self, run: &Run) -> String {
+        if self.folded.contains(&run.task) {
+            return messages_waiting(1);
+        }
         if let Some(why) = self.waits_for(run.task) {
             return s(why, &[]);
         }
@@ -1419,6 +1485,13 @@ impl Island {
                 note: self.note.clone(),
                 reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
             };
+        }
+        if self.shows_folded() {
+            return View::Folded(Control {
+                id: CONTROL_OPEN,
+                label: messages_waiting(self.folded.len()),
+                primary: false,
+            });
         }
         match &self.base {
             Base::Hidden => View::Empty,

@@ -19,6 +19,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A settings window (the tray, or Ctrl+, in the island): start with Windows, hotkeys, microphone, speech, OpenAI key and models.
 - The island: a black shape at the top of the screen that shows what Cay is doing, with each step under the pointer. It follows
   Windows' animation and high-contrast settings.
+- A message you don't answer for 10 minutes folds to "1 message waiting". Click it, or pick it in the tray, to see it again.
 - A card shows the real icon of the app it is about, read from the app on your PC.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
   follows. A failed step's card has "Show details", with the error code and the step, and
@@ -39,7 +40,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Many commands follow fixed rules and need no model. Others go to a small model on your PC, which loads when you press the hotkey and unloads when idle.
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
-  on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words and what the window shows, but never a window with a password box
+  on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words, the first of them while you are still speaking, and what the window shows, but never a window with a password box
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
@@ -87,6 +88,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Memory
 
 - "Remember that ...", "my thesis folder is ..." and "when I say editor I mean ..." are kept for later commands.
+- Give a person your own name: "when I say mummy I mean Mata Z on WhatsApp". What it means goes to a planner only with a
+  request that uses the name.
+- Settings, Memory shows everything Cay remembers. Add, change or delete any of it there.
 - "What do you know about me", "forget my ...", "forget everything" and "stop learning" keep you in charge of it.
 - The first project you put in a folder of your own choosing sets where projects go, and Cay says so.
 

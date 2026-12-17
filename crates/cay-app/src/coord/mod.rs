@@ -11,6 +11,7 @@ mod cues;
 mod details;
 mod donate;
 mod early;
+mod fold;
 mod front;
 mod icons;
 mod memory;
@@ -51,6 +52,7 @@ use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
@@ -92,6 +94,8 @@ const ISLAND_GESTURE: Duration = Duration::from_millis(300);
 /// How long a display change waits for "keep it" before it goes back by itself, since the change may
 /// have left the user with no screen to answer on.
 const KEEP_DISPLAY: Duration = Duration::from_secs(15);
+/// How long a message waits open for "send it" before its card folds to one line (est.).
+const SEND_FOLD: Duration = Duration::from_secs(10 * 60);
 
 /// How long after a step "again", "a little more" and "undo" still mean it (est.).
 const REPEAT_WINDOW: Duration = Duration::from_secs(15);
@@ -259,17 +263,24 @@ pub struct Coord {
     undoable_at: Option<Instant>,
     /// The latest scroll, volume or brightness step as first asked for, and when it last ran.
     last_step: Option<(Plan, Instant)>,
+    /// The task that keeps a changed memory, and the one it takes the place of.
+    changing: Option<(TaskId, MemoryId)>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
+    /// When each open send card was last shown, for `SEND_FOLD`.
+    open_since: HashMap<CardId, Instant>,
+    /// Sends that waited too long to stay open. No reply reaches one until it is shown again.
+    folded: Vec<Card>,
     sounds: Sounds,
     /// The last failed step, for the tray's "Show the last error". Never written down.
     last_error: Option<(String, Details)>,
     /// The newest card that asked for the user with a sound, and when it asks once more.
     nudge: Option<(CardId, Instant)>,
-    /// When a card's number last changed: a reply begun before that may mean another card.
+    /// When a card's number last changed, or a folded card came back: a reply begun before that may
+    /// mean another card.
     numbers_changed: Option<Instant>,
     target: Option<WindowId>,
     last_island_input: Option<Instant>,
@@ -409,9 +420,12 @@ impl Coord {
             outlines_until: None,
             undoable_at: None,
             last_step: None,
+            changing: None,
             keep: None,
             next_task: 1,
             cards: Vec::new(),
+            open_since: HashMap::new(),
+            folded: Vec::new(),
             sounds: w.switches.sounds,
             last_error: None,
             nudge: None,
@@ -556,6 +570,7 @@ impl Coord {
         [
             self.sched_wake,
             cards,
+            self.next_fold(),
             self.outlines_until,
             self.chains.next_wake(),
             self.next_nudge(),
@@ -578,6 +593,7 @@ impl Coord {
         for id in expired {
             self.answer_card(id, CardAnswer::Declined, now);
         }
+        self.fold_cards(now);
         self.chain_timers(now);
         self.nudge_again(now);
         if self.input_waiting() {
@@ -741,6 +757,11 @@ impl Coord {
                 }
             }
             UiCommand::SetPlanner(text) => self.set_planner(text),
+            UiCommand::Remember(text, instead) => self.remember(&text, instead, now),
+            UiCommand::Forget(id) => {
+                self.memory.forget(&id);
+                self.refresh_names();
+            }
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Donate(wish) => self.on_wish(wish),
@@ -748,6 +769,7 @@ impl Coord {
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
+            UiCommand::Unfold => self.unfold_cards(now),
             UiCommand::StopTask(task) => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.declined = Some(s(strings::STOPPED, &[]));
@@ -1309,6 +1331,10 @@ impl Coord {
         self.platform.input.release_all();
         self.cue(Cue::Stop);
         self.cards.clear();
+        if !self.folded.is_empty() {
+            self.folded.clear();
+            self.say_folded();
+        }
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
         if !dropped.is_empty() {
@@ -1354,7 +1380,12 @@ impl Coord {
                 By::Chain { id, .. } => self.chains.before(id),
                 _ => Vec::new(),
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), Known { examples, before });
+            let known = Known {
+                examples,
+                before,
+                names: self.names_in(text),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), known);
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
@@ -1615,6 +1646,11 @@ impl Coord {
 
     fn show_card(&mut self, card: Card, now: Instant) {
         let (id, new) = (card.id, !self.has_card(card.id));
+        let folded = self.folded.len();
+        self.folded.retain(|c| c.id != id);
+        if card.accepts == Reply::SendIt {
+            self.open_since.insert(id, now);
+        }
         self.judge_front(now);
         match self.cards.iter_mut().find(|c| c.id == card.id) {
             Some(c) => *c = card.clone(),
@@ -1624,6 +1660,9 @@ impl Coord {
             self.number_cards(now);
         } else {
             self.tell(UiEvent::Card(Box::new(card.clone())));
+        }
+        if self.folded.len() != folded {
+            self.say_folded();
         }
         self.find_icon(&card);
         self.sync_card_state(now);
@@ -1932,6 +1971,10 @@ impl Coord {
             self.tell(UiEvent::CardGone(card.id));
             self.sync_card_state(now);
         }
+        if self.folded.iter().any(|c| c.task == task) {
+            self.folded.retain(|c| c.task != task);
+            self.say_folded();
+        }
         match state {
             TaskState::Done => {
                 if !t.commands.is_empty() {
@@ -1939,8 +1982,9 @@ impl Coord {
                     return self.run_planned(t.commands, t.by, now);
                 }
                 let verified = t.would.is_empty() && t.unsure.is_none();
-                let undo = std::mem::take(&mut t.undo);
+                let mut undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
+                self.take_place(task, &mut undo);
                 let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
                 let line = if t.would.is_empty() {
                     t.said.extend(t.unsure.take().map(|u| u.0));

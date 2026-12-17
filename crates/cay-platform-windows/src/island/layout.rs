@@ -500,6 +500,7 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             let l = card(&scene.status, Ink::Ask, Mood::Need, p);
             Layout { blinks: true, ..l }
         }
+        View::Folded(open) => pill(220.0, CARD_W, &open.label, "", Mood::Need, m),
         View::Progress { steps, .. } if !hover && !steps.is_empty() => {
             let now = steps
                 .iter()
@@ -1115,6 +1116,7 @@ mod tests {
                 transcript: "a".repeat(500),
             },
             cards(vec![send_card(&"a".repeat(500))]),
+            View::Folded(button(8, &"a".repeat(500), false)),
             View::Progress {
                 title: "t".into(),
                 steps: vec![StepView {

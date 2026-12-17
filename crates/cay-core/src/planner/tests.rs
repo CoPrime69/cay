@@ -499,6 +499,15 @@ fn what_the_last_windows_said_stays_known() {
     // Cay would refuse this press and end the goal, so the planner hears of it first.
     assert!(matches!(p.choose(&seen("Note", "Empty")), Choice::Ask(_)));
     assert!(mind.asked()[5].contains("never presses"));
+    // Two sites of a few pages each still fit, and no more than six windows are kept.
+    for title in ["Trains", "Times", "Chat"] {
+        p.look(&seen(title, "Words"));
+    }
+    let now = |p: &Planner| p.context(&seen("Chat", "Words"));
+    assert!(now(&p).contains("the window Shop said"));
+    p.look(&seen("Other", "Words"));
+    p.look(&seen("Last", "Words"));
+    assert!(!now(&p).contains("the window Shop said"));
 }
 
 #[test]
@@ -576,6 +585,16 @@ fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
         app.invokable = vec![K_EXTRA];
         app
     };
+    // The player's own button would wait for a "yes", so the planner is sent to the command for it.
+    let planner = Scripted::new(&["here", "click 2", "ask \"what now?\""]);
+    let (_, s, _) = run("play this video full screen", player(), &planner, &planner);
+    s.with(|a| assert!(a.invoked.is_empty()));
+    let sent = planner
+        .asked()
+        .iter()
+        .any(|a| a.contains("instead of clicking"));
+    assert!(sent, "{:?}", planner.asked());
+
     let planner = Scripted::new(&[
         "here",
         "fullscreen on",
@@ -641,6 +660,24 @@ fn a_video_made_full_screen_is_not_made_so_again() {
         planner.asked()[3].contains("full screen already"),
         "{:?}",
         planner.asked()
+    );
+}
+
+#[test]
+fn a_name_the_user_gave_is_told_and_counts_as_their_words() {
+    let planner = Scripted::new(&["ask \"what now?\""]);
+    let names = [("mummy".to_owned(), "Mata Z on WhatsApp".to_owned())];
+    let plan = goal("tell mummy that I ate");
+    let cancel = CancelToken::default();
+    let bare = Planner::new(&planner, &planner, &plan.transcript, cancel.clone());
+    assert!(!bare.user_named("Mata Z"));
+    let mut p = Planner::new(&planner, &planner, &plan.transcript, cancel).knowing(&names);
+    assert!(p.user_named("Mata Z") && !p.user_named("Someone Else"));
+    p.opening();
+    let asked = &planner.asked()[0];
+    assert!(
+        asked.contains("In the goal, \"mummy\" means Mata Z on WhatsApp."),
+        "{asked}"
     );
 }
 

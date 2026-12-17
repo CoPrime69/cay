@@ -902,7 +902,10 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   or a page at an address, opens this early, and never a game, a condition, or anything while a card is open or with
   Preview only. The command's own words then decide the rest. If they begin as before, what has run isn't run again,
   and a planner is told of it; if not, they are taken whole. Esc and stop end it, and what was opened stays open.
-  The early words go to no router and no planner.
+  The early words go to no router. With a planner picked, it is asked once for each press, after four settled words that
+  are no command yet, what the goal needs open first (`first_place`). It gets those words and nothing of the screen. Its
+  answer passes the same test as a command that opens something, and one that names a profile, comes late or doesn't
+  fit is dropped.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
   Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
@@ -1359,7 +1362,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
-  also holds the first 3,000 characters (est.) of each of the last two windows left, so a fact read in one can be used in the next. The same text
+  also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
   is not typed twice in a row into a box, and nothing is sent from an empty message box.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
@@ -1511,8 +1514,11 @@ The island is built in three layers, so its look can change without touching wha
 - **Several tasks.** `Island::put` sets a task that still runs aside when something else shows, and `settle` brings
   it back. `UiEvent::Ended` says that one is over, before what there is to say about it. Each keeps its own stop
   button's id for as long as it runs, so a click that comes late never stops another.
+- **Folded cards.** `coord::fold` takes a send card out of the waiting ones 10 minutes (est.) after it was last shown,
+  so no reply, key or agent can answer it, and the hotkey takes commands as if none waited. Its task waits on. Opening
+  it shows the card as new: the island arms it again, and what was said before then counts for nothing.
 - **Not here yet.** The chip row,
-  folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
+  parking a question, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip. A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.
 
