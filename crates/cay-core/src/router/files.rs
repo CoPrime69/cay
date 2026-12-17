@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
+use cay_skill_api::files::{describe, tells};
 use cay_skill_api::ids::SkillId;
 use cay_skill_api::manifest::{ArgKind, ManifestSet};
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
@@ -52,7 +53,11 @@ const FIRST: &[(&str, Act)] = &[
     ("in", Act::Go),
     ("open", Act::Open),
     ("show", Act::Open),
+    ("find me", Act::Find),
     ("find", Act::Find),
+    ("get me", Act::Find),
+    ("fetch me", Act::Find),
+    ("fetch", Act::Find),
     ("wheres", Act::Find),
     ("locate", Act::Find),
     ("delete", Act::Delete),
@@ -438,7 +443,27 @@ impl<'t> Sentence<'t> {
     /// Whether the words say a file or a folder is meant, by a noun, a path or an extension.
     fn names_files(&self, at: &Range<usize>) -> bool {
         let shaped = |w: &str| w.contains(['\\', '/']) || has_extension(w);
-        self.has(at, FILES) || self.t.words[at.clone()].iter().any(|w| shaped(&w.w))
+        let downloaded = || describe(&self.text(at)).is_some_and(|d| d.downloaded);
+        self.has(at, FILES) || self.t.words[at.clone()].iter().any(|w| shaped(&w.w)) || downloaded()
+    }
+
+    fn text(&self, at: &Range<usize>) -> String {
+        let words: Vec<&str> = self.t.words[at.clone()].iter().map(|w| &*w.w).collect();
+        words.join(" ")
+    }
+
+    /// A verb of another command, and not "download" in "my download folder".
+    fn other_verb(&self, at: &Range<usize>) -> bool {
+        at.clone().any(|i| {
+            let w = &*self.words[i];
+            let folder = self.words.get(i + 1).is_some_and(|w| w == "folder");
+            OTHER_VERBS.contains(&w) && !(w == "download" && (folder || self.came(i)))
+        })
+    }
+
+    /// "Downloaded", which the lexicon may have cut short.
+    fn came(&self, i: usize) -> bool {
+        self.t.words[i].w.to_lowercase().starts_with("downloaded")
     }
 
     fn act(&self, at: Range<usize>) -> Option<Clause> {
@@ -511,11 +536,16 @@ impl<'t> Sentence<'t> {
             return None;
         }
         let whole = c.what.start..c.to.as_ref().map_or(c.what.end, |t| t.end.max(c.what.end));
-        if self.has(&whole, OTHER_VERBS) {
+        if self.other_verb(&whole) {
             return None;
         }
         // "Copy the link", "move this window", "delete the message".
         if !self.names_files(&whole) && self.has(&whole, NOT_FILES) {
+            return None;
+        }
+        // It tells of a file in words the skills can't follow, so it is no file's name either.
+        let what = self.text(&c.what);
+        if tells(&what) && describe(&what).is_none() {
             return None;
         }
         Some(c)
@@ -900,9 +930,8 @@ impl<'t> Build<'t> {
             u16::try_from(at.start + 1).ok()?,
             u16::try_from(at.end).ok()?,
         )?;
-        let words: Vec<&str> = self.t.words[at.clone()].iter().map(|w| &*w.w).collect();
         Arg::new(
-            ArgValue::Text(words.join(" ")),
+            ArgValue::Text(self.s.text(at)),
             ArgProvenance::Transcript(span),
         )
     }
@@ -1083,6 +1112,34 @@ mod tests {
                 "purana notes folder delete karo",
                 "file.delete(what=purana notes folder)",
             ),
+        ]);
+    }
+
+    #[test]
+    fn a_file_may_be_told_by_its_kind_place_and_day() {
+        check(&[
+            (
+                "find me the zip I downloaded on 2 November",
+                "file.open(op=find | what=the zip I downloaded on 2 November)",
+            ),
+            (
+                "open the second zip file in my download folder",
+                "file.open(op=open | what=the second zip file in my download folder)",
+            ),
+            (
+                "open the photo I downloaded yesterday",
+                "file.open(op=open | what=the photo I downloaded yesterday)",
+            ),
+            (
+                "move the latest pdf in downloads to documents",
+                "file.put(op=move | to=documents | what=the latest pdf in downloads)",
+            ),
+            (
+                "find me zip present in my downloads folder downloaded at checkin number",
+                "model",
+            ),
+            ("get me the latest news", "model"),
+            ("find the latest video on youtube", "model"),
         ]);
     }
 

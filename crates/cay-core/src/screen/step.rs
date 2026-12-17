@@ -21,7 +21,7 @@ use cay_skill_api::skill::{
 use cay_skill_api::text::UserText;
 
 use super::act::{Check, click, entry_for, input_error, point_at, press, put_text, select_all};
-use super::{Screens, said};
+use super::{Screens, said, same_name};
 use crate::classifier::{classify, classify_in_goal, is_navigation_role, press_name};
 use crate::perception::{
     ChatRead, ListElem, ListSource, ScreenRead, filled_boxes, read_chat, same_text, shown_name,
@@ -530,7 +530,7 @@ fn still_there(ctx: &Ctx, t: &Target, raw: &RawElement) -> Result<(), SkillError
     let a11y = &ctx.platform.a11y;
     let now = a11y.refresh(raw).map_err(|_| changed())?;
     let same =
-        now.role == raw.role && now.name == raw.name && now.password == raw.password && now.enabled;
+        now.role == raw.role && same_name(&now, raw) && now.password == raw.password && now.enabled;
     if !same || (t.act == Act::Enter && !now.focused) {
         return Err(changed());
     }

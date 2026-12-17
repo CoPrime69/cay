@@ -438,3 +438,49 @@ fn a_new_folder_goes_where_it_is_said_to() {
         assert!(h.at(at).is_dir(), "{at}");
     }
 }
+
+/// A file that came this many days ago, by the clock the skills read it with.
+#[cfg(windows)]
+fn came(h: &Home, path: &str, days: u64) -> PathBuf {
+    use std::os::windows::fs::FileTimesExt;
+    let path = h.file(path, "x");
+    let at = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_times(fs::FileTimes::new().set_created(at))
+        .unwrap();
+    path
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_is_found_by_what_is_said_about_it() {
+    let h = Home::new();
+    let new = came(&h, "Downloads/b.zip", 0);
+    let old = came(&h, "Downloads/design.zip", 3);
+    let oldest = came(&h, "Downloads/c.zip", 60);
+    let invoice = came(&h, "Downloads/Invoice-88.pdf", 1);
+    came(&h, "Documents/other.zip", 2);
+    for (text, want) in [
+        ("the zip I downloaded today", &new),
+        ("the latest zip in downloads", &new),
+        ("the second zip file in my downloads folder", &old),
+        ("zip downloaded 3 days ago", &old),
+        ("the design zip I downloaded", &old),
+        ("the oldest zip in my download folder", &oldest),
+        ("the invoice I downloaded yesterday", &invoice),
+        ("the pdf in downloads", &invoice),
+    ] {
+        assert_eq!(h.found(text).as_ref(), Ok(want), "{text}");
+    }
+    let many = h.found("the zip in downloads").unwrap_err();
+    assert!(
+        many.starts_with("3 fit") && many.contains("b.zip"),
+        "{many}"
+    );
+    let none = h.found("the pdf I downloaded today").unwrap_err();
+    assert!(none.contains("nothing fits"), "{none}");
+    assert!(h.found("the fifth zip in downloads").is_err());
+    // A name is tried first.
+    let named = h.file("Documents/latest zip.txt", "x");
+    assert_eq!(h.found("latest zip"), Ok(named));
+}

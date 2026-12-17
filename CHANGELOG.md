@@ -63,6 +63,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Files
 
 - Find, open, create, move, copy, rename, zip and delete files and folders in your own words, such as "the venv in alpha" or "all the pdfs in downloads".
+- Find a file by what you remember: "the zip I downloaded on 2 November", "the second zip in downloads", "the latest pdf on my desktop".
 - Several steps in one sentence, with "it" and "its".
 - A delete shows each path and size first, then goes to the Recycle Bin. Nothing is ever replaced.
 - "Undo your last change" works after a restart too.

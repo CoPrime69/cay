@@ -132,10 +132,14 @@ impl ScreenRead {
         ScreenRead::listed(window, title, raw, rank, cut)
     }
 
-    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`].
+    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`]. A thing
+    /// with no name is left out, unless it is a box: a planner can't tell what it does, nor could a card.
     pub fn from_uia_wide(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
         let in_order = |e: &ListElem| e.raw.unwrap_or_default();
-        ScreenRead::listed(window, title, raw, in_order, cut_wide)
+        ScreenRead::listed(window, title, raw, in_order, |mut elems| {
+            elems.retain(|e| e.hints.compose || e.hints.search || e.hints.password || named(e));
+            cut_wide(elems)
+        })
     }
 
     fn listed(
@@ -404,6 +408,10 @@ fn interactive(role: &str) -> bool {
             | "textbox"
             | "treeitem"
     )
+}
+
+fn named(e: &ListElem) -> bool {
+    !clean(e.name.as_str()).trim().is_empty()
 }
 
 fn hints(role: &str, name: &str, focused: bool, password: bool) -> Hints {
