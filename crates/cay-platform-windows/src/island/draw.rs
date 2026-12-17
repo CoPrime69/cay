@@ -816,7 +816,12 @@ impl<'a> Painter<'a> {
                 };
                 self.text(label, &inner, style, ink, o, Fit::Middle);
             }
-            Kind::Trouble { id, label, w } => {
+            Kind::Status {
+                id,
+                label,
+                dot: ink,
+                w,
+            } => {
                 if hot(id) {
                     self.round(rect(r), TROUBLE_H / 2.0, &c.raised, o);
                 }
@@ -832,7 +837,7 @@ impl<'a> Painter<'a> {
                     w: 6.0,
                     h: 6.0,
                 };
-                self.round(rect(&dot), 3.0, &c.ask, o);
+                self.round(rect(&dot), 3.0, &c.ink(*ink), o);
                 let words = Rc {
                     x: r.x + 22.0,
                     w: r.w - 22.0,

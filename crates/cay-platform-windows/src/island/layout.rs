@@ -153,10 +153,11 @@ pub enum Kind {
         label: String,
         primary: bool,
     },
-    /// What is off normal: a dot and a few words.
-    Trouble {
+    /// How Cay is doing: a dot and a few words.
+    Status {
         id: ControlId,
         label: String,
+        dot: Ink,
         /// How wide the dot and the words are. They stand in the middle of the first line, and what they
         /// mean may go under them.
         w: f32,
@@ -272,7 +273,7 @@ fn hit(item: &Item, x: f32, y: f32) -> Option<ControlId> {
         | Kind::Option { id, .. }
         | Kind::Send(id)
         | Kind::Mic(id)
-        | Kind::Trouble { id, .. }
+        | Kind::Status { id, .. }
             if item.at.holds(x, y) =>
         {
             Some(id)
@@ -491,9 +492,15 @@ struct Parts {
 /// `hover`: the pointer is on the island, which opens a running task into its steps.
 /// `hover`: the pointer is over the island, and `hot` is the control under it.
 pub fn layout(scene: &Scene, hover: bool, hot: Option<ControlId>, m: &mut dyn Measure) -> Layout {
-    let l = view(scene, hover, m);
+    let mut l = view(scene, hover, m);
+    if l.width == 0.0 {
+        return l;
+    }
+    if let Some(tasks) = &scene.tasks {
+        l = with_line(l, tasks, Ink::Accent, m);
+    }
     match &scene.trouble {
-        Some(t) if l.width > 0.0 => {
+        Some(t) => {
             let on = |id: Option<ControlId>| id == Some(t.line.id);
             with_trouble(l, t, on(hot) || on(scene.focus), m)
         }
@@ -501,12 +508,11 @@ pub fn layout(scene: &Scene, hover: bool, hot: Option<ControlId>, m: &mut dyn Me
     }
 }
 
-/// The same layout with what is off normal on a line of its own at the bottom. The body gives up the
-/// room where there is none left to grow. `open`: what it means goes under it, where the island can grow
-/// for that: nothing above it moves, or a button would slip under a pointer on its way to another.
-fn with_trouble(mut l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> Layout {
+/// The same layout with a dot and a few words on a line of their own at the bottom. The body gives up the
+/// room where there is none left to grow.
+fn with_line(mut l: Layout, c: &Control, dot: Ink, m: &mut dyn Measure) -> Layout {
     // The dot and the room beside the words.
-    let w = m.width(&t.line.label, Style::Small).ceil() + 32.0;
+    let w = m.width(&c.label, Style::Small).ceil() + 32.0;
     l.width = l.width.max(w + 2.0 * INSET_RIGHT);
     let add = TROUBLE_H + TROUBLE_UP;
     let over = (l.height + add - HEIGHT_MAX).clamp(0.0, l.body_view);
@@ -522,12 +528,20 @@ fn with_trouble(mut l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> 
             w,
             h: TROUBLE_H,
         },
-        kind: Kind::Trouble {
-            id: t.line.id,
-            label: t.line.label.clone(),
+        kind: Kind::Status {
+            id: c.id,
+            label: c.label.clone(),
+            dot,
             w,
         },
     });
+    l
+}
+
+/// With what is off normal. `open`: what it means goes under it, where the island can grow for that:
+/// nothing above it moves, or a button would slip under a pointer on its way to another.
+fn with_trouble(l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> Layout {
+    let mut l = with_line(l, &t.line, Ink::Ask, m);
     if !open {
         return l;
     }
@@ -604,7 +618,7 @@ fn view(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             Layout { blinks: true, ..l }
         }
         View::Folded(open) => pill(220.0, CARD_W, &open.label, "", Mood::Need, m),
-        View::Progress { steps, .. } if !hover && !steps.is_empty() => {
+        View::Progress { steps, open, .. } if !hover && !open && !steps.is_empty() => {
             let now = steps
                 .iter()
                 .find(|s| s.state == StepState::Running)
@@ -617,6 +631,7 @@ fn view(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             steps,
             others,
             stops,
+            ..
         } => {
             let p = Parts {
                 header: column(m, |c| c.text(title, Style::Title, Ink::Text)),
@@ -1007,6 +1022,7 @@ mod tests {
             status: "Check this first".into(),
             hint: "step 1 of 2".into(),
             focus: None,
+            tasks: None,
             trouble: None,
             view,
         };
@@ -1014,13 +1030,38 @@ mod tests {
     }
 
     #[test]
+    fn running_tasks_have_a_line_above_what_is_off_normal() {
+        let long = cards(vec![send_card(&"word ".repeat(400))]);
+        for view in [cards(vec![send_card("hi")]), long] {
+            let scene = Scene {
+                tasks: Some(button(0x2_0001, "2 tasks running", false)),
+                trouble: Some(Box::new(Trouble {
+                    line: button(0x2_0000, "no mic", false),
+                    why: String::new(),
+                })),
+                view,
+                ..Scene::default()
+            };
+            let l = layout(&scene, false, None, &mut Fixed);
+            let [.., tasks, trouble] = &l.footer[..] else {
+                panic!("{:?}", l.footer);
+            };
+            assert!(tasks.at.y + tasks.at.h <= trouble.at.y);
+            assert!(l.body_top + l.body_view <= tasks.at.y);
+            assert!(l.height <= HEIGHT_MAX);
+            let (x, y) = (tasks.at.x + 1.0, tasks.at.y + 1.0);
+            assert_eq!(l.hit(x, y, 0.0), Some(ControlId(0x2_0001)));
+        }
+    }
+
+    #[test]
     fn what_is_off_normal_has_its_own_line_under_whatever_shows() {
         let open = |view: View, hot| {
             let scene = Scene {
-                trouble: Some(Trouble {
+                trouble: Some(Box::new(Trouble {
                     line: button(0x2_0000, "memory limit: slower mode", false),
                     why: "I use smaller models for now, so I am slower than usual.".into(),
-                }),
+                })),
                 view,
                 ..Scene::default()
             };
@@ -1202,6 +1243,7 @@ mod tests {
             state,
         };
         View::Progress {
+            open: false,
             title: "Zip the project".into(),
             steps: vec![
                 step("Find it", StepState::Done),
@@ -1276,6 +1318,7 @@ mod tests {
                 on: 0,
             },
             View::Progress {
+                open: false,
                 title: "t".into(),
                 steps: vec![StepView {
                     line: "a".repeat(500),

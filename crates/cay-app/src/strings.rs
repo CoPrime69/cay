@@ -93,6 +93,8 @@ keys! {
     STOP_THIS = "stop_this",
     STOP_ALL = "stop_all",
     MORE_TASKS = "more_tasks",
+    TASK_RUNNING = "task_running",
+    TASKS_RUNNING = "tasks_running",
     SEND_GLYPH = "send_glyph",
     CARD_NEEDS = "card_needs",
     NO_CARD = "no_card",

@@ -45,7 +45,7 @@ impl Layout {
             Kind::Button { id: at, .. } | Kind::Option { id: at, .. } if at == id => {
                 Some((i.at, BUTTON_CORNER, scrolls))
             }
-            Kind::Trouble { id: at, .. } if at == id => Some((i.at, TROUBLE_H / 2.0, scrolls)),
+            Kind::Status { id: at, .. } if at == id => Some((i.at, TROUBLE_H / 2.0, scrolls)),
             Kind::Send(at) | Kind::Mic(at) if at == id => Some((i.at, i.at.w / 2.0, scrolls)),
             _ => None,
         })

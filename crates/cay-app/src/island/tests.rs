@@ -2144,3 +2144,89 @@ fn what_is_off_normal_shows_under_the_rest_and_opens_nothing_by_itself() {
     let scene = shown(&out).unwrap();
     assert!(scene.trouble.is_none() && scene.focus.is_none());
 }
+
+#[test]
+fn tasks_behind_a_card_are_counted_and_listed_and_no_key_there_answers_it() {
+    let mut t = two_tasks();
+    let now = t.now;
+    // The card is about the second task, so that one isn't counted.
+    t.ev(UiEvent::Card(delete(2, now)));
+    let line = t.i.scene().tasks.unwrap();
+    assert_eq!(line.label, s(strings::TASK_RUNNING, &[]));
+    t.focus();
+    t.tick(ARM);
+    let out = t.input(IslandInput::Control(line.id));
+    assert!(takes_focus(&out));
+    assert!(matches!(t.view(), View::Progress { open: true, .. }));
+    assert!(t.i.scene().tasks.is_none());
+    t.tick(ARM);
+    for key in [Key::Enter, Key::Char('1')] {
+        assert!(commands(&t.key(key)).is_empty());
+    }
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(commands(&press).is_empty());
+    // Back on the card: it arms again, and the Esc that closed the list didn't dismiss it.
+    assert!(commands(&t.key(Key::Escape)).is_empty());
+    assert!(matches!(t.view(), View::Cards { .. }));
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(commands(&press).is_empty());
+    t.tick(ARM);
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(!commands(&press).is_empty());
+}
+
+#[test]
+fn the_list_over_the_text_box_gives_back_what_was_typed() {
+    let mut t = two_tasks();
+    t.typing();
+    t.type_text("mute");
+    let line = t.i.scene().tasks.unwrap();
+    assert_eq!(line.label, s(strings::TASKS_RUNNING, &[("n", "2")]));
+    t.input(IslandInput::Control(line.id));
+    assert!(matches!(t.view(), View::Progress { .. }));
+    t.type_text("x");
+    t.key(Key::Escape);
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "mute"));
+    // With nothing left to list it closes by itself.
+    t.input(IslandInput::Control(line.id));
+    t.ev(UiEvent::Ended(TaskId(1)));
+    t.ev(UiEvent::Done {
+        task: TaskId(2),
+        line: "Done".into(),
+        undo: false,
+    });
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "mute"));
+    assert!(t.i.scene().tasks.is_none());
+}
+
+#[test]
+fn a_lone_task_in_the_list_is_stopped_without_the_card_over_it() {
+    let mut t = T::new();
+    progress(&mut t, 1);
+    let now = t.now;
+    t.ev(UiEvent::Card(delete(2, now)));
+    let line = t.i.scene().tasks.unwrap();
+    t.input(IslandInput::Control(line.id));
+    let View::Progress { stops, .. } = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    let out = t.input(IslandInput::Control(stops[0].id));
+    assert!(matches!(
+        commands(&out)[..],
+        [UiCommand::StopTask(TaskId(1))]
+    ));
+}
+
+#[test]
+fn a_line_that_comes_under_a_card_arms_it_again() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(delete(1, now)));
+    t.tick(ARM);
+    t.ev(UiEvent::Trouble(Some(strings::STATUS_NO_MIC)));
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(commands(&press).is_empty());
+    t.tick(ARM);
+    let press = t.input(IslandInput::Control(ControlId(16)));
+    assert!(!commands(&press).is_empty());
+}

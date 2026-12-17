@@ -21,8 +21,10 @@ pub struct Scene {
     /// The control the keyboard is on, once Tab moved there; it has a ring. `None` with a text field
     /// means the keyboard is in the field.
     pub focus: Option<ControlId>,
+    /// How many tasks run, under a card or the text box. A click on it lists them.
+    pub tasks: Option<Control>,
     /// What is off normal, under whatever shows.
-    pub trouble: Option<Trouble>,
+    pub trouble: Option<Box<Trouble>>,
     pub view: View,
 }
 
@@ -82,6 +84,8 @@ pub enum View {
         others: Vec<TaskView>,
         /// Stops this task, or all of them.
         stops: Vec<Control>,
+        /// The user asked for all of it, so it isn't one line until the pointer is on it.
+        open: bool,
     },
     Done {
         line: String,

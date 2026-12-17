@@ -171,6 +171,8 @@ const MIC_BASE: u32 = CONTROL_MICS.0 + 1;
 const MIC_ROWS: u32 = 9;
 /// The line that says what is off normal.
 const CONTROL_TROUBLE: ControlId = ControlId(0x2_0000);
+/// Lists the tasks that run behind a card or the text box.
+const CONTROL_TASKS: ControlId = ControlId(0x2_0001);
 
 /// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
 /// user said, wrote or has.
@@ -483,8 +485,12 @@ impl Mics {
 /// What the user drives directly; it stays on top of everything else.
 enum Open {
     None,
-    Listening { session: bool },
+    Listening {
+        session: bool,
+    },
     Typing(TextField),
+    /// The tasks under way, over the cards, or over the text box with what was typed in it.
+    Tasks(Option<TextField>),
 }
 
 /// A task under way.
@@ -575,6 +581,8 @@ pub struct Island {
     /// What is off normal, and what the last frame said of it.
     trouble: Option<&'static str>,
     trouble_shown: Option<&'static str>,
+    /// How many tasks the last frame said run behind what shows.
+    tasks_shown: usize,
     /// For the `Error` that comes next.
     details: Option<Details>,
     focused: bool,
@@ -623,6 +631,7 @@ impl Island {
             wait_shown: None,
             trouble: None,
             trouble_shown: None,
+            tasks_shown: 0,
             details: None,
             focused: false,
             click_focus: false,
@@ -703,6 +712,7 @@ impl Island {
             }
             UiEvent::OpenTextBox => self.open_text_box(&mut out),
             UiEvent::FocusIsland => {
+                self.close_tasks();
                 if !self.cards.is_empty() {
                     self.take_focus(&mut out);
                 } else if matches!(self.base, Base::Error { .. }) {
@@ -717,6 +727,9 @@ impl Island {
             UiEvent::Card(card) => {
                 let id = card.id;
                 self.note = None;
+                if matches!(self.open, Open::Tasks(None)) {
+                    self.close_tasks();
+                }
                 let shown = Shown {
                     card,
                     icon: None,
@@ -934,6 +947,7 @@ impl Island {
                     if let Base::Error { since, .. } = &mut self.base {
                         *since = now;
                     }
+                    self.close_tasks();
                     if matches!(self.open, Open::Typing(_)) {
                         self.open = Open::None;
                         out.push(Effect::Send(UiCommand::TextBoxClosed { esc: false }));
@@ -990,6 +1004,7 @@ impl Island {
 
     fn open_text_box(&mut self, out: &mut Vec<Effect>) {
         self.clear_finished();
+        self.close_tasks();
         if !matches!(self.open, Open::Typing(_)) {
             self.open = Open::Typing(TextField::default());
         }
@@ -1078,6 +1093,12 @@ impl Island {
                 Key::Escape => self.close_mics(),
                 Key::Down | Key::Up if !ctrl && !alt => self.tab(key == Key::Up),
                 _ => {}
+            }
+            return;
+        }
+        if matches!(self.open, Open::Tasks(_)) {
+            if key == Key::Escape {
+                self.close_tasks();
             }
             return;
         }
@@ -1244,8 +1265,22 @@ impl Island {
                 }
                 self.close_mics();
             }
+            CONTROL_TASKS => {
+                let typed = match std::mem::replace(&mut self.open, Open::None) {
+                    Open::Typing(field) => Some(field),
+                    Open::None if !self.cards.is_empty() => None,
+                    other => {
+                        self.open = other;
+                        return;
+                    }
+                };
+                self.open = Open::Tasks(typed);
+                self.ring = None;
+                self.take_focus(out);
+            }
             CONTROL_STOP => {
-                if matches!(self.base, Base::Progress(_)) {
+                let listed = matches!(self.open, Open::Tasks(_));
+                if listed || matches!(self.base, Base::Progress(_)) {
                     out.push(Effect::Send(UiCommand::Stop));
                 }
             }
@@ -1320,6 +1355,14 @@ impl Island {
     }
 
     /// Back to the text box and what was typed in it.
+    /// Back to what the list of tasks was opened over.
+    fn close_tasks(&mut self) {
+        if let Open::Tasks(typed) = &mut self.open {
+            self.open = typed.take().map_or(Open::None, Open::Typing);
+            self.ring = None;
+        }
+    }
+
     fn close_mics(&mut self) {
         self.mics = None;
         self.ring = None;
@@ -1328,7 +1371,9 @@ impl Island {
     /// Only a click into a card, an error or the listening or Thinking island moves focus.
     fn on_click_body(&mut self, out: &mut Vec<Effect>) {
         self.ring = None;
-        if matches!(self.open, Open::Listening { .. }) {
+        if matches!(self.open, Open::Tasks(_)) {
+            self.close_tasks();
+        } else if matches!(self.open, Open::Listening { .. }) {
             self.open = Open::Typing(TextField::default());
             out.push(Effect::TakeFocus);
             out.push(Effect::Send(UiCommand::ListeningToTyping));
@@ -1431,7 +1476,7 @@ impl Island {
 
     /// Whether what shows keeps the keyboard.
     fn wants_focus(&self) -> bool {
-        matches!(self.open, Open::Typing(_))
+        matches!(self.open, Open::Typing(_) | Open::Tasks(_))
             || self.on_top_cards()
             || (self.click_focus && matches!(self.base, Base::Thinking { .. } | Base::Error { .. }))
     }
@@ -1457,6 +1502,19 @@ impl Island {
                 }
             }
             _ => {}
+        }
+        if self.runs().next().is_none() {
+            self.close_tasks();
+        }
+        // A line that comes or goes can move a card's buttons, so a click on its way may land on another.
+        let tasks = self.tasks_behind();
+        if (tasks > 0) != (self.tasks_shown > 0)
+            || self.trouble.is_some() != self.trouble_shown.is_some()
+        {
+            for c in &mut self.cards {
+                c.shown_at = None;
+                c.framed = false;
+            }
         }
         let on_top = self.on_top_cards() && !self.withheld;
         // A card that goes back on top starts again: it may have changed nothing, but it was gone.
@@ -1499,11 +1557,13 @@ impl Island {
                 || self.ring_shown != ringed
                 || self.wait_shown != waiting
                 || self.trouble_shown != self.trouble
+                || self.tasks_shown != tasks
             {
                 self.version += 1;
                 self.ring_shown = ringed;
                 self.wait_shown = waiting;
                 self.trouble_shown = self.trouble;
+                self.tasks_shown = tasks;
                 self.on_screen = Some(view.clone());
                 out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
@@ -1621,22 +1681,97 @@ impl Island {
             status,
             hint,
             focus: self.ringed(&view),
-            trouble: self.trouble_for(&view).map(|key| Trouble {
-                line: Control {
-                    id: CONTROL_TROUBLE,
-                    label: s(key, &[]),
-                    primary: false,
+            tasks: self.tasks_for(&view).map(|n| Control {
+                id: CONTROL_TASKS,
+                label: if n == 1 {
+                    s(strings::TASK_RUNNING, &[])
+                } else {
+                    s(strings::TASKS_RUNNING, &[("n", &n.to_string())])
                 },
-                why: s(why(key), &[]),
+                primary: false,
+            }),
+            trouble: self.trouble_for(&view).map(|key| {
+                Box::new(Trouble {
+                    line: Control {
+                        id: CONTROL_TROUBLE,
+                        label: s(key, &[]),
+                        primary: false,
+                    },
+                    why: s(why(key), &[]),
+                })
             }),
             view,
         }
+    }
+
+    /// How many tasks run that no card on the island is about.
+    fn tasks_behind(&self) -> usize {
+        let asks = |r: &Run| self.cards.iter().any(|c| c.card.task == r.task);
+        self.runs().filter(|r| !r.over && !asks(r)).count()
+    }
+
+    fn tasks_for(&self, view: &View) -> Option<usize> {
+        let over = matches!(view, View::Cards { .. } | View::Typing { .. });
+        Some(self.tasks_behind()).filter(|n| over && *n > 0)
     }
 
     /// The list of microphones has no room to spare, and is there to mend one of them.
     fn trouble_for(&self, view: &View) -> Option<&'static str> {
         self.trouble
             .filter(|_| !matches!(view, View::Empty | View::Mics { .. }))
+    }
+
+    /// A task with the others under way. `open`: the user asked for the list.
+    fn progress(&self, run: &Run, open: bool) -> View {
+        let stop = |id, key| Control {
+            id,
+            label: s(key, &[]),
+            primary: false,
+        };
+        let of = |run: &Run| ControlId(TASK_BASE + run.slot);
+        let others: Vec<TaskView> = self
+            .runs()
+            .skip(1)
+            .filter(|r| of(r).0 < CARD_BASE)
+            .map(|r| TaskView {
+                title: r.title.clone(),
+                note: self.stands(r),
+                stop: stop(of(r), strings::STOP_BUTTON),
+            })
+            .collect();
+        let stops = if others.is_empty() && open {
+            // Stopping all of it would take the card behind the list too.
+            vec![stop(of(run), strings::STOP_BUTTON)]
+        } else if others.is_empty() {
+            vec![stop(CONTROL_STOP, strings::STOP_BUTTON)]
+        } else {
+            vec![
+                stop(of(run), strings::STOP_THIS),
+                stop(CONTROL_STOP, strings::STOP_ALL),
+            ]
+        };
+        let steps = &run.steps;
+        let running = steps.iter().position(|(_, done)| !done);
+        View::Progress {
+            title: run.title.clone(),
+            steps: steps
+                .iter()
+                .enumerate()
+                .map(|(i, (line, done))| StepView {
+                    line: line.clone(),
+                    state: if *done {
+                        StepState::Done
+                    } else if Some(i) == running {
+                        StepState::Running
+                    } else {
+                        StepState::Todo
+                    },
+                })
+                .collect(),
+            others,
+            stops,
+            open,
+        }
     }
 
     fn view(&self) -> View {
@@ -1678,6 +1813,11 @@ impl Island {
                         primary: false,
                     },
                 };
+            }
+            Open::Tasks(_) => {
+                if let Some(run) = self.runs().next() {
+                    return self.progress(run, true);
+                }
             }
             Open::None => {}
         }
@@ -1721,53 +1861,7 @@ impl Island {
             Base::Thinking { transcript } => View::Thinking {
                 transcript: transcript.clone(),
             },
-            Base::Progress(run) => {
-                let stop = |id, key| Control {
-                    id,
-                    label: s(key, &[]),
-                    primary: false,
-                };
-                let of = |run: &Run| ControlId(TASK_BASE + run.slot);
-                let others: Vec<TaskView> = self
-                    .runs()
-                    .skip(1)
-                    .filter(|r| of(r).0 < CARD_BASE)
-                    .map(|r| TaskView {
-                        title: r.title.clone(),
-                        note: self.stands(r),
-                        stop: stop(of(r), strings::STOP_BUTTON),
-                    })
-                    .collect();
-                let stops = if others.is_empty() {
-                    vec![stop(CONTROL_STOP, strings::STOP_BUTTON)]
-                } else {
-                    vec![
-                        stop(of(run), strings::STOP_THIS),
-                        stop(CONTROL_STOP, strings::STOP_ALL),
-                    ]
-                };
-                let steps = &run.steps;
-                let running = steps.iter().position(|(_, done)| !done);
-                View::Progress {
-                    title: run.title.clone(),
-                    steps: steps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (line, done))| StepView {
-                            line: line.clone(),
-                            state: if *done {
-                                StepState::Done
-                            } else if Some(i) == running {
-                                StepState::Running
-                            } else {
-                                StepState::Todo
-                            },
-                        })
-                        .collect(),
-                    others,
-                    stops,
-                }
-            }
+            Base::Progress(run) => self.progress(run, false),
             Base::Done {
                 line, undo_until, ..
             } => View::Done {
