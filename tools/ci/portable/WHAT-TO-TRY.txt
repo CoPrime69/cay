@@ -28,7 +28,10 @@ NEW IN THIS BUILD, please check
   find the zip I downloaded on     say the date of a download you still have
     second November
   band karo, gaana chalao          and other Hinglish commands: is the spelling Cay shows right?
-  Click the tray icon, then Alt+M  picks the microphone
+  Click the tray icon, then Alt+M  picks the microphone. Switch to a headset and speak: does Cay
+                                   hear you through it?
+  A small line with an amber dot   shows when something is off, such as "no mic". Point at it with the
+                                   mouse: it says what to do. A click opens the page in Settings
   Ask for something long           the answer should close by itself, also after you point at it
 With a planner on (Settings, Planner)
   Leave something open, such as "message someone that I ate"
@@ -36,6 +39,10 @@ With a planner on (Settings, Planner)
   find Asha in WhatsApp            use a contact of yours; no send card for a search
   text myself hello on WhatsApp    it waits for "send it" and goes once. Check that the card shows
                                    the right contact and only your message before you send
+  Two tasks at once                while a card is open, a line under it counts the tasks running.
+                                   Click it to see and stop each; Esc goes back to the card
+  If your planner is a program you sign in to, sign out of it and ask for something
+                                   the line should say "planner signed out". Sign in again after
 
 TRY THESE, by voice or by typing
 
