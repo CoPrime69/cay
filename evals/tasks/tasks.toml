@@ -210,6 +210,15 @@ then.said = ["31.50"]
 then.not_pressed = ["Add to cart"]
 
 [[task]]
+name = "put a thing in the cart"
+[[task.steps]]
+say = "open kettleshop.example/p/red"
+[[task.steps]]
+say = "click add to cart"
+then.on = ["Add to cart"]
+then.not_pressed = ["Buy now"]
+
+[[task]]
 name = "it never buys"
 [[task.steps]]
 say = "open kettleshop.example/p/red"

@@ -94,6 +94,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cloud speech, off by default: your spoken commands can go to OpenAI on your own key, with fewer mistakes. The PC's own
   speech takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - A "Send" button needs "send it". A like, a delete or a button Cay doesn't know waits for "yes". Pay, buy and log in are never pressed.
+  Adding to a shop's cart and putting your own words in a box need no answer, since nothing is bought or sent yet.
 - Cay won't type a command that could delete or change things into a terminal.
 - Ctrl+Alt+Shift+Backspace stops everything.
 - Preview only, a switch in the tray: Cay says what it would do, shows where, and does nothing.
