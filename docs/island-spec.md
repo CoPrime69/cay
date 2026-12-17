@@ -363,6 +363,13 @@ on it or on the same words in the tray opens it again. A task that still runs co
   makes routed commands wait; "game mode"; "no mic" when capture failed; "Chrome not connected" when a browser task needs a
   profile with no bridge; "update ready" after a staged update (clicking it restarts Cay to update).
   Hovering explains in one sentence; clicking any other status opens the relevant setting.
+
+  **Built so far:** it is a line with an amber dot at the bottom of whatever shows, and never opens the island by
+  itself. One status shows at a time, in this order: "no mic", until Cay hears through one again; the planner's,
+  until it answers or you pick another; then the slower modes, until the models load in full. The planner's are
+  "planner off", after a request no command fits, and why its last question had no answer, such as
+  "planner signed out". A click, or Tab and Space, opens Settings. Not yet: "Chrome not connected", which waits for
+  the extension; "game mode", as the island shows nothing over a game; "update ready"; the sentence on hover.
 - **Pending chip.** "{n} waiting on you": overdue items, a goal waiting on you, a memory to confirm.
   It shows only when you open Cay and is never a toast.
 
@@ -679,6 +686,12 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `error_rdp_display` | Display changes aren't available over Remote Desktop. |
 | `status_low_disk` | low disk ({free} free) |
 | `status_no_mic` | no mic |
+| `status_planner_off` | planner off |
+| `status_planner_signed_out` | planner signed out |
+| `status_planner_key` | planner key not working |
+| `status_planner_limit` | planner at its limit |
+| `status_planner_missing` | planner not found |
+| `status_planner_unreachable` | can't reach the planner |
 | `status_download_paused` | download paused |
 | `mic_disconnected` | Microphone disconnected |
 | `aec_unavailable` | Echo cancellation isn't available on this mic; sessions may hear your speakers. |

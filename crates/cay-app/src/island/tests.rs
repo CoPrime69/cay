@@ -2121,3 +2121,25 @@ fn the_microphones_work_by_keyboard_and_esc_changes_nothing() {
     t.ev(UiEvent::Mics(Mics::default()));
     assert!(!matches!(t.view(), View::Mics { .. }));
 }
+
+#[test]
+fn what_is_off_normal_shows_under_the_rest_and_opens_nothing_by_itself() {
+    let mut t = T::new();
+    let out = t.ev(UiEvent::Trouble(Some(strings::STATUS_NO_MIC)));
+    assert!(shown(&out).is_none());
+    t.typing();
+    let out = t.ev(UiEvent::Trouble(Some(strings::STATUS_GPU_BUSY)));
+    let line = shown(&out).unwrap().trouble.clone().unwrap();
+    assert_eq!(line.label, s(strings::STATUS_GPU_BUSY, &[]));
+    let out = t.input(IslandInput::Control(line.id));
+    assert!(matches!(commands(&out)[..], [UiCommand::OpenSettings]));
+    // Tab reaches it last: the microphone, the send button, then this.
+    t.focus();
+    t.key(Key::Tab);
+    t.key(Key::Tab);
+    let out = t.key(Key::Tab);
+    assert_eq!(shown(&out).unwrap().focus, Some(line.id));
+    let out = t.ev(UiEvent::Trouble(None));
+    let scene = shown(&out).unwrap();
+    assert!(scene.trouble.is_none() && scene.focus.is_none());
+}

@@ -7,7 +7,9 @@ use std::time::Instant;
 use cay_platform::{ControlId, Key, Mods, View};
 use cay_skill_api::ids::CardId;
 
-use super::{CARD_BASE, CARD_CONTROLS, CONTROL_MICS, Effect, Island, OFFSET_PRIMARY, Open};
+use super::{
+    CARD_BASE, CARD_CONTROLS, CONTROL_MICS, CONTROL_TROUBLE, Effect, Island, OFFSET_PRIMARY, Open,
+};
 
 /// Where the ring is. A control on a card is kept by its card, since the ids of controls move up when
 /// a card above goes: the ring must not slip onto another card's button.
@@ -44,7 +46,14 @@ impl Island {
                 ControlId(CARD_BASE + index as u32 * CARD_CONTROLS + ring.control)
             }
         };
-        view.controls().contains(&id).then_some(id)
+        self.stops(view).contains(&id).then_some(id)
+    }
+
+    /// Where Tab goes, in order.
+    fn stops(&self, view: &View) -> Vec<ControlId> {
+        let mut all = view.controls();
+        all.extend(self.trouble_for(view).map(|_| CONTROL_TROUBLE));
+        all
     }
 
     /// Whether there is text being typed, which comes before the first control.
@@ -111,7 +120,7 @@ impl Island {
 
     pub(super) fn tab(&mut self, back: bool) {
         let view = self.view();
-        let mut stops: Vec<Option<ControlId>> = view.controls().into_iter().map(Some).collect();
+        let mut stops: Vec<Option<ControlId>> = self.stops(&view).into_iter().map(Some).collect();
         if self.writing() {
             stops.insert(0, None);
         }

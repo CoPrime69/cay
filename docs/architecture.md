@@ -1526,7 +1526,7 @@ The island is built in three layers, so its look can change without touching wha
   it shows the card as new: the island arms it again, and what was said before then counts for nothing.
 - **Not here yet.** The chip row,
   parking a question, the chat sub-state, the mic menu, the overlay badges,
-  toasts, and the status chip. A website's card has a letter tile until the extension
+  and toasts. The status chip is a line under whatever shows (`coord::trouble`). A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.
 
 ## 18. Coordinator
