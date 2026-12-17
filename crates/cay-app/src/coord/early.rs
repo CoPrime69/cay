@@ -9,7 +9,7 @@ use cay_platform::WindowId;
 use cay_skill_api::text::Transcript;
 
 use super::capture::{Captured, FromMic};
-use super::models::{Decoded, FromModels, RouteAsk, Routed, ToModels};
+use super::models::{Decoded, FromModels, RouteAsk, Routed, Stage, ToModels};
 use super::{By, Coord, L0Result, Pending, chain_said, own_plan, routine_said, transcript};
 use crate::timings;
 
@@ -36,12 +36,14 @@ fn is_ours(text: &str) -> bool {
 impl Coord {
     pub(super) fn on_mic(&mut self, m: FromMic, now: Instant) {
         match m {
+            FromMic::SoFar { utt, samples } => self.on_so_far(utt, samples),
             FromMic::Paused { utt, samples } => {
                 self.drop_early();
+                self.drop_part();
                 // A capture that was dropped may still have had this on its way.
                 let open = self.capture.as_ref().is_some_and(|(p, _)| p.utt == utt)
                     || self.awaiting_audio.contains_key(&utt);
-                if open && let Some(id) = self.ask_to_hear(samples, true) {
+                if open && let Some(id) = self.ask_to_hear(samples, Stage::Paused) {
                     self.early = Some(Early {
                         utt,
                         id,
@@ -89,6 +91,10 @@ impl Coord {
             _ => None,
         };
         early.text = Some(result);
+        let utt = early.utt;
+        if let Some(text) = &text {
+            self.tell_so_far(utt, text, true, now);
+        }
         let to_cards = !self.cards.is_empty();
         if let Some(text) = text
             && (to_cards || !is_ours(&text))

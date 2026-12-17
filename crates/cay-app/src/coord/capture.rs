@@ -31,6 +31,8 @@ const PAST_CUE_FRAMES: usize = 10;
 const QUIET_FRAMES: usize = 50;
 /// This long quiet after speech, 300 ms, is a pause worth starting work in. It may not be the end.
 const PAUSE_FRAMES: usize = 15;
+/// How often, in frames, the audio so far goes out while someone speaks: 500 ms.
+const SO_FAR_FRAMES: usize = 25;
 /// A frame this many times the room's noise may be a soft word, so it is no part of a pause: lower
 /// than speech, as a missed word costs more than the time saved (est.).
 const OVER_STILL: f64 = 2.0;
@@ -50,6 +52,8 @@ pub struct Captured {
 
 /// What a capture says. Only in memory, and never in a log: it has no `Debug`.
 pub enum FromMic {
+    /// The speaker goes on; everything heard so far.
+    SoFar { utt: u64, samples: Vec<i16> },
     /// The speaker paused and may have finished: everything heard so far.
     Paused { utt: u64, samples: Vec<i16> },
     /// They had not finished.
@@ -143,6 +147,7 @@ fn gather(
     meter: &Meter,
 ) -> Option<bool> {
     let mut ear = Endpoint::default();
+    let mut told = 0;
     loop {
         select! {
             recv(stop) -> wanted => {
@@ -169,6 +174,10 @@ fn gather(
                     } else {
                         FromMic::Paused { utt, samples: samples.clone() }
                     });
+                }
+                if ear.heard && !ear.paused && ear.levels.len() >= told + SO_FAR_FRAMES {
+                    told = ear.levels.len();
+                    let _ = out.send(FromMic::SoFar { utt, samples: samples.clone() });
                 }
                 match heard {
                     Some(Heard::Finished) => return Some(ear.paused),

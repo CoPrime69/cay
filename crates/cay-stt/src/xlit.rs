@@ -3,6 +3,7 @@
 //!
 //! This file alone reads a file, the three model files `cay.exe` has hashed; nothing here writes one.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -22,6 +23,8 @@ const SPECIALS: usize = 4;
 /// The first symbols of the Latin dictionary; the rest are made-up words and language tokens.
 const LETTERS: usize = 26;
 const MAX_LETTERS: usize = 64;
+/// Words kept once written, as a command is sent again and again while it is spoken (est.).
+const MAX_WRITTEN: usize = 256;
 
 /// Hand-set Latin spellings for common words, which win over the model's look-alikes.
 const OVERRIDES: &str = include_str!("../../../training/romanise_overrides.tsv");
@@ -42,6 +45,8 @@ pub struct Romaniser {
     target: Vec<String>,
     language: i64,
     overrides: HashMap<&'static str, &'static str>,
+    /// Only in memory, like the words themselves.
+    written: RefCell<HashMap<String, String>>,
 }
 
 /// A loading or inference failure. Holds no text, since a model's error can quote its input.
@@ -72,6 +77,7 @@ impl Romaniser {
             target: vocab.target,
             language,
             overrides: overrides(),
+            written: RefCell::default(),
         })
     }
 
@@ -108,10 +114,19 @@ impl Romaniser {
 
     /// One Devanagari word: the table, then the model.
     pub fn word(&self, word: &str) -> Result<String, XlitError> {
-        match self.overrides.get(word) {
-            Some(latin) => Ok((*latin).to_owned()),
-            None => self.greedy(word),
+        if let Some(latin) = self.overrides.get(word) {
+            return Ok((*latin).to_owned());
         }
+        let mut written = self.written.borrow_mut();
+        if let Some(latin) = written.get(word) {
+            return Ok(latin.clone());
+        }
+        let latin = self.greedy(word)?;
+        if written.len() == MAX_WRITTEN {
+            written.clear();
+        }
+        written.insert(word.to_owned(), latin.clone());
+        Ok(latin)
     }
 
     fn greedy(&self, word: &str) -> Result<String, XlitError> {

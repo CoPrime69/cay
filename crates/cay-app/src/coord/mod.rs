@@ -4,6 +4,7 @@
 //! it never wakes.
 
 mod agents;
+mod begun;
 mod capture;
 mod chains;
 mod cues;
@@ -17,6 +18,7 @@ pub mod models;
 mod routines;
 mod settings;
 mod setup;
+mod so_far;
 mod worker;
 
 use std::cell::Cell;
@@ -55,14 +57,18 @@ use cay_skill_api::text::{Transcript, UserText, Word};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
+use self::begun::Begun;
 use self::capture::{Capture, Captured, FromMic};
 use self::chains::{Chains, own_plan};
 use self::details::{Failed, details};
 use self::early::{Ahead, Early};
 use self::front::Front;
 use self::icons::Icons;
-use self::models::{Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, ToModels};
-use self::worker::{Job, Undo};
+use self::models::{
+    Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, Stage, ToModels,
+};
+use self::so_far::SoFar;
+use self::worker::{Job, Known, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
 use crate::cloud::Refused;
@@ -275,6 +281,9 @@ pub struct Coord {
     captured: Receiver<FromMic>,
     /// Work begun in a pause of the open capture, and a plan begun that way for the words it gave.
     early: Option<Early>,
+    so_far: Option<SoFar>,
+    /// What the press being spoken has begun already.
+    begun: Option<Begun>,
     ahead: Option<Ahead>,
     spoken: Spoken,
     /// OpenAI hears the audio first (`crate::cloud`).
@@ -413,6 +422,8 @@ impl Coord {
             captured_tx,
             captured,
             early: None,
+            so_far: None,
+            begun: None,
             ahead: None,
             spoken: if w.switches.english {
                 Spoken::English
@@ -777,6 +788,9 @@ impl Coord {
                 self.say(s(line, &[]));
             }
             FromModels::Heard { id, result } => {
+                if self.heard_part(id, &result, now) {
+                    return;
+                }
                 let Some(press) = self.hearing.remove(&id) else {
                     return self.heard_early(id, result, now);
                 };
@@ -842,6 +856,7 @@ impl Coord {
             return;
         };
         let early = self.take_early(&c);
+        self.end_so_far();
         let mut decoded = None;
         let mut donated = None;
         let line = match c.audio {
@@ -913,7 +928,7 @@ impl Coord {
     /// Passes audio on and shows the island thinking, as Enter does for a typed line. Returns the line to
     /// say instead when the model thread is gone.
     fn hear(&mut self, samples: Vec<i16>, press: Held) -> Option<&'static str> {
-        let Some(id) = self.ask_to_hear(samples, false) else {
+        let Some(id) = self.ask_to_hear(samples, Stage::Finished) else {
             return Some(strings::ERROR_MODELS_UNAVAILABLE);
         };
         self.hearing.insert(id, press);
@@ -922,13 +937,13 @@ impl Coord {
     }
 
     /// Returns the decode's id; `None` when the model thread is gone.
-    fn ask_to_hear(&mut self, samples: Vec<i16>, early: bool) -> Option<u64> {
+    fn ask_to_hear(&mut self, samples: Vec<i16>, stage: Stage) -> Option<u64> {
         let id = self.next_route;
         let ask = SpeechAsk {
             id,
             samples,
             spoken: self.spoken,
-            early,
+            stage,
             cloud: self.cloud,
         };
         self.models.as_ref()?.tx.send(ToModels::Hear(ask)).ok()?;
@@ -1128,6 +1143,8 @@ impl Coord {
                     Output::StopCapture => {
                         self.capture = None;
                         self.drop_early();
+                        self.end_so_far();
+                        self.drop_begun();
                         self.tell(UiEvent::ListeningEnded);
                     }
                     Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
@@ -1205,7 +1222,9 @@ impl Coord {
         }
         // Nothing else runs on this thread until the line is in, so no focus event is lost.
         let focus = std::mem::replace(&mut self.target, press.target);
-        self.route_line(&text, press.at, to_cards, now);
+        if to_cards || !self.finish_begun(u.utt, &text, now) {
+            self.route_line(&text, press.at, to_cards, now);
+        }
         self.target = focus;
         self.drop_ahead();
     }
@@ -1239,6 +1258,8 @@ impl Coord {
         self.clear_outlines();
         self.routing.clear();
         self.early = None;
+        self.so_far = None;
+        self.begun = None;
         self.ahead = None;
         self.undonate();
         if self.reading.take().is_some() {
@@ -1296,7 +1317,11 @@ impl Coord {
                 By::Chain { id, .. } if self.chains.planned(id) => Vec::new(),
                 _ => self.examples(),
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), examples);
+            let before = match by {
+                By::Chain { id, .. } => self.chains.before(id),
+                _ => Vec::new(),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), Known { examples, before });
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));

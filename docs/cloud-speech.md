@@ -6,11 +6,12 @@ commands to OpenAI instead, on your own API key. It is off until you turn it on.
 ## What goes out
 
 - **Sent to OpenAI:** what the microphone hears from the hotkey until you finish, and a short fixed note
-  about what to expect. It goes at your first pause, so a command you take back may already have been sent.
+  about what to expect. It goes while you speak, so a command you take back has usually been sent already.
 - **Never sent:** your screen, files, typed commands, contacts, or anything Cay remembers. A planner, if you
   pick one, is separate and does get some of these ([below](#a-planner-of-your-choice)).
-- **Cost:** OpenAI bills your key $0.0045 a minute (December 2026). A hundred five-second commands a day is
-  about $1.10 a month. A pause in the middle of a command sends it again, which adds to that.
+- **Cost:** OpenAI bills your key $0.0045 a minute (December 2026). Cay sends what you have said so far about
+  once a second, so that it can start before you finish, and each time is billed. A hundred five-second
+  commands a day is about $3 a month.
 
 What OpenAI does with the audio is covered by its own terms. Cay doesn't keep the words that come back, and
 they are never used to train Cay's own speech model.

@@ -67,6 +67,9 @@ do "open youtube and play some jazz"
 Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have.
 Cay's own commands look like: "#;
 
+/// Said with [`OPENING`] when part of the goal is done.
+const BEGUN: &str = "\nPart of the goal is done already. Give only what is still needed, never the same thing again; if that is nothing more to open, reply here.";
+
 const STEPS: &str = r#"You operate a Windows PC for the user, one step at a time. You get the goal, the steps done so far, and what the window in front shows now: a numbered list of things to use, then its text.
 Reply with one command line only, no other words:
 click 12                click thing 12
@@ -137,6 +140,8 @@ pub struct Planner<'a> {
     cancel: CancelToken,
     /// What was named before any screen was shown.
     places: Vec<Line>,
+    /// What was done before the goal began.
+    before: Vec<String>,
     /// Examples of the commands it may hand back instead of planning, if it may.
     commands: Option<String>,
     /// "enter" after a "type", which needs no new look.
@@ -166,6 +171,7 @@ impl<'a> Planner<'a> {
             goal,
             cancel,
             places: Vec::new(),
+            before: Vec::new(),
             commands: None,
             next: None,
             account: None,
@@ -181,6 +187,22 @@ impl<'a> Planner<'a> {
     pub fn handing(mut self, examples: &[String]) -> Planner<'a> {
         self.commands = (!examples.is_empty()).then(|| examples.join("; "));
         self
+    }
+
+    /// Tells it what Cay already did for this goal, as commands, while the user was still saying it.
+    #[must_use]
+    pub fn after(mut self, commands: &[String]) -> Planner<'a> {
+        self.before = commands.to_vec();
+        self
+    }
+
+    /// The same, for a question to the model.
+    fn done_before(&self) -> String {
+        if self.before.is_empty() {
+            return String::new();
+        }
+        let done = masked(&self.before.join("; "));
+        format!("Cay already did this much of it: {done}\n")
     }
 
     fn ask(&self, mind: &dyn Mind, system: &str, user: &str) -> Result<String, UserText> {
@@ -279,6 +301,7 @@ impl<'a> Planner<'a> {
 
     fn context(&self, seen: &Seen) -> String {
         let mut out = format!("Goal: {}\n", seen.goal);
+        out.push_str(&self.done_before());
         out.push_str(if seen.did.is_empty() {
             "Steps done: none\n"
         } else {
@@ -472,7 +495,11 @@ impl StepChooser for Planner<'_> {
             system.push_str(COMMANDS);
             system.push_str(examples);
         }
-        let reply = match self.ask(self.planner, &system, &goal) {
+        if !self.before.is_empty() {
+            system.push_str(BEGUN);
+        }
+        let goal = format!("{goal}\n{}", self.done_before());
+        let reply = match self.ask(self.planner, &system, goal.trim_end()) {
             Ok(r) => r,
             Err(why) => return Some(Choice::Ask(why)),
         };

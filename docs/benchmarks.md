@@ -72,6 +72,21 @@ work begun in the pause, the first step came 1521 ms after the last word at p50,
 3448 ms at worst, so the PC's own speech is still about half a second quicker. The whole set is 5 minutes
 of audio and cost about 2 cents.
 
+## Words while they are spoken
+
+Commands joined from the same synthetic clips, with 120 ms between the parts, on 17 December 2026, while
+other builds ran on the PC. Each cell is how long after the press the first part's words were settled.
+
+| Command | First part | Srota | OpenAI | Command over |
+| --- | --- | --- | --- | --- |
+| open notion, mute discord, turn the volume down | open notion | 1.6 s | 3.7 s | 4.0 s |
+| switch to dark mode, launch steam, search for flights to goa, mute discord | switch to dark mode | 2.2 s | 3.3 s | 5.8 s |
+| next song, open the downloads folder, take a screenshot, volume kam karo | next song | 2.2 s | 3.3 s | 5.9 s |
+
+A command of one part gains less: its words mostly settle at the pause. Over 16 of those, in two runs each
+way, the first step came 1011 and 1094 ms after the last word at p50 with this on, and 1050 and 1281 ms with
+it off, so it does not hold the command up.
+
 ## Without a GPU
 
 Eight commands as WAV clips, on 17 December 2026, on the test laptop's CPU alone (6 threads): Srota, then the small

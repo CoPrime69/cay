@@ -166,7 +166,7 @@ impl Coord {
     }
 
     /// The window in front now, which the step before may just have opened.
-    fn window_now(&self) -> Option<WindowId> {
+    pub(super) fn window_now(&self) -> Option<WindowId> {
         self.platform
             .windows
             .foreground()

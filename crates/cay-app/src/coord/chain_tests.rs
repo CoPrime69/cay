@@ -121,13 +121,17 @@ impl H {
             }
             assert!(
                 Instant::now() < limit,
-                "no {what}: {:?}, {:?}",
+                "no {what}: {:?}, {:?}, {:?}",
+                self.calls(),
                 self.events,
                 self.lines()
             );
             let (tasks, signals) = (self.c.task_events().clone(), self.c.chains.signals.clone());
             self.now = self.now.max(Instant::now());
             let now = self.now;
+            if self.c.sched_wake.is_some_and(|at| at <= now) {
+                self.c.on_timer(now);
+            }
             crossbeam_channel::select! {
                 recv(tasks) -> e => self.c.on_task(e.unwrap(), now),
                 recv(signals) -> e => self.c.on_signal(e.unwrap(), now),
@@ -401,4 +405,147 @@ fn any_launchers_game_in_front_frees_the_models_until_it_ends() {
     h.closes(GAME);
     h.until("end", |h| !h.c.chains.playing());
     assert_eq!(games(&asked), [(GAME, false)]);
+}
+
+impl H {
+    /// The words of press 1 so far, all but the last `open` of them settled.
+    fn hears(&mut self, text: &str, open: usize) {
+        // They speak, so they don't type.
+        self.f.input.state().last_input_age = TYPING_QUIET * 2;
+        let settled = text.split_whitespace().count() - open;
+        self.c.begin_early(1, text, settled, self.now);
+    }
+
+    /// The words press 1 ends with, as an utterance's turn takes them.
+    fn ends(&mut self, text: &str) {
+        let press = Held {
+            utt: 1,
+            at: self.now,
+            target: None,
+        };
+        self.c.finals.insert(1, (text.into(), press));
+        let u = cay_core::input::Utterance {
+            utt: 1,
+            clarification: false,
+        };
+        self.c.route_utterance(u, self.now);
+    }
+
+    fn launches(&self, name: &str) -> usize {
+        let call = format!("launch_app({name:?}");
+        self.calls().iter().filter(|c| c.starts_with(&call)).count()
+    }
+}
+
+#[test]
+fn an_app_opens_once_the_next_command_begins_and_never_twice() {
+    let mut h = start();
+    h.hears("open painter", 0);
+    h.hears("open painter and", 0);
+    h.hears("open painter and set", 1);
+    assert_eq!(h.launches("Painter"), 0, "it could still be one name");
+    h.hears("open painter and set the volume", 0);
+    h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
+    assert_eq!(h.f.audio.state().volume, 50, "only opening starts early");
+    h.ends("Open Painter, and set the volume to 30");
+    h.until("volume", |h| h.f.audio.state().volume == 30);
+    h.until("end", |h| h.c.tasks.is_empty());
+    assert_eq!(h.launches("Painter"), 1);
+    assert!(h.c.chains.next_wake().is_none());
+}
+
+#[test]
+fn what_could_ask_or_wait_does_not_start_early() {
+    for text in [
+        // Two accounts.
+        "open star farm and mute it",
+        "open painter in 10 minutes and open mailer",
+        "open nowhere and open painter",
+        "mute and open painter",
+        "delete the notes file and open painter",
+    ] {
+        let mut h = start();
+        h.hears(text, 0);
+        assert!(h.c.tasks.is_empty(), "{text}");
+    }
+    let mut h = start();
+    h.c.preview.store(true, Ordering::SeqCst);
+    h.hears("open painter and open mailer", 0);
+    assert!(h.c.tasks.is_empty(), "preview only");
+}
+
+#[test]
+fn words_that_end_differently_run_as_if_nothing_had_begun() {
+    let mut h = start();
+    h.hears("open painter and set", 0);
+    h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
+    h.ends("open mailer and set the volume to 30");
+    h.until("volume", |h| h.f.audio.state().volume == 30);
+    assert_eq!((h.launches("Painter"), h.launches("Mailer")), (1, 1));
+}
+
+#[test]
+fn a_press_taken_back_runs_no_more() {
+    let mut h = start();
+    h.hears("open painter and open mailer and", 0);
+    h.c.drop_begun();
+    h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
+    h.until("end", |h| h.c.tasks.is_empty());
+    assert_eq!((h.launches("Painter"), h.launches("Mailer")), (1, 0));
+}
+
+/// Answers from a script and keeps what it was asked.
+#[derive(Clone, Default)]
+struct Told(Arc<std::sync::Mutex<(VecDeque<&'static str>, Vec<String>)>>);
+
+impl cay_core::planner::Mind for Told {
+    fn ask(
+        &self,
+        ask: &cay_core::planner::Ask,
+        _: &CancelToken,
+    ) -> std::result::Result<String, UserText> {
+        let mut s = self.0.lock().unwrap();
+        s.1.push(ask.user.to_owned());
+        let next = s.0.pop_front();
+        next.map(str::to_owned)
+            .ok_or_else(|| UserText("The script is over.".into()))
+    }
+}
+
+#[test]
+fn a_planner_is_told_what_was_opened_while_a_goal_was_being_said() {
+    let mut h = start();
+    let mind = Told::default();
+    let says = ["here", "ask \"which one?\""];
+    mind.0.lock().unwrap().0.extend(says);
+    h.c.planner = Some(crate::planner::Picked {
+        choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
+        minds: Arc::new(crate::planner::Minds {
+            planner: Box::new(mind.clone()),
+            checker: Box::new(mind.clone()),
+        }),
+    });
+    h.hears("open painter and make", 0);
+    h.hears("open painter and draw", 0);
+    h.hears("open painter and play", 0);
+    h.until("launch", |h| h.launches("Painter") == 1);
+    h.opens(4, r"C:\Apps\Painter.exe", 14);
+    let mut a11y = h.f.a11y.state();
+    a11y.tree.insert(WindowId(14), Vec::new());
+    a11y.integrity
+        .insert(WindowId(14), cay_platform::Integrity::Medium);
+    drop(a11y);
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(14)), h.now);
+    h.ends("Open painter and play with my old drawing");
+    h.until("question", |h| h.told("which one?"));
+    let asked = mind.0.lock().unwrap().1.clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for later in &asked {
+        let done = "already did this much of it: open painter";
+        assert!(later.contains(done), "{later}");
+    }
+    assert_eq!(h.launches("Painter"), 1);
 }

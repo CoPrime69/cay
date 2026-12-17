@@ -887,13 +887,27 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   last word is not cut off. Nothing is shown, remembered or done with either answer until the capture
   ends with only quiet since that pause. If the speaker goes on, or stops Cay, both are dropped; if
   either failed, it is asked for again. On a PC where Srota runs on the CPU the decode waits for the end.
-- **Half-written plans.** Cay never acts on a plan before its last word is written. With the pause work
-  it would gain almost nothing ([benchmarks](benchmarks.md)), and the end of a plan can change what it does.
+- **Words so far.** While someone speaks, the capture thread sends the audio so far every 25 frames, 500 ms,
+  and `coord/so_far.rs` has it decoded again, one decode at a time. A word is settled once two decodes in a row agree on
+  it and on every word before it, capitals and punctuation aside; at a pause every word is. `Coord::heard_so_far`
+  is told at each pause and whenever the settled count changes, and a count that falls means a settled word
+  now reads differently. The command's own words are decoded at the end as ever. Srota does this only once
+  loaded, and only on the GPU, as a `Partial`, so a route or the final decode cancels it. Someone already
+  speaking at the press is told of from their first dip in loudness, when the capture knows it is speech.
+- **Acting before the last word.** Cay never acts on a plan a model has half written: it would gain almost nothing
+  ([benchmarks](benchmarks.md)), and the end of a plan can change what it does. It does start on a whole command
+  that is already said (`coord/begun.rs`). In "open Chrome and go to ...", Chrome opens once "go" is settled: the command is
+  followed by "and", "then" or a comma, and by the first word of another. Only an installed app that fits the name alone,
+  or a page at an address, opens this early, and never a game, a condition, or anything while a card is open or with
+  Preview only. The command's own words then decide the rest. If they begin as before, what has run isn't run again,
+  and a planner is told of it; if not, they are taken whole. Esc and stop end it, and what was opened stays open.
+  The early words go to no router and no planner.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
   Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
-  model thread then gives the audio to `crate::cloud` instead of Srota, at the pause as well, on a thread of
-  its own outside the GPU queue. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
+  model thread then gives the audio to `crate::cloud` instead of Srota, while they speak and at the pause as
+  well, on a thread of its own outside the GPU queue. Words so far go a second of audio apart, or a quarter of
+  it once that is longer, since OpenAI bills all of it each time; one that fails is not said, and that press asks for no more. `cloud` talks to `api.openai.com` alone, with no proxy and no redirect, and
   gives up after 6 s (est.). A missing or refused key, or an empty account, turns the switch off; any failure
   hands the same audio to Srota, and the command's last line says why. `speech::names` then puts app names
   and command words written in Devanagari back into English, the speech worker romanises what is left, and
@@ -1097,7 +1111,7 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   Whenever it is free, the newest command's waiting step gets it first; older steps follow in
   arrival order. A step that needs `input` waits while the user types or moves the mouse (input
   less than 1.5 s ago; input into the island, the hotkey, and input within 50 ms of Cay's own do
-  not count), while the user speaks, and during a game unless its command was spoken during the
+  not count), and during a game unless its command was spoken during the
   game. Starting a game takes `input` back from every other task.
 - **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
   once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
