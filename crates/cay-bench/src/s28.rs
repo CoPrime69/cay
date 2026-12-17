@@ -29,7 +29,7 @@ use cay_platform_windows::{
     WinA11y, WinClipboard, WinCrypto, WinInput, WinWindows, set_dpi_aware, top_windows_of,
 };
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
-use cay_skill_api::card::{Card, CardBody};
+use cay_skill_api::card::{Card, CardBody, Reply};
 use cay_skill_api::ids::{SkillId, TaskId, WindowId};
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::notes::{SHIPPED_NOTES, parse_notes};
@@ -714,6 +714,9 @@ fn coordinate(
         match events.recv_timeout(wait) {
             Ok(TaskEvent::Sched(cmd)) => step(&mut sched, cmd, &mut ran, &mut wake),
             Ok(TaskEvent::Card(c)) => {
+                if matches!(c.accepts, Reply::Words(_)) {
+                    ran.failed.push(c.title.0.clone());
+                }
                 ran.titles.push(c.title.0.clone());
                 let a = answer(&c);
                 let _ = commands.send(WorkerCmd::Card {

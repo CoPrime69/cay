@@ -16,6 +16,7 @@ mod front;
 mod icons;
 mod memory;
 pub mod models;
+mod questions;
 mod routines;
 mod settings;
 mod setup;
@@ -273,6 +274,8 @@ pub struct Coord {
     open_since: HashMap<CardId, Instant>,
     /// Sends that waited too long to stay open. No reply reaches one until it is shown again.
     folded: Vec<Card>,
+    /// Questions that wait for the one on show to be answered, the oldest first.
+    later: Vec<Card>,
     sounds: Sounds,
     /// The last failed step, for the tray's "Show the last error". Never written down.
     last_error: Option<(String, Details)>,
@@ -425,6 +428,7 @@ impl Coord {
             cards: Vec::new(),
             open_since: HashMap::new(),
             folded: Vec::new(),
+            later: Vec::new(),
             sounds: w.switches.sounds,
             last_error: None,
             nudge: None,
@@ -1310,6 +1314,7 @@ impl Coord {
         self.platform.input.release_all();
         self.cue(Cue::Stop);
         self.cards.clear();
+        self.later.clear();
         if !self.folded.is_empty() {
             self.folded.clear();
             self.say_folded();
@@ -1445,10 +1450,7 @@ impl Coord {
 
     fn by_rules(&self, text: &str, to_cards: bool, now: Instant) -> L0Result {
         let ctx = Context {
-            list_pending: self
-                .cards
-                .iter()
-                .any(|c| matches!(c.accepts, Reply::Number(_))),
+            list_pending: self.cards.iter().any(|c| c.kind == CardKind::Question),
             repeatable: !to_cards && self.recent_step(now).is_some(),
             ..Context::default()
         };
@@ -1464,6 +1466,9 @@ impl Coord {
             return self.on_routine(said, now);
         }
         if self.cards.is_empty() && self.undo_last_change(text, now) {
+            return;
+        }
+        if to_cards && self.answer_question(text, started, now) {
             return;
         }
         if to_cards && self.pick_by_words(text, now) {
@@ -1548,6 +1553,9 @@ impl Coord {
             .cloned()
             .collect();
         match on_reply(answer, &live, at) {
+            ReplyEffect::Confirm(id) if self.is_planners(id) => {
+                self.say_to_question(id, s(strings::CARD_YES_BUTTON, &[]));
+            }
             ReplyEffect::Confirm(id) => self.answer_card(id, CardAnswer::Confirmed, now),
             ReplyEffect::Cancel(id) => self.answer_card(id, CardAnswer::Declined, now),
             ReplyEffect::CancelAll => {
@@ -1576,6 +1584,7 @@ impl Coord {
                 self.tell(UiEvent::Note(s(strings::NO_CARD, &[("n", &n.to_string())])));
             }
             ReplyEffect::NotAReply => self.say_models_unavailable(),
+            ReplyEffect::Pick(id, n) if self.is_planners(id) => self.pick_for_planner(id, n),
             ReplyEffect::Pick(id, n) => self.picked(id, n, now),
             ReplyEffect::Ignore => {}
         }
@@ -1619,6 +1628,11 @@ impl Coord {
     }
 
     fn show_card(&mut self, card: Card, now: Instant) {
+        let question = |c: &Card| c.kind == CardKind::Question;
+        if question(&card) && self.cards.iter().any(|c| question(c) && c.id != card.id) {
+            // Two at once, and an answer in words could be for either.
+            return self.later.push(card);
+        }
         let (id, new) = (card.id, !self.has_card(card.id));
         let folded = self.folded.len();
         self.folded.retain(|c| c.id != id);
@@ -1663,13 +1677,16 @@ impl Coord {
 
     fn sync_card_state(&mut self, now: Instant) {
         let any = !self.cards.is_empty();
-        let question = self
-            .cards
-            .iter()
-            .any(|c| matches!(c.accepts, Reply::Number(_)));
+        let question = self.cards.iter().any(|c| c.kind == CardKind::Question);
         self.to_models(ToModels::Cards { pending: any });
         self.machine_step(Input::CardPending(any), now);
         self.machine_step(Input::QuestionOpen(question), now);
+        if !question && !self.later.is_empty() {
+            // What was said before it showed was not for it.
+            self.numbers_changed = Some(now);
+            let card = self.later.remove(0);
+            self.show_card(card, now);
+        }
     }
 
     fn new_task(&mut self) -> TaskId {
@@ -1941,6 +1958,7 @@ impl Coord {
             self.tell(UiEvent::CardGone(card.id));
             self.sync_card_state(now);
         }
+        self.later.retain(|c| c.task != task);
         if self.folded.iter().any(|c| c.task == task) {
             self.folded.retain(|c| c.task != task);
             self.say_folded();

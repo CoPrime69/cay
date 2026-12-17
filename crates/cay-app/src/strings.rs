@@ -31,6 +31,7 @@ keys! {
     CARD_CANCEL = "card_cancel",
     CARD_NUMBERED_HEADER = "card_numbered_header",
     QUESTION_CHAT = "question_chat",
+    QUESTION_HINT = "question_hint",
     DONE_GENERIC = "done_generic",
     UNDO_BUTTON = "undo_button",
     UNDO_RECEIPT_RECYCLE = "undo_receipt_recycle",

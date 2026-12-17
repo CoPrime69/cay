@@ -1936,6 +1936,105 @@ fn only_the_users_own_words_reach_the_planner() {
     assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
 }
 
+const WHICH: &str = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
+
+#[test]
+fn a_planners_question_waits_and_takes_a_number_or_any_words() {
+    for reply in [
+        None,
+        Some("the tall one from college"),
+        Some("no"),
+        Some("done"),
+        Some("2"),
+    ] {
+        let (mut h, mind) = planning(&["here", WHICH, "done \"Found him\"", "yes"]);
+        h.line("find rahul for me please");
+        let card = h.card();
+        assert_eq!(card.title.0, "Which Rahul?");
+        assert_eq!(card.expires, None);
+        assert!(h.events.iter().all(|e| !matches!(e, UiEvent::Error { .. })));
+        // However long it takes.
+        h.now += Duration::from_secs(60 * 60);
+        h.c.on_timer(h.now);
+        assert!(h.c.has_card(card.id));
+        let at = h.now;
+        match reply {
+            Some(text) => h.reply(text, at),
+            None => h.ui(UiCommand::Pick { n: 2, at }),
+        }
+        assert!(!h.c.has_card(card.id), "{reply:?}");
+        h.until("done", |e| done_line(e) == Some("Found him"));
+        assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
+    }
+}
+
+#[test]
+fn stop_or_cancel_ends_a_planners_question_and_its_task() {
+    for word in ["stop", "cancel", ""] {
+        let (mut h, _) = planning(&["here", WHICH]);
+        h.line("find rahul for me please");
+        let card = h.card();
+        h.now += Duration::from_secs(5);
+        let at = h.now;
+        if word.is_empty() {
+            h.ui(UiCommand::Dismiss { card: card.id, at });
+        } else {
+            h.reply(word, at);
+        }
+        h.until("end", |e| done_line(e).is_some());
+        assert_eq!(done_line(&h.events), Some("not done"), "{word}");
+        assert!(h.c.tasks.is_empty());
+    }
+}
+
+#[test]
+fn words_from_before_a_question_showed_do_not_answer_it() {
+    let (mut h, _) = planning(&["here", WHICH]);
+    h.line("find rahul for me please");
+    let card = h.card();
+    h.reply("rahul verma", card.armed_at);
+    assert!(h.c.has_card(card.id));
+}
+
+#[test]
+fn a_second_question_waits_for_the_first() {
+    let (mut h, _) = planning(&["here", WHICH]);
+    h.line("find rahul for me please");
+    let first = h.card();
+    let mut second = first.clone();
+    second.id = CardId(9_999);
+    second.task = TaskId(9_999);
+    let now = h.now;
+    h.c.show_card(second.clone(), now);
+    assert!(!h.c.has_card(second.id));
+    h.now += Duration::from_secs(5);
+    let at = h.now;
+    h.ui(UiCommand::Pick { n: 1, at });
+    assert!(h.c.has_card(second.id) && !h.c.has_card(first.id));
+    // Said while the first one showed, so it is for neither.
+    h.reply("rahul verma", at);
+    assert!(h.c.has_card(second.id));
+}
+
+#[test]
+fn a_planner_that_cannot_go_on_is_not_said_to_have_timed_out() {
+    let (mut h, _) = planning(&["here", "ask \"There is no Rahul here.\""]);
+    h.line("find rahul for me please");
+    h.until("end", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    assert!(
+        h.events
+            .iter()
+            .any(|e| is_error(e, "There is no Rahul here."))
+    );
+    let details = h.events.iter().find_map(|e| match e {
+        UiEvent::Details(d) => Some(d.code.clone()),
+        _ => None,
+    });
+    assert_eq!(details.as_deref(), Some("stopped"));
+}
+
 #[test]
 fn the_word_stop_and_the_stop_button_end_a_goal() {
     for word in [true, false] {

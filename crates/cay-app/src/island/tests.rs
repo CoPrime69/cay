@@ -1088,6 +1088,77 @@ fn clicking_an_option_picks_it() {
 }
 
 #[test]
+fn chat_about_this_opens_a_line_to_type_the_answer_in() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    let View::Cards { cards, .. } = t.view() else {
+        panic!("cards");
+    };
+    let chat = cards[0].options[2].id;
+    t.tick(ARM);
+    let out = t.input(IslandInput::Control(chat));
+    assert!(commands(&out).is_empty());
+    assert!(out.iter().any(|e| matches!(e, Effect::TakeFocus)));
+    let hint =
+        |v: View| matches!(v, View::Cards { note: Some(n), .. } if n == "Type or say your answer");
+    assert!(hint(t.view()));
+    t.focus();
+    for c in ['2', 'n', 'd'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let sent = t.key(Key::Enter);
+    let [UiCommand::Line { text, to_cards, .. }] = &commands(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((text.as_str(), *to_cards), ("2nd", true));
+}
+
+#[test]
+fn the_number_of_chat_about_this_opens_the_line_too() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    t.focus();
+    t.tick(ARM);
+    for (c, typed) in [('3', ""), ('3', "3")] {
+        let out = t.input(IslandInput::Char { c, repeat: false });
+        assert!(commands(&out).is_empty());
+        let View::Cards { reply_line, .. } = t.view() else {
+            panic!("cards");
+        };
+        assert_eq!(reply_line.as_deref(), Some(typed));
+    }
+}
+
+#[test]
+fn a_question_with_no_options_takes_words_and_says_so() {
+    let mut t = T::new();
+    let now = t.now;
+    let mut c = card(1, CardKind::Question, Reply::Words(0), now);
+    c.body = CardBody::Options(Vec::new());
+    t.ev(UiEvent::Card(c));
+    let View::Cards { cards, note, .. } = t.view() else {
+        panic!("cards");
+    };
+    assert!(cards[0].question && cards[0].options.is_empty());
+    assert_eq!(note.as_deref(), Some("Type or say your answer"));
+    t.focus();
+    t.tick(ARM);
+    // No option has that number, so it begins the answer.
+    for c in ['5', 'p', 'm'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let View::Cards {
+        note, reply_line, ..
+    } = t.view()
+    else {
+        panic!("cards");
+    };
+    assert_eq!((note, reply_line.as_deref()), (None, Some("5pm")));
+}
+
+#[test]
 fn two_cards_show_their_numbers_and_enter_answers_neither() {
     let mut t = T::new();
     let now = t.now;

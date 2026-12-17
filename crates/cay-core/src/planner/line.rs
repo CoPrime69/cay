@@ -29,7 +29,8 @@ pub(super) enum Line {
     },
     Here,
     Wait,
-    Ask(String),
+    /// A question, and answers to pick from.
+    Ask(String, Vec<String>),
     Done(String),
 }
 
@@ -83,6 +84,17 @@ fn quoted_whole(s: &str) -> Option<(String, &str)> {
         }
     }
     Some((out, &s[end + 1..]))
+}
+
+/// Every quoted text in `s`, one after the other. Quotes inside one may be unescaped, as above.
+fn quotes(s: &str) -> Vec<String> {
+    let parts = s.trim().replace("\", \"", "\" \"");
+    let parts = parts.split("\" \"").map(|p| p.trim_matches('"'));
+    let text = parts.filter_map(|p| {
+        let (text, _) = quoted_whole(&format!("\"{p}\""))?;
+        Some(text.trim().to_owned())
+    });
+    text.filter(|t| !t.is_empty()).collect()
 }
 
 /// The number `s` starts with, and what follows it.
@@ -139,7 +151,10 @@ fn line(s: &str) -> Option<Line> {
         }
         "search" => Some(Line::Search(text()?)),
         "do" => Some(Line::Do(text()?)),
-        "ask" => Some(Line::Ask(text()?)),
+        "ask" => {
+            let mut parts = quotes(rest);
+            (!parts.is_empty()).then(|| Line::Ask(parts.remove(0), parts))
+        }
         "done" => Some(Line::Done(text()?)),
         _ => None,
     }
@@ -186,12 +201,19 @@ mod tests {
             ("search \"red kettle\"", Line::Search("red kettle".into())),
             ("here", Line::Here),
             ("wait", Line::Wait),
-            ("ask \"Which one?\"", Line::Ask("Which one?".into())),
+            ("ask \"Which one?\"", Line::Ask("Which one?".into(), vec![])),
+            (
+                "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul \\\"RV\\\" Verma\"",
+                Line::Ask(
+                    "Which Rahul?".into(),
+                    vec!["Rahul Sharma".into(), "Rahul \"RV\" Verma".into()],
+                ),
+            ),
             ("done \"It is 4.\"", Line::Done("It is 4.".into())),
             // Quotes inside that nobody escaped.
             (
                 "ask \"No \"green kettle\" here.\"",
-                Line::Ask("No \"green kettle\" here.".into()),
+                Line::Ask("No \"green kettle\" here.".into(), vec![]),
             ),
             (
                 "type 3 \"say \"hi\" to\" kept",

@@ -46,6 +46,8 @@ const REPLY_TOKENS: u32 = 300;
 const SAID_CHARS: usize = 400;
 /// How many places the first answer may name.
 const MAX_PLACES: usize = 6;
+/// How many answers a question may offer.
+const MAX_OPTIONS: usize = 4;
 /// How much text it keeps from one window to use in another, in characters (est.).
 const MAX_KEPT: usize = 12_000;
 /// The windows it still knows the text of after leaving them, and how much of each.
@@ -90,7 +92,7 @@ scroll down             or scroll up, to see more
 open "name"             go to an app or an address, only one the goal or "You may open" names
 fullscreen on           only when the goal asks for full screen: make the video in the window fill the screen, or off; never click the player's button for it
 wait                    the window is still loading
-ask "question"          you need the user: something is unclear, or only they can do it
+ask "question?" "choice" "choice"   you need the user: something is unclear, or only they can do it; give the choices you see, if any, the likeliest first
 done "summary"          the goal is met, and the window or the steps show it; if it asked for information, the summary holds the answer, from the window
 Rules:
 - Take the most direct step. Never repeat a step that changed nothing: try another way, or ask.
@@ -171,7 +173,8 @@ fn masked(s: &str) -> String {
 pub struct Planner<'a> {
     planner: &'a dyn Mind,
     checker: &'a dyn Mind,
-    goal: &'a Transcript,
+    /// The user's words, with their answers to its questions.
+    goal: Transcript,
     cancel: CancelToken,
     /// What was named before any screen was shown.
     places: Vec<Line>,
@@ -209,7 +212,7 @@ impl<'a> Planner<'a> {
         Planner {
             planner,
             checker,
-            goal,
+            goal: goal.clone(),
             cancel,
             places: Vec::new(),
             before: Vec::new(),
@@ -491,7 +494,7 @@ impl<'a> Planner<'a> {
                 let said = words(name);
                 let full = said.starts_with(&["full".into(), "screen".into()])
                     || said.first().is_some_and(|w| w == "fullscreen");
-                if full && asks_full_screen(self.goal) {
+                if full && asks_full_screen(&self.goal) {
                     return Err("Write fullscreen on instead of clicking that button.".into());
                 }
                 if classify(&el, None) == ActionClass::Forbidden {
@@ -569,7 +572,7 @@ impl<'a> Planner<'a> {
             Line::Scroll { down: true } => Choice::Act(Action::ScrollDown),
             Line::Scroll { down: false } => Choice::Act(Action::ScrollUp),
             Line::FullScreen { on } => {
-                if !asks_full_screen(self.goal) {
+                if !asks_full_screen(&self.goal) {
                     return Err("The goal does not ask for full screen.".into());
                 }
                 // The skill refuses when there is nothing to change, and too many of those end the goal.
@@ -620,7 +623,14 @@ impl<'a> Planner<'a> {
             }
             // Only before a screen is shown: what a page says never becomes a command.
             Line::Do(_) => return Err("Use the window, or ask.".into()),
-            Line::Ask(q) => Choice::Ask(short(q)),
+            // With nothing to answer, it only says why it can't go on.
+            Line::Ask(q, options) if options.is_empty() && !q.contains('?') => {
+                Choice::Ask(short(q))
+            }
+            Line::Ask(q, options) => Choice::Question {
+                question: short(q),
+                options: options.iter().take(MAX_OPTIONS).map(|o| short(o)).collect(),
+            },
             Line::Done(summary) => match self.doubt(seen, summary) {
                 Some(why) => return Err(why),
                 None => Choice::Finished(short(summary)),
@@ -632,6 +642,11 @@ impl<'a> Planner<'a> {
 impl StepChooser for Planner<'_> {
     fn wide(&self) -> bool {
         true
+    }
+
+    fn answered(&mut self, answer: &UserText) {
+        self.goal.add(answer);
+        self.next = None;
     }
 
     fn opening(&mut self) -> Option<Choice> {

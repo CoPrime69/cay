@@ -102,7 +102,8 @@ impl Coord {
         let Some((_, stand)) = self.agent_tasks.stands.iter().find(|(n, _)| *n == id) else {
             return Answer::No("I don't know that task.");
         };
-        let asks = self.cards.iter().chain(&self.folded).any(|c| {
+        let waiting = self.cards.iter().chain(&self.folded).chain(&self.later);
+        let asks = waiting.into_iter().any(|c| {
             self.tasks
                 .get(&c.task)
                 .is_some_and(|t| matches!(t.by, By::Agent(n) if n == id))

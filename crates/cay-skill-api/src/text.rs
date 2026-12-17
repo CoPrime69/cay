@@ -11,6 +11,17 @@ pub struct Transcript {
     pub utt_id: u64,
 }
 
+impl Transcript {
+    /// Adds words the user typed or said later, such as the answer to a question.
+    pub fn add(&mut self, text: &UserText) {
+        self.words.extend(text.0.split_whitespace().map(|w| Word {
+            w: w.to_owned(),
+            t0: None,
+            t1: None,
+        }));
+    }
+}
+
 /// One word, with its millisecond offsets in the audio when known (a typed command has none). Its
 /// `Debug` hides the word.
 #[derive(Clone, PartialEq)]

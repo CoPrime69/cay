@@ -1056,7 +1056,22 @@ impl Island {
             field.insert(c, now);
             return;
         }
-        if let Some(n) = c.to_digit(10).filter(|n| (1..=9).contains(n)) {
+        let digit = c.to_digit(10).filter(|n| (1..=9).contains(n));
+        // The number of "Chat about this", the row after the choices.
+        if let [only] = self.cards.as_slice()
+            && let n @ 1.. = choices(&only.card)
+            && digit == u32::try_from(n + 1).ok()
+        {
+            if self.armed(only, now) {
+                self.reply = Some((TextField::default(), now));
+            }
+            return;
+        }
+        // An answer in words may start with a number that is no option's.
+        let words =
+            |c: &Shown| matches!(&c.card.accepts, Reply::Words(n) if Some(u32::from(*n)) < digit);
+        let words = matches!(self.cards.as_slice(), [only] if words(only));
+        if let Some(n) = digit.filter(|_| !words) {
             self.number(n as u8, now, out);
         } else if !c.is_whitespace() {
             let mut field = TextField::default();
@@ -1079,6 +1094,7 @@ impl Island {
         }
         let open = self.cards.iter().find(|c| match &c.card.accepts {
             Reply::Number(r) => r.contains(&n),
+            Reply::Words(options) => (1..=*options).contains(&n),
             _ => false,
         });
         if let Some(c) = open
@@ -1152,6 +1168,12 @@ impl Island {
                         full_text_shown: c.full_seen,
                     })),
                     OFFSET_CANCEL => out.push(Effect::Send(UiCommand::Dismiss { card, at: now })),
+                    // "Chat about this", the last one.
+                    option if (option - OFFSET_OPTIONS) as usize == choices(&c.card) => {
+                        self.reply
+                            .get_or_insert_with(|| (TextField::default(), now));
+                        out.push(Effect::TakeFocus);
+                    }
                     option => out.push(Effect::Send(UiCommand::Pick {
                         n: (option - OFFSET_OPTIONS + 1) as u8,
                         at: now,
@@ -1480,7 +1502,14 @@ impl Island {
                     .enumerate()
                     .map(|(i, c)| card_view(i, c))
                     .collect(),
-                note: self.note.clone(),
+                note: self.note.clone().or_else(|| {
+                    let words = |c: &Shown| matches!(c.card.accepts, Reply::Words(_));
+                    let hint = match &self.reply {
+                        Some((f, _)) => f.text().is_empty(),
+                        None => self.cards.iter().any(words),
+                    };
+                    hint.then(|| s(strings::QUESTION_HINT, &[]))
+                }),
                 reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
             };
         }
@@ -1600,6 +1629,15 @@ fn status_of(kind: CardKind) -> &'static str {
     }
 }
 
+/// How many answers a card lists.
+fn choices(card: &Card) -> usize {
+    match &card.body {
+        CardBody::Options(list) => list.len(),
+        CardBody::Guesses(list) => list.len(),
+        CardBody::FullText(_) | CardBody::Preview(_) => 0,
+    }
+}
+
 fn reply_label(card: &Card) -> Option<String> {
     match &card.accepts {
         Reply::SendIt => Some(s(strings::CARD_SEND_BUTTON, &[])),
@@ -1608,7 +1646,7 @@ fn reply_label(card: &Card) -> Option<String> {
             _ if verb.is_empty() => s(strings::CARD_YES_BUTTON, &[]),
             _ => capitalised(verb),
         }),
-        Reply::Number(_) | Reply::Any => None,
+        Reply::Number(_) | Reply::Words(_) | Reply::Any => None,
     }
 }
 
@@ -1651,6 +1689,7 @@ fn card_view(index: usize, shown: &Shown) -> CardView {
     }
     CardView {
         number: card.number,
+        question: card.kind == CardKind::Question,
         icon: shown.icon.clone().unwrap_or_else(letter),
         title: card.title.0.clone(),
         body,

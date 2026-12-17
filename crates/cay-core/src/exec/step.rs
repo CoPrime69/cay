@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use cay_platform::{Platform, PlatformError, Rect};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
-use cay_skill_api::card::{Card, Fingerprint};
+use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{CardId, ProfileId, SkillId, TaskId, WindowId};
 use cay_skill_api::lock::{HeldLocks, Lock};
@@ -30,6 +30,8 @@ use crate::skills::SkillRegistry;
 
 /// How long `verify` has after `run`.
 const VERIFY_LIMIT: Duration = Duration::from_secs(2);
+/// What a question's step may take beside the wait for its answer, which doesn't count.
+const ASK_STEP: Duration = Duration::from_secs(8);
 /// A look older than this when `input` comes is done again before anything acts on it.
 pub(crate) const LOOK_FRESH: Duration = Duration::from_millis(100);
 
@@ -123,6 +125,11 @@ pub enum WorkerCmd {
     Card {
         shown: Instant,
         answer: CardAnswer,
+    },
+    /// What the user said to a planner's question, as shown at `shown`.
+    Said {
+        shown: Instant,
+        text: UserText,
     },
     /// The scheduler took these locks back; the worker asks again before it acts.
     Revoked(Vec<Lock>),
@@ -642,7 +649,7 @@ impl Executor<'_> {
             match cmd {
                 WorkerCmd::Cancel => return Err(Stop::Quiet),
                 WorkerCmd::Revoked(_) => taken = true,
-                WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } => {}
+                WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } | WorkerCmd::Said { .. } => {}
             }
         }
         Ok(taken)
@@ -698,7 +705,7 @@ impl Executor<'_> {
         let got = loop {
             match self.from_coord.recv() {
                 Ok(WorkerCmd::Granted { locks, .. }) => break Ok(locks),
-                Ok(WorkerCmd::Card { .. }) | Ok(WorkerCmd::Revoked(_)) => {}
+                Ok(WorkerCmd::Card { .. } | WorkerCmd::Said { .. } | WorkerCmd::Revoked(_)) => {}
                 Ok(WorkerCmd::Cancel) | Err(_) => break Err(Stop::Quiet),
             }
         };
@@ -714,6 +721,7 @@ impl Executor<'_> {
             match self.from_coord.recv() {
                 Ok(WorkerCmd::Card { shown, answer }) if shown == now_shown => break Ok(answer),
                 Ok(WorkerCmd::Card { .. })
+                | Ok(WorkerCmd::Said { .. })
                 | Ok(WorkerCmd::Granted { .. })
                 | Ok(WorkerCmd::Revoked(_)) => {}
                 Ok(WorkerCmd::Cancel) | Err(_) => break Err(Stop::Quiet),
@@ -721,6 +729,59 @@ impl Executor<'_> {
         };
         self.waited.set(self.waited.get() + start.elapsed());
         got
+    }
+
+    /// Shows a planner's question and waits for as long as it takes. `None`: the user won't answer.
+    pub(super) fn ask_user(
+        &self,
+        run: &TaskRun,
+        question: &UserText,
+        options: &[UserText],
+    ) -> Result<Option<UserText>, Stop> {
+        let card = Card {
+            id: CardId(run.id.0.wrapping_mul(256).wrapping_add(253)),
+            task: run.id,
+            kind: CardKind::Question,
+            title: question.clone(),
+            body: CardBody::Options(options.to_vec()),
+            accepts: Reply::Words(options.len() as u8),
+            number: None,
+            armed_at: Instant::now(),
+            target_fingerprint: Fingerprint::None,
+            expires: None,
+        };
+        let (task, now_shown) = (run.id, card.armed_at);
+        self.send(TaskEvent::Sched(SchedCmd::StepStarted {
+            task,
+            timeout: ASK_STEP,
+            side_effect: false,
+        }));
+        self.send(TaskEvent::Sched(SchedCmd::CardWait {
+            task,
+            card: card.id,
+        }));
+        self.send(TaskEvent::Card(Box::new(card)));
+        let start = Instant::now();
+        let got = loop {
+            match self.from_coord.recv() {
+                Ok(WorkerCmd::Said { shown, text }) if shown == now_shown => break Some(text),
+                Ok(WorkerCmd::Card { shown, .. }) if shown == now_shown => break None,
+                Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
+                Ok(_) => {}
+            }
+        };
+        self.waited.set(self.waited.get() + start.elapsed());
+        if got.is_none() {
+            self.send(TaskEvent::Sched(SchedCmd::CardDeclined { task }));
+            return Ok(None);
+        }
+        self.send(TaskEvent::Sched(SchedCmd::CardConfirmed {
+            task,
+            locks: Vec::new(),
+        }));
+        self.wait_granted()?;
+        self.send(TaskEvent::Sched(SchedCmd::StepEnded { task }));
+        Ok(got)
     }
 
     /// What re-verify compares: what `check` read live, else the paths and sizes, else everything

@@ -11,7 +11,7 @@ use cay_skill_api::ids::{AliasId, SkillId, TaskId};
 use cay_skill_api::manifest::{Manifest, ManifestSet, SideEffect};
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::Preview;
-use cay_skill_api::text::{Transcript, WordSpan};
+use cay_skill_api::text::{Transcript, UserText, WordSpan};
 
 use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::Origin;
@@ -148,6 +148,21 @@ impl TaskProvenance {
             local_outputs: BTreeSet::new(),
             origin: Origin::Command,
         }
+    }
+
+    /// What the user answered to a question of this task: from then on their words like the rest.
+    fn answered(&mut self, text: &UserText) {
+        self.transcript.add(text);
+    }
+
+    /// Whether the user's own words hold every word of `name`.
+    fn said(&self, name: &str) -> bool {
+        let word = |w: &str| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        };
+        let said = |n: &str| self.transcript.words.iter().any(|w| word(&w.w) == word(n));
+        name.split_whitespace().all(said)
     }
 
     /// Adds an alias row the plan's own composites name, such as `alias:me`.

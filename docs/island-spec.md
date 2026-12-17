@@ -63,7 +63,7 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `device_release` | Hidden this long on battery, the device is released | 10 min (est.) |
 | `hint_delay` | Thinking shows its stage hint after | 400 ms (est.) |
 | `arm_delay` | A new or edited card counts replies only after | 300 ms (est.) |
-| `question_park` | An unanswered question parks after | 20 s (est.) |
+| `question_park` | An unanswered question parks after (not here yet: a question stays until it is answered) | 20 s (est.) |
 | `send_fold` | A send card folds to a chip after | 10 min (est.) |
 | `yes_expiry` | A "yes" card expires after | 10 min (est.) |
 | `done_hide` | Done hides after, with no pointer over it | 3 s (est.) |
@@ -248,7 +248,9 @@ without it, and the capture ends by itself, the hotkey or the emergency stop. Se
 A question is always a numbered list with the recommended option marked and "Chat about this" last.
 Picking a number answers it. "Chat about this" opens a text field under the question, keeping the
 question as context: what you then type or say is routed as a clarification of that question, not
-as a new command. The router gets the original transcript, the question and your reply in one
+as a new command. A planner's question, asked in the middle of a goal, works now: the line under it says "Type or say
+your answer", any words answer it, and the goal goes on (docs/architecture.md, "Planner"). It has "Chat about this" only
+when it has choices, waits for as long as it takes, and a second question waits until the first is answered. For the others, the router gets the original transcript, the question and your reply in one
 prompt, and returns either a resolved line for the same skill or another question. At most two
 rounds; the third ends with "I'll leave this one with you" and the task is cancelled, with nothing
 done. This is the only place Cay accepts free text about a pending task. A question from an
@@ -640,6 +642,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `card_cancel` | Cancel |
 | `card_numbered_header` | {n} waiting · say the number |
 | `question_chat` | Chat about this |
+| `question_hint` | Type or say your answer |
 | `done_sent` | Sent to {recipient} |
 | `done_generic` | Done |
 | `undo_button` | Undo |
