@@ -41,7 +41,7 @@ use windows::core::{BOOL, Interface, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::companion::Face;
-use super::layout::{Ink, Item, Kind, Layout, Measure, Rc, Style};
+use super::layout::{Ink, Item, Kind, Layout, Measure, Rc, Style, TROUBLE_H};
 use super::motion::{BOX, Pose};
 use super::waveform;
 use crate::error::from_hresult;
@@ -816,10 +816,16 @@ impl<'a> Painter<'a> {
                 };
                 self.text(label, &inner, style, ink, o, Fit::Middle);
             }
-            Kind::Trouble { id, label } => {
+            Kind::Trouble { id, label, w } => {
                 if hot(id) {
-                    self.round(rect(r), r.h / 2.0, &c.raised, o);
+                    self.round(rect(r), TROUBLE_H / 2.0, &c.raised, o);
                 }
+                let r = &Rc {
+                    x: r.x + (r.w - w) / 2.0,
+                    w: *w,
+                    h: TROUBLE_H,
+                    ..*r
+                };
                 let dot = Rc {
                     x: r.x + 10.0,
                     y: r.y + r.h / 2.0 - 3.0,

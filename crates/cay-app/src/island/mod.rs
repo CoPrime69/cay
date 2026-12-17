@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cay_core::exec::gate::ARM_DELAY;
 use cay_platform::{
     Anchor, CardView, Chord, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, Secret,
-    StepState, StepView, TaskView, View,
+    StepState, StepView, TaskView, Trouble, View,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
@@ -347,6 +347,8 @@ pub enum UiCommand {
     ToggleCloud,
     /// Ctrl+, or the tray's Settings item.
     OpenSettings,
+    /// Open it on the page that can mend what is off normal, which this string names.
+    Mend(&'static str),
     SettingsClosed,
     ToggleAutostart,
     SetHotkey(Which, Chord),
@@ -410,6 +412,7 @@ impl fmt::Debug for UiCommand {
             Self::ToggleEnglish => "ToggleEnglish",
             Self::ToggleCloud => "ToggleCloud",
             Self::OpenSettings => "OpenSettings",
+            Self::Mend(_) => "Mend",
             Self::SettingsClosed => "SettingsClosed",
             Self::ToggleAutostart => "ToggleAutostart",
             Self::SetHotkey(..) => "SetHotkey",
@@ -531,6 +534,21 @@ struct Shown {
     /// Keys down when it appeared; they count for nothing until they come up.
     held: HashSet<Key>,
     full_seen: bool,
+}
+
+/// What each status means and what to do about it.
+fn why(status: &str) -> &'static str {
+    match status {
+        strings::STATUS_NO_MIC => strings::WHY_NO_MIC,
+        strings::STATUS_PLANNER_OFF => strings::WHY_PLANNER_OFF,
+        strings::STATUS_PLANNER_SIGNED_OUT => strings::WHY_PLANNER_SIGNED_OUT,
+        strings::STATUS_PLANNER_KEY => strings::WHY_PLANNER_KEY,
+        strings::STATUS_PLANNER_LIMIT => strings::WHY_PLANNER_LIMIT,
+        strings::STATUS_PLANNER_MISSING => strings::WHY_PLANNER_MISSING,
+        strings::STATUS_PLANNER_UNREACHABLE => strings::WHY_PLANNER_UNREACHABLE,
+        strings::STATUS_MEMORY_LIMIT => strings::WHY_MEMORY_LIMIT,
+        _ => strings::WHY_GPU_BUSY,
+    }
 }
 
 pub struct Island {
@@ -1238,7 +1256,9 @@ impl Island {
                 }
             }
             CONTROL_OPEN => out.push(Effect::Send(UiCommand::Unfold)),
-            CONTROL_TROUBLE => out.push(Effect::Send(UiCommand::OpenSettings)),
+            CONTROL_TROUBLE => {
+                out.extend(self.trouble.map(|key| Effect::Send(UiCommand::Mend(key))));
+            }
             CONTROL_UNDO => {
                 if let Base::Done {
                     task,
@@ -1601,10 +1621,13 @@ impl Island {
             status,
             hint,
             focus: self.ringed(&view),
-            trouble: self.trouble_for(&view).map(|key| Control {
-                id: CONTROL_TROUBLE,
-                label: s(key, &[]),
-                primary: false,
+            trouble: self.trouble_for(&view).map(|key| Trouble {
+                line: Control {
+                    id: CONTROL_TROUBLE,
+                    label: s(key, &[]),
+                    primary: false,
+                },
+                why: s(why(key), &[]),
             }),
             view,
         }
