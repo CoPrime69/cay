@@ -523,7 +523,9 @@ code maps like the code), the rest are `Os(code)`.
   WASAPI on an `audio` thread of its own, asking Windows to convert to 16 kHz mono i16, and cuts
   packets into 20 ms frames. With `want_aec` the stream takes the communications category, so a
   driver's echo cancellation can run, and the status reports the effect from
-  `IAudioEffectsManager`: on or off, or unknown before Windows 11. While the default playback device
+  `IAudioEffectsManager`: on or off, or unknown before Windows 11. Without it the stream is
+  raw, so no driver effect comes first: on a Realtek laptop those send silence for 600 ms after each open, against about 100 ms raw. A
+  device with no raw stream gets the usual one. While the default playback device
   is on Bluetooth and the default source's microphone is too, `MicSource::Default` takes the first
   other microphone that is not a loopback input, if there is one, so the headset keeps its stereo
   profile; the other two sources are the user's explicit choice and are honoured. The queue holds
