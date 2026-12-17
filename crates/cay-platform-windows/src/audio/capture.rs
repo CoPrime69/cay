@@ -14,12 +14,13 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIO_EFFECT,
-    AUDIO_EFFECT_STATE_ON, AudioCategory_Communications, AudioClientProperties,
-    DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioEffectsManager,
-    IAudioSessionControl2, IAudioSessionManager, IMMDevice, IMMDeviceEnumerator,
-    PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, WAVE_FORMAT_PCM, WAVEFORMATEX,
-    eCapture, eCommunications, eConsole, eRender,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW, AUDIO_EFFECT, AUDIO_EFFECT_STATE_ON,
+    AudioCategory_Communications, AudioCategory_Other, AudioClientProperties, DEVICE_STATE_ACTIVE,
+    IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioEffectsManager, IAudioSessionControl2,
+    IAudioSessionManager, IMMDevice, IMMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor,
+    PKEY_AudioEndpoint_JackSubType, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eCommunications,
+    eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoTaskMemFree, STGM_READ};
@@ -108,18 +109,33 @@ impl Drop for Stream {
     }
 }
 
-fn start(want_aec: bool, source: &MicSource) -> Result<(Stream, AecStatus)> {
-    let e = enumerator()?;
-    let device = resolve(&e, source)?;
+/// How the driver treats the sound before Cay gets it.
+enum Treated {
+    /// The communications category is what lets a driver's echo cancellation run.
+    Communications,
+    /// Straight from the microphone. Effects such as noise removal can take their first 600 ms to warm up
+    /// and send silence until then, which loses the first word (measured on a Realtek driver).
+    Not,
+    /// As the driver likes, for one that has no untreated stream.
+    Default,
+}
+
+/// A client for `device`, ready to start.
+fn client(device: &IMMDevice, treated: Treated) -> Result<IAudioClient> {
     // SAFETY: COM is initialised on this thread and the device is alive.
     let client: IAudioClient =
         unsafe { device.Activate(CLSCTX_INPROC_SERVER, None) }.map_err(capture_error)?;
-    if want_aec {
-        // The communications category is what lets a driver's echo cancellation run. It must be
-        // set before `Initialize`.
+    let asked = match treated {
+        Treated::Communications => Some((AudioCategory_Communications, AUDCLNT_STREAMOPTIONS_NONE)),
+        Treated::Not => Some((AudioCategory_Other, AUDCLNT_STREAMOPTIONS_RAW)),
+        Treated::Default => None,
+    };
+    if let Some((category, options)) = asked {
+        // It must be set before `Initialize`.
         let props = AudioClientProperties {
             cbSize: size_of::<AudioClientProperties>() as u32,
-            eCategory: AudioCategory_Communications,
+            eCategory: category,
+            Options: options,
             ..Default::default()
         };
         let client2: IAudioClient2 = client.cast().map_err(capture_error)?;
@@ -149,6 +165,21 @@ fn start(want_aec: bool, source: &MicSource) -> Result<(Stream, AecStatus)> {
         )
     }
     .map_err(capture_error)?;
+    Ok(client)
+}
+
+fn start(want_aec: bool, source: &MicSource) -> Result<(Stream, AecStatus)> {
+    let e = enumerator()?;
+    let device = resolve(&e, source)?;
+    let client = if want_aec {
+        client(&device, Treated::Communications)?
+    } else {
+        match client(&device, Treated::Not) {
+            Ok(c) => c,
+            // It may have no such stream. Any other trouble comes again and is reported then.
+            Err(_) => client(&device, Treated::Default)?,
+        }
+    };
     // SAFETY: null attributes and name ask for an unnamed auto-reset event; failure is checked.
     let raw = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
     if raw.is_null() {
