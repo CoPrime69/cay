@@ -23,6 +23,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - When Cay needs to ask you something mid-task, it shows a question and waits, with numbered choices when there are some.
   Pick one, or answer in your own words, typed or spoken, and the same task goes on. After 10 minutes
   it folds to "1 question waiting".
+- An answer goes by itself once there was time to read it, and a click on it closes it sooner.
 - A card shows the real icon of the app it is about, read from the app on your PC.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
   follows. A failed step's card has "Show details", with the error code and the step, and
