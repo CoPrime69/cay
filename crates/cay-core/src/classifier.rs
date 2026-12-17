@@ -172,12 +172,27 @@ const CARTS: &[&str] = &["to cart", "to basket", "to bag", "to trolley"];
 const ORDERS: &[&str] = &["order", "click", "tap"];
 /// Where Enter can land in a search box.
 const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
+/// Words that make the "book" after them a thing to read, unless "now" follows: "Find a book". Any other
+/// "book" buys a ticket or a room.
+const BEFORE_A_BOOK: &[&str] = &["a", "an", "the", "this", "that", "another", "any", "every"];
+/// Words that do the same for a "book" that comes first: "Book title".
+const AFTER_A_BOOK: &[&str] = &["title", "name", "author", "cover", "search"];
 /// A word stuck to the end of a verb, as in "buynow" and "deleteall".
 const GLUED: &[&str] = &["now", "all", "message", "msg"];
 
 /// Whether a role is plain navigation, which a form's fields say nothing about.
 pub(crate) fn is_navigation_role(role: &str) -> bool {
     NAVIGATION_ROLES.contains(&role)
+}
+
+fn is_a_book_to_read(words: &[String], at: usize) -> bool {
+    let is = |i: Option<usize>, table: &[&str]| {
+        i.and_then(|i| words.get(i))
+            .is_some_and(|w| table.contains(&w.as_str()))
+    };
+    words[at] == "book"
+        && (is(at.checked_sub(1), BEFORE_A_BOOK) && !is(Some(at + 1), &["now"])
+            || at == 0 && is(Some(1), AFTER_A_BOOK))
 }
 
 /// The class of acting on `el`. A form with a password or one-time-code field is never touched. Only
@@ -192,7 +207,14 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         .and_then(|f| f.enter_lands_in)
         .filter(|b| matches!(b, EnterBox::Entered | EnterBox::Drafted))
         .filter(|_| TEXT_ROLES.contains(&role.as_str()));
-    let verb = if holds(FORBIDDEN) {
+    // A label that holds nothing but the book to read has no purchase in it; one that says "pay" too does.
+    let bought: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !is_a_book_to_read(&words, *i))
+        .map(|(_, w)| w.clone())
+        .collect();
+    let verb = if FORBIDDEN.iter().any(|f| holds_phrase(&bought, f)) {
         Some(ActionClass::Forbidden)
     // "Reply to Asha" says what a box is for, and nothing leaves it before an Enter or a button.
     } else if holds(SENDS) && entered.is_none() {
@@ -369,6 +391,35 @@ mod tests {
             ("Follow", C::Public),
         ] {
             assert_eq!(button(name), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_book_to_read_is_no_purchase_and_booking_one_thing_or_another_is() {
+        let entered = FormInfo {
+            enter_lands_in: Some(EnterBox::Entered),
+            ..PLAIN
+        };
+        for name in ["Find a book", "Search for the book", "Book title"] {
+            let input = classify(&el("textbox", name), Some(&entered));
+            assert_eq!(input, C::Navigate, "{name}");
+            assert_eq!(seen("link", name), C::Navigate, "{name}");
+            assert_eq!(button(name), C::Unknown, "{name}");
+        }
+        for name in [
+            "Book",
+            "Book now",
+            "Book this room",
+            "Book a table",
+            "Search and book",
+            "The book now offer",
+            "Confirm booking",
+            "Your booking",
+            "Buy this book",
+            "Reserve the book",
+            "Pay for a book",
+        ] {
+            assert_eq!(button(name), C::Forbidden, "{name}");
         }
     }
 
