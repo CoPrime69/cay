@@ -124,7 +124,12 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
                 out.push(live(n, false));
             }
         }
-        View::Progress { title, steps, stop } => {
+        View::Progress {
+            title,
+            steps,
+            others,
+            stops,
+        } => {
             out.push(live(title, false));
             for s in steps {
                 let state = match s.state {
@@ -134,7 +139,17 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
                 };
                 out.push(node(Role::Text, &format!("{}, {state}", s.line), None));
             }
-            out.push(button(stop.id, &stop.label, None));
+            for t in others {
+                let group = Some(out.len());
+                out.push(node(Role::Group, &t.title, None));
+                if !t.note.is_empty() {
+                    out.push(node(Role::Text, &t.note, group));
+                }
+                out.push(button(t.stop.id, &t.stop.label, group));
+            }
+            for s in stops {
+                out.push(button(s.id, &s.label, None));
+            }
         }
         View::Done {
             line,
@@ -725,7 +740,7 @@ impl IValueProvider_Impl for Element_Impl {
 
 #[cfg(test)]
 mod tests {
-    use cay_platform::{CardView, Control, StepView};
+    use cay_platform::{CardView, Control, StepView, TaskView};
     use windows::Win32::UI::Accessibility::{
         IRawElementProviderFragment, IRawElementProviderFragmentRoot, UIA_ScrollPatternId,
     };
@@ -996,9 +1011,14 @@ mod tests {
                     line: "Open".into(),
                     state: StepState::Running
                 }],
-                stop: control(2, "Stop"),
+                others: vec![TaskView {
+                    title: "Copy".into(),
+                    note: "step 1 of 2".into(),
+                    stop: control(7, "Stop"),
+                }],
+                stops: vec![control(2, "Stop")],
             }),
-            "Text \"Open an app\" polite\nText \"Open, running\"\nButton \"Stop\" invoke\n"
+            "Text \"Open an app\" polite\nText \"Open, running\"\nGroup \"Copy\"\n  Text \"step 1 of 2\"\n  Button \"Stop\" invoke\nButton \"Stop\" invoke\n"
         );
         assert_eq!(
             dump(View::Done {

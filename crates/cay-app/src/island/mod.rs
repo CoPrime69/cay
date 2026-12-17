@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cay_core::exec::gate::ARM_DELAY;
 use cay_platform::{
     Anchor, CardView, Chord, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, Secret,
-    StepState, StepView, View,
+    StepState, StepView, TaskView, View,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
@@ -117,6 +117,8 @@ const CONTROL_SEND: ControlId = ControlId(1);
 const CONTROL_STOP: ControlId = ControlId(2);
 const CONTROL_UNDO: ControlId = ControlId(3);
 const CONTROL_DETAILS: ControlId = ControlId(4);
+/// Each task's own stop button, by its slot.
+const TASK_BASE: u32 = 5;
 /// A card's controls: its index times this, plus the offset below.
 const CARD_CONTROLS: u32 = 16;
 const CARD_BASE: u32 = 16;
@@ -170,6 +172,8 @@ pub enum UiEvent {
     Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
+    /// This task is over, however it went; what there is to say about it comes next.
+    Ended(TaskId),
     /// What this task waits for, by its string, until it comes again with none.
     Waiting {
         task: TaskId,
@@ -225,6 +229,7 @@ impl fmt::Debug for UiEvent {
             Self::Note(_) => "Note",
             Self::Progress { .. } => "Progress",
             Self::Waiting { .. } => "Waiting",
+            Self::Ended(_) => "Ended",
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
@@ -316,6 +321,8 @@ pub enum UiCommand {
     },
     /// The stop button.
     Stop,
+    /// One task's own stop button.
+    StopTask(TaskId),
     /// The island no longer needs focus: put it back where it was.
     ReleaseFocus,
     /// The island has been hidden for minutes.
@@ -358,6 +365,7 @@ impl fmt::Debug for UiCommand {
             Self::Download(_) => "Download",
             Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
+            Self::StopTask(_) => "StopTask",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Dormant => "Dormant",
             Self::LookAtFront => "LookAtFront",
@@ -382,17 +390,25 @@ enum Open {
     Typing(TextField),
 }
 
+/// A task under way.
+struct Run {
+    task: TaskId,
+    title: String,
+    steps: Vec<(String, bool)>,
+    /// Which of the task buttons is its own, for as long as it runs: the rows move up when a task
+    /// ends, and a click on its way must not stop another.
+    slot: u32,
+    /// It has ended, and what came of it is on its way.
+    over: bool,
+}
+
 /// What shows when nothing is open and no card waits.
 enum Base {
     Hidden,
     Thinking {
         transcript: String,
     },
-    Progress {
-        task: TaskId,
-        title: String,
-        steps: Vec<(String, bool)>,
-    },
+    Progress(Run),
     Done {
         task: TaskId,
         line: String,
@@ -428,6 +444,8 @@ pub struct Island {
     base: Base,
     cards: Vec<Shown>,
     note: Option<String>,
+    /// The tasks that run while something else shows, the latest last.
+    behind: Vec<Run>,
     /// What each waiting task waits for.
     waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
@@ -476,6 +494,7 @@ impl Island {
             base: Base::Hidden,
             cards: Vec::new(),
             note: None,
+            behind: Vec::new(),
             waits: Vec::new(),
             reply: None,
             ring: None,
@@ -576,7 +595,7 @@ impl Island {
             }
             UiEvent::Thinking { transcript } => {
                 self.click_focus &= matches!(self.base, Base::Thinking { .. });
-                self.base = Base::Thinking { transcript };
+                self.put(Base::Thinking { transcript });
             }
             UiEvent::Card(card) => {
                 let id = card.id;
@@ -624,16 +643,26 @@ impl Island {
                 self.waits.extend(why.map(|w| (task, w)));
             }
             UiEvent::Progress { task, title, steps } => {
-                self.base = Base::Progress {
-                    task,
-                    title,
-                    steps: steps.into_iter().map(|l| (l, false)).collect(),
-                };
+                let steps = steps.into_iter().map(|l| (l, false)).collect();
+                if let Some(run) = self.run(task) {
+                    (run.title, run.steps) = (title, steps);
+                } else {
+                    let slot = (0..).find(|n| self.runs().all(|r| r.slot != *n));
+                    self.put(Base::Progress(Run {
+                        task,
+                        title,
+                        steps,
+                        slot: slot.unwrap_or_default(),
+                        over: false,
+                    }));
+                }
+            }
+            UiEvent::Ended(task) => {
+                self.end(task);
             }
             UiEvent::StepDone { task, line } => {
-                if let Base::Progress { task: t, steps, .. } = &mut self.base
-                    && *t == task
-                    && let Some(step) = steps.get_mut(line)
+                if let Some(run) = self.run(task)
+                    && let Some(step) = run.steps.get_mut(line)
                 {
                     step.1 = true;
                 }
@@ -670,29 +699,28 @@ impl Island {
                 }
             }
             UiEvent::Done { task, line, undo } => {
-                let other = matches!(&self.base, Base::Progress { task: t, .. } if *t != task);
-                if !other {
-                    self.base = Base::Done {
-                        task,
-                        line,
-                        undo_until: undo.then_some(now + UNDO_WINDOW),
-                        since: now,
-                    };
-                }
+                self.end(task);
+                self.put(Base::Done {
+                    task,
+                    line,
+                    undo_until: undo.then_some(now + UNDO_WINDOW),
+                    since: now,
+                });
             }
             UiEvent::Error { line } => {
                 self.click_focus = false;
-                self.base = Base::Error {
+                self.put(Base::Error {
                     line,
                     details,
                     open: false,
                     since: now,
-                };
+                });
             }
             UiEvent::Details(d) => self.details = Some(d),
             UiEvent::Stopped => {
-                let showing = !self.withheld
-                    && (!self.cards.is_empty() || matches!(self.base, Base::Progress { .. }));
+                let showing =
+                    !self.withheld && (!self.cards.is_empty() || self.runs().next().is_some());
+                self.behind.clear();
                 self.open = Open::None;
                 self.cards.clear();
                 self.reply = None;
@@ -849,7 +877,7 @@ impl Island {
     /// A task, or a command that became none, ended behind a game: it is no longer under way, and an
     /// older one waiting there can no longer be undone.
     fn ended_unseen(&mut self, ended: Option<TaskId>) {
-        if !matches!(&self.base, Base::Progress { task, .. } if ended != Some(*task)) {
+        if !matches!(&self.base, Base::Progress(run) if !run.over && ended != Some(run.task)) {
             self.base = Base::Hidden;
         }
         if ended.is_some() {
@@ -1031,8 +1059,14 @@ impl Island {
                 }
             }
             CONTROL_STOP => {
-                if matches!(self.base, Base::Progress { .. }) {
+                if matches!(self.base, Base::Progress(_)) {
                     out.push(Effect::Send(UiCommand::Stop));
+                }
+            }
+            ControlId(n) if (TASK_BASE..CARD_BASE).contains(&n) => {
+                let run = self.runs().find(|r| r.slot == n - TASK_BASE);
+                if let Some(run) = run.filter(|r| !r.over) {
+                    out.push(Effect::Send(UiCommand::StopTask(run.task)));
                 }
             }
             CONTROL_UNDO => {
@@ -1171,6 +1205,24 @@ impl Island {
         matches!(self.open, Open::None) && !self.cards.is_empty()
     }
 
+    /// Every task under way, the one that shows first.
+    fn runs(&self) -> impl Iterator<Item = &Run> {
+        let front = match &self.base {
+            Base::Progress(run) => Some(run),
+            _ => None,
+        };
+        front.into_iter().chain(self.behind.iter().rev())
+    }
+
+    fn run(&mut self, task: TaskId) -> Option<&mut Run> {
+        let front = match &mut self.base {
+            Base::Progress(run) => Some(run),
+            _ => None,
+        };
+        let mut all = front.into_iter().chain(&mut self.behind);
+        all.find(|r| r.task == task)
+    }
+
     /// Whether what shows keeps the keyboard.
     fn wants_focus(&self) -> bool {
         matches!(self.open, Open::Typing(_))
@@ -1182,6 +1234,11 @@ impl Island {
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
         self.show_waiting(now);
+        if matches!(self.base, Base::Hidden)
+            && let Some(run) = self.behind.pop()
+        {
+            self.base = Base::Progress(run);
+        }
         let on_top = self.on_top_cards() && !self.withheld;
         // A card that goes back on top starts again: it may have changed nothing, but it was gone.
         let mut needs_frame = false;
@@ -1231,16 +1288,52 @@ impl Island {
         }
     }
 
-    /// The view with the few words over it and beside it.
-    /// The string for what the task that shows waits for.
-    fn waiting(&self) -> Option<&'static str> {
-        let Base::Progress { task, .. } = &self.base else {
-            return None;
-        };
-        let found = self.waits.iter().find(|(t, _)| t == task);
+    fn waits_for(&self, task: TaskId) -> Option<&'static str> {
+        let found = self.waits.iter().find(|(t, _)| *t == task);
         found.map(|(_, why)| *why)
     }
 
+    /// The string for what the task that shows waits for.
+    fn waiting(&self) -> Option<&'static str> {
+        match &self.base {
+            Base::Progress(run) => self.waits_for(run.task),
+            _ => None,
+        }
+    }
+
+    /// Where a task stands in a few words: what it waits for, or the step it is on.
+    fn stands(&self, run: &Run) -> String {
+        if let Some(why) = self.waits_for(run.task) {
+            return s(why, &[]);
+        }
+        let m = run.steps.len();
+        if m < 2 {
+            return String::new();
+        }
+        let done = run.steps.iter().filter(|(_, done)| *done).count();
+        let n = (done + 1).min(m).to_string();
+        s(strings::STEP_OF, &[("n", &n), ("m", &m.to_string())])
+    }
+
+    /// This task is over. Its line stays until what came of it takes its place.
+    fn end(&mut self, task: TaskId) {
+        self.behind.retain(|r| r.task != task);
+        if let Some(run) = self.run(task) {
+            run.over = true;
+        }
+    }
+
+    /// Shows this in place of what shows. A task that still runs comes back when it goes.
+    fn put(&mut self, next: Base) {
+        let old = std::mem::replace(&mut self.base, next);
+        if let Base::Progress(run) = old
+            && !run.over
+        {
+            self.behind.push(run);
+        }
+    }
+
+    /// The view with the few words over it and beside it.
     fn scene_of(&self, view: View) -> Scene {
         let word = |key| s(key, &[]);
         let status = match &view {
@@ -1261,16 +1354,18 @@ impl Island {
         };
         let hint = match &view {
             View::Listening { session: true, .. } => word(strings::SAY_SOMETHING),
-            View::Progress { .. } if self.waiting().is_some() => {
-                word(self.waiting().unwrap_or_default())
-            }
-            View::Progress { steps, .. } if steps.len() > 1 => {
-                let done = steps.iter().filter(|s| s.state == StepState::Done).count();
-                let n = (done + 1).min(steps.len()).to_string();
-                s(
-                    strings::STEP_OF,
-                    &[("n", &n), ("m", &steps.len().to_string())],
-                )
+            View::Progress { others, .. } => {
+                let stands = match &self.base {
+                    Base::Progress(run) => self.stands(run),
+                    _ => String::new(),
+                };
+                let more = match others.len() {
+                    0 => String::new(),
+                    n => s(strings::MORE_TASKS, &[("n", &n.to_string())]),
+                };
+                let words = [stands, more];
+                let words = words.into_iter().filter(|w| !w.is_empty());
+                words.collect::<Vec<_>>().join(" · ")
             }
             _ => String::new(),
         };
@@ -1328,10 +1423,35 @@ impl Island {
             Base::Thinking { transcript } => View::Thinking {
                 transcript: transcript.clone(),
             },
-            Base::Progress { title, steps, .. } => {
+            Base::Progress(run) => {
+                let stop = |id, key| Control {
+                    id,
+                    label: s(key, &[]),
+                    primary: false,
+                };
+                let of = |run: &Run| ControlId(TASK_BASE + run.slot);
+                let others: Vec<TaskView> = self
+                    .runs()
+                    .skip(1)
+                    .filter(|r| of(r).0 < CARD_BASE)
+                    .map(|r| TaskView {
+                        title: r.title.clone(),
+                        note: self.stands(r),
+                        stop: stop(of(r), strings::STOP_BUTTON),
+                    })
+                    .collect();
+                let stops = if others.is_empty() {
+                    vec![stop(CONTROL_STOP, strings::STOP_BUTTON)]
+                } else {
+                    vec![
+                        stop(of(run), strings::STOP_THIS),
+                        stop(CONTROL_STOP, strings::STOP_ALL),
+                    ]
+                };
+                let steps = &run.steps;
                 let running = steps.iter().position(|(_, done)| !done);
                 View::Progress {
-                    title: title.clone(),
+                    title: run.title.clone(),
                     steps: steps
                         .iter()
                         .enumerate()
@@ -1346,11 +1466,8 @@ impl Island {
                             },
                         })
                         .collect(),
-                    stop: Control {
-                        id: CONTROL_STOP,
-                        label: s(strings::STOP_BUTTON, &[]),
-                        primary: false,
-                    },
+                    others,
+                    stops,
                 }
             }
             Base::Done {
