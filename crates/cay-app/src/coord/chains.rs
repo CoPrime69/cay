@@ -19,6 +19,7 @@ use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{Choice, ChoiceOption, RadioKind};
 use cay_skill_api::text::{Transcript, UserText};
 use cay_skills::apps::{Catalogue, Found, inside};
+use cay_skills::close::{self, Close};
 use cay_skills::{names, radio, windows};
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 
@@ -271,7 +272,7 @@ fn launch_at(words: &[&str]) -> Option<usize> {
 impl Coord {
     /// The plan of "play <name>" or "start <name>" for a game that is installed. Music and videos are played
     /// too, so any other name is no game's.
-    pub(super) fn game_plan(&self, text: &str) -> Option<Plan> {
+    fn game_plan(&self, text: &str) -> Option<Plan> {
         let words: Vec<&str> = text.split_whitespace().collect();
         let verb = words.first()?.to_lowercase();
         if !matches!(verb.as_str(), "play" | "start" | "run") || words.len() < 2 {
@@ -283,6 +284,34 @@ impl Coord {
         (all_games && !hits.is_empty())
             .then(|| launch_plan(transcript(text), name, 1, words.len()))
             .flatten()
+    }
+
+    /// The plan of "close <name>" for an app that is installed or open. Tabs, pages and dialogs are closed
+    /// too, so any other name is no app's.
+    fn close_plan(&self, text: &str) -> Option<Plan> {
+        let (name, from, to) = close::parse(text)?;
+        let apps = &self.chains.apps;
+        let known = apps
+            .find(&name, &self.platform)
+            .is_ok_and(|f| !f.is_empty())
+            || Close::windows(apps, &name, &self.platform).is_ok_and(|w| !w.is_empty());
+        known
+            .then(|| {
+                one_line(
+                    transcript(text),
+                    close::CLOSE,
+                    "app",
+                    ArgValue::Text(name),
+                    from,
+                    to,
+                )
+            })
+            .flatten()
+    }
+
+    /// The plan of a line that names an app or game of this PC, which no rule can tell from its words.
+    pub(super) fn named_plan(&self, text: &str) -> Option<Plan> {
+        self.game_plan(text).or_else(|| self.close_plan(text))
     }
 
     /// Whether the rules missed a line, or took all of it for the name of one app that isn't there:
@@ -301,11 +330,11 @@ impl Coord {
         name.is_none_or(|n| self.chains.apps.opened(n, &self.platform).is_some())
     }
 
-    /// What a line the rules missed still says with no model: an installed game to play, or several plain
-    /// commands. Every one of those must be one Cay knows that stays on this PC, or none runs and the
+    /// What a line the rules missed still says with no model: a game to play, an app to close, or several
+    /// plain commands. Every one of those must be one Cay knows that stays on this PC, or none runs and the
     /// whole line goes to a model. Returns whether it took the line.
     pub(super) fn plain_commands(&mut self, text: &str, now: Instant) -> bool {
-        if let Some(plan) = self.game_plan(text) {
+        if let Some(plan) = self.named_plan(text) {
             let by = By::User(Some(text.to_owned()));
             self.submit_for(plan, self.target, by, now);
             return true;
@@ -336,7 +365,7 @@ impl Coord {
 
     fn is_plain(&self, line: &str) -> bool {
         let plan = own_plan(line)
-            .or_else(|| self.game_plan(line))
+            .or_else(|| self.named_plan(line))
             .or_else(|| self.rule_plan(line));
         plan.is_some_and(|p| {
             p.lines.iter().all(|l| {

@@ -340,7 +340,8 @@ code maps like the code), the rest are `Os(code)`.
   rectangle is looked at no more than once a second, with one timer so a burst's last change still
   counts. A repeat focus and a plain move give no event; `Fullscreen` fires on changing to cover the
   monitor. `bring_forward` restores a minimized window without waiting for it, so a hung app cannot stall the thread, and is `Denied` unless the window is in
-  front afterwards. `allow_set_foreground` refuses `u32::MAX`, which Windows reads as any process.
+  front afterwards. `close` posts `WM_CLOSE`, as a window's X does, and waits for nothing, so the app may still ask about unsaved
+  work. `allow_set_foreground` refuses `u32::MAX`, which Windows reads as any process.
   `foreground` and `title` only read, and another process's title is read without a message to it.
   The hooks run until `WinWindows` is dropped, so while Dormant any foreground change is a wakeup
   unless the owner drops it, and so is every object location change in the foreground process,

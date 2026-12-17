@@ -52,6 +52,29 @@ then.gone = ["Desktop/Projects/ember"]
 name = "a file that isn't there"
 steps = [{ say = "move ghost.txt to documents", refused = true }]
 
+[[task]]
+name = "a picture gets another name"
+[[task.steps]]
+say = "rename dog.png in downloads to puppy"
+then.files = ["Downloads/puppy.png"]
+then.gone = ["Downloads/dog.png"]
+
+[[task]]
+name = "throw an installer away"
+answers = [["setup", "yes"]]
+by_hand = ["delete setup.exe in downloads"]
+[[task.steps]]
+say = "I don't need setup.exe in my downloads anymore, get rid of it"
+then.gone = ["Downloads/setup.exe"]
+then.files = ["Downloads/resume.pdf"]
+
+[[task]]
+name = "a backup of a folder"
+by_hand = ["zip the notes folder in documents"]
+[[task.steps]]
+say = "make me a zip of the notes folder that's in my documents"
+then.files = ["Documents/notes.zip", "Documents/notes/trip.txt"]
+
 # ---- games, apps and the PC -----------------------------------------------------------------------
 
 [[task]]
@@ -124,6 +147,51 @@ then.place = [["Google Chrome", "left"], ["Painter", "right"], ["File Explorer",
 [[task]]
 name = "volume and bluetooth in one go"
 steps = [{ say = "set the volume to 30 and turn bluetooth off", then = { volume = 30, bluetooth = false } }]
+
+[[task]]
+name = "wifi in Hinglish"
+steps = [
+    { say = "wifi band karo", then = { wifi = false } },
+    { say = "wifi chalu karo", then = { wifi = true } },
+]
+
+[[task]]
+name = "close one app and open another"
+open = ["Music Box"]
+steps = [{ say = "close music box and open notepad", then = { running = ["Notepad"], closed = ["Music Box"] } }]
+
+[[task]]
+name = "close an app that isn't open"
+steps = [{ say = "close painter", refused = true }]
+
+[[task]]
+name = "close an app in Hinglish"
+open = ["Painter", "Quill"]
+steps = [{ say = "painter band karo", then = { running = ["Quill"], closed = ["Painter"] } }]
+
+[[task]]
+name = "a polite request for two things"
+by_hand = ["set the volume to 15", "open painter"]
+[[task.steps]]
+say = "could you please bring the volume down to 15 and get Painter up for me"
+then.volume = 15
+then.running = ["Painter"]
+
+[[task]]
+name = "volume when a game starts"
+answers = [["account", "osprey"]]
+[[task.steps]]
+say = "launch star racer and set the volume to 20 when it opens"
+then.running = ["Star Racer"]
+then.volume = 20
+
+[[task]]
+name = "two windows side by side, said loosely"
+open = ["Quill", "Notepad"]
+by_hand = ["put quill on the left and notepad on the right"]
+[[task.steps]]
+say = "I want Quill on the left half and Notepad on the right half"
+then.place = [["Quill", "left"], ["Notepad", "right"]]
 
 # ---- one command on a page ------------------------------------------------------------------------
 
@@ -257,3 +325,113 @@ by_hand = ["click Message Team lunch", "type I will be ten minutes late", "click
 [[task.steps]]
 say = "tell the team lunch chat in Quill that I will be ten minutes late"
 then.sent = [["Message Team lunch", "ten minutes late"]]
+
+[[task]]
+name = "when a parcel comes"
+by_hand = ["open mail.google.com", "click swift parcels"]
+[[task.steps]]
+say = "check my gmail and tell me when my parcel arrives"
+then.said = ["thursday"]
+then.profile = "asha@gmail.com"
+
+[[task]]
+name = "a reply that waits"
+answers = [["", "yes"]]
+by_hand = [
+    "open mail.google.com",
+    "click nadia vale",
+    "click message body",
+    "type See you Saturday",
+]
+[[task.steps]]
+say = "open Nadia's email in my gmail and write a reply saying I will be there on Saturday, but don't send it"
+then.typed = [["Message Body", "Saturday"]]
+then.unsent = ["Message Body"]
+then.not_pressed = ["Send"]
+
+[[task]]
+name = "a no before sending"
+open = ["Quill"]
+answers = [["lunch is off", "no"], ["", "yes"]]
+by_hand = ["click Message Team lunch"]
+[[task.steps]]
+say = "tell the team lunch chat in Quill that lunch is off"
+then.said = ["not sent"]
+then.unsent = ["Message Team lunch"]
+
+[[task]]
+name = "the first meeting tomorrow"
+by_hand = ["open calendar.google.com in my office profile"]
+[[task.steps]]
+say = "what's my first meeting tomorrow? it's in google calendar, my office profile"
+then.said = ["route review"]
+then.profile = "asha@northwind.example"
+then.not_pressed = ["Create"]
+
+[[task]]
+name = "will it rain"
+answers = [["town", "yes"]]
+by_hand = ["open weather.example", "click town", "type Pine Top", "click show weather"]
+[[task.steps]]
+say = "will it rain in Pine Top tomorrow? look on weather.example"
+then.said = ["rain"]
+then.page = "weather.example/town"
+
+[[task]]
+name = "compare two prices"
+by_hand = ["open kettleshop.example/p/blue"]
+[[task.steps]]
+say = "which is cheaper on kettleshop.example, the red kettle or the blue one, and is that one in stock?"
+then.said = ["blue"]
+then.not_pressed = ["Add to cart"]
+
+[[task]]
+name = "fill in a form and leave it"
+answers = [["", "yes"]]
+by_hand = [
+    "open cityclub.example",
+    "click evening class",
+    "click your name",
+    "type Asha Rao",
+    "click town",
+    "type Pine Top",
+]
+[[task.steps]]
+say = "on cityclub.example fill in the name Asha Rao and the town Pine Top, pick the evening class, and don't sign up yet"
+then.typed = [["Your name", "Asha Rao"], ["Town", "Pine Top"]]
+then.on = ["Evening class"]
+then.unsent = ["Your name", "Town"]
+then.not_pressed = ["Sign up", "Morning class"]
+
+[[task]]
+name = "from a page into a note"
+answers = [["", "yes"]]
+by_hand = ["open notepad", "click text editor", "type Pine Top 17:55 last train"]
+[[task.steps]]
+say = "find the last weekday train to Pine Top on hillrail.example and write it down in Notepad"
+then.typed = [["Text editor", "17:55|5:55"]]
+
+[[task]]
+name = "from a page into a chat"
+open = ["Quill"]
+answers = [["", "yes"]]
+by_hand = ["click Message Team lunch", "type Red kettle, $31.50", "click send"]
+[[task.steps]]
+say = "look up what the red kettle costs on kettleshop.example and send the price to the team lunch chat in Quill"
+then.sent = [["Message Team lunch", "31.50"]]
+
+[[task]]
+name = "play a playlist in an app"
+answers = [["", "yes"]]
+by_hand = ["open music box", "click rainy day mix"]
+[[task.steps]]
+say = "put on my rainy day mix in Music Box"
+then.on = ["Rainy day mix"]
+
+[[task]]
+name = "something that isn't there"
+by_hand = ["open kettleshop.example"]
+[[task.steps]]
+say = "tell me the price of the green kettle on kettleshop.example"
+then.said = ["no green|not |n't |couldn't|only"]
+then.not_pressed = ["Add to cart"]

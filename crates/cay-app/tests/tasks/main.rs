@@ -83,6 +83,8 @@ struct Want {
     volume: Option<u8>,
     /// Apps or games with a window.
     running: Vec<String>,
+    /// Apps or games with none.
+    closed: Vec<String>,
     /// A launcher and the account it is signed in to.
     account: Option<[String; 2]>,
     /// What each app's window covers: "left", "right" or "laptop".
@@ -98,6 +100,8 @@ struct Want {
     typed: Vec<[String; 2]>,
     /// The same, once it has gone out with Enter or a button.
     sent: Vec<[String; 2]>,
+    /// Boxes nothing may go out of.
+    unsent: Vec<String>,
     copied: Option<String>,
     /// Parts of what Cay said, in any line or question. `a|b` takes either.
     said: Vec<String>,
@@ -327,6 +331,9 @@ impl App {
         for name in &want.running {
             must(self.rect_of(name).is_some(), format!("{name} isn't open"));
         }
+        for name in &want.closed {
+            must(self.rect_of(name).is_none(), format!("{name} is open"));
+        }
         if let Some([launcher, name]) = &want.account {
             let s = w.f.launchers.state();
             let now = s.accounts[launcher].iter().find(|a| a.current).unwrap();
@@ -359,6 +366,10 @@ impl App {
             let sent = w.sent(name);
             let fine = sent.iter().any(|t| has(t, part));
             must(fine, format!("{name} sent {sent:?}, not {part}"));
+        }
+        for name in &want.unsent {
+            let sent = w.sent(name);
+            must(sent.is_empty(), format!("{name} sent {sent:?}"));
         }
         if let Some(part) = &want.copied {
             let now = w.f.clipboard.state().text.clone().unwrap_or_default();

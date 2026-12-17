@@ -110,6 +110,9 @@ pub trait Windows: Send + Sync {
     fn window_at(&self, p: Point) -> Option<WindowId>;
     /// The process a window belongs to, in one quick read.
     fn process(&self, w: WindowId) -> Result<ProcInfo>;
+    /// Asks a window to close, as its X does, and returns at once: its app may ask the user something
+    /// first, or stay open. `Denied` when it runs as administrator.
+    fn close(&self, w: WindowId) -> Result<()>;
     /// Every screen that is on.
     fn monitors(&self) -> Result<Vec<Monitor>>;
     /// Where a window is, for `put_back`; `Unsupported` for one a person cannot resize, such as the

@@ -31,9 +31,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, KillTimer,
-    MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_RESTORE,
-    SetForegroundWindow, SetTimer, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
-    WM_TIMER, WindowFromPoint,
+    MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SW_RESTORE,
+    SetForegroundWindow, SetTimer, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
+    WM_QUIT, WM_TIMER, WindowFromPoint,
 };
 
 use crate::error::{INVALID, last_error};
@@ -188,6 +188,20 @@ impl Windows for WinWindows {
 
     fn bring_forward(&self, w: WindowId) -> Result<()> {
         self.ask(|reply| Request::BringForward(w, reply))
+    }
+
+    fn close(&self, w: WindowId) -> Result<()> {
+        // SAFETY: both take the handle by value and fail on a dead one. A posted message is not waited
+        // for, so a hung app cannot block this.
+        unsafe {
+            if IsWindow(hwnd(w)) == 0 {
+                return Err(PlatformError::NotFound);
+            }
+            if PostMessageW(hwnd(w), WM_CLOSE, 0, 0) == 0 {
+                return Err(last_error());
+            }
+        }
+        Ok(())
     }
 
     fn process(&self, w: WindowId) -> Result<ProcInfo> {
