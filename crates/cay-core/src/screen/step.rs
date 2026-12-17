@@ -37,6 +37,9 @@ const REREAD_WAIT: Duration = Duration::from_millis(100);
 /// Controls whose label a page sets apart from the text on them, so both count.
 const SHOWS_ITS_TEXT: &[&str] = &["button", "splitbutton", "link", "tab", "menuitem"];
 
+/// Boxes a click only puts the cursor in. A combo box may open a list or act.
+const CLICKED_INTO: &[&str] = &["textbox", "searchbox", "edit"];
+
 /// What one action is, from the step's arguments.
 #[derive(Clone, PartialEq, Eq)]
 enum Act {
@@ -158,6 +161,8 @@ fn looked_at(ctx: &Ctx, act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> 
         (Act::Enter, Some(e)) if e.hints.search => Some(EnterBox::Search),
         (Act::Enter, Some(e)) if e.hints.compose => Some(EnterBox::Compose),
         _ if beside_a_draft => Some(EnterBox::Compose),
+        (Act::Click, _) if CLICKED_INTO.contains(&role.as_str()) => Some(EnterBox::Entered),
+        (Act::Type(_), _) => Some(EnterBox::Drafted),
         _ => None,
     };
     let secret_field = read.secret_on_screen() && !is_navigation_role(&role);
@@ -292,17 +297,18 @@ impl Skill for ScreenStep {
             }
         }
         let mut seen = looked_at(ctx, &act, element.as_ref(), &read);
-        // The user's own words in a search box are as plain as Enter there. A page's, or a model's, are
-        // not: the box may be where another site reads them, so they are shown first.
+        // The user's own words in a box are what they asked for, and go nowhere until an Enter or a button.
+        // A page's, or a model's, are not: the box may be where another site reads them, so they are shown
+        // first. So is a line break, which some boxes take as Enter.
         let own_words = args.0.iter().any(|(name, a)| {
             name.starts_with("text") && matches!(a.prov(), ArgProvenance::Transcript(_))
         });
-        if matches!(act, Act::Type(_))
+        if let Act::Type(text) = &act
             && own_words
-            && element.as_ref().is_some_and(|e| e.hints.search)
+            && !text.contains(char::is_control)
             && let Some(form) = &mut seen.form
         {
-            form.enter_lands_in = Some(EnterBox::Search);
+            form.enter_lands_in = Some(EnterBox::Entered);
         }
         let class = classify(&seen.element, seen.form.as_ref());
         let named_send =

@@ -313,15 +313,20 @@ pub struct FormInfo {
     pub submits: bool,
     /// The form holds a password or one-time-code field.
     pub secret_field: bool,
-    /// The box a press of Enter would land in, for an Enter step.
+    /// The box a press of Enter would land in, for an Enter step, or the one a step only clicks or fills.
     pub enter_lands_in: Option<EnterBox>,
 }
 
-/// An adapter's mark on a text box: Enter in `Compose` sends, in `Search` navigates.
+/// An adapter's mark on a text box: Enter in `Compose` sends, in `Search` navigates. The other two press
+/// no Enter, so whatever the box is for, nothing leaves it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EnterBox {
     Compose,
     Search,
+    /// The step puts the cursor in the box, or the user's own words.
+    Entered,
+    /// The step puts in words that are not the user's own, which are shown first.
+    Drafted,
 }
 
 /// How much a step touches, for the preview and the Recycle Bin size check.

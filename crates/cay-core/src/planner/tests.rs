@@ -524,10 +524,18 @@ fn a_message_with_a_full_stop_the_user_never_said_gets_its_card() {
 }
 
 #[test]
-fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
-    for (text, cards) in [("blue shoes", 0), ("shoes, blue", 0), ("42 rupees", 1)] {
+fn only_the_users_own_words_go_in_a_box_without_a_card() {
+    for (text, cards, name) in [
+        ("blue shoes", 0, "Search"),
+        ("shoes, blue", 0, "Search"),
+        ("42 rupees", 1, "Search"),
+        ("blue shoes", 0, "Town"),
+        ("42 rupees", 1, "Town"),
+        ("blue shoes", 0, "Reply to Nadia"),
+        ("42 rupees", 1, "Reply to Nadia"),
+    ] {
         let app = || {
-            let mut search = element(K_EXTRA, "textbox", "Search", (20, 100, 200, 30));
+            let mut search = element(K_EXTRA, "textbox", name, (20, 100, 200, 30));
             search.focused = true;
             App {
                 extra: vec![search],
@@ -536,11 +544,15 @@ fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
         };
         let look = Scripted::new(&["here", "ask \"what?\""]);
         run("look for blue shoes", app(), &look, &look);
-        let n = number(&look.asked()[1], "Search");
+        let n = number(&look.asked()[1], name);
         let typed = format!("type {n} \"{text}\"");
         let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
         let (r, ..) = run("look for blue shoes", app(), &planner, &planner);
-        assert_eq!(r.titles.len(), cards, "{text}: {:?}", r.titles);
+        assert_eq!(r.titles.len(), cards, "{text} in {name}: {:?}", r.titles);
+        assert!(
+            !r.replies.contains(&cay_skill_api::card::Reply::SendIt),
+            "{text} in {name}"
+        );
     }
 }
 
