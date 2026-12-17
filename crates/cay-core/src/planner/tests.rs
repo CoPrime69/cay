@@ -135,6 +135,12 @@ fn a_site_named_before_any_screen_opens_in_the_browser() {
     // No such profile here, so nothing opens and the step says so.
     assert_eq!(r.asked.len(), 1, "{r:?}");
     assert!(opened(&f).is_empty());
+    // The planner is told, and a second one that can't open ends the goal.
+    let next = &planner.asked()[1];
+    assert!(
+        next.contains("Could not open github.com in the college profile"),
+        "{next}"
+    );
 
     let planner = Scripted::new(&["open \"github.com\"", "ask \"which?\""]);
     let (r, _, f) = run("check my code", links(&["A"]), &planner, &planner);
@@ -148,6 +154,43 @@ fn an_address_the_user_never_said_is_not_searched_for() {
     let planner = Scripted::new(&["search \"me@example.test bill\"", "ask \"which?\""]);
     let (_, _, f) = run("find my bill", links(&["A"]), &planner, &planner);
     assert!(opened(&f).is_empty());
+}
+
+#[test]
+fn commands_are_handed_back_before_a_screen_is_shown_and_never_after() {
+    let commands = [
+        "do \"volume 30\"\ndo \"mail me@example.test\"",
+        "ask \"which?\"",
+    ];
+    let goal = goal("make it quieter");
+    let go = |mind: &Scripted| {
+        drive(
+            &goal,
+            Setup::new(links(&["A"])),
+            TaskKind::Loop,
+            |e, r, _, s| {
+                let p = Planner::new(mind, mind, &goal.transcript, r.cancel.clone());
+                let mut p = p.handing(&["set volume to 30".into()]);
+                e.run_goal(r, s, &mut p);
+            },
+        )
+        .0
+    };
+    let mind = Scripted::new(&commands);
+    let r = go(&mind);
+    assert_eq!(r.told, ["volume 30"], "and no address the user never said");
+    assert_eq!(r.state, Some(TaskState::Done));
+    assert_eq!(mind.asked().len(), 1);
+
+    let mind = Scripted::new(&["here", commands[0], commands[0], commands[0]]);
+    let r = go(&mind);
+    assert!(r.told.is_empty(), "{:?}", r.told);
+    assert_eq!(r.asked, ["I couldn't work out the next step."]);
+
+    // One that may not hand back reads nothing in it.
+    let mind = Scripted::new(&commands);
+    let (r, ..) = run("make it quieter", links(&["A"]), &mind, &mind);
+    assert!(r.told.is_empty(), "{:?}", r.told);
 }
 
 #[test]
@@ -267,8 +310,99 @@ fn typed_text_is_the_users_only_when_they_said_it() {
 }
 
 #[test]
+fn an_app_the_user_never_named_is_not_looked_for_on_the_web() {
+    let planner = Scripted::new(&["open \"Paint\"", "ask \"which?\""]);
+    let (r, _, f) = run("make painter dark", links(&["A"]), &planner, &planner);
+    assert_eq!(r.asked, ["which?"], "{r:?}");
+    assert!(opened(&f).is_empty());
+    assert!(planner.asked()[1].contains("Could not open Paint: no app has that name"));
+
+    let planner = Scripted::new(&["open \"painter\"", "ask \"which?\""]);
+    let (r, ..) = run("open painter", links(&["A"]), &planner, &planner);
+    assert!(
+        r.did[0].starts_with("No app is called painter"),
+        "{:?}",
+        r.did
+    );
+}
+
+#[test]
+fn a_goal_in_one_profile_stays_in_it() {
+    let t = transcript("in my college profile open a.example and then b.example");
+    let says = "open \"a.example\" as \"college\"\nopen \"b.example\"";
+    let mind = Scripted::new(&[says]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    assert!(p.opening().is_some());
+    let seen = Seen {
+        goal: "",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: String::new(),
+        list: String::new(),
+        ids: Vec::new(),
+        text: String::new(),
+    };
+    let Ok(Choice::Act(Action::Open(line, _))) = p.take(&seen, "open \"b.example\"") else {
+        panic!("it should open");
+    };
+    assert_eq!(line.args.text("account"), Some("college"));
+}
+
+#[test]
+fn what_one_window_says_can_be_typed_in_another_and_only_once() {
+    let t = transcript("copy the task into the box");
+    let seen = |text: &str| Seen {
+        goal: "copy the task into the box",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: "A".into(),
+        list: "3 textbox \"Ask\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: text.into(),
+    };
+    let mind = Scripted::default();
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let typing = "type 3 \"Do this:\" kept";
+    assert!(
+        p.take(&seen("Build a rover"), typing).is_err(),
+        "nothing is kept yet"
+    );
+    assert!(
+        p.take(&seen("Build a rover"), "keep").is_err(),
+        "it is no step"
+    );
+    let Ok(Choice::Act(Action::Type(_, arg))) = p.take(&seen("Chat"), typing) else {
+        panic!("it should type");
+    };
+    let ArgValue::Text(text) = arg.value() else {
+        panic!("not text");
+    };
+    assert_eq!(text, "Do this:\n\nBuild a rover");
+    // What a page said is never taken for the user's own words.
+    assert_eq!(*arg.prov(), ArgProvenance::Page);
+    let again = p.take(&seen("Chat"), typing).unwrap_err();
+    assert!(again.contains("in the box already"), "{again}");
+    let mut sent = seen("Chat");
+    sent.list = "3 textbox \"Ask\" @focused @compose".into();
+    assert!(p.take(&sent, "enter").unwrap_err().contains("is empty"));
+    assert!(
+        p.take(&sent, "click 3")
+            .unwrap_err()
+            .contains("without clicking")
+    );
+    sent.ids.push(ElemId(ShortId(4)));
+    sent.list = "3 textbox \"Ask\" @compose\n4 button \"Send prompt\"".into();
+    assert!(p.take(&sent, "click 4").unwrap_err().contains("is empty"));
+    sent.list = "3 textbox \"Ask\" @focused @compose".into();
+    sent.list.push_str(" = \"Do this\"");
+    assert!(p.take(&sent, "enter").is_ok());
+}
+
+#[test]
 fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
-    for (text, cards) in [("blue shoes", 0), ("42 rupees", 1)] {
+    for (text, cards) in [("blue shoes", 0), ("shoes, blue", 0), ("42 rupees", 1)] {
         let app = || {
             let mut search = element(K_EXTRA, "textbox", "Search", (20, 100, 200, 30));
             search.focused = true;

@@ -706,6 +706,9 @@ pub fn drive(
                     title, asks, at, ..
                 }) => ran.would.push((title.0, asks, at)),
                 Ok(TaskEvent::Told { line, .. }) => ran.told.push(line.0),
+                Ok(TaskEvent::Commands { commands, .. }) => {
+                    ran.told.extend(commands.into_iter().map(|c| c.0));
+                }
                 Ok(TaskEvent::Doing { .. } | TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();

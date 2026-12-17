@@ -1751,9 +1751,13 @@ impl cay_core::planner::Mind for Scripted {
 
 /// A coordinator whose planner, over a window with nothing in it, says these lines.
 fn planning(says: &[&'static str]) -> (H, Scripted) {
+    planning_with(Vec::new(), says)
+}
+
+fn planning_with(skills: Vec<Probe>, says: &[&'static str]) -> (H, Scripted) {
     let mind = Scripted::default();
     mind.says.lock().unwrap().extend(says);
-    let mut h = start(Vec::new());
+    let mut h = start(skills);
     h.c.planner = Some(crate::planner::Picked {
         choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
         minds: Arc::new(crate::planner::Minds {
@@ -1777,6 +1781,21 @@ fn a_line_the_rules_miss_is_a_goal_that_ends_with_the_planners_summary() {
     h.until("done", |e| done_line(e).is_some());
     assert_eq!(done_line(&h.events), Some("The bill is 42 rupees"));
     assert_eq!(mind.asked.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_planner_hands_back_what_cay_does_itself_and_only_once() {
+    let hand = "do \"read now\"\ndo \"find my bill\"";
+    // The second command is no rule's, so it is planned, and may not be handed back again.
+    let says = [hand, "do \"find my bill\"", "done \"Found it\"", "yes"];
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let runs = read.runs.clone();
+    let (mut h, mind) = planning_with(vec![read], &says);
+    h.line("have a look and then find my bill for me please");
+    h.until("done", |e| done_line(e) == Some("Found it"));
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 4);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(h.c.tasks.is_empty());
 }
 
 #[test]

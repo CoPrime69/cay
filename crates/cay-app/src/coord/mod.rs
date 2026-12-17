@@ -176,6 +176,8 @@ struct Running {
     undo: Vec<Undo>,
     /// What its steps said they did, for those worth saying.
     said: Vec<String>,
+    /// What a planner made of the goal, to run when it is done.
+    commands: Vec<String>,
     /// The line it is on.
     step: usize,
     /// The line to show if the task ends stopped: set when the user declined its card.
@@ -1041,6 +1043,11 @@ impl Coord {
                     t.said.push(line.0);
                 }
             }
+            TaskEvent::Commands { task, commands } => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.commands = commands.into_iter().map(|c| c.0).collect();
+                }
+            }
             TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
@@ -1273,7 +1280,12 @@ impl Coord {
     fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
         // Only for the user's own words, said now: nobody else's may start something open-ended.
         if let (Some(picked), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
-            let job = Job::Goal(goal(text), picked.minds.clone());
+            // What a planner handed back and the rules can't read is planned, never handed back again.
+            let examples = match by {
+                By::Chain { id, .. } if self.chains.planned(id) => Vec::new(),
+                _ => self.examples(),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), examples);
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
@@ -1628,6 +1640,19 @@ impl Coord {
         self.add_task(task, Job::Plan(plan), target, by, now);
     }
 
+    /// One example of each thing Cay does without a window to work in, for a planner to copy.
+    fn examples(&self) -> Vec<String> {
+        // These work on what is in front, or have words of their own, as "open" does.
+        const NOT: [&str; 7] = [
+            "quick.", "page.", "screen.", "browser.", "memory.", "app.", "t16.",
+        ];
+        let all = self.registry.manifests().iter();
+        all.filter(|m| !NOT.iter().any(|n| m.id.0.starts_with(n)))
+            .filter(|m| self.registry.get(&m.id).is_some())
+            .filter_map(|m| m.examples.first().cloned())
+            .collect()
+    }
+
     fn start_goal(&mut self, job: Job, target: Option<WindowId>, by: By, now: Instant) {
         self.clear_outlines();
         let task = self.new_task();
@@ -1655,6 +1680,7 @@ impl Coord {
                 unsure: None,
                 undo: Vec::new(),
                 said: Vec::new(),
+                commands: Vec::new(),
                 step: 0,
                 declined: None,
                 would: Vec::new(),
@@ -1810,6 +1836,10 @@ impl Coord {
         }
         match state {
             TaskState::Done => {
+                if !t.commands.is_empty() {
+                    self.tell(UiEvent::Hide);
+                    return self.run_planned(t.commands, t.by, now);
+                }
                 let verified = t.would.is_empty() && t.unsure.is_none();
                 let undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
