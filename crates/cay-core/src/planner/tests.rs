@@ -384,6 +384,11 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     assert_eq!(*arg.prov(), ArgProvenance::Page);
     let again = p.take(&seen("Chat"), typing).unwrap_err();
     assert!(again.contains("in the box already"), "{again}");
+    // Other words before it would put what was kept there twice.
+    let reworded = p.take(&seen("Chat"), "type 3 \"Please do:\" kept");
+    assert!(reworded.unwrap_err().contains("in the box already"));
+    let told = p.prompt(&seen("Chat"));
+    assert!(told.contains("all 22 characters"), "{told}");
     let mut sent = seen("Chat");
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
     assert!(p.take(&sent, "enter").unwrap_err().contains("is empty"));
@@ -398,6 +403,62 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
     sent.list.push_str(" = \"Do this\"");
     assert!(p.take(&sent, "enter").is_ok());
+}
+
+#[test]
+fn a_message_that_went_is_not_typed_again() {
+    let t = transcript("tell them hi");
+    let seen = |list: &str| Seen {
+        goal: "tell them hi",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: "Chat".into(),
+        list: list.into(),
+        ids: [3, 4, 5].map(|n| ElemId(ShortId(n))).into(),
+        text: "Build a rover".into(),
+    };
+    let rest = "\n4 button \"Send prompt\"\n5 link \"Sam\"";
+    let empty = seen(&format!("3 textbox \"Ask\" @focused @compose{rest}"));
+    let full = seen(&format!(
+        "3 textbox \"Ask\" @focused @compose = \"hi\"{rest}"
+    ));
+    let mind = Scripted::default();
+    for send in ["click 4", "enter"] {
+        let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+        assert!(p.take(&empty, "type 3 \"hi\"").is_ok());
+        // A space more or less is the same text.
+        assert!(
+            p.take(&full, "type 3 \"hi \"")
+                .unwrap_err()
+                .contains("already")
+        );
+        assert!(p.take(&full, send).is_ok());
+        for again in ["type 3 \"hi\"", "type 3 \" Hi\"\nenter"] {
+            let why = p.take(&empty, again).unwrap_err();
+            assert!(why.contains("has been sent"), "{send}, {again}: {why}");
+        }
+        // It did not go: the box still holds it.
+        assert!(
+            p.take(&full, "type 3 \"hi\"")
+                .unwrap_err()
+                .contains("already")
+        );
+        assert!(p.take(&empty, "type 3 \"and bye\"").is_ok());
+        assert!(p.take(&full, send).is_ok());
+        // Another chat may get the same words.
+        assert!(p.take(&empty, "click 5").is_ok());
+        assert!(p.take(&empty, "type 3 \"and bye\"").is_ok());
+    }
+    // What was kept went with the first message, so other words before it do not make a new one.
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    assert!(p.take(&empty, "keep").is_err());
+    assert!(p.take(&empty, "type 3 \"Do this:\" kept").is_ok());
+    assert!(p.take(&full, "click 4").is_ok());
+    assert!(p.context(&empty).contains("has been sent"));
+    assert!(!p.context(&full).contains("has been sent"));
+    let why = p.take(&empty, "type 3 \"Please do:\" kept").unwrap_err();
+    assert!(why.contains("has been sent"), "{why}");
 }
 
 #[test]
