@@ -25,12 +25,17 @@ When Cay asks before doing something, say, type or click your answer.
 NEW IN THIS BUILD, please check
   Speak right after Ctrl+Space     the first word used to get lost
   the second zip in downloads      say "find" or "open" before it; the newest is the first
+  find the zip I downloaded on     say the date of a download you still have
+    second November
+  band karo, gaana chalao          and other Hinglish commands: is the spelling Cay shows right?
+  Click the tray icon, then Alt+M  picks the microphone
   Ask for something long           the answer should close by itself, also after you point at it
 With a planner on (Settings, Planner)
   Leave something open, such as "message someone that I ate"
                                    Cay asks on a numbered card: press a number, or type or say it
   find Asha in WhatsApp            use a contact of yours; no send card for a search
-  text myself hello on WhatsApp    it waits for "send it" and goes once
+  text myself hello on WhatsApp    it waits for "send it" and goes once. Check that the card shows
+                                   the right contact and only your message before you send
 
 TRY THESE, by voice or by typing
 
