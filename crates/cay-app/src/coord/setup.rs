@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use cay_skill_api::ids::TaskId;
 
 use super::Coord;
+use super::models::ToModels;
 use crate::doctor::{self, Picks};
 use crate::fetch::Client;
 use crate::install::{Build, Installed, best_gpu, builds_for};
@@ -81,6 +82,11 @@ impl Coord {
     pub(super) fn on_fetched(&mut self, d: Download) {
         let ended = !matches!(d, Download::Running { .. });
         self.download = d.clone();
+        if matches!(d, Download::Done) {
+            // Loads what came. On the CPU the first load reads the router's prefix, which takes most of a
+            // minute and is then kept, so the first command doesn't wait for it.
+            self.to_models(ToModels::Press);
+        }
         if !self.settings_open {
             return;
         }

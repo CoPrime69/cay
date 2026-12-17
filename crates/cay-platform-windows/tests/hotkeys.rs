@@ -8,8 +8,9 @@
 
 #![cfg(windows)]
 
+use std::fs::File;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -48,7 +49,22 @@ fn helper() {
     std::process::exit(code);
 }
 
+/// Waits until no other run of these tests has the chords, then keeps them until this process ends.
+/// Windows gives a chord to one program at a time, and several checkouts may be tested at once.
+fn my_turn() {
+    static TURN: OnceLock<File> = OnceLock::new();
+    TURN.get_or_init(|| {
+        let file = File::create(env::temp_dir().join("cay-hotkey-tests.lock")).unwrap();
+        file.lock().unwrap();
+        file
+    });
+}
+
 fn chord(n: u8) -> Chord {
+    // The helper runs in its parent's turn.
+    if env::var_os(MODE).is_none() {
+        my_turn();
+    }
     Chord {
         mods: Mods {
             ctrl: true,
