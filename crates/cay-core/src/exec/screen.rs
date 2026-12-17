@@ -325,7 +325,9 @@ impl Executor<'_> {
             } else {
                 still + 1
             };
-            if still >= STUCK_AFTER {
+            // A planner is told that a step changed nothing, and gets to say that what it looked for is
+            // not there.
+            if still >= if wide { 2 * STUCK_AFTER } else { STUCK_AFTER } {
                 break End::Asked(UserText("The screen isn't changing, so I stopped.".into()));
             }
         };
