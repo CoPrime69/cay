@@ -543,6 +543,10 @@ mod tests {
         ] {
             let out = t.run(Keeper::Save, said).unwrap();
             assert_eq!(out.summary.0, format!("I'll remember: {want}"), "{said}");
+            // Settings offers it for a change as a sentence that means the same.
+            let kept = t.book.rows().pop().unwrap().what;
+            t.run(Keeper::Save, &kept.said().unwrap()).unwrap();
+            assert!(t.book.rows().pop().unwrap().what == kept, "{said}");
         }
         let none = t
             .run(Keeper::Save, "my notes folder is nowhere at all")

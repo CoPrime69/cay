@@ -63,6 +63,30 @@ impl Learn {
             Learn::Note(text) => text.clone(),
         }
     }
+
+    /// A sentence that "remember that" keeps as this same thing, for the user to change. None says that
+    /// a name is not somebody.
+    pub fn said(&self) -> Option<String> {
+        match self {
+            Learn::Name { not: true, .. } => None,
+            Learn::Name {
+                kind,
+                spoken,
+                target,
+                ..
+            } if kind == NAME => Some(format!("{spoken} is saved as {target}")),
+            Learn::Name {
+                kind,
+                spoken,
+                target,
+                ..
+            } => {
+                let kind = kind.replace('_', " ");
+                Some(format!("my {spoken} {kind} is {target}"))
+            }
+            Learn::Note(text) => Some(text.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
