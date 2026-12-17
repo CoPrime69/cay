@@ -291,6 +291,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
+        not_games: Vec::new(),
         models: None,
     });
     let reg = f.hotkeys.state().registered.clone();
@@ -492,6 +493,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
+        not_games: Vec::new(),
         models: None,
     });
     let ev: Vec<UiEvent> = ui.try_iter().collect();
@@ -1409,6 +1411,15 @@ fn a_foreground_step_waits_while_the_user_types_elsewhere() {
         }
     }
     assert_eq!(runs.load(Ordering::SeqCst), 0, "still waiting");
+    let waits = |h: &H| -> Vec<Option<&str>> {
+        let each = |e: &UiEvent| match e {
+            UiEvent::Waiting { why, .. } => Some(*why),
+            _ => None,
+        };
+        h.events.iter().filter_map(each).collect()
+    };
+    h.collect();
+    assert_eq!(waits(&h), [Some(strings::WAITING_TYPING)]);
     // Quiet now: the next wake lets it go.
     h.f.input.state().last_input_age = TYPING_QUIET * 2;
     std::thread::sleep(TYPING_QUIET);
@@ -1417,6 +1428,7 @@ fn a_foreground_step_waits_while_the_user_types_elsewhere() {
     h.collect();
     h.until("done", |e| done_line(e).is_some());
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(waits(&h), [Some(strings::WAITING_TYPING), None]);
 }
 
 #[test]
@@ -1523,6 +1535,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
         hotkey: HOTKEY,
         stop: STOP,
         mic: None,
+        not_games: Vec::new(),
         models: None,
     });
     let t = std::thread::spawn(move || c.run());
@@ -2244,6 +2257,37 @@ fn a_game_that_takes_the_screen_later_is_seen_without_a_change_of_window() {
     h.c.on_ui(UiCommand::LookAtFront, h.now);
     h.collect();
     assert_eq!(withheld(&h.events), [true, false]);
+}
+
+#[test]
+fn what_the_user_says_is_no_game_never_hides_the_island_again_until_they_take_it_back() {
+    let data = std::env::temp_dir().join(format!("cay-not-game-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut h = with_game(vec![]);
+    h.c.data = Some(data.clone());
+    let kept = || {
+        let mut o = crate::args::Options::default();
+        prefs::apply(&prefs::file(&data), &mut o);
+        o.not_games
+    };
+    h.ui(UiCommand::NotAGame);
+    assert!(kept().is_empty(), "nothing hid it yet");
+    h.front(GAME);
+    // Opening the tray's menu takes the game from the front first.
+    h.front(DESK);
+    h.ui(UiCommand::NotAGame);
+    assert!(!h.c.chains.playing(), "the models may load again");
+    assert_eq!(kept(), ["70.exe"]);
+    h.front(GAME);
+    h.front(DESK);
+    assert_eq!(withheld(&h.events), [true, false]);
+    h.ui(UiCommand::MayBeAGame("70.exe".into()));
+    assert!(kept().is_empty());
+    h.front(GAME);
+    assert_eq!(withheld(&h.events), [true, false, true]);
+    // Said while it still has the screen: the island is back at once.
+    h.ui(UiCommand::NotAGame);
+    assert_eq!(withheld(&h.events), [true, false, true, false]);
 }
 
 #[test]

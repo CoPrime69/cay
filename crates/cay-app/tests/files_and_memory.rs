@@ -98,6 +98,7 @@ impl Home {
             hotkey: DEFAULT_HOTKEY,
             stop: DEFAULT_STOP,
             mic: None,
+            not_games: Vec::new(),
             models: None,
         });
         App {

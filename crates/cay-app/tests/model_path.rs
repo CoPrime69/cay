@@ -313,6 +313,7 @@ fn app_at(
         hotkey: DEFAULT_HOTKEY,
         stop: DEFAULT_STOP,
         mic: None,
+        not_games: Vec::new(),
         models: Some(ModelSetup {
             layout,
             manifest,

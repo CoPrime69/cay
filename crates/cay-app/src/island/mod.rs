@@ -49,6 +49,7 @@ pub const TRAY_ENGLISH: u32 = 5;
 pub const TRAY_CLOUD: u32 = 6;
 pub const TRAY_SETTINGS: u32 = 7;
 pub const TRAY_ERROR: u32 = 8;
+pub const TRAY_NOT_GAME: u32 = 9;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,8 +68,8 @@ pub struct Switches {
     pub sounds: Sounds,
 }
 
-/// `error`: there is a last error to show.
-pub fn tray_menu(on: Switches, error: bool) -> Vec<MenuItem> {
+/// `error`: there is a last error to show. `game`: what the island last went away for.
+pub fn tray_menu(on: Switches, error: bool, game: Option<&str>) -> Vec<MenuItem> {
     let item = |id, key, checked| MenuItem {
         id,
         label: s(key, &[]),
@@ -83,6 +84,16 @@ pub fn tray_menu(on: Switches, error: bool) -> Vec<MenuItem> {
         item(TRAY_SETTINGS, strings::TRAY_SETTINGS, false),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
     ];
+    if let Some(app) = game {
+        items.insert(
+            1,
+            MenuItem {
+                id: TRAY_NOT_GAME,
+                label: s(strings::TRAY_NOT_GAME, &[("app", app)]),
+                checked: false,
+            },
+        );
+    }
     if error {
         items.insert(1, item(TRAY_ERROR, strings::TRAY_ERROR, false));
     }
@@ -159,6 +170,11 @@ pub enum UiEvent {
     Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
+    /// What this task waits for, by its string, until it comes again with none.
+    Waiting {
+        task: TaskId,
+        why: Option<&'static str>,
+    },
     Progress {
         task: TaskId,
         title: String,
@@ -208,6 +224,7 @@ impl fmt::Debug for UiEvent {
             Self::Icon(..) => "Icon",
             Self::Note(_) => "Note",
             Self::Progress { .. } => "Progress",
+            Self::Waiting { .. } => "Waiting",
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
@@ -277,6 +294,10 @@ pub enum UiCommand {
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
     SetSounds(Sounds),
+    /// The tray's "{app} isn't a game".
+    NotAGame,
+    /// Takes a program off that list.
+    MayBeAGame(String),
     /// The tray's "Show the last error".
     ShowLastError,
     /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
@@ -327,6 +348,8 @@ impl fmt::Debug for UiCommand {
             Self::SetMic(_) => "SetMic",
             Self::SetSounds(_) => "SetSounds",
             Self::ShowLastError => "ShowLastError",
+            Self::NotAGame => "NotAGame",
+            Self::MayBeAGame(_) => "MayBeAGame",
             Self::SetPlanner(_) => "SetPlanner",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
@@ -405,12 +428,16 @@ pub struct Island {
     base: Base,
     cards: Vec<Shown>,
     note: Option<String>,
+    /// What each waiting task waits for.
+    waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
     reply: Option<(TextField, Instant)>,
     /// The control Tab moved to.
     ring: Option<ring::Ring>,
     /// The ring in the last frame asked for.
     ring_shown: Option<ControlId>,
+    /// And what it said the task waits for.
+    wait_shown: Option<&'static str>,
     /// For the `Error` that comes next.
     details: Option<Details>,
     focused: bool,
@@ -449,9 +476,11 @@ impl Island {
             base: Base::Hidden,
             cards: Vec::new(),
             note: None,
+            waits: Vec::new(),
             reply: None,
             ring: None,
             ring_shown: None,
+            wait_shown: None,
             details: None,
             focused: false,
             click_focus: false,
@@ -590,6 +619,10 @@ impl Island {
                 }
             }
             UiEvent::Note(line) => self.note = Some(line),
+            UiEvent::Waiting { task, why } => {
+                self.waits.retain(|(t, _)| *t != task);
+                self.waits.extend(why.map(|w| (task, w)));
+            }
             UiEvent::Progress { task, title, steps } => {
                 self.base = Base::Progress {
                     task,
@@ -771,6 +804,7 @@ impl Island {
                 }
             }
             IslandInput::Tray(TRAY_ERROR) => out.push(Effect::Send(UiCommand::ShowLastError)),
+            IslandInput::Tray(TRAY_NOT_GAME) => out.push(Effect::Send(UiCommand::NotAGame)),
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),
@@ -1166,6 +1200,7 @@ impl Island {
         let visible = view != View::Empty && !self.withheld;
         let wants_focus = self.wants_focus();
         let ringed = self.ringed(&view).filter(|_| wants_focus);
+        let waiting = self.waiting();
         if ringed.is_none() {
             self.ring = None;
         }
@@ -1179,9 +1214,14 @@ impl Island {
             if self.on_screen.is_none() {
                 self.anchor = self.next_anchor;
             }
-            if self.on_screen.as_ref() != Some(&view) || needs_frame || self.ring_shown != ringed {
+            if self.on_screen.as_ref() != Some(&view)
+                || needs_frame
+                || self.ring_shown != ringed
+                || self.wait_shown != waiting
+            {
                 self.version += 1;
                 self.ring_shown = ringed;
+                self.wait_shown = waiting;
                 self.on_screen = Some(view.clone());
                 out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
@@ -1192,6 +1232,15 @@ impl Island {
     }
 
     /// The view with the few words over it and beside it.
+    /// The string for what the task that shows waits for.
+    fn waiting(&self) -> Option<&'static str> {
+        let Base::Progress { task, .. } = &self.base else {
+            return None;
+        };
+        let found = self.waits.iter().find(|(t, _)| t == task);
+        found.map(|(_, why)| *why)
+    }
+
     fn scene_of(&self, view: View) -> Scene {
         let word = |key| s(key, &[]);
         let status = match &view {
@@ -1212,6 +1261,9 @@ impl Island {
         };
         let hint = match &view {
             View::Listening { session: true, .. } => word(strings::SAY_SOMETHING),
+            View::Progress { .. } if self.waiting().is_some() => {
+                word(self.waiting().unwrap_or_default())
+            }
             View::Progress { steps, .. } if steps.len() > 1 => {
                 let done = steps.iter().filter(|s| s.state == StepState::Done).count();
                 let n = (done + 1).min(steps.len()).to_string();

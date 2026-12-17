@@ -1505,7 +1505,7 @@ The island is built in three layers, so its look can change without touching wha
   a card's expiry keep running.
 - **Not here yet.** Task chips,
   folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
-  toasts, and the status chip's "game mode" and "this isn't a game". A website's card has a letter tile until the extension
+  toasts, and the status chip. A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.
 
 ## 18. Coordinator
