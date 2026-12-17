@@ -2054,3 +2054,70 @@ fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works(
     t.ev(UiEvent::Folded(Vec::new()));
     assert!(matches!(t.view(), View::Progress { .. }));
 }
+
+fn mics_open(t: &mut T, picked: Option<usize>) -> Vec<Control> {
+    t.ev(UiEvent::Mics(Mics {
+        default: Some("Array".into()),
+        names: vec!["Array".into(), "Headset".into()],
+        picked,
+    }));
+    let View::Mics { rows, on, .. } = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    assert_eq!(on, picked.map_or(0, |i| i + 1));
+    rows
+}
+
+#[test]
+fn a_microphone_is_picked_over_the_text_box_and_what_was_typed_stays() {
+    let mut t = T::new();
+    t.typing();
+    t.type_text("open");
+    let View::Typing { mic, .. } = t.view() else {
+        panic!("typing");
+    };
+    let out = t.input(IslandInput::Control(mic.id));
+    assert!(matches!(commands(&out)[..], [UiCommand::ListMics]));
+    let rows = mics_open(&mut t, None);
+    assert_eq!(rows[0].label, "Windows default · Array");
+    let out = t.input(IslandInput::Control(rows[2].id));
+    assert!(matches!(&commands(&out)[..], [UiCommand::SetMic(Some(n))] if n == "Headset"));
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "open"));
+    // By its number, and back to Windows' own.
+    mics_open(&mut t, Some(1));
+    let out = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert!(matches!(commands(&out)[..], [UiCommand::SetMic(None)]));
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "open"));
+}
+
+#[test]
+fn the_microphones_work_by_keyboard_and_esc_changes_nothing() {
+    let mut t = T::new();
+    t.typing();
+    let out = t.input(IslandInput::Key {
+        key: Key::Char('m'),
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+        repeat: false,
+    });
+    assert!(matches!(commands(&out)[..], [UiCommand::ListMics]));
+    mics_open(&mut t, None);
+    // Letters go nowhere, and the one in use has the ring.
+    t.type_text("x");
+    let out = t.key(Key::Escape);
+    assert!(commands(&out).is_empty());
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text.is_empty()));
+    mics_open(&mut t, None);
+    t.key(Key::Down);
+    let out = t.key(Key::Enter);
+    assert!(matches!(&commands(&out)[..], [UiCommand::SetMic(Some(n))] if n == "Array"));
+    // One that comes after the text box closed is dropped.
+    t.key(Key::Escape);
+    t.ev(UiEvent::Mics(Mics::default()));
+    assert!(!matches!(t.view(), View::Mics { .. }));
+}

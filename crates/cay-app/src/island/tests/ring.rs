@@ -78,10 +78,11 @@ fn tab_goes_through_a_questions_options_before_its_buttons() {
 }
 
 #[test]
-fn tab_goes_between_the_text_field_and_its_button() {
+fn tab_goes_between_the_text_field_and_its_buttons() {
     let mut t = T::new();
     t.typing();
     t.type_text("mute");
+    assert_eq!(t.tab(), Some(CONTROL_MICS));
     assert_eq!(t.tab(), Some(CONTROL_SEND));
     assert_eq!(t.tab(), None);
     assert_eq!(t.back_tab(), Some(CONTROL_SEND));
@@ -364,7 +365,7 @@ fn space_on_the_text_boxs_button_sends_the_line_and_never_a_card_behind_it() {
     let now = t.now;
     t.ev(UiEvent::Card(delete(1, now)));
     t.tick(ARM);
-    t.tab();
+    t.back_tab();
     let out = t.space();
     assert!(matches!(
         commands(&out)[..],
