@@ -31,7 +31,7 @@ rules miss, in place of the router model, and these hold:
 - **What leaves the PC,** to the model the user picked and nobody else: the goal's words; the title of the
   window worked in, the list of its controls with what its boxes hold, and its text, which for a web page is the
   start of the whole page and not only the part on show; and the steps done so far, with the names of what they
-  acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. The check at the end sends the same with the planner's summary.
+  acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. So does the start of what the last two windows it left said. The check at the end sends the same with the planner's summary.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
   more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
   user's files or contacts. If the window worked in shows some of those, they are part of its text.

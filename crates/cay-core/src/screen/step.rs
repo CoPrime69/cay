@@ -52,6 +52,8 @@ pub(super) struct Target {
     act: Act,
     element: Option<ListElem>,
     pub(super) class: ActionClass,
+    /// It is a send by its name or by Enter, not only for standing beside a draft.
+    named_send: bool,
     chat: Option<ChatRead>,
     /// What every filled box holds, which is what a send from this screen could carry.
     filled: String,
@@ -303,6 +305,8 @@ impl Skill for ScreenStep {
             form.enter_lands_in = Some(EnterBox::Search);
         }
         let class = classify(&seen.element, seen.form.as_ref());
+        let named_send =
+            act == Act::Enter || classify(&seen.element, None) == ActionClass::ExternalSend;
         let chat = read_chat(&read.raw, None);
         let filled = filled_boxes(&read.raw);
         let channel = self.screens.channel(read.title.as_str());
@@ -315,6 +319,7 @@ impl Skill for ScreenStep {
                 act,
                 element,
                 class,
+                named_send,
                 chat,
                 filled,
                 channel,
@@ -393,12 +398,16 @@ impl Skill for ScreenStep {
     /// with no box left to see, or no read at all, it says to check, since it may well have gone. Any
     /// other step only reports whether the screen changed: the loop's stuck rule reads that.
     fn verify(&self, _: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
-        let (before, sent) = self.screens.with(ctx.task, |s| {
+        let (before, sent, named) = self.screens.with(ctx.task, |s| {
             let before = s.current.as_ref().map(|r| r.version);
             let sent = s.target.as_ref().is_some_and(|t| {
                 t.class == ActionClass::ExternalSend && !matches!(t.act, Act::Type(_))
             });
-            (before, sent)
+            (
+                before,
+                sent,
+                s.target.as_ref().is_some_and(|t| t.named_send),
+            )
         });
         let until = Instant::now() + READ_BACK;
         loop {
@@ -426,6 +435,8 @@ impl Skill for ScreenStep {
                     s.chosen = None;
                 });
                 return Ok(match (sent, changed) {
+                    // Asked about as a send only because it stood beside a draft: it did something else.
+                    (true, true) if in_box && !named => Verified::Yes,
                     (true, _) if in_box => {
                         Verified::No(UserText("That wasn't sent: the box still holds it.".into()))
                     }
