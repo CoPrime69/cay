@@ -1938,6 +1938,7 @@ fn planning_with(skills: Vec<Probe>, says: &[&'static str]) -> (H, Scripted) {
         minds: Arc::new(crate::planner::Minds {
             planner: Box::new(mind.clone()),
             checker: Box::new(mind.clone()),
+            trouble: Default::default(),
         }),
     });
     let mut a11y = h.f.a11y.state();
@@ -2647,4 +2648,71 @@ fn what_a_model_worked_out_over_a_game_waits_with_one_cue() {
     h.until("done", |e| done_line(e).is_some());
     assert_eq!(withheld(&h.events), [true]);
     assert_eq!(h.cues(), 1);
+}
+
+fn troubles(h: &H) -> Vec<Option<&'static str>> {
+    let of = |e: &UiEvent| match e {
+        UiEvent::Trouble(key) => Some(*key),
+        _ => None,
+    };
+    h.events.iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_missing_microphone_stays_on_the_island_until_one_hears() {
+    let mut h = start(vec![]);
+    h.hearing();
+    h.down(h.main);
+    let utt = h.c.capture.as_ref().unwrap().0.utt;
+    let silent = |audio| capture::Captured {
+        utt,
+        audio,
+        as_paused: false,
+    };
+    h.c.on_captured(silent(None), h.now);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_NO_MIC)]);
+    h.c.troubles.no_mic = false;
+    h.c.tell(UiEvent::Hide);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_NO_MIC), None]);
+}
+
+#[test]
+fn slower_models_show_until_they_load_in_full() {
+    use cay_core::model::{Lifecycle, Line, Tier};
+    let mut h = start(vec![]);
+    let say = |h: &mut H, m| {
+        h.c.on_models(m, h.now);
+        h.c.tell(UiEvent::Hide);
+    };
+    let at = |tier| FromModels::State(Lifecycle::Active { tier });
+    say(&mut h, FromModels::Show(Line::SlowerMode));
+    say(&mut h, at(Tier::Cpu));
+    say(&mut h, at(Tier::Gpu1));
+    say(&mut h, FromModels::Show(Line::MemoryLimit));
+    say(&mut h, FromModels::State(Lifecycle::Dormant));
+    h.collect();
+    let want = [
+        Some(strings::STATUS_GPU_BUSY),
+        None,
+        Some(strings::STATUS_MEMORY_LIMIT),
+    ];
+    assert_eq!(troubles(&h), want);
+}
+
+#[test]
+fn a_request_nobody_could_plan_says_the_planner_is_off() {
+    let mut h = start(vec![]);
+    let (ask, _asks) = routed_line(&mut h);
+    let result = Routed::NoSkill;
+    h.c.on_models(FromModels::Routed { id: ask.id, result }, h.now);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_PLANNER_OFF)]);
+    let (mut h, _mind) = planning(&["done \"Found it\"", "yes"]);
+    let minds = h.c.planner.as_ref().unwrap().minds.clone();
+    minds.trouble.set(Some(strings::STATUS_PLANNER_SIGNED_OUT));
+    h.c.tell(UiEvent::Hide);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_PLANNER_SIGNED_OUT)]);
 }

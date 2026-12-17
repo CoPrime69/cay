@@ -22,6 +22,7 @@ mod settings;
 mod setup;
 mod small_talk;
 mod so_far;
+mod trouble;
 mod worker;
 
 use std::cell::Cell;
@@ -311,6 +312,7 @@ pub struct Coord {
     /// What went wrong with it, to say with the line the command ends on: the PC's own speech took over,
     /// so there is no moment of its own to say it in.
     aside: Cell<Option<&'static str>>,
+    troubles: trouble::Troubles,
     /// Where donated recordings go; `None` with no data folder.
     donations: Option<Donations>,
     /// Recordings kept of utterances whose words haven't come yet.
@@ -456,6 +458,7 @@ impl Coord {
             },
             cloud: w.switches.cloud,
             aside: Cell::new(None),
+            troubles: trouble::Troubles::default(),
             donations,
             donated: HashMap::new(),
             reading: None,
@@ -828,6 +831,8 @@ impl Coord {
                     let ok = matches!(result, Routed::Plan(_));
                     timings::log_route(file, now.saturating_duration_since(asked), ok);
                 }
+                self.troubles.unplanned = self.planner.is_none()
+                    && matches!(result, Routed::NoSkill | Routed::NotUnderstood);
                 let line = match result {
                     // Focus may have moved while it was routed; the command meant the window it began over.
                     Routed::Plan(plan) => return self.submit_for(plan, target, by, now),
@@ -893,9 +898,10 @@ impl Coord {
                     ModelLine::MemoryLimit => strings::STATUS_MEMORY_LIMIT,
                     ModelLine::NotInstalled(_) => return,
                 };
-                self.tell(UiEvent::Note(s(key, &[])));
+                self.troubles.slow = Some(key);
+                self.tell_trouble();
             }
-            FromModels::State(_) => {}
+            FromModels::State(to) => self.troubles.models_now(to),
         }
     }
 
@@ -918,6 +924,7 @@ impl Coord {
         self.end_so_far();
         let mut decoded = None;
         let mut donated = None;
+        self.troubles.no_mic = c.audio.is_none();
         let line = match c.audio {
             None => Some(strings::MIC_UNAVAILABLE),
             Some(samples) if is_silent(&samples) => Some(strings::HEARD_NOTHING),
@@ -1163,6 +1170,7 @@ impl Coord {
     }
 
     fn tell(&self, mut e: UiEvent) {
+        self.tell_trouble();
         trail_of(&e);
         if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &mut e
             && let Some(aside) = self.aside.take()
@@ -1278,6 +1286,7 @@ impl Coord {
                 false
             }
             None => {
+                self.troubles.no_mic = true;
                 self.say(s(strings::MIC_UNAVAILABLE, &[]));
                 false
             }

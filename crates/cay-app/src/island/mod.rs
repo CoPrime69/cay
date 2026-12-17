@@ -169,6 +169,8 @@ const CONTROL_MICS: ControlId = ControlId(0x1_0000);
 /// Each row of that list: Windows' own choice, then the microphones that fit.
 const MIC_BASE: u32 = CONTROL_MICS.0 + 1;
 const MIC_ROWS: u32 = 9;
+/// The line that says what is off normal.
+const CONTROL_TROUBLE: ControlId = ControlId(0x2_0000);
 
 /// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
 /// user said, wrote or has.
@@ -216,6 +218,8 @@ pub enum UiEvent {
     Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
+    /// What is off normal, by its string. It shows under whatever shows, and opens nothing by itself.
+    Trouble(Option<&'static str>),
     /// The tasks whose card waited too long to stay open, every time that changes.
     Folded(Vec<(TaskId, CardKind)>),
     /// The microphones there are, asked for by `ListMics`.
@@ -275,6 +279,7 @@ impl fmt::Debug for UiEvent {
             Self::CardGone(_) => "CardGone",
             Self::Icon(..) => "Icon",
             Self::Note(_) => "Note",
+            Self::Trouble(_) => "Trouble",
             Self::Progress { .. } => "Progress",
             Self::Waiting { .. } => "Waiting",
             Self::Ended(_) => "Ended",
@@ -549,6 +554,9 @@ pub struct Island {
     ring_shown: Option<ControlId>,
     /// And what it said the task waits for.
     wait_shown: Option<&'static str>,
+    /// What is off normal, and what the last frame said of it.
+    trouble: Option<&'static str>,
+    trouble_shown: Option<&'static str>,
     /// For the `Error` that comes next.
     details: Option<Details>,
     focused: bool,
@@ -595,6 +603,8 @@ impl Island {
             ring: None,
             ring_shown: None,
             wait_shown: None,
+            trouble: None,
+            trouble_shown: None,
             details: None,
             focused: false,
             click_focus: false,
@@ -727,6 +737,7 @@ impl Island {
                 }
             }
             UiEvent::Note(line) => self.note = Some(line),
+            UiEvent::Trouble(key) => self.trouble = key,
             UiEvent::Waiting { task, why } => {
                 self.waits.retain(|(t, _)| *t != task);
                 self.waits.extend(why.map(|w| (task, w)));
@@ -1227,6 +1238,7 @@ impl Island {
                 }
             }
             CONTROL_OPEN => out.push(Effect::Send(UiCommand::Unfold)),
+            CONTROL_TROUBLE => out.push(Effect::Send(UiCommand::OpenSettings)),
             CONTROL_UNDO => {
                 if let Base::Done {
                     task,
@@ -1466,10 +1478,12 @@ impl Island {
                 || needs_frame
                 || self.ring_shown != ringed
                 || self.wait_shown != waiting
+                || self.trouble_shown != self.trouble
             {
                 self.version += 1;
                 self.ring_shown = ringed;
                 self.wait_shown = waiting;
+                self.trouble_shown = self.trouble;
                 self.on_screen = Some(view.clone());
                 out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
@@ -1587,8 +1601,19 @@ impl Island {
             status,
             hint,
             focus: self.ringed(&view),
+            trouble: self.trouble_for(&view).map(|key| Control {
+                id: CONTROL_TROUBLE,
+                label: s(key, &[]),
+                primary: false,
+            }),
             view,
         }
+    }
+
+    /// The list of microphones has no room to spare, and is there to mend one of them.
+    fn trouble_for(&self, view: &View) -> Option<&'static str> {
+        self.trouble
+            .filter(|_| !matches!(view, View::Empty | View::Mics { .. }))
     }
 
     fn view(&self) -> View {

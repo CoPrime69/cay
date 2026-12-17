@@ -121,21 +121,55 @@ impl Picked {
 pub struct Minds {
     pub planner: Box<dyn Mind>,
     pub checker: Box<dyn Mind>,
+    pub trouble: Trouble,
+}
+
+/// Why the last question had no answer, by the string of its status line; `None` once one has.
+#[derive(Clone, Default)]
+pub struct Trouble(Arc<Mutex<Option<&'static str>>>);
+
+impl Trouble {
+    pub fn get(&self) -> Option<&'static str> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, key: Option<&'static str>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = key;
+    }
+
+    /// `program`: a command-line program, with a sign-in of its own in place of a key.
+    fn after(&self, got: &Result<String, Refused>, program: bool) {
+        self.set(match got {
+            Ok(_) | Err(Refused::Declined) => None,
+            Err(Refused::NoKey) if program => Some(strings::STATUS_PLANNER_MISSING),
+            Err(Refused::Key) if program => Some(strings::STATUS_PLANNER_SIGNED_OUT),
+            Err(Refused::NoKey | Refused::Key) => Some(strings::STATUS_PLANNER_KEY),
+            Err(Refused::Credit | Refused::Busy) => Some(strings::STATUS_PLANNER_LIMIT),
+            Err(Refused::Model) => Some(strings::STATUS_PLANNER_MISSING),
+            Err(Refused::Unreachable) => Some(strings::STATUS_PLANNER_UNREACHABLE),
+        });
+    }
 }
 
 impl Minds {
     pub fn new(choice: &Choice, platform: &Arc<Platform>) -> Minds {
+        let trouble = Trouble::default();
+        let chat = |provider, base: &str, model: &str| Chat {
+            trouble: trouble.clone(),
+            ..Chat::new(provider, base, model, platform)
+        };
         let mind = |c: &Choice| -> Box<dyn Mind> {
             match c {
                 Choice::Company(provider, model) => {
-                    Box::new(Chat::new(Some(*provider), base(*provider), model, platform))
+                    Box::new(chat(Some(*provider), base(*provider), model))
                 }
-                Choice::Server { base, model } => Box::new(Chat::new(None, base, model, platform)),
+                Choice::Server { base, model } => Box::new(chat(None, base, model)),
                 Choice::Program { model, folder } => Box::new(Program {
                     exe: program(),
                     model: model.clone(),
                     folder: folder.clone(),
                     spare: Mutex::new(None),
+                    trouble: trouble.clone(),
                 }),
             }
         };
@@ -153,6 +187,7 @@ impl Minds {
         Minds {
             planner: mind(choice),
             checker: mind(&quick),
+            trouble,
         }
     }
 }
@@ -186,6 +221,7 @@ struct Chat {
     base: String,
     model: String,
     platform: Arc<Platform>,
+    trouble: Trouble,
 }
 
 impl Chat {
@@ -211,6 +247,7 @@ impl Chat {
             base: base.to_owned(),
             model: model.to_owned(),
             platform: platform.clone(),
+            trouble: Trouble::default(),
         }
     }
 
@@ -301,6 +338,9 @@ impl Mind for Chat {
             sleep(RETRY);
             got = self.send(body.as_bytes());
         }
+        if !cancel.is_cancelled() {
+            self.trouble.after(&got, false);
+        }
         got.map_err(|why| self.say(why))
     }
 }
@@ -371,6 +411,7 @@ struct Program {
     folder: Option<PathBuf>,
     /// Started ahead of the next question of a goal.
     spare: Mutex<Option<Session>>,
+    trouble: Trouble,
 }
 
 /// The program itself, not the script beside it: a script can't take a line break in an argument.
@@ -535,7 +576,12 @@ fn read(answer: &Value) -> Result<String, Refused> {
 
 impl Mind for Program {
     fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
-        self.run(ask, cancel).map_err(|why| match why {
+        let got = self.run(ask, cancel);
+        // One that was stopped says nothing about the next.
+        if !cancel.is_cancelled() {
+            self.trouble.after(&got, true);
+        }
+        got.map_err(|why| match why {
             Refused::NoKey => UserText(s(strings::PLANNER_NO_PROGRAM, &[])),
             why => {
                 let who = s(strings::PLANNER_COMPANY_COMMAND, &[]);
@@ -741,15 +787,28 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_names_the_trouble_until_an_answer_comes() {
+        let t = Trouble::default();
+        t.after(&Err(Refused::Key), true);
+        assert_eq!(t.get(), Some(strings::STATUS_PLANNER_SIGNED_OUT));
+        t.after(&Err(Refused::Key), false);
+        assert_eq!(t.get(), Some(strings::STATUS_PLANNER_KEY));
+        t.after(&Ok("wait".into()), true);
+        assert_eq!(t.get(), None);
+    }
+
+    #[test]
     fn a_missing_program_says_so() {
         let p = Program {
             exe: None,
             model: "m".into(),
             folder: None,
             spare: Mutex::new(None),
+            trouble: Trouble::default(),
         };
         p.ready("plan");
         let why = p.ask(&ASK, &CancelToken::new()).unwrap_err().0;
         assert_eq!(why, s(strings::PLANNER_NO_PROGRAM, &[]));
+        assert_eq!(p.trouble.get(), Some(strings::STATUS_PLANNER_MISSING));
     }
 }

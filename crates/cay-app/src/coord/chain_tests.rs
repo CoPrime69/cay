@@ -527,6 +527,7 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
         minds: Arc::new(crate::planner::Minds {
             planner: Box::new(mind.clone()),
             checker: Box::new(mind.clone()),
+            trouble: Default::default(),
         }),
     });
     // A command Cay knows by itself stays here.
