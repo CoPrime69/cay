@@ -347,6 +347,10 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
 
 ## Chips
 
+**Built so far:** no chip row yet. With more than one task under way, the running line ends in "+1 more", and the
+card it opens into lists the others, each with where it stands and its own "Stop"; "Stop this" and "Stop all" are
+under them. A task that still runs comes back when the answer, error or new command that took its place goes.
+
 - **Task chips.** With more than one task, one chip per task, up to `chips_max`, each `chip_width`
   wide and `chip_height` tall, with a stop glyph and its state: running (spinner); waiting for
   something ("waiting: you're typing", "waiting: game", "queued"), named on the chip's second line;
@@ -683,8 +687,6 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `aec_unavailable` | Echo cancellation isn't available on this mic; sessions may hear your speakers. |
 | `lost_that` | I lost that; say it again. |
 | `page_changed_which` | The page changed; which one did you mean? |
-| `chip_queued` | queued |
-| `chip_queued_more` | +{n} queued |
 | `chip_waiting_chrome` | waiting for Chrome |
 | `chip_tap_to_send` | Tap the hotkey to send |
 | `error_stuck_task` | I stopped a stuck task. |
@@ -730,6 +732,9 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `stopped` | Stopped |
 | `not_done` | not done |
 | `stop_button` | Stop |
+| `stop_this` | Stop this |
+| `stop_all` | Stop all |
+| `more_tasks` | +{n} more |
 | `send_glyph` | Send |
 | `card_needs` | This card needs "{reply}". |
 | `no_card` | no card {n} |

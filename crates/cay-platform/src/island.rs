@@ -55,7 +55,10 @@ pub enum View {
     Progress {
         title: String,
         steps: Vec<StepView>,
-        stop: Control,
+        /// The other tasks under way.
+        others: Vec<TaskView>,
+        /// Stops this task, or all of them.
+        stops: Vec<Control>,
     },
     Done {
         line: String,
@@ -98,7 +101,10 @@ impl View {
                 .flat_map(|c| c.options.iter().chain(&c.buttons))
                 .map(|c| c.id)
                 .collect(),
-            View::Progress { stop, .. } => vec![stop.id],
+            View::Progress { others, stops, .. } => {
+                let others = others.iter().map(|t| &t.stop);
+                others.chain(stops).map(|c| c.id).collect()
+            }
             View::Done { undo, .. } => undo.iter().map(|c| c.id).collect(),
             View::Error { toggle, .. } => toggle.iter().map(|c| c.id).collect(),
         }
@@ -152,6 +158,15 @@ pub struct Control {
 /// A control within one scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ControlId(pub u32);
+
+/// Another task under way, in a [`View::Progress`].
+#[derive(Clone, PartialEq)]
+pub struct TaskView {
+    pub title: String,
+    /// The step it is on, or what it waits for.
+    pub note: String,
+    pub stop: Control,
+}
 
 /// One line of a [`View::Progress`].
 #[derive(Clone, PartialEq)]
