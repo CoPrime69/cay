@@ -628,6 +628,9 @@ impl Coord {
         };
         self.last_island_input = Some(now);
         self.judge_front(now);
+        if input == Input::HotkeyDown {
+            self.catch_up_front(now);
+        }
         self.machine_step(input, now);
     }
 
@@ -640,6 +643,17 @@ impl Coord {
         self.stop_id = None;
         self.esc_id = None;
         self.sync_esc();
+    }
+
+    /// A window that comes to the front without its event, as one seen on Chrome starting, would leave a
+    /// command to the window before it. So a press asks Windows.
+    fn catch_up_front(&mut self, now: Instant) {
+        let front = self.platform.windows.foreground();
+        let front = front.filter(|w| !self.own_windows.contains(w));
+        if let Some(w) = front.filter(|w| self.target != Some(*w)) {
+            trail::note("front", || "a window came to the front unseen".into());
+            self.on_window(WindowEvent::FocusChanged(w), now);
+        }
     }
 
     pub fn on_window(&mut self, e: WindowEvent, now: Instant) {

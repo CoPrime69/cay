@@ -560,6 +560,34 @@ fn a_new_search_replaces_the_old_one_and_a_draft_stays() {
 }
 
 #[test]
+fn a_search_box_that_loses_its_name_when_filled_still_searches() {
+    let app = || App {
+        compose_name: "Search or start a new chat".into(),
+        name_is_hint: true,
+        ..App::default()
+    };
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("open the chat with Asha", app(), &look, &look);
+    let n = number(&look.asked()[1], "Search or start a new chat");
+    let steps = [
+        "here",
+        &format!("type {n} \"Asha\""),
+        "scroll down",
+        "enter",
+        "ask \"what?\"",
+    ];
+    let planner = Scripted::new(&steps);
+    let (r, s, _) = run("open the chat with Asha", app(), &planner, &planner);
+    assert!(r.titles.is_empty(), "no card for a search: {r:?}");
+    s.with(|a| assert_eq!(a.enters.len(), 1));
+    let shown = &planner.asked()[2];
+    assert!(
+        shown.contains("new chat\" @focused @search = \"Asha\""),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_plain_button_is_pressed_and_one_that_agrees_waits() {
     for (name, cards) in [("Collaboration channels", 0), ("Accept all", 1)] {
         let app = || {

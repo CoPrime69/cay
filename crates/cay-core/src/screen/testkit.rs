@@ -50,6 +50,8 @@ pub struct App {
     pub header: String,
     pub compose: String,
     pub compose_name: String,
+    /// The box has no name once something is in it.
+    pub name_is_hint: bool,
     pub compose_rect: (i32, i32, i32, i32),
     /// The box has left the screen, as a compose window does when it sends.
     pub compose_gone: bool,
@@ -127,6 +129,7 @@ impl Default for App {
             header: "Manan".into(),
             compose: String::new(),
             compose_name: "Type a message".into(),
+            name_is_hint: false,
             compose_rect: (260, 650, 500, 40),
             compose_gone: false,
             rekeys: false,
@@ -207,6 +210,9 @@ impl App {
         if !self.compose_gone {
             let mut c = element(K_COMPOSE, "textbox", &self.compose_name, self.compose_rect);
             c.value = (!self.value_hidden).then(|| self.compose.clone());
+            if self.name_is_hint && !self.compose.is_empty() {
+                c.name.clear();
+            }
             c.focused = self.focused;
             out.push(c);
         }
