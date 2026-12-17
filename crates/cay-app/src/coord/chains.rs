@@ -50,6 +50,12 @@ pub(super) enum Signal {
         seen: bool,
     },
     GameEnded(u32),
+    /// What a planner would open first for a goal still being said. It holds the user's words.
+    First {
+        utt: u64,
+        what: String,
+        account: Option<String>,
+    },
     /// An app's icon has been looked for.
     Icon(super::icons::About, Option<Icon>),
 }
@@ -158,6 +164,10 @@ impl Chains {
 
     pub(super) fn is_asking(&self) -> bool {
         self.asking.is_some()
+    }
+
+    pub(super) fn signal_sender(&self) -> Sender<Signal> {
+        self.tx.clone()
     }
 
     pub(super) fn find(&self, name: &str, p: &Platform) -> Vec<Found> {
@@ -810,6 +820,9 @@ impl Coord {
                 let left = self.chains.all.remove(i).left;
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 self.say(s(strings::CHAIN_NOT_SEEN, &[("lines", &lines.join("; "))]));
+            }
+            Signal::First { utt, what, account } => {
+                self.on_first(utt, &what, account.as_deref(), now);
             }
             Signal::Icon(about, icon) => self.icon_read(about, icon),
             Signal::GameEnded(pid) => self.game_over(pid, now),

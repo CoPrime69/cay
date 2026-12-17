@@ -48,7 +48,12 @@ those out, one step at a time. It is off until you pick one. Then it gets every 
 know, and Cay's own model no longer tries those first.
 
 - **Sent to that model:** your words; the title, controls, filled boxes and text of the window being worked in,
-  with the part of a web page you would have to scroll to; and the steps done so far.
+  with the part of a web page you would have to scroll to; the start of what the last six windows said; and the
+  steps done so far.
+- **Sent while you still speak:** once you have said about four words that are not yet a command Cay knows, those
+  words, so that the app or site you need can open early. This happens before you finish, so it can include the
+  start of a command that Cay then handles itself, or that you cancel. Typed commands are sent only when you press
+  Enter.
 - **Never sent:** a window that shows a password box. Cay stops there and asks you. Numbers of 12 digits or more
   are masked. Cay adds nothing from your files, your contacts or its memory, with one exception: if the request
   uses a name you gave someone or something, such as "mummy", what you said it means goes with it. What the
