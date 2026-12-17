@@ -164,6 +164,11 @@ const CARD_BASE: u32 = 16;
 const OFFSET_PRIMARY: u32 = 0;
 const OFFSET_CANCEL: u32 = 1;
 const OFFSET_OPTIONS: u32 = 2;
+/// Opens the list of microphones; past any card's controls.
+const CONTROL_MICS: ControlId = ControlId(0x1_0000);
+/// Each row of that list: Windows' own choice, then the microphones that fit.
+const MIC_BASE: u32 = CONTROL_MICS.0 + 1;
+const MIC_ROWS: u32 = 9;
 
 /// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
 /// user said, wrote or has.
@@ -213,6 +218,8 @@ pub enum UiEvent {
     Note(String),
     /// The tasks whose card waited too long to stay open, every time that changes.
     Folded(Vec<(TaskId, CardKind)>),
+    /// The microphones there are, asked for by `ListMics`.
+    Mics(Mics),
     /// This task is over, however it went; what there is to say about it comes next.
     Ended(TaskId),
     /// What this task waits for, by its string, until it comes again with none.
@@ -272,6 +279,7 @@ impl fmt::Debug for UiEvent {
             Self::Waiting { .. } => "Waiting",
             Self::Ended(_) => "Ended",
             Self::Folded(_) => "Folded",
+            Self::Mics(_) => "Mics",
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
@@ -338,6 +346,8 @@ pub enum UiCommand {
     ToggleAutostart,
     SetHotkey(Which, Chord),
     DefaultHotkeys,
+    /// The microphone list opened; `UiEvent::Mics` answers.
+    ListMics,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
     SetSounds(Sounds),
@@ -399,6 +409,7 @@ impl fmt::Debug for UiCommand {
             Self::ToggleAutostart => "ToggleAutostart",
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
+            Self::ListMics => "ListMics",
             Self::SetMic(_) => "SetMic",
             Self::SetSounds(_) => "SetSounds",
             Self::ShowLastError => "ShowLastError",
@@ -431,6 +442,34 @@ pub enum Effect {
     Hide,
     TakeFocus,
     Send(UiCommand),
+}
+
+/// The microphones the user can pick from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mics {
+    /// What Windows uses, if it has one.
+    pub default: Option<String>,
+    pub names: Vec<String>,
+    /// The one in use, by its place in `names`; `None` follows Windows.
+    pub picked: Option<usize>,
+}
+
+impl Mics {
+    fn rows(&self) -> Vec<String> {
+        let default = match &self.default {
+            Some(name) => s(strings::MIC_MENU_DEFAULT, &[("name", name)]),
+            None => s(strings::SET_MIC_DEFAULT, &[]),
+        };
+        let names = self.names.iter().cloned();
+        std::iter::once(default)
+            .chain(names)
+            .take(MIC_ROWS as usize)
+            .collect()
+    }
+
+    fn on(&self) -> usize {
+        self.picked.map_or(0, |i| i + 1)
+    }
 }
 
 /// What the user drives directly; it stays on top of everything else.
@@ -502,6 +541,8 @@ pub struct Island {
     waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
     reply: Option<(TextField, Instant)>,
+    /// The list of microphones, open over the text box.
+    mics: Option<Mics>,
     /// The control Tab moved to.
     ring: Option<ring::Ring>,
     /// The ring in the last frame asked for.
@@ -550,6 +591,7 @@ impl Island {
             folded: Vec::new(),
             waits: Vec::new(),
             reply: None,
+            mics: None,
             ring: None,
             ring_shown: None,
             wait_shown: None,
@@ -705,6 +747,13 @@ impl Island {
                 }
             }
             UiEvent::Folded(cards) => self.folded = cards,
+            // One for a text box that has closed came too late.
+            UiEvent::Mics(mics) => {
+                if matches!(self.open, Open::Typing(_)) {
+                    self.ring = self.ring_at(ControlId(MIC_BASE + mics.on() as u32));
+                    self.mics = Some(mics);
+                }
+            }
             UiEvent::Ended(task) => {
                 self.end(task);
             }
@@ -820,7 +869,9 @@ impl Island {
             IslandInput::Control(id) => self.on_control(id, now, &mut out),
             IslandInput::ClickBody => self.on_click_body(&mut out),
             IslandInput::SetText(text) => {
-                if let Open::Typing(field) = &mut self.open {
+                if let Open::Typing(field) = &mut self.open
+                    && self.mics.is_none()
+                {
                     field.set(&text, now);
                 }
             }
@@ -993,8 +1044,21 @@ impl Island {
             }
             return;
         }
+        if self.mics.is_some() {
+            match key {
+                Key::Escape => self.close_mics(),
+                Key::Down | Key::Up if !ctrl && !alt => self.tab(key == Key::Up),
+                _ => {}
+            }
+            return;
+        }
         if let Open::Typing(field) = &mut self.open {
             match key {
+                Key::Char('m') if alt && !ctrl => {
+                    if !repeat {
+                        out.push(Effect::Send(UiCommand::ListMics));
+                    }
+                }
                 Key::Enter if !ctrl && !alt && !repeat => self.send_line(now, out),
                 Key::Escape => {
                     self.open = Open::None;
@@ -1057,6 +1121,13 @@ impl Island {
     }
 
     fn on_char(&mut self, c: char, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+        if self.mics.is_some() {
+            let digit = c.to_digit(10).filter(|n| (1..=MIC_ROWS).contains(n));
+            if let Some(n) = digit.filter(|_| !repeat) {
+                self.on_control(ControlId(MIC_BASE + n - 1), now, out);
+            }
+            return;
+        }
         if let Open::Typing(field) = &mut self.open {
             field.insert(c, now);
             return;
@@ -1123,6 +1194,26 @@ impl Island {
                 if matches!(self.open, Open::Typing(_)) {
                     self.send_line(now, out);
                 }
+            }
+            CONTROL_MICS => {
+                if matches!(self.open, Open::Typing(_)) && self.mics.is_none() {
+                    out.push(Effect::Send(UiCommand::ListMics));
+                    self.take_focus(out);
+                }
+            }
+            ControlId(n) if (MIC_BASE..MIC_BASE + MIC_ROWS).contains(&n) => {
+                let Some(mics) = &self.mics else {
+                    return;
+                };
+                let row = (n - MIC_BASE) as usize;
+                if row >= mics.rows().len() {
+                    return;
+                }
+                if row != mics.on() {
+                    let name = row.checked_sub(1).map(|i| mics.names[i].clone());
+                    out.push(Effect::Send(UiCommand::SetMic(name)));
+                }
+                self.close_mics();
             }
             CONTROL_STOP => {
                 if matches!(self.base, Base::Progress(_)) {
@@ -1194,6 +1285,12 @@ impl Island {
             }
             _ => {}
         }
+    }
+
+    /// Back to the text box and what was typed in it.
+    fn close_mics(&mut self) {
+        self.mics = None;
+        self.ring = None;
     }
 
     /// Only a click into a card, an error or the listening or Thinking island moves focus.
@@ -1310,6 +1407,9 @@ impl Island {
     /// Brings the screen and focus into line with the state. While the island has focus and a key is
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if !matches!(self.open, Open::Typing(_)) {
+            self.mics = None;
+        }
         self.show_waiting(now);
         // One that works goes before one whose card is folded.
         let works = |r: &Run| self.folded.iter().all(|(t, _)| *t != r.task);
@@ -1451,6 +1551,7 @@ impl Island {
         let status = match &view {
             View::Listening { session: true, .. } => word(strings::STATUS_SESSION),
             View::Listening { .. } => word(strings::STATUS_LISTENING),
+            View::Mics { .. } => word(strings::SET_MIC),
             View::Progress { .. } => word(strings::STATUS_WORKING),
             View::Done { undo: Some(_), .. } => word(strings::STATUS_UNDO),
             View::Cards {
@@ -1491,6 +1592,21 @@ impl Island {
     }
 
     fn view(&self) -> View {
+        if let Some(mics) = &self.mics {
+            let rows = mics.rows();
+            let name = mics.picked.and_then(|i| mics.names.get(i));
+            let name = name.or(mics.default.as_ref()).unwrap_or(&rows[0]);
+            let control = |(i, label): (usize, &String)| Control {
+                id: ControlId(MIC_BASE + i as u32),
+                label: label.clone(),
+                primary: false,
+            };
+            return View::Mics {
+                title: s(strings::MIC_CHEVRON_NAME, &[("name", name)]),
+                rows: rows.iter().enumerate().map(control).collect(),
+                on: mics.on(),
+            };
+        }
         match &self.open {
             Open::Listening { session } => {
                 return View::Listening {
@@ -1507,6 +1623,11 @@ impl Island {
                         id: CONTROL_SEND,
                         label: s(strings::SEND_GLYPH, &[]),
                         primary: true,
+                    },
+                    mic: Control {
+                        id: CONTROL_MICS,
+                        label: s(strings::MIC_BUTTON, &[]),
+                        primary: false,
                     },
                 };
             }

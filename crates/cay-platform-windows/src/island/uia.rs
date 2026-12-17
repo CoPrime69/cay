@@ -87,12 +87,22 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
     match &scene.view {
         View::Empty => {}
         View::Listening { transcript, .. } => out.push(live(transcript, true)),
-        View::Typing { text, send, .. } => {
+        View::Typing {
+            text, send, mic, ..
+        } => {
             out.push(Node {
                 focused: scene.focus.is_none(),
                 ..node(Role::Edit, text, None)
             });
+            out.push(button(mic.id, &mic.label, None));
             out.push(button(send.id, &send.label, None));
+        }
+        View::Mics { title, rows, .. } => {
+            out.push(live(title, false));
+            out.extend(rows.iter().map(|r| Node {
+                control: Some(r.id),
+                ..node(Role::ListItem, &r.label, None)
+            }));
         }
         View::Thinking { transcript } => out.push(live(transcript, false)),
         View::Cards {
@@ -803,6 +813,7 @@ mod tests {
             caret: 0,
             placeholder: String::new(),
             send: control(1, "Send"),
+            mic: control(6, "Mic"),
         };
         let field = at(None, typing(""));
         assert_eq!(field[focused_node(&field).unwrap()].role, Role::Edit);
@@ -959,6 +970,7 @@ mod tests {
                 caret: 1,
                 placeholder: String::new(),
                 send: control(1, "Send"),
+                mic: control(6, "Mic"),
             },
             ..Scene::default()
         });
@@ -981,8 +993,9 @@ mod tests {
                 caret: 4,
                 placeholder: "Type".into(),
                 send: control(1, "Send"),
+                mic: control(6, "Mic"),
             }),
-            "Edit \"open\"\nButton \"Send\" invoke\n"
+            "Edit \"open\"\nButton \"Mic\" invoke\nButton \"Send\" invoke\n"
         );
         assert_eq!(
             dump(View::Thinking {

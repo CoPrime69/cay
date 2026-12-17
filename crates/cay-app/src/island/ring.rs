@@ -7,7 +7,7 @@ use std::time::Instant;
 use cay_platform::{ControlId, Key, Mods, View};
 use cay_skill_api::ids::CardId;
 
-use super::{CARD_BASE, CARD_CONTROLS, Effect, Island, OFFSET_PRIMARY, Open};
+use super::{CARD_BASE, CARD_CONTROLS, CONTROL_MICS, Effect, Island, OFFSET_PRIMARY, Open};
 
 /// Where the ring is. A control on a card is kept by its card, since the ids of controls move up when
 /// a card above goes: the ring must not slip onto another card's button.
@@ -19,8 +19,9 @@ pub(super) struct Ring {
 }
 
 impl Island {
-    fn ring_at(&self, ControlId(n): ControlId) -> Option<Ring> {
-        let Some(n) = n.checked_sub(CARD_BASE) else {
+    pub(super) fn ring_at(&self, ControlId(n): ControlId) -> Option<Ring> {
+        let on_card = n.checked_sub(CARD_BASE).filter(|_| n < CONTROL_MICS.0);
+        let Some(n) = on_card else {
             return Some(Ring {
                 card: None,
                 control: n,
@@ -48,7 +49,7 @@ impl Island {
 
     /// Whether there is text being typed, which comes before the first control.
     fn writing(&self) -> bool {
-        matches!(self.open, Open::Typing(_)) || self.reply.is_some()
+        self.mics.is_none() && (matches!(self.open, Open::Typing(_)) || self.reply.is_some())
     }
 
     /// True when the key was the ring's, so nothing else may act on it.
@@ -74,7 +75,11 @@ impl Island {
             Key::Space => {}
             // Enter has its own rules for the text box and for answering a card. On any other control
             // it must not answer: the ring on Cancel means Cancel.
-            Key::Enter if matches!(self.open, Open::Typing(_)) || answers(id) => return false,
+            Key::Enter
+                if self.mics.is_none() && matches!(self.open, Open::Typing(_)) || answers(id) =>
+            {
+                return false;
+            }
             Key::Enter => {}
             Key::Escape => return false,
             _ => {
@@ -104,7 +109,7 @@ impl Island {
         false
     }
 
-    fn tab(&mut self, back: bool) {
+    pub(super) fn tab(&mut self, back: bool) {
         let view = self.view();
         let mut stops: Vec<Option<ControlId>> = view.controls().into_iter().map(Some).collect();
         if self.writing() {

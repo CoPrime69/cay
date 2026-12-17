@@ -92,6 +92,11 @@ fn typing(version: u64, text: &str) -> Scene {
                 label: "Send".into(),
                 primary: true,
             },
+            mic: Control {
+                id: ControlId(6),
+                label: "Mic".into(),
+                primary: false,
+            },
         },
         ..Scene::default()
     }

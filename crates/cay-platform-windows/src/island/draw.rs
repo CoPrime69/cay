@@ -825,7 +825,34 @@ impl<'a> Painter<'a> {
                 let head = [(x - 4.0, y - 1.0), (x, y - 5.0), (x + 4.0, y - 1.0)];
                 self.line(&head, ink, STROKE, o);
             }
-            Kind::Option { id, n, label } => {
+            Kind::Mic(id) => {
+                let (fill, ink) = if hot(id) {
+                    (&c.control, &c.text)
+                } else {
+                    (&c.raised, &c.soft)
+                };
+                self.round(rect(r), r.w / 2.0, fill, o);
+                let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                let head = Rc {
+                    x: x - 2.5,
+                    y: y - 8.0,
+                    w: 5.0,
+                    h: 9.0,
+                };
+                self.round(rect(&head), 2.5, ink, o);
+                let cup = [
+                    (-5.0, -1.0),
+                    (-4.2, 1.8),
+                    (-2.2, 3.6),
+                    (0.0, 4.2),
+                    (2.2, 3.6),
+                    (4.2, 1.8),
+                    (5.0, -1.0),
+                ];
+                self.line(&cup.map(|(a, b)| (x + a, y + b)), ink, STROKE, o);
+                self.line(&[(x, y + 4.2), (x, y + 7.5)], ink, STROKE, o);
+            }
+            Kind::Option { id, n, label, on } => {
                 let fill = if hot(id) { &c.control } else { &c.raised };
                 self.surface(r, BUTTON_CORNER, fill, o);
                 let key = Rc {
@@ -836,7 +863,13 @@ impl<'a> Painter<'a> {
                 };
                 self.surface(&key, SMALL_CORNER, &c.hot, o);
                 let ink = if hot(id) { &c.accent } else { &c.meta };
-                self.text(&n.to_string(), &key, Style::Small, ink, o, Fit::Middle);
+                if *on {
+                    let mark = [(5.0, 10.5), (8.5, 14.0), (15.0, 6.5)];
+                    let mark = mark.map(|(x, y)| (key.x + x, key.y + y));
+                    self.line(&mark, &c.accent, STROKE, o);
+                } else {
+                    self.text(&n.to_string(), &key, Style::Small, ink, o, Fit::Middle);
+                }
                 let words = Rc {
                     x: r.x + 40.0,
                     y: r.y + 8.0,

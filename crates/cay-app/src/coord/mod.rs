@@ -764,6 +764,7 @@ impl Coord {
             UiCommand::ToggleAutostart => self.toggle_autostart(),
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
+            UiCommand::ListMics => self.list_mics(),
             UiCommand::SetMic(name) => self.set_mic(name),
             UiCommand::SetSounds(sounds) => self.set_sounds(sounds),
             UiCommand::NotAGame => self.not_a_game(now),
