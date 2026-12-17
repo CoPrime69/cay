@@ -730,6 +730,11 @@ impl Coord {
     fn ask(&mut self, title: String, options: Vec<ChoiceOption>, then: Then, now: Instant) {
         if let Some(old) = self.chains.asking.take() {
             self.cards.retain(|c| c.id != old.card);
+            self.later.retain(|c| c.id != old.card);
+            if self.folded.iter().any(|c| c.id == old.card) {
+                self.folded.retain(|c| c.id != old.card);
+                self.say_folded();
+            }
             self.tell(UiEvent::CardGone(old.card));
             self.not_answered(old.then, now);
         }

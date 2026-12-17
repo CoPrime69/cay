@@ -1953,10 +1953,8 @@ fn a_planners_question_waits_and_takes_a_number_or_any_words() {
         assert_eq!(card.title.0, "Which Rahul?");
         assert_eq!(card.expires, None);
         assert!(h.events.iter().all(|e| !matches!(e, UiEvent::Error { .. })));
-        // However long it takes.
-        h.now += Duration::from_secs(60 * 60);
-        h.c.on_timer(h.now);
         assert!(h.c.has_card(card.id));
+        h.now += Duration::from_secs(5);
         let at = h.now;
         match reply {
             Some(text) => h.reply(text, at),
@@ -1966,6 +1964,34 @@ fn a_planners_question_waits_and_takes_a_number_or_any_words() {
         h.until("done", |e| done_line(e) == Some("Found him"));
         assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
     }
+}
+
+#[test]
+fn a_question_folds_after_a_while_and_is_answered_once_it_is_back() {
+    let (mut h, _) = planning(&["here", WHICH, "done \"Found him\"", "yes"]);
+    h.line("find rahul for me please");
+    let card = h.card();
+    h.now += Duration::from_secs(60 * 60);
+    h.timer();
+    assert!(!h.c.has_card(card.id));
+    let folded = [(card.task, CardKind::Question)];
+    let says = |e: &UiEvent| matches!(e, UiEvent::Folded(f) if *f == folded);
+    assert!(h.events.iter().any(says), "{:?}", h.events);
+    // Another question comes meanwhile, so the folded one waits for it.
+    let mut other = card.clone();
+    other.id = CardId(9_999);
+    other.task = TaskId(9_999);
+    let now = h.now;
+    h.c.show_card(other.clone(), now);
+    h.ui(UiCommand::Unfold);
+    assert!(h.c.has_card(other.id) && !h.c.has_card(card.id));
+    h.now += ARM;
+    let at = h.now;
+    h.ui(UiCommand::Dismiss { card: other.id, at });
+    assert!(h.c.has_card(card.id));
+    h.now += ARM;
+    h.reply("the second one", h.now);
+    h.until("done", |e| done_line(e) == Some("Found him"));
 }
 
 #[test]

@@ -272,7 +272,7 @@ pub struct Coord {
     keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
-    /// When each open send card was last shown, for `SEND_FOLD`.
+    /// When each open send card or question was last shown, for `SEND_FOLD`.
     open_since: HashMap<CardId, Instant>,
     /// Sends that waited too long to stay open. No reply reaches one until it is shown again.
     folded: Vec<Card>,
@@ -1670,15 +1670,13 @@ impl Coord {
     }
 
     fn show_card(&mut self, card: Card, now: Instant) {
-        let question = |c: &Card| c.kind == CardKind::Question;
-        if question(&card) && self.cards.iter().any(|c| question(c) && c.id != card.id) {
-            // Two at once, and an answer in words could be for either.
+        if self.question_before(&card) {
             return self.later.push(card);
         }
         let (id, new) = (card.id, !self.has_card(card.id));
         let folded = self.folded.len();
         self.folded.retain(|c| c.id != id);
-        if card.accepts == Reply::SendIt {
+        if card.accepts == Reply::SendIt || card.kind == CardKind::Question {
             self.open_since.insert(id, now);
         }
         self.judge_front(now);

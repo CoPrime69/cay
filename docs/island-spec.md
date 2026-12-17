@@ -63,8 +63,8 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `device_release` | Hidden this long on battery, the device is released | 10 min (est.) |
 | `hint_delay` | Thinking shows its stage hint after | 400 ms (est.) |
 | `arm_delay` | A new or edited card counts replies only after | 300 ms (est.) |
-| `question_park` | An unanswered question parks after (not here yet: a question stays until it is answered) | 20 s (est.) |
-| `send_fold` | A send card folds to a chip after | 10 min (est.) |
+| `question_park` | An unanswered question parks after (not here yet: a question folds after `send_fold`, as a send card does) | 20 s (est.) |
+| `send_fold` | A send card or a question folds to a chip after | 10 min (est.) |
 | `yes_expiry` | A "yes" card expires after | 10 min (est.) |
 | `done_hide` | Done hides after, with no pointer over it | 3 s (est.) |
 | `undo_window` | Undo stays available for | 30 s (est.) |
@@ -351,7 +351,7 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
 
 **Built so far:** no chip row yet. With more than one task under way, the running line ends in "+1 more", and the
 card it opens into lists the others, each with where it stands and its own "Stop"; "Stop this" and "Stop all" are
-under them. A send card folded by `send_fold` is one line, "1 message waiting", while no other task runs; a click
+under them. A send card or a question folded by `send_fold` is one line, "1 message waiting" or "1 question waiting", while no other task runs; a click
 on it or on the same words in the tray opens it again. A task that still runs comes back when the answer, error or new command that took its place goes.
 
 - **Task chips.** With more than one task, one chip per task, up to `chips_max`, each `chip_width`
@@ -750,6 +750,9 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `waiting_task` | waiting for another task |
 | `message_waiting` | 1 message waiting |
 | `messages_waiting` | {n} messages waiting |
+| `question_waiting` | 1 question waiting |
+| `questions_waiting` | {n} questions waiting |
+| `things_waiting` | {n} things waiting for you |
 | `tray_not_game` | {app} isn't a game |
 | `set_not_games` | Not games |
 | `set_not_games_detail` | Cay stays on screen while this has the whole screen. |

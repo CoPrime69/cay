@@ -73,7 +73,12 @@ pub struct Switches {
 }
 
 /// `error`: there is a last error to show. `game`: what the island last went away for.
-pub fn tray_menu(on: Switches, error: bool, game: Option<&str>, folded: usize) -> Vec<MenuItem> {
+pub fn tray_menu(
+    on: Switches,
+    error: bool,
+    game: Option<&str>,
+    folded: &[CardKind],
+) -> Vec<MenuItem> {
     let item = |id, key, checked| MenuItem {
         id,
         label: s(key, &[]),
@@ -101,12 +106,12 @@ pub fn tray_menu(on: Switches, error: bool, game: Option<&str>, folded: usize) -
     if error {
         items.insert(1, item(TRAY_ERROR, strings::TRAY_ERROR, false));
     }
-    if folded > 0 {
+    if !folded.is_empty() {
         items.insert(
             0,
             MenuItem {
                 id: TRAY_FOLDED,
-                label: messages_waiting(folded),
+                label: cards_waiting(folded),
                 checked: false,
             },
         );
@@ -114,11 +119,18 @@ pub fn tray_menu(on: Switches, error: bool, game: Option<&str>, folded: usize) -
     items
 }
 
-fn messages_waiting(n: usize) -> String {
-    match n {
-        1 => s(strings::MESSAGE_WAITING, &[]),
-        _ => s(strings::MESSAGES_WAITING, &[("n", &n.to_string())]),
-    }
+/// What the folded cards are, in a few words.
+fn cards_waiting(folded: &[CardKind]) -> String {
+    let n = folded.len();
+    let questions = folded.iter().filter(|k| **k == CardKind::Question).count();
+    let key = match (n - questions, questions) {
+        (1, 0) => strings::MESSAGE_WAITING,
+        (_, 0) => strings::MESSAGES_WAITING,
+        (0, 1) => strings::QUESTION_WAITING,
+        (0, _) => strings::QUESTIONS_WAITING,
+        _ => strings::THINGS_WAITING,
+    };
+    s(key, &[("n", &n.to_string())])
 }
 
 /// The menu before the first run is finished.
@@ -196,7 +208,7 @@ pub enum UiEvent {
     /// A line under the cards.
     Note(String),
     /// The tasks whose card waited too long to stay open, every time that changes.
-    Folded(Vec<TaskId>),
+    Folded(Vec<(TaskId, CardKind)>),
     /// This task is over, however it went; what there is to say about it comes next.
     Ended(TaskId),
     /// What this task waits for, by its string, until it comes again with none.
@@ -481,7 +493,7 @@ pub struct Island {
     /// The tasks that run while something else shows, the latest last.
     behind: Vec<Run>,
     /// The tasks whose card is folded away.
-    folded: Vec<TaskId>,
+    folded: Vec<(TaskId, CardKind)>,
     /// What each waiting task waits for.
     waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
@@ -694,7 +706,7 @@ impl Island {
                     }));
                 }
             }
-            UiEvent::Folded(tasks) => self.folded = tasks,
+            UiEvent::Folded(cards) => self.folded = cards,
             UiEvent::Ended(task) => {
                 self.end(task);
             }
@@ -1300,7 +1312,7 @@ impl Island {
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
         self.show_waiting(now);
         // One that works goes before one whose card is folded.
-        let works = |r: &Run| !self.folded.contains(&r.task);
+        let works = |r: &Run| self.folded.iter().all(|(t, _)| *t != r.task);
         let next = self.behind.iter().rposition(works);
         match &mut self.base {
             Base::Hidden if !self.behind.is_empty() => {
@@ -1376,6 +1388,11 @@ impl Island {
         }
     }
 
+    fn folded_for(&self, task: TaskId) -> Vec<CardKind> {
+        let of = self.folded.iter().filter(|(t, _)| *t == task);
+        of.map(|(_, kind)| *kind).collect()
+    }
+
     /// Whether the line for the folded cards shows, with nothing else to show.
     fn shows_folded(&self) -> bool {
         matches!(self.open, Open::None)
@@ -1383,15 +1400,16 @@ impl Island {
             && !self.folded.is_empty()
             && match &self.base {
                 Base::Hidden => true,
-                Base::Progress(run) => self.folded.contains(&run.task),
+                Base::Progress(run) => !self.folded_for(run.task).is_empty(),
                 _ => false,
             }
     }
 
     /// Where a task stands in a few words: what it waits for, or the step it is on.
     fn stands(&self, run: &Run) -> String {
-        if self.folded.contains(&run.task) {
-            return messages_waiting(1);
+        let folded = self.folded_for(run.task);
+        if !folded.is_empty() {
+            return cards_waiting(&folded);
         }
         if let Some(why) = self.waits_for(run.task) {
             return s(why, &[]);
@@ -1518,7 +1536,10 @@ impl Island {
         if self.shows_folded() {
             return View::Folded(Control {
                 id: CONTROL_OPEN,
-                label: messages_waiting(self.folded.len()),
+                label: {
+                    let kinds: Vec<CardKind> = self.folded.iter().map(|(_, k)| *k).collect();
+                    cards_waiting(&kinds)
+                },
                 primary: false,
             });
         }

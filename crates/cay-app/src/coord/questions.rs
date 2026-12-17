@@ -7,7 +7,7 @@ use cay_core::exec::gate::ARM_DELAY;
 use cay_core::exec::step::WorkerCmd;
 use cay_core::router::l0::L0Result;
 use cay_core::router::l0::reply::Reply as Heard;
-use cay_skill_api::card::{Card, CardBody, Reply};
+use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::CardId;
 use cay_skill_api::text::UserText;
 
@@ -17,6 +17,12 @@ use crate::island::UiEvent;
 impl Coord {
     pub(super) fn is_planners(&self, id: CardId) -> bool {
         self.planners().is_some_and(|c| c.id == id)
+    }
+
+    /// Whether another question shows already: with two, an answer in words could be for either.
+    pub(super) fn question_before(&self, card: &Card) -> bool {
+        let question = |c: &Card| c.kind == CardKind::Question;
+        question(card) && self.cards.iter().any(|c| question(c) && c.id != card.id)
     }
 
     fn planners(&self) -> Option<&Card> {

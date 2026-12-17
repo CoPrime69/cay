@@ -43,7 +43,7 @@ impl Coord {
                 self.switches(),
                 self.last_error.is_some(),
                 self.front.last.as_ref().map(|(name, _)| name.as_str()),
-                self.folded.len(),
+                &self.folded.iter().map(|c| c.kind).collect::<Vec<_>>(),
             )
         });
     }

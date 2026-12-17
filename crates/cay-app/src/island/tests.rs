@@ -1972,7 +1972,7 @@ fn a_task_that_waits_says_for_what_in_place_of_its_step() {
 #[test]
 fn the_tray_names_what_the_island_went_away_for() {
     let has = |game| {
-        let menu = tray_menu(Switches::default(), false, game, 0);
+        let menu = tray_menu(Switches::default(), false, game, &[]);
         menu.into_iter().find(|i| i.id == TRAY_NOT_GAME)
     };
     assert!(has(None).is_none());
@@ -1982,7 +1982,7 @@ fn the_tray_names_what_the_island_went_away_for() {
 #[test]
 fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works() {
     let mut t = two_tasks();
-    t.ev(UiEvent::Folded(vec![TaskId(2)]));
+    t.ev(UiEvent::Folded(vec![(TaskId(2), CardKind::Send)]));
     let (title, others, _) = running(&t);
     assert_eq!(title, "Task 1");
     assert_eq!(others[0].note, "1 message waiting");
@@ -2008,8 +2008,18 @@ fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works(
         assert!(matches!(commands(&out)[..], [UiCommand::Unfold]));
         assert!(!takes_focus(&out));
     }
-    let menu = tray_menu(Switches::default(), true, None, 2);
-    assert_eq!(menu[0].label, "2 messages waiting");
+    for (kinds, label) in [
+        (&[CardKind::Send; 2][..], "2 messages waiting"),
+        (&[CardKind::Question], "1 question waiting"),
+        (&[CardKind::Question; 2], "2 questions waiting"),
+        (
+            &[CardKind::Send, CardKind::Question],
+            "2 things waiting for you",
+        ),
+    ] {
+        let menu = tray_menu(Switches::default(), true, None, kinds);
+        assert_eq!(menu[0].label, label);
+    }
     t.ev(UiEvent::Folded(Vec::new()));
     assert!(matches!(t.view(), View::Progress { .. }));
 }
