@@ -11,6 +11,7 @@ mod cues;
 mod details;
 mod donate;
 mod early;
+mod fold;
 mod front;
 mod icons;
 mod memory;
@@ -92,6 +93,8 @@ const ISLAND_GESTURE: Duration = Duration::from_millis(300);
 /// How long a display change waits for "keep it" before it goes back by itself, since the change may
 /// have left the user with no screen to answer on.
 const KEEP_DISPLAY: Duration = Duration::from_secs(15);
+/// How long a message waits open for "send it" before its card folds to one line (est.).
+const SEND_FOLD: Duration = Duration::from_secs(10 * 60);
 
 /// How long after a step "again", "a little more" and "undo" still mean it (est.).
 const REPEAT_WINDOW: Duration = Duration::from_secs(15);
@@ -266,12 +269,17 @@ pub struct Coord {
     keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
+    /// When each open send card was last shown, for `SEND_FOLD`.
+    open_since: HashMap<CardId, Instant>,
+    /// Sends that waited too long to stay open. No reply reaches one until it is shown again.
+    folded: Vec<Card>,
     sounds: Sounds,
     /// The last failed step, for the tray's "Show the last error". Never written down.
     last_error: Option<(String, Details)>,
     /// The newest card that asked for the user with a sound, and when it asks once more.
     nudge: Option<(CardId, Instant)>,
-    /// When a card's number last changed: a reply begun before that may mean another card.
+    /// When a card's number last changed, or a folded card came back: a reply begun before that may
+    /// mean another card.
     numbers_changed: Option<Instant>,
     target: Option<WindowId>,
     last_island_input: Option<Instant>,
@@ -415,6 +423,8 @@ impl Coord {
             keep: None,
             next_task: 1,
             cards: Vec::new(),
+            open_since: HashMap::new(),
+            folded: Vec::new(),
             sounds: w.switches.sounds,
             last_error: None,
             nudge: None,
@@ -559,6 +569,7 @@ impl Coord {
         [
             self.sched_wake,
             cards,
+            self.next_fold(),
             self.outlines_until,
             self.chains.next_wake(),
             self.next_nudge(),
@@ -581,6 +592,7 @@ impl Coord {
         for id in expired {
             self.answer_card(id, CardAnswer::Declined, now);
         }
+        self.fold_cards(now);
         self.chain_timers(now);
         self.nudge_again(now);
         if self.input_waiting() {
@@ -756,6 +768,7 @@ impl Coord {
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
+            UiCommand::Unfold => self.unfold_cards(now),
             UiCommand::StopTask(task) => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.declined = Some(s(strings::STOPPED, &[]));
@@ -1297,6 +1310,10 @@ impl Coord {
         self.platform.input.release_all();
         self.cue(Cue::Stop);
         self.cards.clear();
+        if !self.folded.is_empty() {
+            self.folded.clear();
+            self.say_folded();
+        }
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
         if !dropped.is_empty() {
@@ -1603,6 +1620,11 @@ impl Coord {
 
     fn show_card(&mut self, card: Card, now: Instant) {
         let (id, new) = (card.id, !self.has_card(card.id));
+        let folded = self.folded.len();
+        self.folded.retain(|c| c.id != id);
+        if card.accepts == Reply::SendIt {
+            self.open_since.insert(id, now);
+        }
         self.judge_front(now);
         match self.cards.iter_mut().find(|c| c.id == card.id) {
             Some(c) => *c = card.clone(),
@@ -1612,6 +1634,9 @@ impl Coord {
             self.number_cards(now);
         } else {
             self.tell(UiEvent::Card(Box::new(card.clone())));
+        }
+        if self.folded.len() != folded {
+            self.say_folded();
         }
         self.find_icon(&card);
         self.sync_card_state(now);
@@ -1915,6 +1940,10 @@ impl Coord {
             let card = self.cards.remove(i);
             self.tell(UiEvent::CardGone(card.id));
             self.sync_card_state(now);
+        }
+        if self.folded.iter().any(|c| c.task == task) {
+            self.folded.retain(|c| c.task != task);
+            self.say_folded();
         }
         match state {
             TaskState::Done => {

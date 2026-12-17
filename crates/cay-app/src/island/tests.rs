@@ -1901,9 +1901,44 @@ fn a_task_that_waits_says_for_what_in_place_of_its_step() {
 #[test]
 fn the_tray_names_what_the_island_went_away_for() {
     let has = |game| {
-        let menu = tray_menu(Switches::default(), false, game);
+        let menu = tray_menu(Switches::default(), false, game, 0);
         menu.into_iter().find(|i| i.id == TRAY_NOT_GAME)
     };
     assert!(has(None).is_none());
     assert_eq!(has(Some("vlc.exe")).unwrap().label, "vlc.exe isn't a game");
+}
+
+#[test]
+fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works() {
+    let mut t = two_tasks();
+    t.ev(UiEvent::Folded(vec![TaskId(2)]));
+    let (title, others, _) = running(&t);
+    assert_eq!(title, "Task 1");
+    assert_eq!(others[0].note, "1 message waiting");
+    t.ev(UiEvent::Ended(TaskId(1)));
+    t.ev(UiEvent::Done {
+        task: TaskId(1),
+        line: "Done".into(),
+        undo: false,
+    });
+    t.tick(DONE_HIDE);
+    t.fired();
+    let View::Folded(open) = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    assert_eq!(open.label, "1 message waiting");
+    assert_eq!(t.i.next_wake(), None);
+    for input in [
+        IslandInput::ClickBody,
+        IslandInput::Control(open.id),
+        IslandInput::Tray(TRAY_FOLDED),
+    ] {
+        let out = t.input(input);
+        assert!(matches!(commands(&out)[..], [UiCommand::Unfold]));
+        assert!(!takes_focus(&out));
+    }
+    let menu = tray_menu(Switches::default(), true, None, 2);
+    assert_eq!(menu[0].label, "2 messages waiting");
+    t.ev(UiEvent::Folded(Vec::new()));
+    assert!(matches!(t.view(), View::Progress { .. }));
 }
