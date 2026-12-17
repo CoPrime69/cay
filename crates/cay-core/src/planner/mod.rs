@@ -283,8 +283,9 @@ impl<'a> Planner<'a> {
         Some(Choice::Act(Action::Open(line, short(&name))))
     }
 
-    /// Text to type: the user's own words, in any order, or else a draft the gate treats as a page's.
-    fn text(&self, text: String) -> Option<Arg> {
+    /// Text to type: the user's own words, or else a draft the gate treats as a page's. Their words in
+    /// another order are theirs only in a search box: anywhere else the gate holds them to what was said.
+    fn text(&self, text: String, search: bool) -> Option<Arg> {
         let said: Vec<&str> = self.goal.words.iter().map(|w| w.w.as_str()).collect();
         let n = text.split_whitespace().count();
         let at = (n > 0 && n <= said.len())
@@ -293,7 +294,7 @@ impl<'a> Planner<'a> {
         let prov = at
             .and_then(|i| self.span(i + 1, i + n))
             .or_else(|| {
-                self.user_named(&text)
+                (search && self.user_named(&text))
                     .then(|| self.span(1, said.len()))
                     .flatten()
             })
@@ -417,7 +418,10 @@ impl<'a> Planner<'a> {
                     ));
                 }
                 self.typed = Some((id, text.clone()));
-                let text = self.text(text).ok_or("That can't be typed.")?;
+                let start = format!("{at} ");
+                let mut list = seen.list.lines();
+                let search = list.any(|l| l.starts_with(&start) && l.contains(" @search"));
+                let text = self.text(text, search).ok_or("That can't be typed.")?;
                 if answer.get(1) == Some(&Line::Enter) {
                     self.next = Some(Action::Enter);
                 }
