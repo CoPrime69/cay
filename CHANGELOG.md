@@ -33,6 +33,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 #### Voice and typing
 
+- Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers.
 - An app's name said alone opens it, and a misheard one ("pannotepad") opens the app it is nearest to.
