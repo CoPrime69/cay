@@ -177,6 +177,8 @@ pub struct Planner<'a> {
     places: Vec<Line>,
     /// What was done before the goal began.
     before: Vec<String>,
+    /// The user's own names that the goal uses, and what each means.
+    names: Vec<(String, String)>,
     /// Examples of the commands it may hand back instead of planning, if it may.
     commands: Option<String>,
     /// "enter" after a "type", which needs no new look.
@@ -211,6 +213,7 @@ impl<'a> Planner<'a> {
             cancel,
             places: Vec::new(),
             before: Vec::new(),
+            names: Vec::new(),
             commands: None,
             next: None,
             account: None,
@@ -237,13 +240,24 @@ impl<'a> Planner<'a> {
         self
     }
 
-    /// The same, for a question to the model.
-    fn done_before(&self) -> String {
-        if self.before.is_empty() {
-            return String::new();
+    /// Tells it what the user's own names in the goal mean, which then count as the user's words.
+    #[must_use]
+    pub fn knowing(mut self, names: &[(String, String)]) -> Planner<'a> {
+        self.names = names.to_vec();
+        self
+    }
+
+    /// Both, for a question to the model.
+    fn told(&self) -> String {
+        let mut out = String::new();
+        for (name, means) in &self.names {
+            out.push_str(&format!("In the goal, \"{name}\" means {means}.\n"));
         }
-        let done = masked(&self.before.join("; "));
-        format!("Cay already did this much of it: {done}\n")
+        if !self.before.is_empty() {
+            let done = self.before.join("; ");
+            out.push_str(&format!("Cay already did this much of it: {done}\n"));
+        }
+        masked(&out)
     }
 
     fn ask(&self, mind: &dyn Mind, system: &str, user: &str) -> Result<String, UserText> {
@@ -268,7 +282,11 @@ impl<'a> Planner<'a> {
     /// Whether the user's own words name it. An address has to be there whole: a page could have the model
     /// put any ending on a word of the goal.
     fn user_named(&self, what: &str) -> bool {
-        let said = self.said().to_lowercase();
+        let mut said = self.said().to_lowercase();
+        for (_, means) in &self.names {
+            said.push(' ');
+            said.push_str(&means.to_lowercase());
+        }
         if web::is_address(what) {
             let what = what.to_lowercase();
             let bare = |w: &str| {
@@ -343,7 +361,7 @@ impl<'a> Planner<'a> {
 
     fn context(&self, seen: &Seen) -> String {
         let mut out = format!("Goal: {}\n", seen.goal);
-        out.push_str(&self.done_before());
+        out.push_str(&self.told());
         out.push_str(if seen.did.is_empty() {
             "Steps done: none\n"
         } else {
@@ -626,7 +644,7 @@ impl StepChooser for Planner<'_> {
         if !self.before.is_empty() {
             system.push_str(BEGUN);
         }
-        let goal = format!("{goal}\n{}", self.done_before());
+        let goal = format!("{goal}\n{}", self.told());
         let reply = match self.ask(self.planner, &system, goal.trim_end()) {
             Ok(r) => r,
             Err(why) => return Some(Choice::Ask(why)),

@@ -55,8 +55,9 @@ know, and Cay's own model no longer tries those first.
   start of a command that Cay then handles itself, or that you cancel. Typed commands are sent only when you press
   Enter.
 - **Never sent:** a window that shows a password box. Cay stops there and asks you. Numbers of 12 digits or more
-  are masked. Cay adds nothing from its memory, your files or your contacts, but what the window shows of them
-  is part of its text.
+  are masked. Cay adds nothing from your files, your contacts or its memory, with one exception: if the request
+  uses a name you gave someone or something, such as "mummy", what you said it means goes with it. What the
+  window shows of any of these is part of its text.
 - **Still yours to decide:** sends wait for "send it", other buttons for "yes", and Cay never pays, buys or logs
   in for you.
 
