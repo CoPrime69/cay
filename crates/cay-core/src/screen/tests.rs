@@ -717,6 +717,25 @@ fn typing_then_enter_works_with_a_yes_for_the_box_and_send_it_for_the_send() {
 }
 
 #[test]
+fn a_message_goes_to_a_chat_once_in_a_task() {
+    let mut setup = Setup::new(App::default());
+    setup.on_card = Box::new(|_, _| CardAnswer::Confirmed);
+    let steps = [
+        ("type", "Type a message"),
+        ("enter", ""),
+        ("type", "Type a message"),
+        ("enter", ""),
+    ];
+    let mut c = ByName(VecDeque::from(steps), 0);
+    let (r, s, _) = run_loop(&goal(), setup, &mut c);
+    s.with(|a| {
+        assert_eq!(a.messages, [SENT]);
+        assert!(a.compose.is_empty(), "it was not typed again");
+    });
+    assert!(r.asked[0].contains("already pressed send"), "{r:?}");
+}
+
+#[test]
 fn two_steps_that_change_nothing_ask() {
     let app = with_button("link", "Settings");
     let mut c = ByName(
@@ -1084,6 +1103,25 @@ fn a_window_on_top_at_the_point_takes_no_click() {
 }
 
 #[test]
+fn the_island_over_the_middle_of_a_box_does_not_stop_the_click() {
+    let mut setup = Setup::new(App::default()).saying(CardAnswer::Confirmed);
+    let (x, y, w, h) = App::default().compose_rect;
+    let island = cay_platform::Rect {
+        x: x + w / 4,
+        y: 0,
+        w: w / 2,
+        h: y + h,
+    };
+    setup.on_top = Some((island, OTHER_WINDOW));
+    let (r, s, _) = run_plan(&send_plan(), setup);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    s.with(|a| {
+        assert_eq!(a.clicks.len(), 1);
+        assert_eq!(a.messages, [SENT]);
+    });
+}
+
+#[test]
 fn a_box_that_already_has_the_cursor_is_not_clicked() {
     let app = App {
         focused: true,
@@ -1331,6 +1369,18 @@ fn a_nameless_button_beside_a_draft_needs_send_it_not_yes() {
 }
 
 #[test]
+fn a_click_in_a_reply_box_is_no_send_and_one_on_a_reply_button_is() {
+    for (role, replies) in [("textbox", vec![]), ("button", vec![Reply::SendIt])] {
+        let mut app = with_button(role, "Reply to Nadia");
+        app.compose = "the draft".into();
+        let mut c = ByName(VecDeque::from([("click", "Reply to Nadia")]), 0);
+        let (r, _, _) = run_loop(&goal(), Setup::new(app), &mut c);
+        assert_eq!(r.replies, replies, "{role}: {r:?}");
+        assert!(r.failed.is_empty() || role == "button", "{r:?}");
+    }
+}
+
+#[test]
 fn a_button_beside_a_draft_that_did_something_else_is_no_failed_send() {
     for (name, went) in [("Evening class", true), ("Send now", false)] {
         let mut app = with_button("button", name);
@@ -1514,4 +1564,16 @@ fn a_tab_is_the_windows_only_when_the_title_is_the_tabs_own() {
     assert!(!shows_tab("Inbox - Google Chrome", "In"));
     assert!(!shows_tab("Inbox - Google Chrome", "Google"));
     assert!(!shows_tab("Inbox", ""));
+}
+
+#[test]
+fn a_box_reported_twice_counts_once_and_keeps_the_cursor() {
+    let mut outer = element(1, "textbox", "", (10, 10, 200, 20));
+    outer.value = Some("Asha".into());
+    let mut inner = outer.clone();
+    inner.key = 2;
+    inner.focused = true;
+    let mut raw = vec![outer, inner, element(3, "link", "Asha", (10, 10, 200, 20))];
+    super::one_each(&mut raw);
+    assert_eq!(raw.iter().map(|e| e.key).collect::<Vec<_>>(), [2, 3]);
 }

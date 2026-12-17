@@ -19,13 +19,24 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A settings window (the tray, or Ctrl+, in the island): start with Windows, hotkeys, microphone, speech, OpenAI key and models.
 - The island: a black shape at the top of the screen that shows what Cay is doing, with each step under the pointer. It follows
   Windows' animation and high-contrast settings.
+- A message you don't answer for 10 minutes folds to "1 message waiting". Click it, or pick it in the tray, to see it again.
+- When Cay needs to ask you something mid-task, it shows a question and waits, with numbered choices when there are some.
+  Pick one, or answer in your own words, typed or spoken, and the same task goes on. After 10 minutes
+  it folds to "1 question waiting".
+- An answer goes by itself once there was time to read it, and a click on it closes it sooner.
 - A card shows the real icon of the app it is about, read from the app on your PC.
+- The text box has a microphone button, also Alt+M: it lists your microphones, and the one you pick is used from the next
+  command on.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
   follows. A failed step's card has "Show details", with the error code and the step, and
   "Show the last error" in the tray brings it back.
 
 #### Voice and typing
 
+- Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
+- Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
+- Say "hello", "thanks" or "what can you do" and Cay answers.
+- An app's name said alone opens it, and a misheard one ("pannotepad") opens the app it is nearest to.
 - Press Ctrl+Space once and speak, in English or in Hindi and English mixed. Cay stops listening when you do. Press Esc while it listens to type instead.
 - Cay starts while you are still speaking: in "open Chrome and go to ...", Chrome opens as soon as you go on to the next part.
   Only opening an app or an address starts early. Anything else waits until you finish.
@@ -39,8 +50,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   You can play and delete them. They stay on your PC; sending them isn't built yet.
 - Many commands follow fixed rules and need no model. Others go to a small model on your PC, which loads when you press the hotkey and unloads when idle.
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
-  on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words and what the window shows, but never a window with a password box
+  on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words, the first of them while you are still speaking, and what the window shows, but never a window with a password box
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)).
+  It searches, clicks and types on the way without asking, and still waits for "send it" before a send and "yes" before a delete or a post.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.
@@ -52,6 +64,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Files
 
 - Find, open, create, move, copy, rename, zip and delete files and folders in your own words, such as "the venv in alpha" or "all the pdfs in downloads".
+- Find a file by what you remember: "the zip I downloaded on 2 November", "the second zip in downloads", "the latest pdf on my desktop".
 - Several steps in one sentence, with "it" and "its".
 - A delete shows each path and size first, then goes to the Recycle Bin. Nothing is ever replaced.
 - "Undo your last change" works after a restart too.
@@ -87,6 +100,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Memory
 
 - "Remember that ...", "my thesis folder is ..." and "when I say editor I mean ..." are kept for later commands.
+- Give a person your own name: "when I say mummy I mean Mata Z on WhatsApp". What it means goes to a planner only with a
+  request that uses the name.
+- Settings, Memory shows everything Cay remembers. Add, change or delete any of it there.
 - "What do you know about me", "forget my ...", "forget everything" and "stop learning" keep you in charge of it.
 - The first project you put in a folder of your own choosing sets where projects go, and Cay says so.
 
@@ -97,6 +113,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cloud speech, off by default: your spoken commands can go to OpenAI on your own key, with fewer mistakes. The PC's own
   speech takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - A "Send" button needs "send it". A like, a delete or a button Cay doesn't know waits for "yes". Pay, buy and log in are never pressed.
+  Adding to a shop's cart and putting your own words in a box need no answer, since nothing is bought or sent yet.
 - Cay won't type a command that could delete or change things into a terminal.
 - Ctrl+Alt+Shift+Backspace stops everything.
 - Preview only, a switch in the tray: Cay says what it would do, shows where, and does nothing.
@@ -107,6 +124,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Coding agents on this PC can ask Cay for tasks through `cay.exe mcp`, once you allow it. Only you answer what Cay asks, and
   they see program names but nothing on the screen ([how to set it up](docs/coding-agents.md)).
 - `cay doctor` lists what the models need, and `cay doctor --fetch-models` downloads it from named hosts only.
+- `debug_log = true` in `settings.toml` writes what Cay heard, chose and did to a file on this PC, to find out why a command went wrong. It
+  is off by default, holds your words, and is never sent.
 - `--timings on` writes how long each step took to a file on this PC, with none of your words in it. `cay timings` shows it as a table.
 - The workspace, its tests and the [release steps](docs/release.md). Messaging in any app by name and composite skills are in the
   code with tests, but `cay.exe` can't use them yet.

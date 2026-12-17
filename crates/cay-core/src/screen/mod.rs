@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use cay_platform::{Integrity, PlatformError};
+use cay_platform::{Element, Integrity, PlatformError};
+use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{TaskId, WindowId};
 use cay_skill_api::notes::AppNote;
 use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
@@ -61,6 +62,7 @@ pub struct Screens {
     notes: Vec<AppNote>,
     vision: Option<Box<dyn VisionSeam>>,
     sessions: Mutex<Vec<(TaskId, Session)>>,
+    boxes: Mutex<BoxNames>,
 }
 
 /// What a step that names a control is after. A read puts what fits first, so a long page's cut list
@@ -112,6 +114,8 @@ struct Session {
     target: Option<step::Target>,
     /// The chat a send's latest look found.
     chat: Option<ChatRead>,
+    /// What the task has sent, and where: the app, the chat's name and the text's words.
+    sent: Vec<(String, String, String)>,
     /// How many times the text showed in the chat before the send.
     shown_before: usize,
     /// Whether the last step's read-back saw a change.
@@ -128,6 +132,7 @@ impl Screens {
             notes,
             vision,
             sessions: Mutex::default(),
+            boxes: Mutex::default(),
         })
     }
 
@@ -209,6 +214,11 @@ impl Screens {
                 raw.clear();
             }
         }
+        one_each(&mut raw);
+        {
+            let mut boxes = self.boxes.lock().unwrap_or_else(PoisonError::into_inner);
+            boxes.name(window, &mut raw);
+        }
         let title = p.windows.title(window).unwrap_or_default();
         let title = PageText::new(title);
         Ok(match self.with(ctx.task, |s| s.want.clone()) {
@@ -242,6 +252,7 @@ impl Screens {
         self.with(task, |s| {
             *s = Session {
                 wide,
+                sent: std::mem::take(&mut s.sent),
                 ..Session::default()
             };
         });
@@ -253,6 +264,18 @@ impl Screens {
             s.chosen = el;
             s.target = None;
         });
+    }
+
+    /// Whether the step under way got as far as something that leaves as the user, is deleted or is public.
+    pub fn sending(&self, task: TaskId) -> bool {
+        self.with(task, |s| {
+            s.target.as_ref().is_some_and(|t| {
+                !matches!(
+                    t.class,
+                    ActionClass::Navigate | ActionClass::LocalUndoable | ActionClass::Unknown
+                )
+            })
+        })
     }
 
     /// Whether the last step's read-back saw the screen change.
@@ -290,6 +313,79 @@ impl Screens {
             None => first,
         };
         plain.trim().chars().take(40).collect()
+    }
+}
+
+fn is_box(e: &Element) -> bool {
+    matches!(e.role.as_str(), "textbox" | "combobox" | "searchbox")
+}
+
+/// Some apps report a box and the same box inside it. One is enough: the one with the cursor, if any.
+fn one_each(raw: &mut Vec<Element>) {
+    let mut kept: Vec<Element> = Vec::with_capacity(raw.len());
+    for e in raw.drain(..) {
+        let twin = kept.iter().position(|k| {
+            is_box(&e)
+                && k.role == e.role
+                && k.rect == e.rect
+                && k.name == e.name
+                && k.value == e.value
+        });
+        match twin {
+            Some(i) if e.focused && !kept[i].focused => kept[i] = e,
+            Some(_) => {}
+            None => kept.push(e),
+        }
+    }
+    *raw = kept;
+}
+
+/// The same box, though it is named only by the hint it shows while it is empty.
+fn same_name(now: &Element, was: &Element) -> bool {
+    now.name == was.name || (is_box(now) && now.name.is_empty() && now.rect == was.rect)
+}
+
+/// What boxes were called while they were empty. WhatsApp's search box is "Search or start a new chat"
+/// until something is in it and has no name after, when it would pass for a box to write a message in.
+#[derive(Default)]
+struct BoxNames(Vec<(WindowId, Element)>);
+
+impl BoxNames {
+    /// Windows' worth of boxes remembered, the newest (est.).
+    const KEPT: usize = 64;
+    /// How far a box may sit from where it was, in pixels (est.).
+    const NEAR: i32 = 4;
+
+    /// Remembers the named boxes, and gives a filled one with no name the name it had.
+    fn name(&mut self, window: WindowId, raw: &mut [Element]) {
+        for e in raw.iter_mut().filter(|e| is_box(e) && !e.password) {
+            // Its right end moves when a button to clear it shows.
+            let same = |(w, b): &(WindowId, Element)| {
+                let near = |a: i32, b: i32| (a - b).abs() <= Self::NEAR;
+                *w == window
+                    && b.role == e.role
+                    && near(b.rect.x, e.rect.x)
+                    && near(b.rect.y, e.rect.y)
+                    && near(b.rect.h, e.rect.h)
+            };
+            let known = self.0.iter().position(same);
+            if !e.name.trim().is_empty() {
+                if let Some(i) = known {
+                    self.0.remove(i);
+                }
+                if self.0.len() >= Self::KEPT {
+                    self.0.remove(0);
+                }
+                let mut named = e.clone();
+                // Only the name is wanted later, so what was in it is not kept.
+                named.value = None;
+                self.0.push((window, named));
+            } else if let Some(i) = known
+                && e.value.as_ref().is_some_and(|v| !v.trim().is_empty())
+            {
+                e.name = self.0[i].1.name.clone();
+            }
+        }
     }
 }
 

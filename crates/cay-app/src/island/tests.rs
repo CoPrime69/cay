@@ -1088,6 +1088,77 @@ fn clicking_an_option_picks_it() {
 }
 
 #[test]
+fn chat_about_this_opens_a_line_to_type_the_answer_in() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    let View::Cards { cards, .. } = t.view() else {
+        panic!("cards");
+    };
+    let chat = cards[0].options[2].id;
+    t.tick(ARM);
+    let out = t.input(IslandInput::Control(chat));
+    assert!(commands(&out).is_empty());
+    assert!(out.iter().any(|e| matches!(e, Effect::TakeFocus)));
+    let hint =
+        |v: View| matches!(v, View::Cards { note: Some(n), .. } if n == "Type or say your answer");
+    assert!(hint(t.view()));
+    t.focus();
+    for c in ['2', 'n', 'd'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let sent = t.key(Key::Enter);
+    let [UiCommand::Line { text, to_cards, .. }] = &commands(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((text.as_str(), *to_cards), ("2nd", true));
+}
+
+#[test]
+fn the_number_of_chat_about_this_opens_the_line_too() {
+    let mut t = T::new();
+    let now = t.now;
+    t.ev(UiEvent::Card(question(1, now)));
+    t.focus();
+    t.tick(ARM);
+    for (c, typed) in [('3', ""), ('3', "3")] {
+        let out = t.input(IslandInput::Char { c, repeat: false });
+        assert!(commands(&out).is_empty());
+        let View::Cards { reply_line, .. } = t.view() else {
+            panic!("cards");
+        };
+        assert_eq!(reply_line.as_deref(), Some(typed));
+    }
+}
+
+#[test]
+fn a_question_with_no_options_takes_words_and_says_so() {
+    let mut t = T::new();
+    let now = t.now;
+    let mut c = card(1, CardKind::Question, Reply::Words(0), now);
+    c.body = CardBody::Options(Vec::new());
+    t.ev(UiEvent::Card(c));
+    let View::Cards { cards, note, .. } = t.view() else {
+        panic!("cards");
+    };
+    assert!(cards[0].question && cards[0].options.is_empty());
+    assert_eq!(note.as_deref(), Some("Type or say your answer"));
+    t.focus();
+    t.tick(ARM);
+    // No option has that number, so it begins the answer.
+    for c in ['5', 'p', 'm'] {
+        assert!(commands(&t.input(IslandInput::Char { c, repeat: false })).is_empty());
+    }
+    let View::Cards {
+        note, reply_line, ..
+    } = t.view()
+    else {
+        panic!("cards");
+    };
+    assert_eq!((note, reply_line.as_deref()), (None, Some("5pm")));
+}
+
+#[test]
 fn two_cards_show_their_numbers_and_enter_answers_neither() {
     let mut t = T::new();
     let now = t.now;
@@ -1312,15 +1383,46 @@ fn done_hides_after_three_seconds() {
 }
 
 #[test]
-fn done_stays_while_the_pointer_is_over_it() {
+fn done_stays_longer_while_the_pointer_is_over_it_but_not_for_good() {
     let mut t = T::new();
     progress(&mut t, 1);
     done(&mut t, false);
     t.input(IslandInput::Pointer(true));
-    assert_eq!(t.i.next_wake(), None);
+    assert_eq!(t.i.next_wake(), Some(t.now + DONE_HIDE + HOVER_HOLD));
     t.tick(DONE_HIDE * 2);
+    assert!(!hides(&t.fired()));
     t.input(IslandInput::Pointer(false));
     assert_eq!(t.i.next_wake(), Some(t.now + DONE_HIDE));
+    t.input(IslandInput::Pointer(true));
+    t.tick(DONE_HIDE + HOVER_HOLD);
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn an_answer_goes_in_its_time_after_a_card_that_hid_under_the_pointer() {
+    let mut t = T::new();
+    done(&mut t, false);
+    t.input(IslandInput::Pointer(true));
+    t.tick(DONE_HIDE + HOVER_HOLD);
+    assert!(hides(&t.fired()));
+    // Nothing says that the pointer left.
+    let line = "word ".repeat(40);
+    t.ev(UiEvent::Done {
+        task: TaskId(2),
+        line: line.clone(),
+        undo: false,
+    });
+    assert_eq!(t.i.next_wake(), Some(t.now + done_hide(&line)));
+    t.tick(done_hide(&line));
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn a_click_closes_an_answer() {
+    let mut t = T::new();
+    done(&mut t, false);
+    let out = t.input(IslandInput::ClickBody);
+    assert!(hides(&out) && !takes_focus(&out));
 }
 
 #[test]
@@ -1901,9 +2003,121 @@ fn a_task_that_waits_says_for_what_in_place_of_its_step() {
 #[test]
 fn the_tray_names_what_the_island_went_away_for() {
     let has = |game| {
-        let menu = tray_menu(Switches::default(), false, game);
+        let menu = tray_menu(Switches::default(), false, game, &[]);
         menu.into_iter().find(|i| i.id == TRAY_NOT_GAME)
     };
     assert!(has(None).is_none());
     assert_eq!(has(Some("vlc.exe")).unwrap().label, "vlc.exe isn't a game");
+}
+
+#[test]
+fn folded_cards_are_one_line_that_opens_them_and_gives_way_to_a_task_that_works() {
+    let mut t = two_tasks();
+    t.ev(UiEvent::Folded(vec![(TaskId(2), CardKind::Send)]));
+    let (title, others, _) = running(&t);
+    assert_eq!(title, "Task 1");
+    assert_eq!(others[0].note, "1 message waiting");
+    t.ev(UiEvent::Ended(TaskId(1)));
+    t.ev(UiEvent::Done {
+        task: TaskId(1),
+        line: "Done".into(),
+        undo: false,
+    });
+    t.tick(DONE_HIDE);
+    t.fired();
+    let View::Folded(open) = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    assert_eq!(open.label, "1 message waiting");
+    assert_eq!(t.i.next_wake(), None);
+    for input in [
+        IslandInput::ClickBody,
+        IslandInput::Control(open.id),
+        IslandInput::Tray(TRAY_FOLDED),
+    ] {
+        let out = t.input(input);
+        assert!(matches!(commands(&out)[..], [UiCommand::Unfold]));
+        assert!(!takes_focus(&out));
+    }
+    for (kinds, label) in [
+        (&[CardKind::Send; 2][..], "2 messages waiting"),
+        (&[CardKind::Question], "1 question waiting"),
+        (&[CardKind::Question; 2], "2 questions waiting"),
+        (
+            &[CardKind::Send, CardKind::Question],
+            "2 things waiting for you",
+        ),
+    ] {
+        let menu = tray_menu(Switches::default(), true, None, kinds);
+        assert_eq!(menu[0].label, label);
+    }
+    t.ev(UiEvent::Folded(Vec::new()));
+    assert!(matches!(t.view(), View::Progress { .. }));
+}
+
+fn mics_open(t: &mut T, picked: Option<usize>) -> Vec<Control> {
+    t.ev(UiEvent::Mics(Mics {
+        default: Some("Array".into()),
+        names: vec!["Array".into(), "Headset".into()],
+        picked,
+    }));
+    let View::Mics { rows, on, .. } = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    assert_eq!(on, picked.map_or(0, |i| i + 1));
+    rows
+}
+
+#[test]
+fn a_microphone_is_picked_over_the_text_box_and_what_was_typed_stays() {
+    let mut t = T::new();
+    t.typing();
+    t.type_text("open");
+    let View::Typing { mic, .. } = t.view() else {
+        panic!("typing");
+    };
+    let out = t.input(IslandInput::Control(mic.id));
+    assert!(matches!(commands(&out)[..], [UiCommand::ListMics]));
+    let rows = mics_open(&mut t, None);
+    assert_eq!(rows[0].label, "Windows default · Array");
+    let out = t.input(IslandInput::Control(rows[2].id));
+    assert!(matches!(&commands(&out)[..], [UiCommand::SetMic(Some(n))] if n == "Headset"));
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "open"));
+    // By its number, and back to Windows' own.
+    mics_open(&mut t, Some(1));
+    let out = t.input(IslandInput::Char {
+        c: '1',
+        repeat: false,
+    });
+    assert!(matches!(commands(&out)[..], [UiCommand::SetMic(None)]));
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text == "open"));
+}
+
+#[test]
+fn the_microphones_work_by_keyboard_and_esc_changes_nothing() {
+    let mut t = T::new();
+    t.typing();
+    let out = t.input(IslandInput::Key {
+        key: Key::Char('m'),
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+        repeat: false,
+    });
+    assert!(matches!(commands(&out)[..], [UiCommand::ListMics]));
+    mics_open(&mut t, None);
+    // Letters go nowhere, and the one in use has the ring.
+    t.type_text("x");
+    let out = t.key(Key::Escape);
+    assert!(commands(&out).is_empty());
+    assert!(matches!(t.view(), View::Typing { ref text, .. } if text.is_empty()));
+    mics_open(&mut t, None);
+    t.key(Key::Down);
+    let out = t.key(Key::Enter);
+    assert!(matches!(&commands(&out)[..], [UiCommand::SetMic(Some(n))] if n == "Array"));
+    // One that comes after the text box closed is dropped.
+    t.key(Key::Escape);
+    t.ev(UiEvent::Mics(Mics::default()));
+    assert!(!matches!(t.view(), View::Mics { .. }));
 }

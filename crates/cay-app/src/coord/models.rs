@@ -28,12 +28,13 @@ use cay_core::screen::quick::taught;
 use cay_core::skills::SkillRegistry;
 use cay_core::speech::names::english_words;
 use cay_core::speech::proto::{self, Engine, Frame, Hello, Text, Threads, Xlit};
-use cay_core::speech::{Spoken, has_devanagari, trim_window, wav};
+use cay_core::speech::{Spoken, has_devanagari, is_stuck, trim_window, wav, without_quiet};
 use cay_platform::{Crypto, LaunchSpec, PipeHandle, Platform, Secrets};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, UserText};
+use cay_skill_api::trail;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use crate::cloud::{Cloud, Refused};
@@ -1046,7 +1047,10 @@ impl Host<'_> {
     }
 
     fn submit_hear(&mut self, ask: SpeechAsk, now: Instant) {
-        let body = Arc::new(Body::Transcript(ask.spoken, wav(trim_window(&ask.samples))));
+        let body = Arc::new(Body::Transcript(
+            ask.spoken,
+            wav(trim_window(without_quiet(&ask.samples))),
+        ));
         let deadline = if self.placement(Child::Srota) == Placement::Gpu {
             HEAR_ON_GPU
         } else {
@@ -1085,7 +1089,10 @@ impl Host<'_> {
         let result = match outcome {
             GpuOutcome::Done(_) => {
                 let text = reply.map_or_else(String::new, |r| r.text.trim().to_owned());
-                if !has_devanagari(&text) {
+                trail::note("hear.srota", || text.clone());
+                if is_stuck(&text) {
+                    Decoded::Text(UserText(String::new()))
+                } else if !has_devanagari(&text) {
                     Decoded::Text(UserText(text))
                 } else if self.send_xlit(id, text) {
                     self.xlits.insert(id, now + XLIT_LIMIT);
@@ -1380,6 +1387,9 @@ impl Host<'_> {
                     text: String::new(),
                     margin: 0.0,
                 });
+                trail::note("route.model", || {
+                    format!("{} (margin {:.2})", reply.text, reply.margin)
+                });
                 match self.read(&ask, &reply, done.stop, child, attempt) {
                     Verdict::Plan(plan) => Routed::Plan(plan),
                     Verdict::NoSkill => Routed::NoSkill,
@@ -1495,6 +1505,18 @@ impl Host<'_> {
     }
 
     fn tell(&self, m: FromModels) {
+        trail::note("models", || match &m {
+            FromModels::Heard { id, result } => match result {
+                Decoded::Text(t) => format!("heard {id}: {}", t.0),
+                other => format!("heard {id}: {other:?}"),
+            },
+            FromModels::Routed { id, result } => match result {
+                Routed::Plan(_) => format!("routed {id}: a plan"),
+                other => format!("routed {id}: {other:?}"),
+            },
+            FromModels::Refused(why) => format!("the cloud refused: {why:?}"),
+            FromModels::Show(_) | FromModels::State(_) => "state".into(),
+        });
         // The coordinator gone means the app is ending.
         let _ = self.to_coord.send(m);
     }

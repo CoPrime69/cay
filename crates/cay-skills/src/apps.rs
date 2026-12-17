@@ -15,6 +15,7 @@ use cay_skill_api::skill::{
     UndoRecord, Verified,
 };
 use cay_skill_api::text::UserText;
+use cay_skill_api::trail;
 
 use crate::names;
 
@@ -39,6 +40,7 @@ impl Found {
     /// Whether this process is it running.
     pub fn runs_as(&self, p: &ProcInfo) -> bool {
         match self {
+            Found::App(app) if store_app(&app.id, &p.exe) => true,
             Found::App(InstalledApp { exe: Some(exe), .. }) => {
                 p.exe.as_os_str().eq_ignore_ascii_case(exe.as_os_str())
             }
@@ -61,6 +63,28 @@ impl Found {
             Found::Title(t) => inside(&p.exe, &t.folder),
         }
     }
+}
+
+/// Whether `exe` belongs to the Store app `id` names. "Maker.App_hash!App" runs from a folder such as
+/// "Maker.App_2.1.0.0_x64__hash", under a program name that may be anything.
+fn store_app(id: &str, exe: &Path) -> bool {
+    let Some((name, hash)) = id
+        .split_once('!')
+        .and_then(|(family, _)| family.rsplit_once('_'))
+    else {
+        return false;
+    };
+    exe.parent().is_some_and(|dir| {
+        dir.components().any(|c| {
+            let part = c.as_os_str().to_string_lossy();
+            part.split_once('_').is_some_and(|(n, rest)| {
+                n.eq_ignore_ascii_case(name)
+                    && rest
+                        .rsplit_once('_')
+                        .is_some_and(|(_, h)| h.eq_ignore_ascii_case(hash))
+            })
+        })
+    })
 }
 
 /// Whether `exe` is under `folder`, in any case.
@@ -106,6 +130,16 @@ impl Catalogue {
 }
 
 impl Catalogue {
+    /// What the name is likely a mishearing of, for a step that does no harm if it isn't. The caller has
+    /// looked for the name itself.
+    fn near(&self, name: &str) -> Vec<Found> {
+        let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let fits = |f: &&Found| names::near(f.name(), name) && !names::holds(f.name(), "uninstall");
+        let hits = all.iter().flatten().filter(fits).cloned().collect();
+        trail::note("launch.near", || format!("{name}: {hits:?}"));
+        hits
+    }
+
     /// The one thing a launch of these words opened, once any question was answered.
     pub fn opened(&self, asked: &str, p: &Platform) -> Option<Found> {
         self.fits(asked, p)?.into_iter().next()
@@ -120,7 +154,11 @@ impl Catalogue {
     fn fits(&self, asked: &str, p: &Platform) -> Option<Vec<Found>> {
         let hits = self.find(asked, p).ok()?;
         if hits.is_empty() {
-            return self.find(split_account(asked)?.0, p).ok();
+            let name = split_account(asked).map(|(name, _)| self.find(name, p));
+            return match name {
+                Some(hits) => hits.ok(),
+                None => Some(self.near(asked)),
+            };
         }
         Some(hits)
     }
@@ -254,6 +292,9 @@ impl Launch {
             } else {
                 hint = Some(rest);
             }
+        }
+        if hits.is_empty() {
+            hits = self.apps.near(&asked);
         }
         let found = match &hits[..] {
             [one] => one.clone(),
@@ -403,6 +444,7 @@ impl Skill for Launch {
         if ctx.cancel.is_cancelled() {
             return Err(SkillError::Cancelled);
         }
+        trail::note("launch", || format!("{found:?}"));
         match &found {
             Found::App(app) => ctx.platform.shell.launch_app(app)?,
             Found::Title(t) => {
@@ -437,11 +479,13 @@ impl Skill for Launch {
                 }
                 let procs = ctx.platform.processes.enumerate()?;
                 if procs.iter().any(|p| found.runs_as(p)) {
+                    trail::note("launch.seen", || name.clone());
                     return Ok(Verified::Yes);
                 }
                 thread::sleep(LOOK_EVERY);
             }
         }
+        trail::note("launch.unseen", || name.clone());
         Ok(Verified::Unknown(UserText(match found {
             Some(Found::Title(t)) => {
                 format!(
@@ -556,6 +600,36 @@ mod tests {
         assert!(opened(&w).is_empty());
         s.run(&named("uninstall foo"), &w.ctx()).unwrap();
         assert_eq!(opened(&w).len(), 1);
+    }
+
+    #[test]
+    fn a_misheard_name_opens_the_app_it_is_near() {
+        let w = world(vec![app("Google Chrome", None), app("Notepad", None)]);
+        let s = Launch::default();
+        for (said, name) in [("pincrome", "Google Chrome"), ("pannotepad", "Notepad")] {
+            s.run(&named(said), &w.ctx()).unwrap();
+            assert!(opened(&w).last().unwrap().contains(name), "{said}");
+        }
+        assert!(err(s.run(&named("pin"), &w.ctx()).unwrap_err()).contains("can't find"));
+    }
+
+    #[test]
+    fn a_store_app_is_known_by_its_package() {
+        let mut a = app("Chatty", None);
+        a.id = "1234A.ChattyDesktop_cv1g1gvanyjgm!App".into();
+        let found = Found::App(a);
+        let p = |exe: &str| ProcInfo {
+            pid: 7,
+            exe: exe.into(),
+        };
+        let dir =
+            "C:/Program Files/WindowsApps/1234A.ChattyDesktop_2.2648.101.0_x64__cv1g1gvanyjgm";
+        assert!(found.runs_as(&p(&format!("{dir}/Chatty.Root.exe"))));
+        assert!(!found.runs_as(&p(&format!(
+            "{}/Chatty.Root.exe",
+            dir.replace("Chatty", "Other")
+        ))));
+        assert!(!found.runs_as(&p("C:/Apps/Chatty.Root.exe")));
     }
 
     #[test]

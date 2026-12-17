@@ -236,6 +236,20 @@ fn field(name: &str, y: i32, focused: bool) -> Element {
 }
 
 #[test]
+fn a_planners_list_leaves_out_what_has_no_name() {
+    let raw = vec![
+        el("link", "", 0, 0, 100, 30),
+        el("link", "First video", 0, 40, 100, 30),
+        el("textbox", "", 0, 80, 100, 30),
+    ];
+    let title = PageText::new("Videos");
+    let r = ScreenRead::from_uia_wide(WindowId(1), title, raw);
+    let roles: Vec<&str> = r.list.iter().map(|e| e.role.as_str()).collect();
+    assert_eq!(roles, ["link", "textbox"]);
+    assert_eq!(r.list[0].name.as_str(), "First video");
+}
+
+#[test]
 fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
     let hint = |name: &str| {
         let r = read(vec![el("textbox", name, 0, 0, 100, 30)]);
@@ -245,6 +259,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
         "Search",
         "Search or start new chat",
         "search mail",
+        "Find a book",
         "khoj",
         "यहां खोजें",
     ] {
@@ -253,6 +268,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
     for name in [
         "Message #research-team",
         "Message Search",
+        "Message Find my keys",
         "Reply to Khoj",
         "Researchers",
         "Type a message",

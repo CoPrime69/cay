@@ -11,13 +11,16 @@ mod cues;
 mod details;
 mod donate;
 mod early;
+mod fold;
 mod front;
 mod icons;
 mod memory;
 pub mod models;
+mod questions;
 mod routines;
 mod settings;
 mod setup;
+mod small_talk;
 mod so_far;
 mod worker;
 
@@ -42,18 +45,20 @@ use cay_core::sched::{
 use cay_core::screen::Screens;
 use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
-use cay_core::speech::{Spoken, is_silent};
+use cay_core::speech::{SAMPLE_RATE, Spoken, is_silent};
 use cay_platform::{
     Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
     WindowId,
 };
-use cay_skill_api::args::Args;
+use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
+use cay_skill_api::trail;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
@@ -91,6 +96,8 @@ const ISLAND_GESTURE: Duration = Duration::from_millis(300);
 /// How long a display change waits for "keep it" before it goes back by itself, since the change may
 /// have left the user with no screen to answer on.
 const KEEP_DISPLAY: Duration = Duration::from_secs(15);
+/// How long a message waits open for "send it" before its card folds to one line (est.).
+const SEND_FOLD: Duration = Duration::from_secs(10 * 60);
 
 /// How long after a step "again", "a little more" and "undo" still mean it (est.).
 const REPEAT_WINDOW: Duration = Duration::from_secs(15);
@@ -258,17 +265,26 @@ pub struct Coord {
     undoable_at: Option<Instant>,
     /// The latest scroll, volume or brightness step as first asked for, and when it last ran.
     last_step: Option<(Plan, Instant)>,
+    /// The task that keeps a changed memory, and the one it takes the place of.
+    changing: Option<(TaskId, MemoryId)>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
     next_task: u32,
     cards: Vec<Card>,
+    /// When each open send card or question was last shown, for `SEND_FOLD`.
+    open_since: HashMap<CardId, Instant>,
+    /// Sends that waited too long to stay open. No reply reaches one until it is shown again.
+    folded: Vec<Card>,
+    /// Questions that wait for the one on show to be answered, the oldest first.
+    later: Vec<Card>,
     sounds: Sounds,
     /// The last failed step, for the tray's "Show the last error". Never written down.
     last_error: Option<(String, Details)>,
     /// The newest card that asked for the user with a sound, and when it asks once more.
     nudge: Option<(CardId, Instant)>,
-    /// When a card's number last changed: a reply begun before that may mean another card.
+    /// When a card's number last changed, or a folded card came back: a reply begun before that may
+    /// mean another card.
     numbers_changed: Option<Instant>,
     target: Option<WindowId>,
     last_island_input: Option<Instant>,
@@ -408,9 +424,13 @@ impl Coord {
             outlines_until: None,
             undoable_at: None,
             last_step: None,
+            changing: None,
             keep: None,
             next_task: 1,
             cards: Vec::new(),
+            open_since: HashMap::new(),
+            folded: Vec::new(),
+            later: Vec::new(),
             sounds: w.switches.sounds,
             last_error: None,
             nudge: None,
@@ -555,6 +575,7 @@ impl Coord {
         [
             self.sched_wake,
             cards,
+            self.next_fold(),
             self.outlines_until,
             self.chains.next_wake(),
             self.next_nudge(),
@@ -577,6 +598,7 @@ impl Coord {
         for id in expired {
             self.answer_card(id, CardAnswer::Declined, now);
         }
+        self.fold_cards(now);
         self.chain_timers(now);
         self.nudge_again(now);
         if self.input_waiting() {
@@ -606,6 +628,9 @@ impl Coord {
         };
         self.last_island_input = Some(now);
         self.judge_front(now);
+        if input == Input::HotkeyDown {
+            self.catch_up_front(now);
+        }
         self.machine_step(input, now);
     }
 
@@ -618,6 +643,17 @@ impl Coord {
         self.stop_id = None;
         self.esc_id = None;
         self.sync_esc();
+    }
+
+    /// A window that comes to the front without its event, as one seen on Chrome starting, would leave a
+    /// command to the window before it. So a press asks Windows.
+    fn catch_up_front(&mut self, now: Instant) {
+        let front = self.platform.windows.foreground();
+        let front = front.filter(|w| !self.own_windows.contains(w));
+        if let Some(w) = front.filter(|w| self.target != Some(*w)) {
+            trail::note("front", || "a window came to the front unseen".into());
+            self.on_window(WindowEvent::FocusChanged(w), now);
+        }
     }
 
     pub fn on_window(&mut self, e: WindowEvent, now: Instant) {
@@ -728,6 +764,7 @@ impl Coord {
             UiCommand::ToggleAutostart => self.toggle_autostart(),
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
+            UiCommand::ListMics => self.list_mics(),
             UiCommand::SetMic(name) => self.set_mic(name),
             UiCommand::SetSounds(sounds) => self.set_sounds(sounds),
             UiCommand::NotAGame => self.not_a_game(now),
@@ -740,6 +777,11 @@ impl Coord {
                 }
             }
             UiCommand::SetPlanner(text) => self.set_planner(text),
+            UiCommand::Remember(text, instead) => self.remember(&text, instead, now),
+            UiCommand::Forget(id) => {
+                self.memory.forget(&id);
+                self.refresh_names();
+            }
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
             UiCommand::Donate(wish) => self.on_wish(wish),
@@ -747,6 +789,7 @@ impl Coord {
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
+            UiCommand::Unfold => self.unfold_cards(now),
             UiCommand::StopTask(task) => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.declined = Some(s(strings::STOPPED, &[]));
@@ -867,6 +910,10 @@ impl Coord {
         let Some(press) = self.awaiting_audio.remove(&c.utt) else {
             return;
         };
+        trail::note("mic", || match &c.audio {
+            Some(samples) => loudness(samples),
+            None => "it could not be opened".into(),
+        });
         let early = self.take_early(&c);
         self.end_so_far();
         let mut decoded = None;
@@ -974,6 +1021,7 @@ impl Coord {
     pub fn on_task(&mut self, e: TaskEvent, now: Instant) {
         match e {
             TaskEvent::Sched(cmd) => {
+                trail::note("task", || format!("{cmd:?}"));
                 if matches!(&cmd, SchedCmd::NeedLocks { locks, .. } | SchedCmd::CardConfirmed { locks, .. } if locks.contains(&Lock::Input))
                 {
                     self.note_user_input(now);
@@ -988,6 +1036,11 @@ impl Coord {
                 checked,
                 ok,
             } => {
+                trail::note("step.time", || {
+                    let [l, w, a, c] = [looked, waited, acted, checked].map(ms);
+                    let id = &skill.0;
+                    format!("{id}: looked {l} ms, waited {w}, acted {a}, checked {c}, ok {ok}")
+                });
                 if let Some(file) = &self.timings {
                     let row = Row {
                         skill: skill.0.to_string(),
@@ -1038,6 +1091,10 @@ impl Coord {
                 verified,
                 said,
             } => {
+                trail::note("step.done", || match &verified {
+                    Verified::Unknown(why) => format!("{} (unsure: {})", said.0, why.0),
+                    _ => said.0.clone(),
+                });
                 self.step_said(task, line, said);
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.step = line + 1;
@@ -1063,6 +1120,10 @@ impl Coord {
                 line,
                 choice,
             } => {
+                trail::note("step.failed", || {
+                    let skill = skill.as_ref().map_or("", |s| &s.0);
+                    format!("{skill} line {line}, code {code:?}: {}", why.0)
+                });
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.failed = Some(Failed { line, code, skill });
                     t.why = Some(why);
@@ -1079,6 +1140,8 @@ impl Coord {
             TaskEvent::Told { task, line } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.said.push(line.0);
+                    // It looked at the window to say so, which says more than a step's own check.
+                    t.unsure = None;
                 }
             }
             TaskEvent::Commands { task, commands } => {
@@ -1100,6 +1163,7 @@ impl Coord {
     }
 
     fn tell(&self, mut e: UiEvent) {
+        trail_of(&e);
         if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &mut e
             && let Some(aside) = self.aside.take()
         {
@@ -1234,6 +1298,7 @@ impl Coord {
         }
         // Nothing else runs on this thread until the line is in, so no focus event is lost.
         let focus = std::mem::replace(&mut self.target, press.target);
+        trail::note("hear.command", || text.clone());
         if to_cards || !self.finish_begun(u.utt, &text, now) {
             self.route_line(&text, press.at, to_cards, now);
         }
@@ -1288,6 +1353,11 @@ impl Coord {
         self.platform.input.release_all();
         self.cue(Cue::Stop);
         self.cards.clear();
+        self.later.clear();
+        if !self.folded.is_empty() {
+            self.folded.clear();
+            self.say_folded();
+        }
         self.sync_card_state(now);
         self.tell(UiEvent::Stopped);
         if !dropped.is_empty() {
@@ -1333,7 +1403,12 @@ impl Coord {
                 By::Chain { id, .. } => self.chains.before(id),
                 _ => Vec::new(),
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), Known { examples, before });
+            let known = Known {
+                examples,
+                before,
+                names: self.names_in(text),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), known);
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
@@ -1365,6 +1440,7 @@ impl Coord {
     /// A typed line: the rules decide it. Its first key's time is when it started, which is what a
     /// card's arm delay is measured against.
     fn on_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
+        trail::note("typed", || text.to_owned());
         if !to_cards {
             // Enter from a text box the machine did not open, as the tray's, is ignored there, and the
             // line is routed all the same.
@@ -1414,10 +1490,7 @@ impl Coord {
 
     fn by_rules(&self, text: &str, to_cards: bool, now: Instant) -> L0Result {
         let ctx = Context {
-            list_pending: self
-                .cards
-                .iter()
-                .any(|c| matches!(c.accepts, Reply::Number(_))),
+            list_pending: self.cards.iter().any(|c| c.kind == CardKind::Question),
             repeatable: !to_cards && self.recent_step(now).is_some(),
             ..Context::default()
         };
@@ -1435,8 +1508,22 @@ impl Coord {
         if self.cards.is_empty() && self.undo_last_change(text, now) {
             return;
         }
+        if to_cards && self.answer_question(text, started, now) {
+            return;
+        }
         if to_cards && self.pick_by_words(text, now) {
             return;
+        }
+        if !to_cards
+            && self.cards.is_empty()
+            && let Some(line) = small_talk::answer(text)
+        {
+            let task = self.new_task();
+            return self.tell(UiEvent::Done {
+                task,
+                line: s(line, &[]),
+                undo: false,
+            });
         }
         if !to_cards && let Some(steps) = chain_said(text) {
             return self.start_chain(steps, now);
@@ -1446,6 +1533,14 @@ impl Coord {
             return self.submit_for(plan, self.target, by, now);
         }
         let found = self.by_rules(text, to_cards, now);
+        trail::note("route.rules", || match &found {
+            L0Result::Plan(_) => "a plan".into(),
+            other => format!("{other:?}"),
+        });
+        if !to_cards && let Some(plan) = self.bare_app(text, &found) {
+            let by = By::User(Some(text.to_owned()));
+            return self.submit_for(plan, self.target, by, now);
+        }
         if !to_cards && self.opens_nothing(&found) && self.plain_commands(text, now) {
             return;
         }
@@ -1517,6 +1612,9 @@ impl Coord {
             .cloned()
             .collect();
         match on_reply(answer, &live, at) {
+            ReplyEffect::Confirm(id) if self.is_planners(id) => {
+                self.say_to_question(id, s(strings::CARD_YES_BUTTON, &[]));
+            }
             ReplyEffect::Confirm(id) => self.answer_card(id, CardAnswer::Confirmed, now),
             ReplyEffect::Cancel(id) => self.answer_card(id, CardAnswer::Declined, now),
             ReplyEffect::CancelAll => {
@@ -1545,6 +1643,7 @@ impl Coord {
                 self.tell(UiEvent::Note(s(strings::NO_CARD, &[("n", &n.to_string())])));
             }
             ReplyEffect::NotAReply => self.say_models_unavailable(),
+            ReplyEffect::Pick(id, n) if self.is_planners(id) => self.pick_for_planner(id, n),
             ReplyEffect::Pick(id, n) => self.picked(id, n, now),
             ReplyEffect::Ignore => {}
         }
@@ -1588,7 +1687,15 @@ impl Coord {
     }
 
     fn show_card(&mut self, card: Card, now: Instant) {
+        if self.question_before(&card) {
+            return self.later.push(card);
+        }
         let (id, new) = (card.id, !self.has_card(card.id));
+        let folded = self.folded.len();
+        self.folded.retain(|c| c.id != id);
+        if card.accepts == Reply::SendIt || card.kind == CardKind::Question {
+            self.open_since.insert(id, now);
+        }
         self.judge_front(now);
         match self.cards.iter_mut().find(|c| c.id == card.id) {
             Some(c) => *c = card.clone(),
@@ -1598,6 +1705,9 @@ impl Coord {
             self.number_cards(now);
         } else {
             self.tell(UiEvent::Card(Box::new(card.clone())));
+        }
+        if self.folded.len() != folded {
+            self.say_folded();
         }
         self.find_icon(&card);
         self.sync_card_state(now);
@@ -1624,13 +1734,16 @@ impl Coord {
 
     fn sync_card_state(&mut self, now: Instant) {
         let any = !self.cards.is_empty();
-        let question = self
-            .cards
-            .iter()
-            .any(|c| matches!(c.accepts, Reply::Number(_)));
+        let question = self.cards.iter().any(|c| c.kind == CardKind::Question);
         self.to_models(ToModels::Cards { pending: any });
         self.machine_step(Input::CardPending(any), now);
         self.machine_step(Input::QuestionOpen(question), now);
+        if !question && !self.later.is_empty() {
+            // What was said before it showed was not for it.
+            self.numbers_changed = Some(now);
+            let card = self.later.remove(0);
+            self.show_card(card, now);
+        }
     }
 
     fn new_task(&mut self) -> TaskId {
@@ -1669,6 +1782,10 @@ impl Coord {
             self.say(line.clone());
             return self.ended(by, Stand::Failed(line), now);
         }
+        trail::note("plan", || {
+            let lines: Vec<String> = plan.lines.iter().map(told).collect();
+            format!("{:?}: {}", plan.source, lines.join("; "))
+        });
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -1902,6 +2019,11 @@ impl Coord {
             self.tell(UiEvent::CardGone(card.id));
             self.sync_card_state(now);
         }
+        self.later.retain(|c| c.task != task);
+        if self.folded.iter().any(|c| c.task == task) {
+            self.folded.retain(|c| c.task != task);
+            self.say_folded();
+        }
         match state {
             TaskState::Done => {
                 if !t.commands.is_empty() {
@@ -1909,8 +2031,9 @@ impl Coord {
                     return self.run_planned(t.commands, t.by, now);
                 }
                 let verified = t.would.is_empty() && t.unsure.is_none();
-                let undo = std::mem::take(&mut t.undo);
+                let mut undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
+                self.take_place(task, &mut undo);
                 let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
                 let line = if t.would.is_empty() {
                     t.said.extend(t.unsure.take().map(|u| u.0));
@@ -1918,7 +2041,7 @@ impl Coord {
                         t.said.push(s(strings::DONE_GENERIC, &[]));
                     }
                     t.said.extend(learned);
-                    t.said.join(". ")
+                    sentences(&t.said)
                 } else {
                     s(strings::PREVIEWED, &[("steps", &t.would.join("; "))])
                 };
@@ -2077,6 +2200,19 @@ fn goal(text: &str) -> Plan {
     }
 }
 
+/// What each step said, as sentences of one line.
+fn sentences(said: &[String]) -> String {
+    let mut out = String::new();
+    for line in said.iter().map(|l| l.trim()) {
+        if !out.is_empty() {
+            let ended = out.ends_with(['.', '!', '?', '…', '।']);
+            out.push_str(if ended { " " } else { ". " });
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn transcript(text: &str) -> Transcript {
     Transcript {
         words: text
@@ -2096,3 +2232,48 @@ fn transcript(text: &str) -> Transcript {
 mod chain_tests;
 #[cfg(test)]
 mod tests;
+
+/// What the island is told, for the debug log.
+fn trail_of(e: &UiEvent) {
+    trail::note("island", || {
+        let said = match e {
+            UiEvent::Thinking { transcript } => transcript.clone(),
+            UiEvent::Card(c) => c.title.0.clone(),
+            UiEvent::Note(line) | UiEvent::Done { line, .. } | UiEvent::Error { line } => {
+                line.clone()
+            }
+            UiEvent::Progress { title, steps, .. } => format!("{title}: {}", steps.join(", ")),
+            UiEvent::Waiting { why, .. } => why.unwrap_or("nothing").to_owned(),
+            UiEvent::Details(d) => d.code.clone(),
+            _ => String::new(),
+        };
+        format!("{e:?} {said}")
+    });
+}
+
+/// A step and what it was given, for the debug log.
+fn told(line: &PlanLine) -> String {
+    let args = line.args.0.iter().map(|(name, arg)| {
+        let value = match arg.value() {
+            ArgValue::Text(t) | ArgValue::Alias(_, t) => format!("{t:?}"),
+            other => format!("{other:?}"),
+        };
+        format!("{name} = {value}")
+    });
+    format!("{}({})", line.skill.0, args.collect::<Vec<_>>().join(", "))
+}
+
+/// How loud each tenth of a second was, and when sound began, for the debug log.
+fn loudness(samples: &[i16]) -> String {
+    let rms = |c: &[i16]| {
+        let sum: f64 = c.iter().map(|&s| f64::from(s).powi(2)).sum();
+        (sum / c.len() as f64).sqrt() as u32
+    };
+    let levels: Vec<u32> = samples.chunks(SAMPLE_RATE / 10).map(rms).collect();
+    let first = samples.iter().position(|s| s.unsigned_abs() > 2);
+    format!(
+        "{} ms, first sound at {:?} ms, level each 100 ms {levels:?}",
+        samples.len() * 1000 / SAMPLE_RATE,
+        first.map(|at| at * 1000 / SAMPLE_RATE),
+    )
+}

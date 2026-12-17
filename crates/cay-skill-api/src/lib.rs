@@ -3,6 +3,7 @@
 pub mod args;
 pub mod card;
 pub mod class;
+pub mod files;
 pub mod ids;
 pub mod lock;
 pub mod manifest;
@@ -12,4 +13,5 @@ pub mod plan;
 pub mod predicates;
 pub mod skill;
 pub mod text;
+pub mod trail;
 pub mod web;

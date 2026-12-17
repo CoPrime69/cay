@@ -102,7 +102,8 @@ impl Coord {
         let Some((_, stand)) = self.agent_tasks.stands.iter().find(|(n, _)| *n == id) else {
             return Answer::No("I don't know that task.");
         };
-        let asks = self.cards.iter().any(|c| {
+        let waiting = self.cards.iter().chain(&self.folded).chain(&self.later);
+        let asks = waiting.into_iter().any(|c| {
             self.tasks
                 .get(&c.task)
                 .is_some_and(|t| matches!(t.by, By::Agent(n) if n == id))
@@ -156,7 +157,7 @@ impl Coord {
         Answer::Seen {
             front,
             programs: programs.into_iter().collect(),
-            card_waiting: !self.cards.is_empty(),
+            card_waiting: !(self.cards.is_empty() && self.folded.is_empty()),
             preview: self.preview.load(Ordering::SeqCst),
         }
     }

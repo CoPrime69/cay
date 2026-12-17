@@ -5,9 +5,11 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cay_platform::{KnownFolder, STAGING_SUFFIX};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
+use cay_skill_api::files::{Described, describe};
 use cay_skill_api::skill::{Ctx, SkillError};
 
 use crate::fs::fail;
@@ -481,7 +483,7 @@ fn all_of(text: &str, folder: Option<&Path>) -> Option<Result<Vec<PathBuf>, Skil
         return Some(Err(fail("Say which folder they are in.".into())));
     };
     let Ok(entries) = fs::read_dir(folder) else {
-        return Some(Err(fail(format!("I can't open {}.", folder.display()))));
+        return Some(Err(cant_open(folder)));
     };
     let mut found: Vec<PathBuf> = entries
         .flatten()
@@ -548,6 +550,11 @@ pub(crate) fn things(
         return all.and_then(|found| some(text, found));
     }
     let found = matches(text, within, ctx)?;
+    if found.is_empty()
+        && let Some(d) = describe(text)
+    {
+        return described(text, &d, within, ctx);
+    }
     let names = names(text);
     let bulk = with_place(text)
         .iter()
@@ -567,6 +574,112 @@ pub(crate) fn things(
         }
     }
     Ok(out)
+}
+
+const DAY: i64 = 24 * 3600;
+
+/// How far this PC's clock is ahead of UTC, in seconds.
+fn ahead(ctx: &Ctx) -> i64 {
+    let day = i64::from(ctx.platform.shell.time_of_day()) - seconds(SystemTime::now());
+    // To a quarter of an hour, between 12 hours behind and 14 ahead, as every zone is.
+    let ahead = (day + 450).div_euclid(900) * 900;
+    (ahead + DAY / 2 - 900).rem_euclid(DAY) - DAY / 2 + 900
+}
+
+fn seconds(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// What a description fits, straight in the folder it names or, without one, where new files land. By
+/// when each came to that folder.
+fn described(
+    text: &str,
+    d: &Described,
+    within: Option<&Path>,
+    ctx: &Ctx,
+) -> Result<Vec<PathBuf>, SkillError> {
+    let shell = &ctx.platform.shell;
+    let dirs: Vec<PathBuf> = if let Some(place) = &d.place {
+        vec![folder(place, within, ctx)?]
+    } else if let Some(w) = within {
+        vec![w.to_path_buf()]
+    } else {
+        let all = [
+            KnownFolder::Downloads,
+            KnownFolder::Desktop,
+            KnownFolder::Documents,
+        ];
+        let n = if d.downloaded { 1 } else { all.len() };
+        all[..n]
+            .iter()
+            .filter_map(|k| shell.known_folder(*k).ok())
+            .collect()
+    };
+    let ahead = ahead(ctx);
+    let day = |t: SystemTime| (seconds(t) + ahead).div_euclid(DAY);
+    let days = match d.when {
+        Some(w) => Some(
+            w.days(day(SystemTime::now()))
+                .ok_or_else(|| fail("There is no such date.".into()))?,
+        ),
+        None => None,
+    };
+    let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for dir in &dirs {
+        let entries = fs::read_dir(dir).map_err(|_| cant_open(dir))?;
+        for e in entries.flatten() {
+            let (Ok(kind), Ok(meta)) = (e.file_type(), e.metadata()) else {
+                continue;
+            };
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let ext = Path::new(&name).extension().map(|x| x.to_string_lossy());
+            let typed =
+                d.types.is_empty() || !kind.is_dir() && ext.is_some_and(|x| d.types.contains(&&*x));
+            let held = key(&name);
+            let Ok(came) = meta.created().or_else(|_| meta.modified()) else {
+                continue;
+            };
+            if typed
+                && !kind.is_symlink()
+                && name != "desktop.ini"
+                && !name.ends_with(STAGING_SUFFIX)
+                && d.folders.is_none_or(|f| f == kind.is_dir())
+                && d.name.iter().all(|w| held.contains(&key(w)))
+                && days.as_ref().is_none_or(|r| r.contains(&day(came)))
+            {
+                found.push((came, e.path()));
+            }
+        }
+    }
+    found.sort();
+    if !d.oldest {
+        found.reverse();
+    }
+    let found: Vec<PathBuf> = found.into_iter().map(|(_, p)| p).collect();
+    let name = trimmed(text);
+    let at: Vec<String> = dirs.iter().map(|p| p.display().to_string()).collect();
+    let at = at.join(", ");
+    match (d.nth, &found[..]) {
+        (_, []) => Err(fail(format!(
+            "I looked in {at} and nothing fits \"{name}\"."
+        ))),
+        (Some(n), _) => match n.checked_sub(1).and_then(|i| found.get(i)) {
+            Some(p) => Ok(vec![p.clone()]),
+            None => Err(fail(format!("Only {} like that are in {at}.", found.len()))),
+        },
+        (None, [_]) => Ok(found),
+        (None, _) if d.all => Ok(found),
+        (None, many) => Err(fail(format!(
+            "{} fit \"{name}\", the newest first: {}. Say \"the latest\" or part of its name.",
+            many.len(),
+            listed(many)
+        ))),
+    }
+}
+
+fn cant_open(dir: &Path) -> SkillError {
+    fail(format!("I can't open {}.", dir.display()))
 }
 
 fn some(text: &str, found: Vec<PathBuf>) -> Result<Vec<PathBuf>, SkillError> {

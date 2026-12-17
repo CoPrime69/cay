@@ -130,7 +130,7 @@ fn a_checker_that_fails_does_not_hold_up_the_end() {
 
 #[test]
 fn a_site_named_before_any_screen_opens_in_the_browser() {
-    let planner = Scripted::new(&["open \"github.com\" as \"college\"", "ask \"which?\""]);
+    let planner = Scripted::new(&["open \"github.com\" as \"college\"", "ask \"stuck\""]);
     let (r, _, f) = run("check my college code", links(&["A"]), &planner, &planner);
     // No such profile here, so nothing opens and the step says so.
     assert_eq!(r.asked.len(), 1, "{r:?}");
@@ -142,16 +142,16 @@ fn a_site_named_before_any_screen_opens_in_the_browser() {
         "{next}"
     );
 
-    let planner = Scripted::new(&["open \"github.com\"", "ask \"which?\""]);
+    let planner = Scripted::new(&["open \"github.com\"", "ask \"stuck\""]);
     let (r, _, f) = run("check my code", links(&["A"]), &planner, &planner);
-    assert_eq!(r.asked, ["which?"], "{r:?}");
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
     assert_eq!(r.did, ["Opened github.com"]);
     assert!(opened(&f)[0].contains("https://github.com"));
 }
 
 #[test]
 fn an_address_the_user_never_said_is_not_searched_for() {
-    let planner = Scripted::new(&["search \"me@example.test bill\"", "ask \"which?\""]);
+    let planner = Scripted::new(&["search \"me@example.test bill\"", "ask \"stuck\""]);
     let (_, _, f) = run("find my bill", links(&["A"]), &planner, &planner);
     assert!(opened(&f).is_empty());
 }
@@ -160,7 +160,7 @@ fn an_address_the_user_never_said_is_not_searched_for() {
 fn commands_are_handed_back_before_a_screen_is_shown_and_never_after() {
     let commands = [
         "do \"volume 30\"\ndo \"mail me@example.test\"",
-        "ask \"which?\"",
+        "ask \"stuck\"",
     ];
     let goal = goal("make it quieter");
     let go = |mind: &Scripted| {
@@ -233,20 +233,6 @@ fn what_the_goal_names_can_open_later() {
 }
 
 #[test]
-fn a_button_waits_for_yes() {
-    let mut app = links(&[]);
-    app.extra = vec![element(K_EXTRA, "button", "Options", (20, 100, 80, 20))];
-    app.invokable = vec![K_EXTRA];
-    let look = Scripted::new(&["here", "ask \"what?\""]);
-    run("x", links(&["Options"]), &look, &look);
-    let n = number(&look.asked()[1], "Options");
-    let planner = Scripted::new(&["here", &format!("click {n}")]);
-    let (r, s, _) = run("tidy up", app, &planner, &planner);
-    assert_eq!(r.titles.len(), 1, "{r:?}");
-    s.with(|a| assert!(a.invoked.is_empty(), "the card was declined"));
-}
-
-#[test]
 fn a_screen_with_a_password_box_is_never_sent() {
     let mut app = links(&["Bills"]);
     let mut secret = element(K_EXTRA + 5, "textbox", "Password", (20, 400, 100, 20));
@@ -311,13 +297,13 @@ fn typed_text_is_the_users_only_when_they_said_it() {
 
 #[test]
 fn an_app_the_user_never_named_is_not_looked_for_on_the_web() {
-    let planner = Scripted::new(&["open \"Paint\"", "ask \"which?\""]);
+    let planner = Scripted::new(&["open \"Paint\"", "ask \"stuck\""]);
     let (r, _, f) = run("make painter dark", links(&["A"]), &planner, &planner);
-    assert_eq!(r.asked, ["which?"], "{r:?}");
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
     assert!(opened(&f).is_empty());
     assert!(planner.asked()[1].contains("Could not open Paint: no app has that name"));
 
-    let planner = Scripted::new(&["open \"painter\"", "ask \"which?\""]);
+    let planner = Scripted::new(&["open \"painter\"", "ask \"stuck\""]);
     let (r, ..) = run("open painter", links(&["A"]), &planner, &planner);
     assert!(
         r.did[0].starts_with("No app is called painter"),
@@ -474,14 +460,7 @@ fn what_the_last_windows_said_stays_known() {
         ids: vec![ElemId(ShortId(3))],
         text: text.into(),
     };
-    let mind = Scripted::new(&[
-        "wait",
-        "wait",
-        "wait",
-        "wait",
-        "click 3",
-        "ask \"what now?\"",
-    ]);
+    let mind = Scripted::new(&["wait", "wait", "wait", "wait", "click 3", "ask \"stuck\""]);
     let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
     let wait = |c: Choice| matches!(c, Choice::Act(Action::Wait));
     assert!(wait(p.choose(&seen("Shop", "It costs 31"))));
@@ -499,26 +478,46 @@ fn what_the_last_windows_said_stays_known() {
     // Cay would refuse this press and end the goal, so the planner hears of it first.
     assert!(matches!(p.choose(&seen("Note", "Empty")), Choice::Ask(_)));
     assert!(mind.asked()[5].contains("never presses"));
+    // Two sites of a few pages each still fit, and no more than six windows are kept.
+    for title in ["Trains", "Times", "Chat"] {
+        p.look(&seen(title, "Words"));
+    }
+    let now = |p: &Planner| p.context(&seen("Chat", "Words"));
+    assert!(now(&p).contains("the window Shop said"));
+    p.look(&seen("Other", "Words"));
+    p.look(&seen("Last", "Words"));
+    assert!(!now(&p).contains("the window Shop said"));
 }
 
 #[test]
-fn a_message_with_a_full_stop_the_user_never_said_gets_its_card() {
+fn a_message_with_a_full_stop_the_user_never_said_asks_only_before_it_goes() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     let goal = "tell them that I will be late";
     run(goal, App::default(), &look, &look);
     let n = number(&look.asked()[1], "Type a message");
     let typed = format!("type {n} \"I will be late.\"");
-    let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
-    let (r, ..) = run(goal, App::default(), &planner, &planner);
+    let planner = Scripted::new(&["here", &format!("{typed}\nenter")]);
+    let (r, s, _) = run(goal, App::default(), &planner, &planner);
     let refused = r.asked.iter().any(|a| a.contains("from pages"));
-    assert!(!refused && !r.titles.is_empty(), "{r:?}");
+    assert!(!refused, "{r:?}");
+    assert_eq!(r.replies, [cay_skill_api::card::Reply::SendIt]);
+    assert_eq!(r.bodies, ["I will be late."]);
+    s.with(|a| assert!(a.messages.is_empty()));
 }
 
 #[test]
-fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
-    for (text, cards) in [("blue shoes", 0), ("shoes, blue", 0), ("42 rupees", 1)] {
+fn typing_shows_no_card_whoever_the_words_are_from() {
+    for (text, cards, name) in [
+        ("blue shoes", 0, "Search"),
+        ("shoes, blue", 0, "Search"),
+        ("42 rupees", 0, "Search"),
+        ("blue shoes", 0, "Town"),
+        ("42 rupees", 0, "Town"),
+        ("blue shoes", 0, "Reply to Nadia"),
+        ("42 rupees", 0, "Reply to Nadia"),
+    ] {
         let app = || {
-            let mut search = element(K_EXTRA, "textbox", "Search", (20, 100, 200, 30));
+            let mut search = element(K_EXTRA, "textbox", name, (20, 100, 200, 30));
             search.focused = true;
             App {
                 extra: vec![search],
@@ -527,12 +526,98 @@ fn only_the_users_own_words_go_in_a_search_box_without_a_card() {
         };
         let look = Scripted::new(&["here", "ask \"what?\""]);
         run("look for blue shoes", app(), &look, &look);
-        let n = number(&look.asked()[1], "Search");
+        let n = number(&look.asked()[1], name);
         let typed = format!("type {n} \"{text}\"");
         let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
         let (r, ..) = run("look for blue shoes", app(), &planner, &planner);
-        assert_eq!(r.titles.len(), cards, "{text}: {:?}", r.titles);
+        assert_eq!(r.titles.len(), cards, "{text} in {name}: {:?}", r.titles);
+        assert!(
+            !r.replies.contains(&cay_skill_api::card::Reply::SendIt),
+            "{text} in {name}"
+        );
     }
+}
+
+#[test]
+fn a_new_search_replaces_the_old_one_and_a_draft_stays() {
+    for (name, want) in [
+        ("Search", "blue shoes"),
+        ("Type a message", "red blue shoes"),
+    ] {
+        let app = || App {
+            compose_name: name.into(),
+            compose: "red ".into(),
+            ..App::default()
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("look for blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let typed = format!("type {n} \"blue shoes\"");
+        let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
+        let (_, s, _) = run("look for blue shoes", app(), &planner, &planner);
+        s.with(|a| assert_eq!(a.compose, want));
+    }
+}
+
+#[test]
+fn a_search_box_that_loses_its_name_when_filled_still_searches() {
+    let app = || App {
+        compose_name: "Search or start a new chat".into(),
+        name_is_hint: true,
+        ..App::default()
+    };
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("open the chat with Asha", app(), &look, &look);
+    let n = number(&look.asked()[1], "Search or start a new chat");
+    let steps = [
+        "here",
+        &format!("type {n} \"Asha\""),
+        "scroll down",
+        "enter",
+        "ask \"what?\"",
+    ];
+    let planner = Scripted::new(&steps);
+    let (r, s, _) = run("open the chat with Asha", app(), &planner, &planner);
+    assert!(r.titles.is_empty(), "no card for a search: {r:?}");
+    s.with(|a| assert_eq!(a.enters.len(), 1));
+    let shown = &planner.asked()[2];
+    assert!(
+        shown.contains("new chat\" @focused @search = \"Asha\""),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_plain_button_is_pressed_and_one_that_agrees_waits() {
+    for (name, cards) in [("Collaboration channels", 0), ("Accept all", 1)] {
+        let app = || {
+            let mut app = links(&["x"]);
+            app.extra[0].role = "button".into();
+            app.extra[0].name = name.into();
+            app
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("show the channels", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let planner = Scripted::new(&["here", &format!("click {n}"), "ask \"what?\""]);
+        let (r, s, _) = run("show the channels", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), cards, "{name}");
+        s.with(|a| assert_eq!(a.invoked.len(), 1 - cards, "{name}"));
+    }
+}
+
+#[test]
+fn a_thing_that_went_away_is_told_to_the_planner_which_picks_again() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("open the bills", links(&["Bills"]), &look, &look);
+    let n = number(&look.asked()[1], "Bills");
+    let mut app = links(&["Bills"]);
+    app.extra[0].enabled = false;
+    let click = format!("click {n}");
+    let planner = Scripted::new(&["here", &click, "ask \"what now?\""]);
+    let (r, ..) = run("open the bills", app, &planner, &planner);
+    assert_eq!(r.asked, ["what now?"]);
+    assert!(planner.asked()[2].contains("This did not work: Clicking Bills"));
 }
 
 #[test]
@@ -564,6 +649,16 @@ fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
         app.invokable = vec![K_EXTRA];
         app
     };
+    // The player's own button would wait for a "yes", so the planner is sent to the command for it.
+    let planner = Scripted::new(&["here", "click 2", "ask \"stuck\""]);
+    let (_, s, _) = run("play this video full screen", player(), &planner, &planner);
+    s.with(|a| assert!(a.invoked.is_empty()));
+    let sent = planner
+        .asked()
+        .iter()
+        .any(|a| a.contains("instead of clicking"));
+    assert!(sent, "{:?}", planner.asked());
+
     let planner = Scripted::new(&[
         "here",
         "fullscreen on",
@@ -580,7 +675,7 @@ fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
     s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
     assert!(planner.asked()[2].contains("1. Made it full screen"));
 
-    let planner = Scripted::new(&["here", "fullscreen on", "ask \"what now?\""]);
+    let planner = Scripted::new(&["here", "fullscreen on", "ask \"stuck\""]);
     let (_, s, _) = run("play this video", player(), &planner, &planner);
     s.with(|a| assert!(a.invoked.is_empty()));
     assert!(planner.asked()[2].contains("does not ask for full screen"));
@@ -633,6 +728,24 @@ fn a_video_made_full_screen_is_not_made_so_again() {
 }
 
 #[test]
+fn a_name_the_user_gave_is_told_and_counts_as_their_words() {
+    let planner = Scripted::new(&["ask \"stuck\""]);
+    let names = [("mummy".to_owned(), "Mata Z on WhatsApp".to_owned())];
+    let plan = goal("tell mummy that I ate");
+    let cancel = CancelToken::default();
+    let bare = Planner::new(&planner, &planner, &plan.transcript, cancel.clone());
+    assert!(!bare.user_named("Mata Z"));
+    let mut p = Planner::new(&planner, &planner, &plan.transcript, cancel).knowing(&names);
+    assert!(p.user_named("Mata Z") && !p.user_named("Someone Else"));
+    p.opening();
+    let asked = &planner.asked()[0];
+    assert!(
+        asked.contains("In the goal, \"mummy\" means Mata Z on WhatsApp."),
+        "{asked}"
+    );
+}
+
+#[test]
 fn a_goal_without_full_screen_may_not_use_the_players_skill() {
     let holds = |text: &str| {
         let p = crate::exec::TaskProvenance::for_goal(&goal(text));
@@ -646,11 +759,83 @@ fn a_goal_without_full_screen_may_not_use_the_players_skill() {
 fn a_step_names_the_whole_address_and_the_profile() {
     let long = "console.somewhere.example/billing/reports/all";
     let open = format!("open \"{long}\" as \"office\"");
-    let planner = Scripted::new(&[&open, "ask \"what now?\""]);
+    let planner = Scripted::new(&[&open, "ask \"stuck\""]);
     let goal = format!("in my office profile open {long}");
     run(&goal, links(&[]), &planner, &planner);
     let asked = planner.asked();
     // There is no such profile here. The note of an open that worked is cut the same way.
     let want = format!("{long} in the office profile: I can't find any");
     assert!(asked[1].contains(&want), "{}", asked[1]);
+}
+
+/// The same as `run`, with what the user says to each question.
+fn run_answering(text: &str, says: &[&'static str], planner: &Scripted) -> Ran {
+    let plan = goal(text);
+    let setup = Setup {
+        says: says.to_vec(),
+        ..Setup::new(links(&["Bills"]))
+    };
+    let checker = Scripted::default();
+    let (r, ..) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(planner, &checker, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    r
+}
+
+#[test]
+fn a_question_waits_for_its_answer_and_the_goal_goes_on() {
+    let ask = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
+    let planner = Scripted::new(&["here", ask, "done \"Found Rahul Verma.\""]);
+    let r = run_answering("find rahul", &["the second one"], &planner);
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert_eq!(r.asked, ["Which Rahul?"]);
+    assert_eq!(r.replies, [], "no other card");
+    assert_eq!(r.told, ["Found Rahul Verma."]);
+    let next = &planner.asked()[2];
+    assert!(
+        next.contains("Asked the user: Which Rahul? Their answer: the second one"),
+        "{next}"
+    );
+}
+
+#[test]
+fn an_answer_counts_as_the_users_own_words() {
+    let planner = Scripted::new(&[
+        "here",
+        "open \"github.com\"",
+        "ask \"Which site?\"",
+        "open \"github.com\"",
+        "done \"ok\"",
+    ]);
+    let r = run_answering("show me the code", &["github.com please"], &planner);
+    assert_eq!(r.told, ["ok"], "{r:?}");
+    let asked = planner.asked();
+    assert!(asked[2].contains("You may only open"), "{}", asked[2]);
+    assert!(asked[4].contains("Opened github.com"), "{}", asked[4]);
+}
+
+#[test]
+fn a_question_the_user_cancels_ends_the_goal() {
+    let planner = Scripted::new(&["here", "ask \"Which one?\""]);
+    let r = run_answering("find rahul", &[], &planner);
+    assert_eq!(r.state, Some(TaskState::Stopped), "{r:?}");
+    assert_eq!(planner.asked().len(), 2);
+}
+
+#[test]
+fn a_third_question_in_a_row_ends_it() {
+    let ask = "ask \"Which one?\"";
+    let planner = Scripted::new(&["here", ask, ask, ask]);
+    let r = run_answering("find rahul", &["him", "you know", "him"], &planner);
+    let ends = ["Which one?", "Which one?", "I'll leave this one with you."];
+    assert_eq!(r.asked, ends, "{r:?}");
+}
+
+#[test]
+fn one_that_only_says_why_it_stopped_asks_nothing() {
+    let planner = Scripted::new(&["here", "ask \"There is no Rahul here.\""]);
+    let r = run_answering("find rahul", &["ok"], &planner);
+    assert_eq!(r.asked, ["There is no Rahul here."]);
+    assert_eq!(planner.asked().len(), 2);
 }

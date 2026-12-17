@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
-use cay_skill_api::plan::{Plan, PlanLine};
+use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
-use cay_skill_api::web;
+use cay_skill_api::{trail, web};
 
 use super::TaskProvenance;
 use super::composite::Step;
@@ -28,6 +28,7 @@ use crate::screen::{SCREEN_LIST, Screens};
 const STEP_SKILL: &str = "t16.step";
 /// The skill that presses a player's own button.
 pub(super) const MEDIA: &str = "page.media";
+pub(super) const KEYS: &str = "app.keys";
 /// Steps in a row that may change nothing before the loop asks.
 const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
@@ -40,8 +41,10 @@ const MAX_TEXT: usize = 6000;
 /// How much of an address with its profile, or of why a step failed, the planner is told: cut short, it
 /// can't tell which profile a page is in.
 const NOTE_CHARS: usize = 200;
-/// How many of a planner's steps may fail before its goal ends.
-const MISSES: u32 = 2;
+/// How many questions a planner may ask with no step between them.
+const ROUNDS: u32 = 2;
+/// How many of a planner's steps may fail in a row before its goal ends.
+const MISSES: u32 = 3;
 
 /// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
 /// what came from the screen has had control characters and the grammar's symbols taken out.
@@ -82,6 +85,8 @@ pub enum Action {
     Open(PlanLine, UserText),
     /// Fills the screen with the player in the window, or leaves that, with the skill for it.
     FullScreen(bool),
+    /// The browser's page before this one.
+    Back,
     /// Gives the screen a moment.
     Wait,
 }
@@ -95,8 +100,13 @@ pub enum Choice {
     Finished(UserText),
     /// The goal is these commands, for Cay to run in order. Only ever an opening.
     Hand(Vec<UserText>),
-    /// It isn't sure, and says why.
+    /// It can't go on, and says why.
     Ask(UserText),
+    /// Only the user can say. With answers to pick from, the likeliest first; their own words do too.
+    Question {
+        question: UserText,
+        options: Vec<UserText>,
+    },
 }
 
 /// Picks the next step. The router path fills this with the model; tests script it. It runs with no
@@ -108,6 +118,12 @@ pub trait StepChooser {
     fn opening(&mut self) -> Option<Choice> {
         None
     }
+
+    /// What the user said to its question.
+    fn answered(&mut self, _answer: &UserText) {}
+
+    /// The step it chose last did not happen.
+    fn missed(&mut self) {}
 
     /// Whether it can use a longer list, with numbers for ids, and the window's text.
     fn wide(&self) -> bool {
@@ -145,7 +161,7 @@ impl Executor<'_> {
         let mut steps = 0;
         let mut still = 0;
         let mut looked_again = false;
-        // How many opens, and other steps of Cay's own skills, did nothing.
+        // How many steps did nothing since one last did.
         let mut missed = 0;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
@@ -154,7 +170,9 @@ impl Executor<'_> {
                 .elapsed()
                 .saturating_sub(self.waited.get() - waited_before)
         };
-        let far_enough = || End::Asked(UserText("I got this far. Keep going?".into()));
+        let far_enough = || End::Asked(UserText("I got this far, then stopped.".into()));
+        // How many questions in a row, with no step between them.
+        let mut rounds = 0;
         // An "open" moves the task to the window that comes up.
         let mut target = run.target;
         let wide = chooser.wide();
@@ -192,6 +210,7 @@ impl Executor<'_> {
                         Err(stop) => break end_of(stop),
                     }
                     steps += 1;
+                    rounds = 0;
                     still = 0;
                     screens.moved(run.id, wide);
                     let name = clean_to(&name.0, NOTE_CHARS);
@@ -205,6 +224,28 @@ impl Executor<'_> {
                     continue;
                 }
                 Some(Choice::Ask(why)) => break End::Asked(why),
+                Some(Choice::Question { question, options }) => {
+                    if rounds == ROUNDS {
+                        break End::Asked(UserText("I'll leave this one with you.".into()));
+                    }
+                    rounds += 1;
+                    let answer = match self.ask_user(run, &question, &options) {
+                        Ok(Some(answer)) => answer,
+                        Ok(None) | Err(_) => break End::Quiet,
+                    };
+                    prov.answered(&answer);
+                    chooser.answered(&answer);
+                    steps += 1;
+                    did.push(UserText(format!(
+                        "Asked the user: {} Their answer: {}",
+                        clean_to(&question.0, NOTE_CHARS),
+                        clean_to(&answer.0, NOTE_CHARS)
+                    )));
+                    // They may have used the window meanwhile.
+                    screens.moved(run.id, wide);
+                    still = 0;
+                    continue;
+                }
                 Some(Choice::Hand(commands)) => {
                     self.send(TaskEvent::Commands {
                         task: run.id,
@@ -218,6 +259,7 @@ impl Executor<'_> {
             if over_limit(steps, spent()) {
                 break far_enough();
             }
+            let looked = Instant::now();
             let read = match screens.seen(&ctx) {
                 Ok(r) => r,
                 Err(e) => break end_of(e.into()),
@@ -250,6 +292,11 @@ impl Executor<'_> {
                     String::new()
                 },
             };
+            trail::note("screen.look", || {
+                let (things, text) = (seen.ids.len(), seen.text.len());
+                let ms = looked.elapsed().as_millis();
+                format!("{ms} ms: {things} things, {text} bytes of text, unchanged {still}")
+            });
             let action = match chooser.choose(&seen) {
                 Choice::Done | Choice::Hand(_) => break End::Done,
                 Choice::Finished(line) => {
@@ -259,8 +306,8 @@ impl Executor<'_> {
                 Choice::Ask(why) => break End::Asked(why),
                 // A chooser that used up the time does not get to act on what it read back then.
                 Choice::Act(_) if over_limit(steps, spent()) => break far_enough(),
-                Choice::Act(open @ Action::Open(..)) => {
-                    opening = Some(Choice::Act(open));
+                next @ (Choice::Act(Action::Open(..)) | Choice::Question { .. }) => {
+                    opening = Some(next);
                     continue;
                 }
                 Choice::Act(Action::Wait) => {
@@ -298,21 +345,33 @@ impl Executor<'_> {
                 // It did nothing, so the next look would see the same screen and choose the same step.
                 Ok(_) if self.previewing() => break End::Done,
                 Ok(_) => {}
-                // It pressed nothing, and the planner may see another way.
-                Err(Stop::Failed(why, _)) if own && missed < MISSES => {
+                // The page moved on under it, or something was in the way: the planner looks again and may
+                // see another way. Never after a send, which may have gone.
+                Err(Stop::Failed(why, _))
+                    if wide && missed < MISSES && (own || !screens.sending(run.id)) =>
+                {
                     missed += 1;
+                    trail::note("screen.missed", || format!("{missed} in a row: {}", why.0));
                     self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                     steps += 1;
+                    let what = if own {
+                        "Pressed nothing".into()
+                    } else {
+                        format!("This did not work: {}", doing(&action, &read))
+                    };
                     did.push(UserText(format!(
-                        "Pressed nothing. {}",
+                        "{what}. {}",
                         clean_to(&why.0, NOTE_CHARS)
                     )));
                     screens.moved(run.id, wide);
+                    chooser.missed();
                     continue;
                 }
                 Err(stop) => break end_of(stop),
             }
             steps += 1;
+            rounds = 0;
+            missed = 0;
             did.push(UserText(summary(&action, &read)));
             if own {
                 // That skill ended this task's look at the screen.
@@ -379,7 +438,7 @@ impl Executor<'_> {
             // One the user never said is the planner's guess, such as "Paint" for "Painter".
             if no_app
                 && let Some(ArgValue::Text(name)) = line.args.0.get("app").map(Arg::value)
-                && !said(run.plan, name)
+                && !prov.said(name)
             {
                 let why = "no app has that name. Use the name in the goal, or a website's address";
                 return Err(Stop::Failed(UserText(why.into()), "precondition".into()));
@@ -396,16 +455,6 @@ impl Executor<'_> {
         self.run_line(run, prov, i, &step, &[])?;
         Ok((self.platform.windows.foreground(), no_app))
     }
-}
-
-/// Whether the user's own words hold every word of `name`.
-fn said(plan: &Plan, name: &str) -> bool {
-    let word = |w: &str| {
-        w.trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase()
-    };
-    name.split_whitespace()
-        .all(|n| plan.transcript.words.iter().any(|w| word(&w.w) == word(n)))
 }
 
 /// The same task, working in `target`.
@@ -461,6 +510,7 @@ fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListE
         | Action::ScrollDown
         | Action::Open(..)
         | Action::FullScreen(_)
+        | Action::Back
         | Action::Wait => None,
     }
 }
@@ -478,6 +528,7 @@ fn doing(action: &Action, read: &ScreenRead) -> String {
         Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
         Action::FullScreen(true) => "Going full screen".into(),
         Action::FullScreen(false) => "Leaving full screen".into(),
+        Action::Back => "Going back".into(),
         Action::Open(_, n) => format!("Opening {}", clean(&n.0)),
         Action::Wait => "Waiting".into(),
     }
@@ -497,6 +548,7 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
             "Made it full screen, though its button may look the same".into()
         }
         Action::FullScreen(false) => "Left full screen".into(),
+        Action::Back => "Went back a page".into(),
         Action::Open(_, n) => format!("Opened {}", clean(&n.0)),
         Action::Wait => "Waited".into(),
     }
@@ -551,6 +603,10 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
                 "exit full screen"
             };
             args.insert("action".into(), act(what)?);
+        }
+        Action::Back => {
+            skill = KEYS;
+            args.insert("action".into(), act("go back")?);
         }
         Action::Open(..) | Action::Wait => return None,
     }

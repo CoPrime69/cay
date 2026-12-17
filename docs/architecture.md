@@ -523,7 +523,9 @@ code maps like the code), the rest are `Os(code)`.
   WASAPI on an `audio` thread of its own, asking Windows to convert to 16 kHz mono i16, and cuts
   packets into 20 ms frames. With `want_aec` the stream takes the communications category, so a
   driver's echo cancellation can run, and the status reports the effect from
-  `IAudioEffectsManager`: on or off, or unknown before Windows 11. While the default playback device
+  `IAudioEffectsManager`: on or off, or unknown before Windows 11. Without it the stream is
+  raw, so no driver effect comes first: on a Realtek laptop those send silence for 600 ms after each open, against about 100 ms raw. A
+  device with no raw stream gets the usual one. While the default playback device
   is on Bluetooth and the default source's microphone is too, `MicSource::Default` takes the first
   other microphone that is not a loopback input, if there is one, so the headset keeps its stereo
   profile; the other two sources are the user's explicit choice and are honoured. The queue holds
@@ -680,7 +682,7 @@ request decides that.
   | `step` | same | `temperature 0` | 12 | yes | 50 |
   | `score` | same, the suffix ending in the question | none | 0 | no | 50 |
   | `draft` | same + the route line as an assistant turn the model continues; stops at a blank line | temperature 0.7, top-p 0.8, top-k 20, min-p 0 | 400 | no | 0 |
-  | `transcript` | instructions and names (system) + a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
+  | `transcript` | a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
   | `slot_build` | prefix alone | none | 0 | no | 0 |
 
   The server continues a trailing assistant turn and rejects two. The committed text of a
@@ -705,7 +707,7 @@ request decides that.
   prompt is longer than `-c`; the caller asks a question, never retries), `Malformed { len }`,
   `Cancelled`, `ConnectTimeout`, `Deadline`, `Io(kind)`, and `NotLoopback` or `InvalidKey` at
   construction.
-- **Privacy.** Prompts, audio and model output never reach a log: `ModelText` and `ApiKey` print
+- **Privacy.** Prompts, audio and model output never reach a log, except the model's output in the debug log, which is off unless the user turns it on: `ModelText` and `ApiKey` print
   `..`, and `Message` and `ChatRequest` print kinds and lengths. `cay-core` turns on `log`'s
   `max_level_debug`, which compiles the trace level out of the whole build: ureq traces raw
   request and response bytes there, and its debug lines carry only URIs, addresses, state changes
@@ -902,9 +904,12 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   or a page at an address, opens this early, and never a game, a condition, or anything while a card is open or with
   Preview only. The command's own words then decide the rest. If they begin as before, what has run isn't run again,
   and a planner is told of it; if not, they are taken whole. Esc and stop end it, and what was opened stays open.
-  The early words go to no router and no planner.
+  The early words go to no router. With a planner picked, it is asked once for each press, after four settled words that
+  are no command yet, what the goal needs open first (`first_place`). It gets those words and nothing of the screen. Its
+  answer passes the same test as a command that opens something, and one that names a profile, comes late or doesn't
+  fit is dropped.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
-  Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
+  the language Srota's reply opens with, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
   model thread then gives the audio to `crate::cloud` instead of Srota, while they speak and at the pause as
   well, on a thread of its own outside the GPU queue. Words so far go a second of audio apart, or a quarter of
@@ -1204,14 +1209,17 @@ decides nothing here.
   `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
   form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
   lower it. Closed tables hold the verbs in English, romanised Hindi, Devanagari and the common
-  European and Indonesian words, matched as whole words: pay, buy, checkout, book, login, sign-up and
+  European and Indonesian words, matched as whole words: pay, buy, checkout, book (but not a book to read: "Find a book"), login, sign-up and
   any form with a password or one-time-code field are handed back; send, forward, post, publish,
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
   and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
-  only a link, tab, menu or scrollbar with a name the tables can read, and Enter or the user's own words in
-  a search box, run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  only a link, tab, menu or scrollbar with a name the tables can read, Enter in a search box, and a click in a
+  text box or the user's own words going in one, run without asking, and a verb still raises them. The last two
+  press no Enter, so there a word such as "reply" only says what the box is for. Enter in that box and the button beside it
+  still wait for "send it". So does a button that adds to a shop's cart, basket or bag: it costs nothing, and paying is
+  still handed back. Words from a page or a model, and any with a line break, are shown first. Every other role, a menu's items included, waits
   on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
   So does a name the tables cannot read (empty, or with letters that are not ASCII and no verb). The re-check before
   acting compares the element, so a label changed after the look shows again or is handed back.
@@ -1259,13 +1267,13 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   `<redacted>` whatever built the element. Read text travels as `PageText`, whose `Debug` hides it and
   whose only argument form is labelled `Page`, which the executor never lets name a skill or a recipient.
 - **A step** acts on one element by id. Its class comes from the classifier reading the element as it is
-  now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" (or its Hindi); a box that lies this way is the header's limit below. A password anywhere on screen hands
+  now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. In a planner's goal `classify_in_goal` also runs plain buttons and typing without a card (ADR-0027). The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" or "find" (or the Hindi); a box that lies this way is the header's limit below. Some boxes are named only by the hint they show while empty (WhatsApp's search), so a read remembers what a box was called and gives it that name once it is filled. A password anywhere on screen hands
   back everything but plain navigation, since the tree has no forms. An element's action (`Invoke`) needs no
   focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, the same box for a real click, and no other window on top at that point. It is then read back, and the
   next step is chosen from that read. A send reads back until its box empties; with no box or no read it says to check, never that it failed.
 - **The loop** stops and asks after 25 steps or 240 s (est.) of its own time (not waits on cards or locks), after
   two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
-  the chooser asks. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
+  the chooser asks. A planner is told of a step that failed and looks again, up to three in a row, but never after a send. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
   scheduler's own limit on a loop task stays as the backstop. `TaskEvent::Asked` carries why and the steps
   so far; the answer is a new command until the coordinator lands.
 - **Page skills** (`browser.open`, `page.press`, `page.media`, `page.text`) are rules over the same step, for
@@ -1356,10 +1364,15 @@ in Settings counts from the next command; a goal under way keeps its planner.
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
-  also holds the first 3,000 characters (est.) of each of the last two windows left, so a fact read in one can be used in the next. The same text
-  is not typed twice in a row into a box, and nothing is sent from an empty message box.
+  also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
+  is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
-  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
+  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
+- **Asking the user.** `ask "question?" "choice" "choice"` is `Choice::Question`, with up to four choices. The task gives up its
+  locks and waits on a card that never expires; the wait doesn't count towards its time. The answer, a choice or any
+  words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be
+  opened or typed. The gate and the send card stay as they are. Cancel or "stop" ends the task. A third question in a row, with
+  no step between, ends it too. An `ask` with no choices and no question mark only says why it can't go on (`Choice::Ask`).
 - **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
   goes back to the planner; the next "done" stands, and a checker that can't answer holds nothing up. The
   summary is the task's last line (`TaskEvent::Told`), and `TaskEvent::Doing` names each step on the island.
@@ -1508,8 +1521,11 @@ The island is built in three layers, so its look can change without touching wha
 - **Several tasks.** `Island::put` sets a task that still runs aside when something else shows, and `settle` brings
   it back. `UiEvent::Ended` says that one is over, before what there is to say about it. Each keeps its own stop
   button's id for as long as it runs, so a click that comes late never stops another.
+- **Folded cards.** `coord::fold` takes a send card out of the waiting ones 10 minutes (est.) after it was last shown,
+  so no reply, key or agent can answer it, and the hotkey takes commands as if none waited. Its task waits on. Opening
+  it shows the card as new: the island arms it again, and what was said before then counts for nothing.
 - **Not here yet.** The chip row,
-  folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
+  parking a question, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip. A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.
 
@@ -1599,6 +1615,11 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   plays the Needs you cue once, and a spoken reply counts only if it began once the cards were back and armed.
 - **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
   `timings.jsonl`, which starts again past 1 MB.
+- **Debug log.** For whoever is fixing Cay, on their own PC. With `debug_log = true` in `settings.toml`, or
+  `--debug-log on`, each start writes `debug/cay-<date and time>.log` in the data folder: what the microphone's loudness was, what was
+  heard, which rule or model chose what, each planner answer, each step with its times, and errors with their codes. It
+  holds the user's own words, so it is off, has no switch in the app, and nothing sends it. No audio, key or screen text goes in.
+  A planner's answer can quote the screen. The newest 20 files stay, 8 MB each at most. Any crate writes to it with `cay_skill_api::trail::note`.
 - **Voice donation.** `donate` keeps the audio of spoken commands to train Srota, only for a user who agreed to
   `consent.txt` on the Voice donation page of Settings; until then nothing is kept. Any change to that text asks again.
   Recordings are sealed with DPAPI in `donation/` in the data folder for 30 days, and can be played and deleted.

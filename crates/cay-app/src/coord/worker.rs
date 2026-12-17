@@ -31,6 +31,8 @@ pub(super) struct Known {
     pub examples: Vec<String>,
     /// Commands that ran while the user was still saying the goal.
     pub before: Vec<String>,
+    /// The user's names in the goal, and what each means.
+    pub names: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -108,7 +110,8 @@ fn run(s: Spawn) {
                 let (goal, cancel) = (&plan.transcript, s.cancel.clone());
                 let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel)
                     .handing(&known.examples)
-                    .after(&known.before);
+                    .after(&known.before)
+                    .knowing(&known.names);
                 return exec.run_goal(&run, &s.screens, &mut planner);
             }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());

@@ -39,6 +39,16 @@ pub enum View {
         caret: usize,
         placeholder: String,
         send: Control,
+        /// Opens the list of microphones.
+        mic: Control,
+    },
+    /// The microphones to pick from, over the text box.
+    Mics {
+        /// Says which is in use, for a screen reader.
+        title: String,
+        rows: Vec<Control>,
+        /// The row in use.
+        on: usize,
     },
     Thinking {
         transcript: String,
@@ -52,6 +62,8 @@ pub enum View {
         /// What the user has typed as a reply so far.
         reply_line: Option<String>,
     },
+    /// Cards that waited long, as one line to open them again.
+    Folded(Control),
     Progress {
         title: String,
         steps: Vec<StepView>,
@@ -95,12 +107,14 @@ impl View {
     pub fn controls(&self) -> Vec<ControlId> {
         match self {
             View::Empty | View::Listening { .. } | View::Thinking { .. } => Vec::new(),
-            View::Typing { send, .. } => vec![send.id],
+            View::Typing { send, mic, .. } => vec![mic.id, send.id],
+            View::Mics { rows, .. } => rows.iter().map(|c| c.id).collect(),
             View::Cards { cards, .. } => cards
                 .iter()
                 .flat_map(|c| c.options.iter().chain(&c.buttons))
                 .map(|c| c.id)
                 .collect(),
+            View::Folded(open) => vec![open.id],
             View::Progress { others, stops, .. } => {
                 let others = others.iter().map(|t| &t.stop);
                 others.chain(stops).map(|c| c.id).collect()
@@ -116,6 +130,8 @@ impl View {
 pub struct CardView {
     /// Its number when two or more wait.
     pub number: Option<u8>,
+    /// A question is not about an app, so its icon isn't drawn.
+    pub question: bool,
     pub icon: Icon,
     pub title: String,
     /// The full text or the preview lines.
@@ -190,8 +206,10 @@ impl fmt::Debug for View {
             View::Empty => "Empty",
             View::Listening { .. } => "Listening",
             View::Typing { .. } => "Typing",
+            View::Mics { .. } => "Mics",
             View::Thinking { .. } => "Thinking",
             View::Cards { .. } => "Cards",
+            View::Folded(_) => "Folded",
             View::Progress { .. } => "Progress",
             View::Done { .. } => "Done",
             View::Error { .. } => "Error",

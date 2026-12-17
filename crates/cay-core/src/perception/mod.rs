@@ -25,7 +25,7 @@ const SHOWN_NAME_CHARS: usize = 80;
 /// A chat's header sits in a band this high at the top of the compose box's column, in pixels.
 const HEADER_BAND: i32 = 64;
 /// A box whose name starts with one of these is a search box: Enter there is navigation.
-const SEARCH_FIRST_WORDS: &[&str] = &["search", "khoj", "khojo", "खोज", "खोजें"];
+const SEARCH_FIRST_WORDS: &[&str] = &["search", "find", "khoj", "khojo", "खोज", "खोजें"];
 /// Hindi puts the verb last.
 const SEARCH_LAST_WORDS: &[&str] = &["खोज", "खोजें"];
 /// Whole names of search boxes that start with another word.
@@ -132,10 +132,14 @@ impl ScreenRead {
         ScreenRead::listed(window, title, raw, rank, cut)
     }
 
-    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`].
+    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`]. A thing
+    /// with no name is left out, unless it is a box: a planner can't tell what it does, nor could a card.
     pub fn from_uia_wide(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
         let in_order = |e: &ListElem| e.raw.unwrap_or_default();
-        ScreenRead::listed(window, title, raw, in_order, cut_wide)
+        ScreenRead::listed(window, title, raw, in_order, |mut elems| {
+            elems.retain(|e| e.hints.compose || e.hints.search || e.hints.password || named(e));
+            cut_wide(elems)
+        })
     }
 
     fn listed(
@@ -404,6 +408,10 @@ fn interactive(role: &str) -> bool {
             | "textbox"
             | "treeitem"
     )
+}
+
+fn named(e: &ListElem) -> bool {
+    !clean(e.name.as_str()).trim().is_empty()
 }
 
 fn hints(role: &str, name: &str, focused: bool, password: bool) -> Hints {

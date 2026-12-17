@@ -155,11 +155,12 @@ impl<'a> ChatRequest<'a> {
         }
     }
 
-    /// A transcript tail from Srota: instructions and alias names, the audio window, and an
+    /// A transcript tail from Srota: the audio window, and an
     /// assistant turn of `language None<asr_text>`, or the language spoken, plus the committed text,
     /// so the model continues the transcript instead of restarting it. Trailing whitespace of the
     /// committed text is dropped, because the next token carries its own leading space. The stream
-    /// carries only the new text.
+    /// carries only the new text. It gets no instructions and no names to expect: it then hears more words
+    /// right, and never answers with the instructions (docs/benchmarks.md).
     pub fn transcript(spoken: Spoken, wav: &'a [u8], committed: &str) -> Self {
         let prefill = format!(
             "language {}<asr_text>{}",
@@ -168,7 +169,6 @@ impl<'a> ChatRequest<'a> {
         );
         Self {
             messages: vec![
-                Message::System(spoken.system()),
                 Message::UserAudio(wav),
                 Message::Assistant(Cow::Owned(prefill)),
             ],
@@ -356,10 +356,6 @@ mod tests {
         ));
         assert_eq!(
             b["messages"][0],
-            json!({"role": "system", "content": Spoken::HinglishAndEnglish.system()})
-        );
-        assert_eq!(
-            b["messages"][1],
             json!({"role": "user", "content": [{
                 "type": "input_audio",
                 "input_audio": {"data": "UklGRgABd2F2", "format": "wav"},
@@ -367,12 +363,12 @@ mod tests {
         );
         // No trailing space: it would make the next token start with a double space.
         assert_eq!(
-            b["messages"][2],
+            b["messages"][1],
             json!({"role": "assistant", "content": "language None<asr_text>volume kam karo"})
         );
         assert_eq!(b["temperature"], 0);
         assert_eq!(b["n_predict"], 64);
-        assert_eq!(b["messages"].as_array().map(Vec::len), Some(3));
+        assert_eq!(b["messages"].as_array().map(Vec::len), Some(2));
     }
 
     #[test]
@@ -382,7 +378,7 @@ mod tests {
             (Spoken::English, "language English<asr_text>"),
         ] {
             let b = body(&ChatRequest::transcript(spoken, b"", ""));
-            assert_eq!(b["messages"][2]["content"], prefill);
+            assert_eq!(b["messages"][1]["content"], prefill);
         }
     }
 

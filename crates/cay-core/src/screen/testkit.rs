@@ -11,7 +11,7 @@ use cay_platform::{
     A11y, AppInstance, Button, Element, HeldLocks, Input, Integrity, Key, Lock, Mods, Platform,
     PlatformError, Point, Rect, Result, WindowId, WindowInfo,
 };
-use cay_skill_api::card::{Card, CardBody};
+use cay_skill_api::card::{Card, CardBody, Reply};
 use cay_skill_api::ids::TaskId;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::notes::AppNote;
@@ -50,6 +50,8 @@ pub struct App {
     pub header: String,
     pub compose: String,
     pub compose_name: String,
+    /// The box has no name once something is in it.
+    pub name_is_hint: bool,
     pub compose_rect: (i32, i32, i32, i32),
     /// The box has left the screen, as a compose window does when it sends.
     pub compose_gone: bool,
@@ -127,6 +129,7 @@ impl Default for App {
             header: "Manan".into(),
             compose: String::new(),
             compose_name: "Type a message".into(),
+            name_is_hint: false,
             compose_rect: (260, 650, 500, 40),
             compose_gone: false,
             rekeys: false,
@@ -207,6 +210,9 @@ impl App {
         if !self.compose_gone {
             let mut c = element(K_COMPOSE, "textbox", &self.compose_name, self.compose_rect);
             c.value = (!self.value_hidden).then(|| self.compose.clone());
+            if self.name_is_hint && !self.compose.is_empty() {
+                c.name.clear();
+            }
             c.focused = self.focused;
             out.push(c);
         }
@@ -394,6 +400,9 @@ impl Input for Stage {
                     a.unheld_press = true;
                 }
                 if a.focused && !a.typing_lost {
+                    if std::mem::take(&mut a.selected) {
+                        a.compose.clear();
+                    }
                     a.compose.push_str(part);
                 }
                 a.typed_batches += 1;
@@ -489,7 +498,7 @@ pub struct Ran {
     pub state: Option<TaskState>,
     pub titles: Vec<String>,
     pub bodies: Vec<String>,
-    pub replies: Vec<cay_skill_api::card::Reply>,
+    pub replies: Vec<Reply>,
     pub failed: Vec<String>,
     pub changed: Vec<String>,
     pub asked: Vec<String>,
@@ -517,9 +526,12 @@ pub struct Setup {
     pub title: String,
     /// A window that is not the foreground one but sits over the whole screen.
     pub over_all: Option<WindowId>,
+    pub on_top: Option<(Rect, WindowId)>,
     /// The program the window belongs to, and whether it is a terminal.
     pub program: &'static str,
     pub terminal: bool,
+    /// What the user says to each question, in order; with none left they cancel it.
+    pub says: Vec<&'static str>,
 }
 
 impl Setup {
@@ -535,8 +547,10 @@ impl Setup {
             on_input_grant: None,
             title: "Chat app".into(),
             over_all: None,
+            on_top: None,
             program: "chat",
             terminal: false,
+            says: Vec::new(),
         }
     }
 
@@ -566,6 +580,7 @@ pub fn drive(
     let stage = setup.stage.clone();
     let (platform, fakes) = platform(&stage, setup.foreground, &setup.title);
     fakes.windows.state().over_all = setup.over_all;
+    fakes.windows.state().on_top = setup.on_top;
     fakes.windows.state().list = vec![WindowInfo {
         window: WINDOW,
         app: AppInstance { pid: 7, started: 1 },
@@ -611,6 +626,7 @@ pub fn drive(
     let coord_stage = stage.clone();
     let grant_stage = stage.clone();
     let mut on_card = setup.on_card;
+    let mut says = setup.says.into_iter();
     let mut on_input_grant = setup.on_input_grant;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
@@ -678,6 +694,20 @@ pub fn drive(
                         .handle(cmd, Instant::now(), &mut out)
                         .expect("a command the scheduler takes");
                     deliver(out, &mut ran, &mut wake);
+                }
+                Ok(TaskEvent::Card(c)) if matches!(c.accepts, Reply::Words(_)) => {
+                    ran.asked.push(c.title.0.clone());
+                    let shown = c.armed_at;
+                    let _ = commands.send(match says.next() {
+                        Some(text) => WorkerCmd::Said {
+                            shown,
+                            text: cay_skill_api::text::UserText(text.into()),
+                        },
+                        None => WorkerCmd::Card {
+                            shown,
+                            answer: CardAnswer::Declined,
+                        },
+                    });
                 }
                 Ok(TaskEvent::Card(c)) => {
                     ran.titles.push(c.title.0.clone());
