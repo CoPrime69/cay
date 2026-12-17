@@ -1250,12 +1250,8 @@ fn english_only_tells_srota_so_from_the_next_press() {
     a.press_and_say(3000);
     assert!(a.result().is_ok());
     let reqs = srota.requests();
-    assert!(
-        reqs[0].contains("language None<asr_text>") && reqs[0].contains("in Hinglish or English.")
-    );
-    assert!(
-        reqs[1].contains("language English<asr_text>") && reqs[1].contains("spoken, in English.")
-    );
+    assert!(reqs[0].contains("language None<asr_text>"));
+    assert!(reqs[1].contains("language English<asr_text>"));
 }
 
 const SAVED_KEY: &str = "sk-test-not-a-key";

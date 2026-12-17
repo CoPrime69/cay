@@ -39,6 +39,9 @@ const GONE_FOR: Duration = Duration::from_secs(8);
 /// How old the list of game folders may be when a window comes to the front.
 const FOLDERS_KEPT: Duration = Duration::from_secs(10 * 60);
 const APP_LAUNCH: &str = "app.launch";
+const WEB_SEARCH: &str = "web.search";
+/// The most words in an app's name said alone (est.).
+const MAX_APP_WORDS: usize = 5;
 
 /// What the helper threads report.
 pub(super) enum Signal {
@@ -321,6 +324,26 @@ impl Coord {
     /// The plan of a line that names an app or game of this PC, which no rule can tell from its words.
     pub(super) fn named_plan(&self, text: &str) -> Option<Plan> {
         self.game_plan(text).or_else(|| self.close_plan(text))
+    }
+
+    /// The plan of a line that is an app's name and nothing else: "Google Chrome" is the app and no search
+    /// for "Chrome". A verb lost as the microphone opened leaves such a line too.
+    pub(super) fn bare_app(&self, text: &str, found: &L0Result) -> Option<Plan> {
+        let free = match found {
+            L0Result::Miss => true,
+            L0Result::Plan(p) => matches!(&p.lines[..], [l] if *l.skill.0 == *WEB_SEARCH),
+            _ => false,
+        };
+        let words = text.split_whitespace().count();
+        if !free || words > MAX_APP_WORDS {
+            return None;
+        }
+        let name = text.trim().trim_matches(['.', ',', '!', '?', '"']);
+        let hits = self.chains.apps.find(name, &self.platform).ok()?;
+        let whole = |f: &Found| names::whole(f.name(), name);
+        (!hits.is_empty() && hits.iter().all(whole))
+            .then(|| launch_plan(transcript(text), name.to_owned(), 0, words))
+            .flatten()
     }
 
     /// Whether the rules missed a line, or took all of it for the name of one app that isn't there:
