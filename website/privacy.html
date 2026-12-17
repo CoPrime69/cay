@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Privacy · Cay</title>
-<meta name="description" content="Cay runs entirely on your PC. No cloud, no account, no telemetry.">
+<meta name="description" content="Cay runs on your PC. Cloud speech and cloud planning are off until you turn them on. No account, no telemetry.">
 <meta name="theme-color" content="#F3F4F7">
 <meta name="color-scheme" content="light">
 <link rel="canonical" href="https://cay.vercel.app/privacy">
@@ -17,7 +17,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Cay">
 <meta property="og:title" content="Privacy · Cay">
-<meta property="og:description" content="Cay runs entirely on your PC. No cloud, no account, no telemetry.">
+<meta property="og:description" content="Cay runs on your PC. Cloud speech and cloud planning are off until you turn them on. No account, no telemetry.">
 <meta property="og:url" content="https://cay.vercel.app/privacy">
 <meta property="og:image" content="https://cay.vercel.app/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -35,14 +35,14 @@
 <main id="main">
 <section class="wrap page-hero">
   <span class="eyebrow">Privacy</span>
-  <h1>Cay runs entirely on this PC.</h1>
-  <p class="lead">Nothing you say or see leaves it. No cloud, no account, no telemetry.</p>
+  <h1>On your PC, unless you choose the cloud.</h1>
+  <p class="lead">Cay’s own models run on your machine. Cloud speech and a cloud planner are off until you turn them on. No Cay account, no telemetry.</p>
   
 </section>
 <div class="wrap page-body">
 <section class="block">
   <div class="block-head"><span class="eyebrow">What goes online</span><h2>The only network use</h2></div>
-  <div class="list"><div class="row"><b>Model downloads</b><span>Once, at first run, from Hugging Face and GitHub. Each file is checked against its hash.</span></div><div class="row"><b>Update check</b><span>Optional, once a day, to GitHub. You can turn it off.</span></div><div class="row"><b>Services you ask for</b><span>Only when you ask, such as sending a WhatsApp message through your own logged-in app.</span></div></div>
+  <div class="list"><div class="row"><b>Model downloads</b><span>Once, at first run, from Hugging Face and GitHub. Each file is checked against its hash.</span></div><div class="row"><b>Update check</b><span>Optional, once a day, to GitHub. You can turn it off.</span></div><div class="row"><b>Cloud speech</b><span>Off by default. With your own OpenAI key, the recording of each command goes to OpenAI to become text. It goes while you speak, so a command you cancel has usually been sent already.</span></div><div class="row"><b>Cloud planner</b><span>Off by default. If you pick a cloud model, it gets commands Cay doesn’t recognise, what the window you are working in shows, and the steps done so far. For the rest of the same task it also gets the start of what the last two windows said. It never gets a window with a password box.</span></div><div class="row"><b>Before you finish speaking</b><span>With a cloud planner, the first words of a spoken command can go to it while you are still talking. That can include a command you cancel, or one Cay then handles by itself.</span></div><div class="row"><b>Services you ask for</b><span>Only when you ask, such as sending a WhatsApp message through your own logged-in app.</span></div></div>
 </section>
 <section class="block">
   <div class="block-head"><span class="eyebrow">On your disk</span><h2>What Cay keeps</h2></div>
