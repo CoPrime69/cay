@@ -680,7 +680,7 @@ request decides that.
   | `step` | same | `temperature 0` | 12 | yes | 50 |
   | `score` | same, the suffix ending in the question | none | 0 | no | 50 |
   | `draft` | same + the route line as an assistant turn the model continues; stops at a blank line | temperature 0.7, top-p 0.8, top-k 20, min-p 0 | 400 | no | 0 |
-  | `transcript` | instructions and names (system) + a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
+  | `transcript` | a WAV clip as an `input_audio` part (user) + `language None<asr_text>` and the committed text (assistant) | `temperature 0` | 64 | no | 0 |
   | `slot_build` | prefix alone | none | 0 | no | 0 |
 
   The server continues a trailing assistant turn and rejects two. The committed text of a
@@ -907,7 +907,7 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   answer passes the same test as a command that opens something, and one that names a profile, comes late or doesn't
   fit is dropped.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
-  Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
+  the language Srota's reply opens with, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
   model thread then gives the audio to `crate::cloud` instead of Srota, while they speak and at the pause as
   well, on a thread of its own outside the GPU queue. Words so far go a second of audio apart, or a quarter of

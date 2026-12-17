@@ -207,8 +207,6 @@ mod tests {
         assert!(told(Spoken::HinglishAndEnglish).contains("\r\n\r\nhi\r\n"));
         let english = told(Spoken::English);
         assert!(!english.contains("\r\n\r\nhi\r\n") && !english.contains("Hinglish"));
-        let srota = Spoken::default().system();
-        assert!(NAMES.iter().all(|n| srota.contains(n)));
     }
 
     #[test]
