@@ -49,6 +49,8 @@ pub const TROUBLE_H: f32 = 22.0;
 const TROUBLE_UP: f32 = 4.0;
 /// The least room for the words that say what it means.
 const WHY_W: f32 = 280.0;
+const WHY_LEFT: f32 = 16.0;
+const WHY_PAD: f32 = 26.0;
 
 const HEARD_LEFT: f32 = 76.0;
 const HEARD_TOP: f32 = 22.0;
@@ -530,9 +532,11 @@ fn with_trouble(mut l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> 
         return l;
     }
     // A small pill gets wider for it; what stands in its middle stays there.
-    let wide = l.width.max(WHY_W + 2.0 * PAD);
-    let tall = m.height(&t.why, Style::Small, wide - 2.0 * PAD);
-    if l.height + tall > HEIGHT_MAX {
+    let wide = l.width.max(WHY_W + 2.0 * WHY_PAD);
+    let tall = m.height(&t.why, Style::Small, wide - 2.0 * WHY_PAD);
+    // With room for the ring inside the island's round corners.
+    let add = tall + 2.0 * TROUBLE_UP;
+    if l.height + add > HEIGHT_MAX {
         return l;
     }
     let by = (wide - l.width) / 2.0;
@@ -540,20 +544,20 @@ fn with_trouble(mut l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> 
         i.at.x += by;
     }
     if let Some(line) = l.footer.last_mut() {
-        line.at.x = INSET_RIGHT;
-        line.at.w = wide - 2.0 * INSET_RIGHT;
+        line.at.x = WHY_LEFT;
+        line.at.w = wide - 2.0 * WHY_LEFT;
         line.at.h += tall + TROUBLE_UP;
         let at = Rc {
-            x: PAD,
+            x: WHY_PAD,
             y: line.at.y + TROUBLE_H,
-            w: wide - 2.0 * PAD,
+            w: wide - 2.0 * WHY_PAD,
             h: tall,
         };
         l.footer
             .push(text(at, &t.why, Style::Small, Ink::Meta, false));
     }
     l.width = wide;
-    l.height += tall;
+    l.height += add;
     l
 }
 
