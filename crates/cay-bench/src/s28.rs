@@ -729,6 +729,9 @@ fn coordinate(
             }
             Ok(TaskEvent::Doing { title, .. }) => ran.did.push(title.0),
             Ok(TaskEvent::Told { line, .. }) => ran.told.push(line.0),
+            Ok(TaskEvent::Commands { commands, .. }) => {
+                ran.told.extend(commands.into_iter().map(|c| c.0));
+            }
             Ok(TaskEvent::Undo { .. } | TaskEvent::Would { .. } | TaskEvent::Timed { .. }) => {}
             Err(RecvTimeoutError::Timeout) => {
                 step(&mut sched, SchedCmd::Tick, &mut ran, &mut wake);
