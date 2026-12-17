@@ -1383,15 +1383,46 @@ fn done_hides_after_three_seconds() {
 }
 
 #[test]
-fn done_stays_while_the_pointer_is_over_it() {
+fn done_stays_longer_while_the_pointer_is_over_it_but_not_for_good() {
     let mut t = T::new();
     progress(&mut t, 1);
     done(&mut t, false);
     t.input(IslandInput::Pointer(true));
-    assert_eq!(t.i.next_wake(), None);
+    assert_eq!(t.i.next_wake(), Some(t.now + DONE_HIDE + HOVER_HOLD));
     t.tick(DONE_HIDE * 2);
+    assert!(!hides(&t.fired()));
     t.input(IslandInput::Pointer(false));
     assert_eq!(t.i.next_wake(), Some(t.now + DONE_HIDE));
+    t.input(IslandInput::Pointer(true));
+    t.tick(DONE_HIDE + HOVER_HOLD);
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn an_answer_goes_in_its_time_after_a_card_that_hid_under_the_pointer() {
+    let mut t = T::new();
+    done(&mut t, false);
+    t.input(IslandInput::Pointer(true));
+    t.tick(DONE_HIDE + HOVER_HOLD);
+    assert!(hides(&t.fired()));
+    // Nothing says that the pointer left.
+    let line = "word ".repeat(40);
+    t.ev(UiEvent::Done {
+        task: TaskId(2),
+        line: line.clone(),
+        undo: false,
+    });
+    assert_eq!(t.i.next_wake(), Some(t.now + done_hide(&line)));
+    t.tick(done_hide(&line));
+    assert!(hides(&t.fired()));
+}
+
+#[test]
+fn a_click_closes_an_answer() {
+    let mut t = T::new();
+    done(&mut t, false);
+    let out = t.input(IslandInput::ClickBody);
+    assert!(hides(&out) && !takes_focus(&out));
 }
 
 #[test]
