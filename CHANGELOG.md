@@ -26,6 +26,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Voice and typing
 
 - Press Ctrl+Space once and speak, in English or in Hindi and English mixed. Cay stops listening when you do. Press Esc while it listens to type instead.
+- Cay starts while you are still speaking: in "open Chrome and go to ...", Chrome opens as soon as you go on to the next part.
+  Only opening an app or an address starts early. Anything else waits until you finish.
 - While Cay listens, 12 bars beside its face move with your voice, and soft sounds say it is listening, heard you, finished, needs
   you or stopped. `sounds = "safety"` in `settings.toml` keeps only the last two, `"none"` mutes them all.
 - Cay works out a command while you pause, so it acts about 0.6 s sooner on the test laptop. Nothing happens until you have

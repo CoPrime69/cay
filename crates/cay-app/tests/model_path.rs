@@ -1606,3 +1606,30 @@ fn devanagari_comes_back_from_the_worker_in_latin_and_runs() {
     assert_eq!(result, Ok(s(strings::DONE_GENERIC, &[])));
     assert_eq!(a.apps_opened(), [OPENED]);
 }
+
+#[test]
+fn an_app_opens_while_the_next_command_is_still_being_said() {
+    let a = speech_app("begun", |f| rtx(f, 6));
+    let srota = Llama::new(&[
+        Answer::Line("open notepad and set"),
+        Answer::Line("open notepad and set the"),
+        Answer::Line("Open Notepad and set the volume to 30"),
+    ]);
+    listening_with(&a, &Llama::new(&[]), &srota);
+    for n in 1..=2 {
+        assert!(a.apps_opened().is_empty(), "one decode settles nothing");
+        mic(&a, 3000, 30);
+        wait_until("a decode of the words so far", || {
+            srota.requests().len() == n
+        });
+        thread::sleep(Duration::from_millis(100));
+    }
+    wait_until("Notepad, with the microphone still open", || {
+        a.apps_opened() == [OPENED]
+    });
+    assert_eq!(a.f.audio.state().volume, 50);
+    mic(&a, 0, 60);
+    wait_until("the volume", || a.f.audio.state().volume == 30);
+    assert_eq!(a.apps_opened(), [OPENED], "and not again");
+    assert_eq!(srota.requests().len(), 3);
+}
