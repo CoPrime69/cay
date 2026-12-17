@@ -100,6 +100,21 @@ limit of its own it ended in "That took too long".
 | Saved to disk, 141 MB | 0.13 s |
 | Put back | 0.07 s |
 
+## Memory
+
+The speech worker and both model servers after nine spoken commands on the test laptop, on 17 December 2026, in MiB.
+`cay.exe` is not in these figures and has yet to be measured.
+
+| | On the GPU | On the CPU alone |
+| --- | --- | --- |
+| Committed, less graphics memory: what the 2 GB cap counts | 1,232 | 1,399 |
+| Graphics memory | 3,324 | 0 |
+| In RAM and theirs alone | 794 | 1,115 |
+| In RAM, with the model files Windows has mapped | 2,740 | 2,127 |
+
+Both are under the cap. The last row is not: it counts pages of the model files, which Windows can drop when
+something else needs the memory, and reads again from the disk.
+
 ## Running them again
 
 The timing comes from an ignored test that runs the real models on WAV files you give it. The variables it
