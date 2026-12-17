@@ -76,6 +76,8 @@ keys! {
     WAITING_TYPING = "waiting_typing",
     WAITING_GAME = "waiting_game",
     WAITING_TASK = "waiting_task",
+    MESSAGE_WAITING = "message_waiting",
+    MESSAGES_WAITING = "messages_waiting",
     TRAY_NOT_GAME = "tray_not_game",
     SET_NOT_GAMES = "set_not_games",
     SET_NOT_GAMES_DETAIL = "set_not_games_detail",

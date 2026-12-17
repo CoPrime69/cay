@@ -960,6 +960,55 @@ fn a_card_expires_as_not_done_on_its_timer() {
 }
 
 #[test]
+fn a_send_that_waits_long_folds_and_takes_no_answer_until_it_is_shown_again() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    h.now += SEND_FOLD;
+    assert!(h.c.next_wake().is_some_and(|w| w <= h.now));
+    h.timer();
+    let folded = |h: &H| {
+        let mut all = h.events.iter().rev();
+        all.find_map(|e| match e {
+            UiEvent::Folded(tasks) => Some(tasks.len()),
+            _ => None,
+        })
+    };
+    assert_eq!(folded(&h), Some(1));
+    assert!(!h.c.has_card(card.id));
+    h.reply("send it", h.now);
+    h.press(card.id, true);
+    h.ui(UiCommand::Unfold);
+    assert_eq!(folded(&h), Some(0));
+    assert_eq!(h.card().armed_at, card.armed_at);
+    // Said before it was back.
+    h.reply("send it", h.now);
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    h.now += ARM;
+    h.reply("send it", h.now);
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn stopping_everything_drops_a_folded_send() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    h.card();
+    h.now += SEND_FOLD;
+    h.timer();
+    h.ui(UiCommand::Stop);
+    h.ui(UiCommand::Unfold);
+    assert!(!h.events.iter().any(|e| matches!(e, UiEvent::Card(_))));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn yes_never_confirms_a_send_and_says_which_reply_it_needs() {
     let p = send_probe();
     let runs = p.runs.clone();
