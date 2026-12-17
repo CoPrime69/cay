@@ -148,11 +148,15 @@ pub enum Kind {
     },
     /// The round button with an arrow.
     Send(ControlId),
+    /// The round button with a microphone.
+    Mic(ControlId),
     /// A numbered option: a row that is itself a control.
     Option {
         id: ControlId,
         n: usize,
         label: String,
+        /// The one in use, with a tick for its number.
+        on: bool,
     },
     /// A card's number, in a circle.
     Number(u8),
@@ -249,7 +253,7 @@ impl Layout {
 
 fn hit(item: &Item, x: f32, y: f32) -> Option<ControlId> {
     match item.kind {
-        Kind::Button { id, .. } | Kind::Option { id, .. } | Kind::Send(id)
+        Kind::Button { id, .. } | Kind::Option { id, .. } | Kind::Send(id) | Kind::Mic(id)
             if item.at.holds(x, y) =>
         {
             Some(id)
@@ -363,7 +367,7 @@ impl Column<'_> {
         self.y += h + 2.0 * top + GAP;
     }
 
-    fn options(&mut self, options: &[Control]) {
+    fn options(&mut self, options: &[Control], on: Option<usize>) {
         for (i, o) in options.iter().enumerate() {
             let w = INNER - KEY - 3.0 * GAP;
             let h = (self.m.height(&o.label, Style::Body, w) + 16.0).max(OPTION_H);
@@ -375,6 +379,7 @@ impl Column<'_> {
                     id: o.id,
                     n: i + 1,
                     label: o.label.clone(),
+                    on: on == Some(i),
                 },
             );
             self.y += h + 4.0;
@@ -477,7 +482,15 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             caret,
             placeholder,
             send,
-        } => typing(text, *caret, placeholder, send, m),
+            mic,
+        } => typing(text, *caret, placeholder, [mic.id, send.id], m),
+        View::Mics { rows, on, .. } => {
+            let p = Parts {
+                body: column(m, |c| c.options(rows, Some(*on))),
+                ..Parts::default()
+            };
+            card(&scene.status, Ink::Meta, Mood::Type, p)
+        }
         View::Thinking { transcript } if transcript.is_empty() => Layout {
             width: 168.0,
             height: ROW,
@@ -635,11 +648,20 @@ fn typing(
     typed: &str,
     caret: usize,
     placeholder: &str,
-    send: &Control,
+    [mic, send]: [ControlId; 2],
     m: &mut dyn Measure,
 ) -> Layout {
-    let width = 340.0;
-    let inset = INSET_RIGHT + SEND + 6.0;
+    let width = 372.0;
+    let inset = INSET_RIGHT + 2.0 * SEND + BUTTON_GAP + 6.0;
+    let round = |from_right: f32, kind| Item {
+        at: Rc {
+            x: width - INSET_RIGHT - SEND - from_right,
+            y: (ROW - SEND) / 2.0,
+            w: SEND,
+            h: SEND,
+        },
+        kind,
+    };
     let w = width - PAD - inset - BOX - BUTTON_GAP;
     let (x, y, h) = m.caret(typed, caret, Style::Body, w);
     let content = m.height(typed, Style::Body, w).max(LINE);
@@ -671,15 +693,10 @@ fn typing(
                 kind: Kind::Caret,
             },
         ],
-        footer: vec![Item {
-            at: Rc {
-                x: width - INSET_RIGHT - SEND,
-                y: (ROW - SEND) / 2.0,
-                w: SEND,
-                h: SEND,
-            },
-            kind: Kind::Send(send.id),
-        }],
+        footer: vec![
+            round(SEND + BUTTON_GAP, Kind::Mic(mic)),
+            round(0.0, Kind::Send(send)),
+        ],
         body_top: margin,
         body_view: view,
         body_content: content,
@@ -777,7 +794,7 @@ fn cards_parts(
                 if !only.body.is_empty() {
                     c.panel(&only.body);
                 }
-                c.options(&only.options);
+                c.options(&only.options, None);
             }),
             footer: column(m, |c| {
                 c.footer_lines(note, reply);
@@ -798,7 +815,7 @@ fn cards_parts(
                 if !card.body.is_empty() {
                     c.panel(&card.body);
                 }
-                c.options(&card.options);
+                c.options(&card.options, None);
                 c.buttons(&card.buttons.iter().collect::<Vec<_>>());
             }
         }),
@@ -936,6 +953,7 @@ mod tests {
             caret: text.len(),
             placeholder: "Type".into(),
             send: button(1, "Send", true),
+            mic: button(6, "Mic", false),
         }
     }
 
@@ -1116,6 +1134,11 @@ mod tests {
             },
             cards(vec![send_card(&"a".repeat(500))]),
             View::Folded(button(8, &"a".repeat(500), false)),
+            View::Mics {
+                title: "t".into(),
+                rows: vec![button(7, &"a".repeat(100), false); 9],
+                on: 0,
+            },
             View::Progress {
                 title: "t".into(),
                 steps: vec![StepView {

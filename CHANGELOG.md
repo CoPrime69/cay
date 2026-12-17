@@ -25,12 +25,15 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   it folds to "1 question waiting".
 - An answer goes by itself once there was time to read it, and a click on it closes it sooner.
 - A card shows the real icon of the app it is about, read from the app on your PC.
+- The text box has a microphone button, also Alt+M: it lists your microphones, and the one you pick is used from the next
+  command on.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
   follows. A failed step's card has "Show details", with the error code and the step, and
   "Show the last error" in the tray brings it back.
 
 #### Voice and typing
 
+- Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers.
 - An app's name said alone opens it, and a misheard one ("pannotepad") opens the app it is nearest to.
