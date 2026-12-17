@@ -320,22 +320,37 @@ fn is_box(e: &Element) -> bool {
     matches!(e.role.as_str(), "textbox" | "combobox" | "searchbox")
 }
 
-/// Some apps report a box and the same box inside it. One is enough: the one with the cursor, if any.
+/// Some apps report a box two or three times over. One is enough: the one with the cursor, if any. Two that
+/// say different things are two.
 fn one_each(raw: &mut Vec<Element>) {
     let mut kept: Vec<Element> = Vec::with_capacity(raw.len());
     for e in raw.drain(..) {
+        let agree = |a: &str, b: &str| a == b || a.is_empty() || b.is_empty();
+        let held = |e: &Element| e.value.clone().unwrap_or_default();
         let twin = kept.iter().position(|k| {
             is_box(&e)
                 && k.role == e.role
                 && k.rect == e.rect
-                && k.name == e.name
-                && k.value == e.value
+                && k.password == e.password
+                && agree(&k.name, &e.name)
+                && agree(&held(k), &held(&e))
         });
-        match twin {
-            Some(i) if e.focused && !kept[i].focused => kept[i] = e,
-            Some(_) => {}
-            None => kept.push(e),
+        let Some(i) = twin else {
+            kept.push(e);
+            continue;
+        };
+        let (mut one, other) = if e.focused && !kept[i].focused {
+            (e, kept[i].clone())
+        } else {
+            (kept[i].clone(), e)
+        };
+        if one.name.is_empty() {
+            one.name = other.name;
         }
+        if one.value.as_ref().is_none_or(String::is_empty) && other.value.is_some() {
+            one.value = other.value;
+        }
+        kept[i] = one;
     }
     *raw = kept;
 }

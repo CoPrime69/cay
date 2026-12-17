@@ -1576,4 +1576,12 @@ fn a_box_reported_twice_counts_once_and_keeps_the_cursor() {
     let mut raw = vec![outer, inner, element(3, "link", "Asha", (10, 10, 200, 20))];
     super::one_each(&mut raw);
     assert_eq!(raw.iter().map(|e| e.key).collect::<Vec<_>>(), [2, 3]);
+    // One that says something else is another box, and one that says nothing is not.
+    let mut other = raw[0].clone();
+    other.value = Some("Ravi".into());
+    let mut silent = raw[0].clone();
+    silent.value = None;
+    raw.extend([other, silent]);
+    super::one_each(&mut raw);
+    assert_eq!(raw.len(), 3);
 }
