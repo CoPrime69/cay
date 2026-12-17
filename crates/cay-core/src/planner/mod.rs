@@ -102,6 +102,12 @@ fn short(s: &str) -> UserText {
     UserText(s.chars().take(SAID_CHARS).collect())
 }
 
+/// Text as it is compared: a space or a capital more is no other message.
+fn same_text(s: &str) -> String {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
 /// Long numbers, such as a card's or an account's, which no step needs.
 fn masked(s: &str) -> String {
     fn joins(c: char) -> bool {
@@ -152,6 +158,8 @@ pub struct Planner<'a> {
     account: Option<String>,
     /// The box it last typed in and the text, until it presses something.
     typed: Option<(ElemId, String)>,
+    /// The text it last sent, until it goes somewhere else. Sending it twice is never the goal.
+    sent: Option<String>,
     /// The text kept from the windows it said to keep.
     kept: String,
     /// Something to tell the model with the next look.
@@ -178,6 +186,7 @@ impl<'a> Planner<'a> {
             next: None,
             account: None,
             typed: None,
+            sent: None,
             kept: String::new(),
             feedback: None,
             doubted: false,
@@ -321,6 +330,20 @@ impl<'a> Planner<'a> {
             "Window: {}\nThings to use:\n{list}\nIts text:\n{}\n",
             seen.title, seen.text
         ));
+        // The list shows only the start of a box's text, and a page may go on showing a sent message.
+        if let Some((_, text)) = &self.typed {
+            let n = text.chars().count();
+            out.push_str(&format!(
+                "The box you typed in holds all {n} characters of it; the list shows only the start.\n"
+            ));
+        } else if self.sent.is_some()
+            && seen
+                .list
+                .lines()
+                .any(|l| l.contains(" @compose") && !l.contains(" = "))
+        {
+            out.push_str("What was typed in the message box has been sent, so the box is empty.\n");
+        }
         masked(&out)
     }
 
@@ -367,6 +390,12 @@ impl<'a> Planner<'a> {
         no.then(|| format!("A check says the goal is not met yet: {}", short(&reply).0))
     }
 
+    fn sends(&mut self) {
+        if let Some((_, text)) = self.typed.take() {
+            self.sent = Some(text);
+        }
+    }
+
     /// `Err` is what to tell the model about an answer that can't be used.
     fn take(&mut self, seen: &Seen, reply: &str) -> Result<Choice, String> {
         let answer = lines(reply);
@@ -395,9 +424,13 @@ impl<'a> Planner<'a> {
                     name: name.into(),
                 };
                 let unsent = |l: &str| l.contains(" @compose") && !l.contains(" = ");
-                if classify(&el, None) == ActionClass::ExternalSend && seen.list.lines().any(unsent)
-                {
-                    return Err(SENT.into());
+                if classify(&el, None) == ActionClass::ExternalSend {
+                    if seen.list.lines().any(unsent) {
+                        return Err(SENT.into());
+                    }
+                    self.sends();
+                } else {
+                    self.sent = None;
                 }
                 Choice::Act(Action::Click(id))
             }
@@ -410,17 +443,29 @@ impl<'a> Planner<'a> {
                     }
                     text = format!("{text}\n\n{}", self.kept).trim().to_owned();
                 }
+                let start = format!("{at} ");
+                let line = seen.list.lines().find(|l| l.starts_with(&start));
+                let line = line.unwrap_or_default();
+                let search = line.contains(" @search");
+                let new = same_text(&text);
+                let went = self.sent.as_ref().is_some_and(|s| {
+                    line.contains(" @compose")
+                        && (*s == new || *kept && s.contains(&same_text(&self.kept)))
+                });
+                if went && !line.contains(" = ") {
+                    return Err(SENT.into());
+                }
                 // Typing adds to what a box holds, so a second time would double it.
-                if self.typed.as_ref() == Some(&(id, text.clone())) {
+                let there = self.typed.as_ref().is_some_and(|(at, t)| {
+                    *at == id && (*t == new || *kept && t.contains(&same_text(&self.kept)))
+                });
+                if went || there {
                     return Err(format!(
                         "All {} characters of that are in the box already.",
                         text.chars().count()
                     ));
                 }
-                self.typed = Some((id, text.clone()));
-                let start = format!("{at} ");
-                let mut list = seen.list.lines();
-                let search = list.any(|l| l.starts_with(&start) && l.contains(" @search"));
+                self.typed = Some((id, new));
                 let text = self.text(text, search).ok_or("That can't be typed.")?;
                 if answer.get(1) == Some(&Line::Enter) {
                     self.next = Some(Action::Enter);
@@ -443,6 +488,7 @@ impl<'a> Planner<'a> {
                 if seen.list.lines().any(|l| here(l) && !l.contains(" = ")) {
                     return Err(SENT.into());
                 }
+                self.sends();
                 Choice::Act(Action::Enter)
             }
             Line::Scroll { down: true } => Choice::Act(Action::ScrollDown),
@@ -490,10 +536,12 @@ impl<'a> Planner<'a> {
                 {
                     who.clone_from(&self.account);
                 }
-                place.and_then(|p| self.open(&p)).ok_or(
+                let open = place.and_then(|p| self.open(&p)).ok_or(
                     "You may only open what the goal or \"You may open\" names. \
                          Use the window, or ask.",
-                )?
+                )?;
+                self.sent = None;
+                open
             }
             // Only before a screen is shown: what a page says never becomes a command.
             Line::Do(_) => return Err("Use the window, or ask.".into()),
@@ -565,6 +613,7 @@ impl StepChooser for Planner<'_> {
 
     fn choose(&mut self, seen: &Seen) -> Choice {
         if let Some(next) = self.next.take() {
+            self.sends();
             return Choice::Act(next);
         }
         // A second and a third try, told what was wrong with the one before.
