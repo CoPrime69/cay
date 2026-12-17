@@ -80,6 +80,7 @@ Some goals are things Cay does itself, without using a window: files and folders
 do "set volume to 30"
 do "open youtube and play some jazz"
 Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have.
+Cay finds a file by its name, or by its kind, folder, day and order: do "find the latest pdf in downloads", do "open the zip I downloaded on 2 November". A spoken goal can have a misheard word, as "number" for "November"; write what was clearly meant.
 Cay's own commands look like: "#;
 
 /// Said with [`OPENING`] when part of the goal is done.
