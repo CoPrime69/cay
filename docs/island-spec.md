@@ -345,7 +345,9 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
 
 **Built so far:** no chip row yet. With more than one task under way, the running line ends in "+1 more", and the
 card it opens into lists the others, each with where it stands and its own "Stop"; "Stop this" and "Stop all" are
-under them. A send card or a question folded by `send_fold` is one line, "1 message waiting" or "1 question waiting", while no other task runs; a click
+under them. While a card or the text box is open, a line under it counts the tasks no card there is about, such as
+"2 tasks running". A click on it, or Tab and Space, opens the list in its place; Esc or a click on the list goes back,
+with what was typed still there. No key in the list answers the card, and a card that comes back arms again. A send card or a question folded by `send_fold` is one line, "1 message waiting" or "1 question waiting", while no other task runs; a click
 on it or on the same words in the tray opens it again. A task that still runs comes back when the answer, error or new command that took its place goes.
 
 - **Task chips.** With more than one task, one chip per task, up to `chips_max`, each `chip_width`
@@ -756,6 +758,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `stop_this` | Stop this |
 | `stop_all` | Stop all |
 | `more_tasks` | +{n} more |
+| `task_running` | 1 task running |
+| `tasks_running` | {n} tasks running |
 | `send_glyph` | Send |
 | `card_needs` | This card needs "{reply}". |
 | `no_card` | no card {n} |

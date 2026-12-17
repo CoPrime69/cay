@@ -140,6 +140,7 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
             steps,
             others,
             stops,
+            ..
         } => {
             out.push(live(title, false));
             for s in steps {
@@ -188,6 +189,9 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
                 out.push(button(t.id, &t.label, None));
             }
         }
+    }
+    if let Some(t) = scene.tasks.as_ref().filter(|_| !out.is_empty()) {
+        out.push(button(t.id, &t.label, None));
     }
     if let Some(t) = scene.trouble.as_ref().filter(|_| !out.is_empty()) {
         let name = format!("{}. {}", t.line.label, t.why);
@@ -1028,6 +1032,7 @@ mod tests {
         );
         assert_eq!(
             dump(View::Progress {
+                open: false,
                 title: "Open an app".into(),
                 steps: vec![StepView {
                     line: "Open".into(),

@@ -27,6 +27,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A card shows the real icon of the app it is about, read from the app on your PC.
 - A small line on the island says why Cay is slower or can't do something, such as "no mic", "planner signed out" or
   "GPU busy: slower mode". Point at it to read what to do, and click it to open the right page of Settings.
+- While a card or the text box is open, a line under it says how many other tasks are running. Click it to list them, each
+  with its own Stop, and press Esc or click the list to go back.
 - The text box has a microphone button, also Alt+M: it lists your microphones, and the one you pick is used from the next
   command on.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
