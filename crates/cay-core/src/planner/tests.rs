@@ -564,6 +564,16 @@ fn a_video_fills_the_screen_without_a_card_only_when_the_user_asked() {
         app.invokable = vec![K_EXTRA];
         app
     };
+    // The player's own button would wait for a "yes", so the planner is sent to the command for it.
+    let planner = Scripted::new(&["here", "click 2", "ask \"what now?\""]);
+    let (_, s, _) = run("play this video full screen", player(), &planner, &planner);
+    s.with(|a| assert!(a.invoked.is_empty()));
+    let sent = planner
+        .asked()
+        .iter()
+        .any(|a| a.contains("instead of clicking"));
+    assert!(sent, "{:?}", planner.asked());
+
     let planner = Scripted::new(&[
         "here",
         "fullscreen on",

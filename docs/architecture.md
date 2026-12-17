@@ -902,7 +902,10 @@ capture, routes nothing. In Typing, Enter routes the typed text and Esc or a foc
   or a page at an address, opens this early, and never a game, a condition, or anything while a card is open or with
   Preview only. The command's own words then decide the rest. If they begin as before, what has run isn't run again,
   and a planner is told of it; if not, they are taken whole. Esc and stop end it, and what was opened stays open.
-  The early words go to no router and no planner.
+  The early words go to no router. With a planner picked, it is asked once for each press, after four settled words that
+  are no command yet, what the goal needs open first (`first_place`). It gets those words and nothing of the screen. Its
+  answer passes the same test as a command that opens something, and one that names a profile, comes late or doesn't
+  fit is dropped.
 - **Speech language.** "I speak only English to Cay" in the tray, or `--speech english`, changes only
   Srota's instructions, from the next press. It is kept for the next start, as every switch but Preview only is.
 - **Cloud speech** (ADR-0026). Off unless the user turns it on in Settings, in the tray or with `--cloud-speech on`. The
