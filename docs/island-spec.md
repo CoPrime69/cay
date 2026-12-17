@@ -799,6 +799,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `age_day` | a day ago |
 | `age_days` | {n} days ago |
 | `set_change` | Change |
+| `set_edit` | Edit |
 | `set_defaults` | Use the defaults |
 | `set_remove` | Remove |
 | `set_save` | Save |

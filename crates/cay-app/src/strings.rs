@@ -176,6 +176,7 @@ keys! {
     AGE_DAY = "age_day",
     AGE_DAYS = "age_days",
     SET_CHANGE = "set_change",
+    SET_EDIT = "set_edit",
     SET_DEFAULTS = "set_defaults",
     SET_REMOVE = "set_remove",
     SET_SAVE = "set_save",
