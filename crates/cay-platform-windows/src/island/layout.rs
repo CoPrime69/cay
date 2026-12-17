@@ -402,12 +402,19 @@ impl Column<'_> {
 
     /// Another task: what it is and where it stands, with its own button at the right.
     fn task(&mut self, t: &TaskView) {
-        let top = self.y;
+        let (top, first) = (self.y, self.items.len());
         let button = self.m.width(&t.stop.label, Style::Button) + 2.0 * BUTTON_PAD;
         let w = INNER - button - GAP;
         self.text_at(PAD, w, &t.title, Style::Body, Ink::Text);
         if !t.note.is_empty() {
             self.text_at(PAD, w, &t.note, Style::Small, Ink::Meta);
+        }
+        // One line alone stands level with its button.
+        let spare = top + BUTTON_H - self.y;
+        if spare > 0.0 {
+            for i in &mut self.items[first..] {
+                i.at.y += spare / 2.0;
+            }
         }
         let bottom = self.y.max(top + BUTTON_H);
         self.y = top;
@@ -512,6 +519,11 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
                 body: column(m, |c| {
                     for s in steps {
                         c.step(s);
+                    }
+                    if !others.is_empty() {
+                        c.y += GAP - 8.0;
+                        c.push(PAD, INNER, 1.0, Kind::Rule);
+                        c.y += GAP;
                     }
                     for t in others {
                         c.task(t);
