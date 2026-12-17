@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod close;
 pub mod display;
 pub mod files;
 pub mod fs;

@@ -76,6 +76,22 @@ fn a_destroyed_window_is_not_found() {
 }
 
 #[test]
+fn a_window_asked_to_close_goes_once_its_thread_reads_the_message() {
+    let w = WinWindows::new().unwrap();
+    let own = Own::new("Cay close test");
+    w.close(own.id()).unwrap();
+    assert!(w.title(own.id()).is_ok());
+    // SAFETY: `msg` is a local written before use; only this thread's own window gets messages here.
+    unsafe {
+        let mut msg = std::mem::zeroed();
+        while PeekMessageW(&mut msg, own.0, 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&msg);
+        }
+    }
+    assert_eq!(w.close(own.id()), Err(PlatformError::NotFound));
+}
+
+#[test]
 fn allow_set_foreground_refuses_the_any_process_value() {
     let w = WinWindows::new().unwrap();
     assert!(matches!(
