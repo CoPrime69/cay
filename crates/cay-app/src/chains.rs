@@ -77,6 +77,10 @@ const COMMANDS: &[&str] = &[
     "search",
     "save",
 ];
+/// What follows one of these is the user's own text, where "at 5:30 pm" is a word like any other.
+const TEXT_AFTER: &[&str] = &[
+    "type", "write", "say", "tell", "send", "message", "reply", "search", "note", "remind",
+];
 const COMMAND_ENDS: &[&str] = &["karo", "kar", "kholo", "chalao", "chalu", "band", "do"];
 const LITTLE: &[&str] = &[
     "the", "my", "a", "an", "is", "has", "have", "been", "up", "it", "that", "this", "game", "app",
@@ -97,8 +101,17 @@ pub fn parse(text: &str) -> Option<Vec<Step>> {
     let mut steps: Vec<Step> = Vec::new();
     // A condition said before its command: "when it opens, mute".
     let mut ahead = None;
+    let mut in_text = false;
     for (join, piece) in pieces(text) {
         let (rest, when) = condition(&piece);
+        let is_text = |w: &Said| TEXT_AFTER.contains(&w.1.as_str());
+        // Where the text begins in this piece, if a condition follows it there: "when it opens, type".
+        let verb = piece.iter().position(is_text);
+        let after = piece.iter().zip(&rest).take_while(|(a, b)| a == b).count();
+        if when.is_some() && (in_text || verb.is_some_and(|v| v < after)) {
+            return None;
+        }
+        in_text |= verb.is_some();
         // One command cannot wait for two things.
         if when.is_some() && condition(&rest).1.is_some() {
             return None;
@@ -155,7 +168,10 @@ pub fn joined(text: &str) -> Option<Vec<String>> {
         let verb = last.split_whitespace().next()?.to_owned();
         if COMMANDS.contains(&first) || COMMAND_ENDS.contains(&last_word) {
             lines.push(line);
-        } else if matches!(verb.to_lowercase().as_str(), "open" | "launch" | "start") {
+        } else if matches!(
+            verb.to_lowercase().as_str(),
+            "open" | "launch" | "start" | "close" | "quit"
+        ) {
             lines.push(format!("{verb} {line}"));
         } else {
             last.push_str(&join);
@@ -512,6 +528,10 @@ mod tests {
             ),
             ("mute in half an hour", vec![("mute", within(30))]),
             (
+                "when Word opens type hello there",
+                vec![("type hello there", opens("word"))],
+            ),
+            (
                 "turn wifi off for now and back on after 2 hours",
                 vec![("turn wifi off", When::Next), ("turn wifi on", within(120))],
             ),
@@ -563,6 +583,7 @@ mod tests {
                 "mute, then open Tom and Jerry",
                 &["mute", "open Tom", "open Jerry"],
             ),
+            ("close Word and Excel", &["close Word", "close Excel"]),
             (
                 "wifi band karo aur Word kholo",
                 &["wifi band karo", "Word kholo"],
@@ -591,6 +612,10 @@ mod tests {
             "mute when chrome opens in 5 minutes when spotify closes",
             "mute in 0 minutes",
             "mute at 25:00",
+            "type The last train is at 17:55",
+            "open Notepad and type lunch is at 1:30 pm",
+            "open the chat and tell them I will be there in 10 minutes",
+            "type one, two and back when it opens",
             "mute in 99999999999999999999 hours",
             "",
         ] {

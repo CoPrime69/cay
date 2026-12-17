@@ -13,6 +13,7 @@ use cay_skill_api::manifest::{Manifest, ManifestSet};
 use cay_skill_api::skill::{MemoryView, RadioKind, Skill};
 use cay_skills::apps::{Catalogue, Launch};
 use cay_skills::audio::{SetVolume, SwitchOutput};
+use cay_skills::close::Close;
 use cay_skills::display::Topology;
 use cay_skills::fs::Mkdir;
 use cay_skills::radio::Switch;
@@ -31,6 +32,7 @@ const MANIFESTS: &[&str] = &[
     include_str!("../../../skills/net.wifi.toml"),
     include_str!("../../../skills/net.bluetooth.toml"),
     include_str!("../../cay-skills/window.arrange.toml"),
+    include_str!("../../cay-skills/window.close.toml"),
 ];
 
 const LEXICON: &str = include_str!("../../../evals/lexicon.tsv");
@@ -61,7 +63,8 @@ pub fn builtin_with(screens: &Arc<Screens>) -> (SkillRegistry, Rules, Aliases) {
     let apps = Arc::new(Catalogue::default());
     let mut skills: Vec<Arc<dyn Skill>> = vec![
         Arc::new(Launch::new(apps.clone())),
-        Arc::new(Arrange::new(apps)),
+        Arc::new(Arrange::new(apps.clone())),
+        Arc::new(Close::new(apps)),
         Arc::new(Switch(RadioKind::Wifi)),
         Arc::new(Switch(RadioKind::Bluetooth)),
         Arc::new(Mkdir),

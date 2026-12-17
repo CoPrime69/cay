@@ -316,6 +316,8 @@ pub struct WindowsState {
     pub fixed: Vec<WindowId>,
     /// Windows that cover their monitor.
     pub full: Vec<WindowId>,
+    /// Windows that stay when asked to close.
+    pub stubborn: Vec<WindowId>,
 }
 
 /// Fake [`Windows`]: `bring_forward` makes its window the foreground.
@@ -352,6 +354,21 @@ impl Windows for FakeWindows {
     fn bring_forward(&self, w: WindowId) -> Result<()> {
         self.log.act("bring_forward", format!("{w:?}"))?;
         self.state().foreground = Some(w);
+        Ok(())
+    }
+
+    fn close(&self, w: WindowId) -> Result<()> {
+        self.log.act("close", format!("{w:?}"))?;
+        let mut s = self.state();
+        if !s.list.iter().any(|i| i.window == w) {
+            return Err(PlatformError::NotFound);
+        }
+        if !s.stubborn.contains(&w) {
+            s.list.retain(|i| i.window != w);
+            if s.foreground == Some(w) {
+                s.foreground = s.list.first().map(|i| i.window);
+            }
+        }
         Ok(())
     }
 
