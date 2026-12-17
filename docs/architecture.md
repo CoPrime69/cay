@@ -705,7 +705,7 @@ request decides that.
   prompt is longer than `-c`; the caller asks a question, never retries), `Malformed { len }`,
   `Cancelled`, `ConnectTimeout`, `Deadline`, `Io(kind)`, and `NotLoopback` or `InvalidKey` at
   construction.
-- **Privacy.** Prompts, audio and model output never reach a log: `ModelText` and `ApiKey` print
+- **Privacy.** Prompts, audio and model output never reach a log, except the model's output in the debug log, which is off unless the user turns it on: `ModelText` and `ApiKey` print
   `..`, and `Message` and `ChatRequest` print kinds and lengths. `cay-core` turns on `log`'s
   `max_level_debug`, which compiles the trace level out of the whole build: ureq traces raw
   request and response bytes there, and its debug lines carry only URIs, addresses, state changes
@@ -1207,7 +1207,7 @@ decides nothing here.
   `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
   form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
   lower it. Closed tables hold the verbs in English, romanised Hindi, Devanagari and the common
-  European and Indonesian words, matched as whole words: pay, buy, checkout, book, login, sign-up and
+  European and Indonesian words, matched as whole words: pay, buy, checkout, book (but not a book to read: "Find a book"), login, sign-up and
   any form with a password or one-time-code field are handed back; send, forward, post, publish,
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
@@ -1613,6 +1613,11 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   plays the Needs you cue once, and a spoken reply counts only if it began once the cards were back and armed.
 - **Timing log.** With `--timings on`, `timings` appends each `Timed` event and the router's time to
   `timings.jsonl`, which starts again past 1 MB.
+- **Debug log.** For whoever is fixing Cay, on their own PC. With `debug_log = true` in `settings.toml`, or
+  `--debug-log on`, each start writes `debug/cay-<date and time>.log` in the data folder: what the microphone's loudness was, what was
+  heard, which rule or model chose what, each planner answer, each step with its times, and errors with their codes. It
+  holds the user's own words, so it is off, has no switch in the app, and nothing sends it. No audio, key or screen text goes in.
+  A planner's answer can quote the screen. The newest 20 files stay, 8 MB each at most. Any crate writes to it with `cay_skill_api::trail::note`.
 - **Voice donation.** `donate` keeps the audio of spoken commands to train Srota, only for a user who agreed to
   `consent.txt` on the Voice donation page of Settings; until then nothing is kept. Any change to that text asks again.
   Recordings are sealed with DPAPI in `donation/` in the data folder for 30 days, and can be played and deleted.

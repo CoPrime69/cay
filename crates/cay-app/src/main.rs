@@ -29,7 +29,8 @@ fn main() -> std::process::ExitCode {
     use cay_app::ui::UiDriver;
     use cay_core::screen::Screens;
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
-    use cay_platform_windows::{WinCrypto, WinSecrets, build_platform};
+    use cay_platform_windows::{WinCrypto, WinSecrets, build_platform, local_time};
+    use cay_skill_api::trail;
 
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().is_some_and(|a| a == "doctor") {
@@ -74,6 +75,20 @@ fn main() -> std::process::ExitCode {
     let (events_tx, events) = crossbeam_channel::unbounded();
     let (commands_tx, commands) = crossbeam_channel::unbounded();
     let layout = Layout::resolve(options.data_dir);
+    if options.switches.debug_log
+        && let Some(l) = &layout
+        && trail::start(&l.root.join("debug"), local_time).is_ok()
+    {
+        trail::note("start", || {
+            format!(
+                "Cay {}, mic {:?}, planner {:?}, {:?}",
+                env!("CARGO_PKG_VERSION"),
+                options.mic,
+                planner.as_ref().map(|p| p.choice.to_string()),
+                options.switches
+            )
+        });
+    }
     // Someone whose models are here already has nothing to set up.
     let locked = match (options.setup_done, &layout) {
         (Some(done), _) => !done,

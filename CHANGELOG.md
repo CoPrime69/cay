@@ -114,6 +114,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Coding agents on this PC can ask Cay for tasks through `cay.exe mcp`, once you allow it. Only you answer what Cay asks, and
   they see program names but nothing on the screen ([how to set it up](docs/coding-agents.md)).
 - `cay doctor` lists what the models need, and `cay doctor --fetch-models` downloads it from named hosts only.
+- `debug_log = true` in `settings.toml` writes what Cay heard, chose and did to a file on this PC, to find out why a command went wrong. It
+  is off by default, holds your words, and is never sent.
 - `--timings on` writes how long each step took to a file on this PC, with none of your words in it. `cay timings` shows it as a table.
 - The workspace, its tests and the [release steps](docs/release.md). Messaging in any app by name and composite skills are in the
   code with tests, but `cay.exe` can't use them yet.
