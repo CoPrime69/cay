@@ -816,6 +816,24 @@ impl<'a> Painter<'a> {
                 };
                 self.text(label, &inner, style, ink, o, Fit::Middle);
             }
+            Kind::Trouble { id, label } => {
+                if hot(id) {
+                    self.round(rect(r), r.h / 2.0, &c.raised, o);
+                }
+                let dot = Rc {
+                    x: r.x + 10.0,
+                    y: r.y + r.h / 2.0 - 3.0,
+                    w: 6.0,
+                    h: 6.0,
+                };
+                self.round(rect(&dot), 3.0, &c.ask, o);
+                let words = Rc {
+                    x: r.x + 22.0,
+                    w: r.w - 22.0,
+                    ..*r
+                };
+                self.text(label, &words, Style::Small, &c.meta, o, Fit::Middle);
+            }
             Kind::Send(id) => {
                 let fill = if hot(id) { &c.hot_accent } else { &c.accent };
                 self.round(rect(r), r.w / 2.0, fill, o);

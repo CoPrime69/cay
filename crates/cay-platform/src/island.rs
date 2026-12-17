@@ -21,6 +21,8 @@ pub struct Scene {
     /// The control the keyboard is on, once Tab moved there; it has a ring. `None` with a text field
     /// means the keyboard is in the field.
     pub focus: Option<ControlId>,
+    /// What is off normal, such as "no mic", under whatever shows. A click on it opens Settings.
+    pub trouble: Option<Control>,
     pub view: View,
 }
 

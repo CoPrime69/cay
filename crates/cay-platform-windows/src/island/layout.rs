@@ -44,6 +44,9 @@ const OPTION_H: f32 = 36.0;
 const KEY: f32 = 20.0;
 const HINT_GAP: f32 = 12.0;
 const SEND: f32 = 28.0;
+/// The line that says what is off normal, and how far it reaches into the space under the rest.
+const TROUBLE_H: f32 = 22.0;
+const TROUBLE_UP: f32 = 4.0;
 
 const HEARD_LEFT: f32 = 76.0;
 const HEARD_TOP: f32 = 22.0;
@@ -145,6 +148,11 @@ pub enum Kind {
         id: ControlId,
         label: String,
         primary: bool,
+    },
+    /// What is off normal: a dot and a few words.
+    Trouble {
+        id: ControlId,
+        label: String,
     },
     /// The round button with an arrow.
     Send(ControlId),
@@ -253,7 +261,11 @@ impl Layout {
 
 fn hit(item: &Item, x: f32, y: f32) -> Option<ControlId> {
     match item.kind {
-        Kind::Button { id, .. } | Kind::Option { id, .. } | Kind::Send(id) | Kind::Mic(id)
+        Kind::Button { id, .. }
+        | Kind::Option { id, .. }
+        | Kind::Send(id)
+        | Kind::Mic(id)
+        | Kind::Trouble { id, .. }
             if item.at.holds(x, y) =>
         {
             Some(id)
@@ -471,6 +483,42 @@ struct Parts {
 
 /// `hover`: the pointer is on the island, which opens a running task into its steps.
 pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
+    let l = view(scene, hover, m);
+    match &scene.trouble {
+        Some(t) if l.width > 0.0 => with_trouble(l, t, m),
+        _ => l,
+    }
+}
+
+/// The same layout with what is off normal on a line of its own at the bottom. The body gives up the
+/// room where there is none left to grow.
+fn with_trouble(mut l: Layout, t: &Control, m: &mut dyn Measure) -> Layout {
+    // The dot and the room beside the words.
+    let w = m.width(&t.label, Style::Small).ceil() + 32.0;
+    l.width = l.width.max(w + 2.0 * INSET_RIGHT);
+    let add = TROUBLE_H + TROUBLE_UP;
+    let over = (l.height + add - HEIGHT_MAX).clamp(0.0, l.body_view);
+    l.body_view -= over;
+    for i in &mut l.footer {
+        i.at.y -= over;
+    }
+    l.height += add - over;
+    l.footer.push(Item {
+        at: Rc {
+            x: (l.width - w) / 2.0,
+            y: l.height - TROUBLE_H - 2.0 * TROUBLE_UP,
+            w,
+            h: TROUBLE_H,
+        },
+        kind: Kind::Trouble {
+            id: t.id,
+            label: t.label.clone(),
+        },
+    });
+    l
+}
+
+fn view(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
     match &scene.view {
         View::Empty => Layout::default(),
         View::Listening {
@@ -916,9 +964,43 @@ mod tests {
             status: "Check this first".into(),
             hint: "step 1 of 2".into(),
             focus: None,
+            trouble: None,
             view,
         };
         layout(&scene, hover, &mut Fixed)
+    }
+
+    #[test]
+    fn what_is_off_normal_has_its_own_line_under_whatever_shows() {
+        let with = |view: View| {
+            let scene = Scene {
+                trouble: Some(button(0x2_0000, "memory limit: slower mode", false)),
+                view,
+                ..Scene::default()
+            };
+            layout(&scene, false, &mut Fixed)
+        };
+        let think = View::Thinking {
+            transcript: String::new(),
+        };
+        let long = cards(vec![send_card(&"word ".repeat(400))]);
+        for view in [think, cards(vec![send_card("hi")]), long] {
+            let (plain, l) = (of(view.clone()), with(view));
+            assert!(l.height <= HEIGHT_MAX);
+            let line = l.footer.last().unwrap().at;
+            assert!(line.x >= 0.0 && line.x + line.w <= l.width);
+            assert!(line.y + line.h <= l.height);
+            assert!(l.body_top + l.body_view <= line.y);
+            let others = &l.footer[..l.footer.len() - 1];
+            assert!(others.iter().all(|i| i.at.y + i.at.h <= line.y));
+            // Nothing of the text is lost: it scrolls.
+            assert_eq!(l.body_content, plain.body_content);
+            assert_eq!(
+                l.hit(line.x + 1.0, line.y + 1.0, 0.0),
+                Some(ControlId(0x2_0000))
+            );
+        }
+        assert_eq!(with(View::Empty), Layout::default());
     }
 
     pub(super) fn button(id: u32, label: &str, primary: bool) -> Control {

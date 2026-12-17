@@ -25,6 +25,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   it folds to "1 question waiting".
 - An answer goes by itself once there was time to read it, and a click on it closes it sooner.
 - A card shows the real icon of the app it is about, read from the app on your PC.
+- A small line on the island says why Cay is slower or can't do something, such as "no mic", "planner signed out" or
+  "GPU busy: slower mode". Click it to open Settings.
 - The text box has a microphone button, also Alt+M: it lists your microphones, and the one you pick is used from the next
   command on.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
