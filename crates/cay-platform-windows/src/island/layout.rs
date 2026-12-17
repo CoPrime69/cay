@@ -652,7 +652,7 @@ fn typing(
     m: &mut dyn Measure,
 ) -> Layout {
     let width = 372.0;
-    let inset = INSET_RIGHT + 2.0 * SEND + 10.0;
+    let inset = INSET_RIGHT + 2.0 * SEND + BUTTON_GAP + 6.0;
     let round = |from_right: f32, kind| Item {
         at: Rc {
             x: width - INSET_RIGHT - SEND - from_right,
@@ -694,7 +694,7 @@ fn typing(
             },
         ],
         footer: vec![
-            round(SEND + 4.0, Kind::Mic(mic)),
+            round(SEND + BUTTON_GAP, Kind::Mic(mic)),
             round(0.0, Kind::Send(send)),
         ],
         body_top: margin,
