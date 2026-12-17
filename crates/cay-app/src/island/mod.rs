@@ -16,6 +16,7 @@ use cay_platform::{
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
@@ -330,6 +331,9 @@ pub enum UiCommand {
     ShowLastError,
     /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
     SetPlanner(Option<String>),
+    /// Something to keep in memory, in the place of the one given if it changes that.
+    Remember(String, Option<MemoryId>),
+    Forget(MemoryId),
     /// One of the user's keys, for Credential Manager.
     SaveKey(Provider, Secret),
     ForgetKey(Provider),
@@ -383,6 +387,8 @@ impl fmt::Debug for UiCommand {
             Self::NotAGame => "NotAGame",
             Self::MayBeAGame(_) => "MayBeAGame",
             Self::SetPlanner(_) => "SetPlanner",
+            Self::Remember(..) => "Remember",
+            Self::Forget(_) => "Forget",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
             Self::Donate(_) => "Donate",
