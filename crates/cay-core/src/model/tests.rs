@@ -311,11 +311,11 @@ fn a_missing_router_falls_to_tier_2_and_a_missing_srota_is_english_only() {
 }
 
 #[test]
-fn nothing_installed_reaches_active_with_no_children_and_says_why() {
+fn nothing_installed_leaves_only_the_speech_worker_and_says_why() {
     let mut t = T::new(&[]);
     let out = t.warm(Some(ROOMY));
-    assert_eq!(spawned(&out), []);
-    assert_eq!(t.m.state(), active(Tier::Cpu));
+    // Cloud speech needs it to write Hindi in Latin letters.
+    assert_eq!(spawned(&out), [(Stt, C, false)]);
     assert_eq!(
         lines(&out),
         [
@@ -324,8 +324,29 @@ fn nothing_installed_reaches_active_with_no_children_and_says_why() {
             Line::NotInstalled(Component::Moonshine)
         ]
     );
-    // The next command finds the same state and does not crash.
-    assert_eq!(spawned(&t.ev(Event::Wake(WakeReason::HotkeyDown))), []);
+    t.ev(Event::LoadFailed(Stt));
+    assert_eq!(t.m.state(), active(Tier::Cpu));
+    // The next command tries it again.
+    let out = t.ev(Event::Wake(WakeReason::HotkeyDown));
+    assert_eq!(spawned(&out), [(Stt, C, false)]);
+}
+
+#[test]
+fn without_moonshine_a_busy_gpu_leaves_srota_on_the_cpu() {
+    let installed = [Component::Router, Component::SmallRouter, Component::Srota];
+    let on_cpu = [(SmallRouter, C, false), (Srota, C, false), (Stt, C, false)];
+    let mut t = T::new(&installed);
+    let out = t.warm(Some(BUSY));
+    assert_eq!(spawned(&out), on_cpu);
+    assert_eq!(lines(&out), [Line::SlowerMode]);
+
+    let cfg = ModelCfg {
+        srota_on_cpu: false,
+        ..ModelCfg::default()
+    };
+    let mut t = T::with(cfg, &installed);
+    let out = t.warm(Some(BUSY));
+    assert_eq!(spawned(&out), CPU_PAIR.map(|(c, on, _)| (c, on, false)));
 }
 
 // Warming
@@ -551,7 +572,7 @@ fn the_cap_is_checked_again_after_a_step_that_loads_nothing() {
     t.warm(None);
     let out = t.load(OVER_MIB);
     // Srota gives way and Moonshine is not installed, so nothing loads: what is left is checked.
-    assert_eq!(killed(&out), [Srota, Stt]);
+    assert_eq!(killed(&out), [Srota]);
     assert_eq!(spawned(&out), []);
     assert_eq!(out.last(), Some(&Command::CheckMemory));
     t.ev(Event::Memory {
@@ -732,11 +753,11 @@ fn a_command_in_game_mode_loads_the_english_cpu_pair_below_normal() {
 }
 
 #[test]
-fn game_mode_without_the_pack_stays_unloaded_and_says_so() {
+fn game_mode_without_the_pack_has_only_the_speech_worker_and_says_so() {
     let mut t = T::new(&[Component::Router, Component::Srota]);
     t.ev(Event::GameStarted { pid: 7 });
     let out = t.ev(Event::Wake(WakeReason::HotkeyDown));
-    assert_eq!(spawned(&out), []);
+    assert_eq!(spawned(&out), [(Stt, C, false)]);
     assert_eq!(
         lines(&out),
         [
@@ -744,6 +765,7 @@ fn game_mode_without_the_pack_stays_unloaded_and_says_so() {
             Line::NotInstalled(Component::Moonshine)
         ]
     );
+    t.ev(Event::LoadFailed(Stt));
     assert_eq!(t.m.state(), game(PairState::Unloaded));
 }
 

@@ -133,8 +133,10 @@ fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter], picks: Picks) -> Vec
     if let Some(s) = manifest.speech.as_ref().filter(|_| picks.speech) {
         items.push(Item::Model(&s.srota));
         items.push(Item::Model(&s.mmproj));
-        items.extend(s.xlit.iter().map(Item::Model));
     }
+    // Small, and cloud speech needs it too: OpenAI often writes Hinglish in Devanagari.
+    let xlit = manifest.speech.iter().flat_map(|s| &s.xlit);
+    items.extend(xlit.map(Item::Model));
     items
 }
 
@@ -507,6 +509,10 @@ pub(crate) mod tests {
             &[],
         );
         assert!(!text.contains("srota"), "{text}");
+        assert!(
+            text.contains("indicxlit-encoder.onnx"),
+            "for cloud speech: {text}"
+        );
     }
 
     #[test]

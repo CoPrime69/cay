@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -55,6 +55,12 @@ struct Llama {
     prefix_reads: Arc<AtomicUsize>,
     /// While true a prefix read loses its connection.
     drop_prefix_read: Arc<AtomicBool>,
+    /// While true a prefix read sends nothing until the client goes away.
+    hang_prefix_read: Arc<AtomicBool>,
+    /// The folder named on the launch line, where a save writes its file.
+    slots: Arc<Mutex<Option<PathBuf>>>,
+    /// Saved prefixes put back.
+    restores: Arc<AtomicUsize>,
 }
 
 impl Llama {
@@ -67,6 +73,9 @@ impl Llama {
             hung_up: Arc::default(),
             prefix_reads: Arc::default(),
             drop_prefix_read: Arc::default(),
+            hang_prefix_read: Arc::default(),
+            slots: Arc::default(),
+            restores: Arc::default(),
         }
     }
 
@@ -127,8 +136,29 @@ impl Llama {
             return;
         }
         let body = String::from_utf8(body).unwrap();
+        if first.contains("/slots/0") {
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let dir = self.slots.lock().unwrap().clone().unwrap();
+            let file = dir.join(body["filename"].as_str().unwrap());
+            let status = if first.contains("action=save") {
+                fs::write(file, "saved").unwrap();
+                "200 OK"
+            } else if fs::read_to_string(file).is_ok_and(|s| s == "saved") {
+                self.restores.fetch_add(1, Ordering::SeqCst);
+                "200 OK"
+            } else {
+                "400 Bad Request"
+            };
+            let _ = write!(s, "HTTP/1.1 {status}\r\n{close}");
+            return;
+        }
         if body.contains("\"n_predict\":0") {
             self.prefix_reads.fetch_add(1, Ordering::SeqCst);
+            if self.hang_prefix_read.load(Ordering::SeqCst) {
+                let mut sink = [0u8; 16];
+                while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+                return;
+            }
             if !self.drop_prefix_read.load(Ordering::SeqCst) {
                 let _ = write!(
                     s,
@@ -350,6 +380,8 @@ impl App {
         let line = self.wait_launch(n);
         let at = line.args.iter().position(|a| a == "--port").unwrap();
         let port = line.args[at + 1].to_str().unwrap().parse().unwrap();
+        let slots = line.args.iter().position(|a| a == "--slot-save-path");
+        *llama.slots.lock().unwrap() = slots.map(|at| PathBuf::from(&line.args[at + 1]));
         llama.listen(port);
         line
     }
@@ -487,6 +519,64 @@ fn a_router_reads_the_prefix_once_before_its_first_route() {
     a.typed("could you get notepad going");
     assert!(a.result().is_ok());
     assert_eq!(llama.prefix_reads.load(Ordering::SeqCst), 1);
+}
+
+/// The files in the folder of saved prefixes.
+fn saved(data: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(data.join("slots")).unwrap();
+    files.map(|f| f.unwrap().path()).collect()
+}
+
+#[test]
+fn the_cpu_reads_the_prefix_once_and_later_loads_put_it_back() {
+    let layout = installed("saved-prefix");
+    let run = || {
+        let a = app_with(layout.clone(), ModelCfg::default(), |_| {});
+        a.typed("could you get notepad going");
+        let llama = Llama::new(&[Answer::Line("o|4")]);
+        a.serve(0, &llama);
+        assert!(a.result().is_ok());
+        let count = |n: &AtomicUsize| n.load(Ordering::SeqCst);
+        (count(&llama.prefix_reads), count(&llama.restores))
+    };
+    fs::create_dir_all(layout.slots()).unwrap();
+    fs::write(layout.slots().join("of-another-model"), "saved").unwrap();
+    assert_eq!(run(), (1, 0));
+    let files = saved(&layout.root);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(run(), (0, 1));
+    // One the server refuses is read, and saved, again.
+    fs::write(&files[0], "damaged").unwrap();
+    assert_eq!(run(), (1, 0));
+    assert_eq!(run(), (0, 1));
+}
+
+#[test]
+fn a_gpu_reads_the_prefix_fast_enough_to_save_nothing() {
+    let a = app_with(installed("gpu-prefix"), ModelCfg::default(), |f| rtx(f, 6));
+    a.typed("could you get notepad going");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    a.serve(0, &llama);
+    assert!(a.result().is_ok());
+    assert!(saved(&a.data).is_empty());
+}
+
+#[test]
+fn a_command_stopped_while_the_prefix_is_read_leaves_it_to_finish_for_the_next() {
+    let a = app("prefix-stopped");
+    let llama = Llama::new(&[Answer::Line("o|4")]);
+    llama.hang_prefix_read.store(true, Ordering::SeqCst);
+    let reads = || llama.prefix_reads.load(Ordering::SeqCst);
+    a.typed("could you get notepad going");
+    a.serve(0, &llama);
+    wait_until("the prefix read", || reads() == 1);
+    llama.hang_prefix_read.store(false, Ordering::SeqCst);
+    a.cmd.send(UiCommand::Stop).unwrap();
+    wait_until("the read after the stop", || reads() == 2);
+    while a.ui.try_recv().is_ok() {}
+    a.typed("could you get notepad going");
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(reads(), 2);
 }
 
 #[test]
@@ -1359,7 +1449,8 @@ fn a_command_taken_back_before_its_words_came_is_not_kept() {
         a.press_and_say(3000);
         a.serve_router_and_srota(&Llama::new(&[]), &srota);
         wait_until("the request", || !srota.requests().is_empty());
-        assert_eq!(d.clips().unwrap().len(), 1);
+        // It is saved after the request goes out.
+        wait_until("the recording kept", || d.clips().unwrap().len() == 1);
         a.cmd.send(back).unwrap();
         wait_until("the recording gone", || d.clips().unwrap().is_empty());
     }
@@ -1578,7 +1669,7 @@ fn stand_in_worker(line: &LaunchSpec, latin: &'static str) {
                     rss_kb: 0,
                 }),
                 Frame::Xlit(x) => {
-                    assert_eq!(x.text.as_str(), "नोटपैड खोलो");
+                    assert!(x.text.as_str().ends_with("खोलो"));
                     Frame::XlitResult(Xlit {
                         id: x.id,
                         text: Text::new(latin),
@@ -1632,4 +1723,24 @@ fn an_app_opens_while_the_next_command_is_still_being_said() {
     wait_until("the volume", || a.f.audio.state().volume == 30);
     assert_eq!(a.apps_opened(), [OPENED], "and not again");
     assert_eq!(srota.requests().len(), 3);
+}
+
+#[test]
+#[cfg(windows)]
+fn hindi_from_cloud_speech_is_romanised_on_a_pc_without_srota() {
+    let (cloud, _) = openai(Duration::ZERO, &[("200 OK", r#"{"text":"नोटपैड खोलो"}"#)]);
+    let layout = installed("cloud-romanised");
+    for f in XLIT_FILES {
+        fs::write(layout.model(f), [0u8]).unwrap();
+    }
+    let a = app_at(cloud, layout, speech_manifest(), ModelCfg::default(), |f| {
+        with_key(f);
+        f.processes.state().on_launch =
+            Some(Box::new(|line| stand_in_worker(line, "open notepad")));
+    });
+    a.cmd.send(UiCommand::ToggleCloud).unwrap();
+    a.press_and_say(3000);
+    a.serve(0, &Llama::new(&[]));
+    assert_eq!(a.result(), Ok(s(strings::DONE_GENERIC, &[])));
+    assert_eq!(a.apps_opened(), [OPENED]);
 }

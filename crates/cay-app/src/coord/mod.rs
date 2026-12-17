@@ -829,6 +829,8 @@ impl Coord {
                 }
                 self.aside.set(Some(line));
             }
+            // The setup window is all there is until it is finished.
+            FromModels::Show(_) if self.locked => {}
             FromModels::Show(line) => {
                 let key = match line {
                     ModelLine::GpuBusy => strings::STATUS_GPU_TIER2,
