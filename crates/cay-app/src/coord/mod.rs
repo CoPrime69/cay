@@ -69,7 +69,7 @@ use crate::cloud::Refused;
 use crate::donate::{ClipId, Donations};
 use crate::fetch::Hosts;
 use crate::install::{Layout, Manifest};
-use crate::island::{Switches, UiCommand, UiEvent};
+use crate::island::{Details, Switches, UiCommand, UiEvent};
 use crate::keys::{self, Provider};
 use crate::planner::Picked;
 use crate::prefs::{self, Sounds};
@@ -254,6 +254,8 @@ pub struct Coord {
     next_task: u32,
     cards: Vec<Card>,
     sounds: Sounds,
+    /// The last failed step, for the tray's "Show the last error". Never written down.
+    last_error: Option<(String, Details)>,
     /// The newest card that asked for the user with a sound, and when it asks once more.
     nudge: Option<(CardId, Instant)>,
     /// When a card's number last changed: a reply begun before that may mean another card.
@@ -397,6 +399,7 @@ impl Coord {
             next_task: 1,
             cards: Vec::new(),
             sounds: w.switches.sounds,
+            last_error: None,
             nudge: None,
             numbers_changed: None,
             target,
@@ -711,6 +714,14 @@ impl Coord {
             UiCommand::SetHotkey(which, chord) => self.set_hotkey(which, chord),
             UiCommand::DefaultHotkeys => self.default_hotkeys(),
             UiCommand::SetMic(name) => self.set_mic(name),
+            UiCommand::SetSounds(sounds) => self.set_sounds(sounds),
+            UiCommand::ShowLastError => {
+                if let Some((line, details)) = self.last_error.clone() {
+                    self.tell(UiEvent::Details(details));
+                    self.tell(UiEvent::Error { line });
+                    self.tell(UiEvent::FocusIsland);
+                }
+            }
             UiCommand::SetPlanner(text) => self.set_planner(text),
             UiCommand::SaveKey(provider, key) => self.save_key(provider, key),
             UiCommand::ForgetKey(provider) => self.forget_key(provider),
@@ -1911,6 +1922,13 @@ impl Coord {
                 if self.ends_unseen(&t) {
                     self.tell(UiEvent::Quiet(task));
                 } else {
+                    let first = self
+                        .last_error
+                        .replace((line.clone(), details.clone()))
+                        .is_none();
+                    if first {
+                        self.show_tray();
+                    }
                     self.tell(UiEvent::Details(details));
                     self.tell(UiEvent::Error { line: line.clone() });
                 }

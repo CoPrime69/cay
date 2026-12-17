@@ -712,6 +712,30 @@ fn a_failed_steps_details_name_the_code_and_the_step_and_quote_nothing() {
 }
 
 #[test]
+fn the_tray_offers_the_last_error_only_once_there_is_one() {
+    let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
+    p.fail = Some("No.");
+    let mut h = start(vec![p]);
+    let menus = |h: &H| h.f.tray.log.calls().len();
+    let before = menus(&h);
+    h.ui(UiCommand::ShowLastError);
+    assert!(h.events.is_empty());
+    h.line("write now");
+    h.until("error", |ev| ev.iter().any(|e| is_error(e, "No.")));
+    assert_eq!(menus(&h), before + 1);
+    h.events.clear();
+    h.ui(UiCommand::ShowLastError);
+    assert!(matches!(
+        h.events[..],
+        [
+            UiEvent::Details(_),
+            UiEvent::Error { .. },
+            UiEvent::FocusIsland
+        ]
+    ));
+}
+
+#[test]
 fn a_verify_it_cannot_confirm_is_the_done_line() {
     let mut p = Probe::new(READ, ActionClass::Navigate);
     p.verified = Verified::Unknown(UserText("I can't confirm it.".into()));
@@ -1705,9 +1729,12 @@ fn a_choice_is_kept_for_the_next_start() {
     h.ui(UiCommand::ToggleEnglish);
     h.ui(UiCommand::SetMic(Some("Headset".into())));
     h.ui(UiCommand::TogglePreview);
+    h.ui(UiCommand::SetSounds(Sounds::Safety));
+    assert_eq!(h.settings().unwrap().switches.sounds, Sounds::Safety);
     let mut next = crate::args::Options::default();
     prefs::apply(&prefs::file(&data), &mut next);
     assert!(next.switches.english);
+    assert_eq!(next.switches.sounds, Sounds::Safety);
     assert_eq!(next.mic.as_deref(), Some("Headset"));
     assert!(!next.switches.preview, "Preview only ends with the run");
     // One the user broke is left for them, and said.
