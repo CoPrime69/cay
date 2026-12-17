@@ -73,6 +73,19 @@ impl ScreenStep {
     }
 }
 
+/// One message to one chat, whatever its case and punctuation.
+fn sent_as(channel: &str, chat: &ChatRead, text: &str) -> (String, String, String) {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    // A message of symbols alone has no words to go by.
+    let text = if words.is_empty() {
+        text.trim().to_owned()
+    } else {
+        words.join(" ").to_lowercase()
+    };
+    (channel.to_owned(), shown_name(&chat.header.name), text)
+}
+
 fn parse_act(args: &Args) -> Result<Act, SkillError> {
     let name = match args.get("act1").map(|a| a.value()) {
         Some(ArgValue::Enum(n)) => n.as_str(),
@@ -331,6 +344,22 @@ impl Skill for ScreenStep {
         let chat = read_chat(&read.raw, None);
         let filled = filled_boxes(&read.raw);
         let channel = self.screens.channel(read.title.as_str());
+        // A chat whose box is empty again looks as if nothing was ever written there.
+        let again = match &act {
+            Act::Type(text) => Some(text.as_str()),
+            _ if class == ActionClass::ExternalSend => {
+                chat.as_ref().map(|c| c.compose_text.as_str())
+            }
+            _ => None,
+        };
+        if let (Some(text), Some(chat)) = (again, &chat) {
+            let this = sent_as(&channel, chat, text);
+            if self.screens.with(ctx.task, |s| s.sent.contains(&this)) {
+                return Ok(refuse(
+                    "I already pressed send for that message in this chat.",
+                ));
+            }
+        }
         let target = self.fingerprint(ctx, class, chat.as_ref(), &channel, &seen);
         let (locks, needs_foreground) = self.locks_for(ctx, &act, &read)?;
         self.screens.with(ctx.task, |s| {
@@ -399,6 +428,14 @@ impl Skill for ScreenStep {
             .screens
             .with(ctx.task, |s| (s.target.clone(), s.current.clone()));
         let (t, read) = t.zip(read).ok_or_else(|| said("I lost sight of that."))?;
+        if t.class == ActionClass::ExternalSend
+            && !matches!(t.act, Act::Type(_))
+            && let Some(chat) = &t.chat
+        {
+            // Noted before it goes: one that failed halfway may still have gone.
+            let this = sent_as(&t.channel, chat, &chat.compose_text);
+            self.screens.with(ctx.task, |s| s.sent.push(this));
+        }
         let summary = match read.source {
             ListSource::Dom(tab) => self.act_dom(ctx, &t, &read, tab)?,
             ListSource::Uia(_) => self.act_uia(ctx, &t, &read)?,

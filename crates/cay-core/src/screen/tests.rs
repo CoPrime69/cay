@@ -717,6 +717,25 @@ fn typing_then_enter_works_with_a_yes_for_the_box_and_send_it_for_the_send() {
 }
 
 #[test]
+fn a_message_goes_to_a_chat_once_in_a_task() {
+    let mut setup = Setup::new(App::default());
+    setup.on_card = Box::new(|_, _| CardAnswer::Confirmed);
+    let steps = [
+        ("type", "Type a message"),
+        ("enter", ""),
+        ("type", "Type a message"),
+        ("enter", ""),
+    ];
+    let mut c = ByName(VecDeque::from(steps), 0);
+    let (r, s, _) = run_loop(&goal(), setup, &mut c);
+    s.with(|a| {
+        assert_eq!(a.messages, [SENT]);
+        assert!(a.compose.is_empty(), "it was not typed again");
+    });
+    assert!(r.asked[0].contains("already pressed send"), "{r:?}");
+}
+
+#[test]
 fn two_steps_that_change_nothing_ask() {
     let app = with_button("link", "Settings");
     let mut c = ByName(
