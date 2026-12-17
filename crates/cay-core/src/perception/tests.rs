@@ -145,6 +145,40 @@ fn a_chat_reads_its_header_from_the_top_of_the_box_column() {
     assert_eq!(c.compose.name, "Type a message");
 }
 
+/// WhatsApp for Windows, as measured: the page reaches under the window's buttons, and a short name starts
+/// left of the box.
+fn app_chat(who: &str) -> Vec<Element> {
+    let box_name = format!("Type a message to {who} 😍");
+    vec![
+        el("titlebar", "", 0, -5, 1707, 5),
+        el("pane", "", 0, 0, 1707, 32),
+        el("pane", "", 1569, 0, 138, 32),
+        el("document", "WhatsApp", 0, 0, 1707, 912),
+        el("button", "Minimize", 1569, 0, 46, 32),
+        el("button", "Restore", 1615, 0, 46, 32),
+        el("textbox", "", 146, 125, 263, 23),
+        el("button", "Profile details", 488, 41, 965, 71),
+        el("button", "Video call", 1461, 55, 45, 45),
+        el("text", who, 566, 65, 55, 22),
+        el("text", "late again", 700, 300, 200, 22),
+        el("textbox", &box_name, 602, 858, 1037, 25),
+    ]
+}
+
+#[test]
+fn the_windows_own_buttons_are_never_who_a_chat_is_with() {
+    let c = read_chat(&app_chat("Asha"), None).unwrap();
+    assert_eq!(c.header.name, "Asha");
+    assert!(c.box_says_who);
+    assert!(read_chat(&app_chat("Asha"), Some("asha")).unwrap().matched);
+    // With a box that names nobody, the name on the header is still found.
+    let mut raw = app_chat("Asha");
+    raw.last_mut().unwrap().name = "Type a message".into();
+    let c = read_chat(&raw, None).unwrap();
+    assert_eq!(c.header.name, "Asha");
+    assert!(!c.box_says_who);
+}
+
 #[test]
 fn a_message_saying_the_name_does_not_make_it_the_header() {
     let mut raw = browser_chat();

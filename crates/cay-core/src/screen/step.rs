@@ -342,7 +342,11 @@ impl Skill for ScreenStep {
         let named_send =
             act == Act::Enter || classify(&seen.element, None) == ActionClass::ExternalSend;
         let chat = read_chat(&read.raw, None);
-        let filled = filled_boxes(&read.raw);
+        // A box that says who it writes to is all a send carries: another, as a search, is not part of it.
+        let filled = match &chat {
+            Some(c) if c.box_says_who => c.compose_text.clone(),
+            _ => filled_boxes(&read.raw),
+        };
         let channel = self.screens.channel(read.title.as_str());
         // A chat whose box is empty again looks as if nothing was ever written there.
         let again = match &act {
