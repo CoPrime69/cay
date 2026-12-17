@@ -1213,6 +1213,7 @@ impl Coord {
                     Output::StartCapture { utt, .. } => {
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
+                        self.ready_planner();
                         self.start_capture(utt, now);
                         if self.capture.is_none() {
                             // Nothing can hear it, so nothing would end it: say why, with no island.
@@ -1232,7 +1233,10 @@ impl Coord {
                         self.drop_begun();
                         self.tell(UiEvent::ListeningEnded);
                     }
-                    Output::OpenTextBox => self.tell(UiEvent::OpenTextBox),
+                    Output::OpenTextBox => {
+                        self.ready_planner();
+                        self.tell(UiEvent::OpenTextBox);
+                    }
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
                     Output::Finalise(u) => {
                         if !self.finish_capture(u) {

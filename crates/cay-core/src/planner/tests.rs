@@ -15,6 +15,8 @@ use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, drive, ele
 struct Scripted {
     says: Mutex<VecDeque<Result<String, UserText>>>,
     asked: Mutex<Vec<String>>,
+    readied: Mutex<Vec<String>>,
+    rested: Mutex<usize>,
 }
 
 impl Scripted {
@@ -22,7 +24,7 @@ impl Scripted {
         let says = says.iter().map(|s| Ok((*s).to_owned())).collect();
         Scripted {
             says: Mutex::new(says),
-            asked: Mutex::default(),
+            ..Scripted::default()
         }
     }
 
@@ -32,6 +34,14 @@ impl Scripted {
 }
 
 impl Mind for Scripted {
+    fn ready(&self, system: &str) {
+        self.readied.lock().unwrap().push(system.to_owned());
+    }
+
+    fn rest(&self) {
+        *self.rested.lock().unwrap() += 1;
+    }
+
     fn ask(&self, ask: &Ask, _: &CancelToken) -> Result<String, UserText> {
         self.asked.lock().unwrap().push(ask.user.to_owned());
         let next = self.says.lock().unwrap().pop_front();
@@ -119,6 +129,30 @@ fn a_done_the_checker_doubts_goes_back_once() {
     assert_eq!(r.told, ["ok now"], "{r:?}");
     assert!(planner.asked()[2].contains("the page still says draft"));
     assert_eq!(checker.asked().len(), 1);
+}
+
+#[test]
+fn the_check_is_got_ready_before_the_end_and_let_go_after() {
+    let planner = Scripted::new(&["here", "done \"ok\""]);
+    let checker = Scripted::new(&["yes"]);
+    run("do it", links(&["Bills"]), &planner, &checker);
+    assert_eq!(*checker.readied.lock().unwrap(), [CHECK]);
+    assert_eq!(*planner.readied.lock().unwrap(), [STEPS]);
+    assert!(*checker.rested.lock().unwrap() > 0);
+    assert!(*planner.rested.lock().unwrap() > 0);
+}
+
+#[test]
+fn a_question_about_the_first_words_lets_nothing_go() {
+    let mind = Scripted::new(&["open \"github.com\""]);
+    let place = first_place(
+        &mind,
+        &transcript("open my code on"),
+        &[],
+        &CancelToken::new(),
+    );
+    assert_eq!(place, Some(("github.com".into(), None)));
+    assert_eq!(*mind.rested.lock().unwrap(), 0);
 }
 
 #[test]

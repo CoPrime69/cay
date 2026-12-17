@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Instant;
 
-use cay_core::planner::first_place;
+use cay_core::planner::{first_place, opening_system};
 use cay_skill_api::skill::CancelToken;
 use cay_skills::apps::Found;
 
@@ -107,6 +107,17 @@ impl Coord {
         }
     }
 
+    /// A command may be coming: a planner that takes time to start does it meanwhile. It is told nothing
+    /// yet.
+    pub(super) fn ready_planner(&self) {
+        let Some(picked) = &self.planner else { return };
+        let minds = Arc::clone(&picked.minds);
+        let system = opening_system(&self.examples());
+        let _ = thread::Builder::new()
+            .name("plan-ready".into())
+            .spawn(move || minds.planner.ready(&system));
+    }
+
     /// Asks the planner what the goal needs open first, once for each press.
     fn ask_what_first(&mut self, words: String) {
         // Words that are a command Cay knows are no business of the planner's yet.
@@ -123,10 +134,11 @@ impl Coord {
         begun.asked = Some(words.clone());
         let (minds, cancel, utt) = (Arc::clone(&picked.minds), begun.cancel.clone(), begun.utt);
         let tx = self.chains.signal_sender();
+        let examples = self.examples();
         let _ = thread::Builder::new()
             .name("plan-ahead".into())
             .spawn(move || {
-                let place = first_place(&*minds.planner, &transcript(&words), &cancel);
+                let place = first_place(&*minds.planner, &transcript(&words), &examples, &cancel);
                 if let Some((what, account)) = place {
                     let _ = tx.send(Signal::First { utt, what, account });
                 }

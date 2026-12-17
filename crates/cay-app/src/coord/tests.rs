@@ -1548,6 +1548,25 @@ fn focus_returns_to_the_last_foreign_window() {
 }
 
 #[test]
+fn a_press_gets_the_planner_ready_for_the_question_that_comes() {
+    let (mut h, mind) = planning(&["here"]);
+    let now = h.now;
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    let limit = Instant::now() + WAIT;
+    while mind.readied.lock().unwrap().is_empty() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let readied = mind.readied.lock().unwrap().first().cloned();
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 0, "nothing is asked yet");
+    let examples = h.c.examples();
+    assert_eq!(readied, Some(cay_core::planner::opening_system(&examples)));
+    let minds = Arc::clone(&h.c.planner.as_ref().unwrap().minds);
+    let words = transcript("open the first video");
+    cay_core::planner::first_place(&*minds.planner, &words, &examples, &CancelToken::new());
+    assert_eq!(mind.systems.lock().unwrap().first().cloned(), readied);
+}
+
+#[test]
 fn a_press_finds_the_window_in_front_when_its_event_never_came() {
     let mut h = start(vec![]);
     let now = h.now;
@@ -1901,14 +1920,21 @@ struct Scripted {
     says: Arc<Mutex<VecDeque<&'static str>>>,
     asked: Arc<AtomicUsize>,
     cancelled: Arc<AtomicUsize>,
+    systems: Arc<Mutex<Vec<String>>>,
+    readied: Arc<Mutex<Vec<String>>>,
 }
 
 impl cay_core::planner::Mind for Scripted {
+    fn ready(&self, system: &str) {
+        self.readied.lock().unwrap().push(system.into());
+    }
+
     fn ask(
         &self,
-        _: &cay_core::planner::Ask,
+        ask: &cay_core::planner::Ask,
         cancel: &CancelToken,
     ) -> std::result::Result<String, UserText> {
+        self.systems.lock().unwrap().push(ask.system.into());
         self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(say) = self.says.lock().unwrap().pop_front() {
             return Ok(say.into());
