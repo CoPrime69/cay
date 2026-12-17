@@ -1210,8 +1210,11 @@ decides nothing here.
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
   and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
-  only a link, tab, menu or scrollbar with a name the tables can read, and Enter or the user's own words in
-  a search box, run without asking, and a verb still raises them. Every other role, a menu's items included, waits
+  only a link, tab, menu or scrollbar with a name the tables can read, Enter in a search box, and a click in a
+  text box or the user's own words going in one, run without asking, and a verb still raises them. The last two
+  press no Enter, so there a word such as "reply" only says what the box is for. Enter in that box and the button beside it
+  still wait for "send it". So does a button that adds to a shop's cart, basket or bag: it costs nothing, and paying is
+  still handed back. Words from a page or a model, and any with a line break, are shown first. Every other role, a menu's items included, waits
   on every site, since the app's own UI is how Cay works it and per-site knowledge is never required.
   So does a name the tables cannot read (empty, or with letters that are not ASCII and no verb). The re-check before
   acting compares the element, so a label changed after the look shows again or is handed back.

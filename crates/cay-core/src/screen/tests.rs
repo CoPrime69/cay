@@ -1331,6 +1331,18 @@ fn a_nameless_button_beside_a_draft_needs_send_it_not_yes() {
 }
 
 #[test]
+fn a_click_in_a_reply_box_is_no_send_and_one_on_a_reply_button_is() {
+    for (role, replies) in [("textbox", vec![]), ("button", vec![Reply::SendIt])] {
+        let mut app = with_button(role, "Reply to Nadia");
+        app.compose = "the draft".into();
+        let mut c = ByName(VecDeque::from([("click", "Reply to Nadia")]), 0);
+        let (r, _, _) = run_loop(&goal(), Setup::new(app), &mut c);
+        assert_eq!(r.replies, replies, "{role}: {r:?}");
+        assert!(r.failed.is_empty() || role == "button", "{r:?}");
+    }
+}
+
+#[test]
 fn a_button_beside_a_draft_that_did_something_else_is_no_failed_send() {
     for (name, went) in [("Evening class", true), ("Send now", false)] {
         let mut app = with_button("button", name);
