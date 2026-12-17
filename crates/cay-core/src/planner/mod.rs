@@ -6,6 +6,7 @@
 //! can't choose an address. After that only those places, and ones the user's words name, can be opened.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::class::ActionClass;
@@ -13,7 +14,7 @@ use cay_skill_api::ids::{ElemId, ShortId, SkillId};
 use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{CancelToken, Element};
 use cay_skill_api::text::{Transcript, UserText, WordSpan};
-use cay_skill_api::web;
+use cay_skill_api::{trail, web};
 
 use crate::classifier::classify;
 use crate::exec::asks_full_screen;
@@ -266,7 +267,16 @@ impl<'a> Planner<'a> {
             user,
             max_tokens: REPLY_TOKENS,
         };
-        mind.ask(&ask, &self.cancel)
+        trail::note("planner.asks", || {
+            format!("{} in {} characters", masked(&self.said()), user.len())
+        });
+        let start = Instant::now();
+        let reply = mind.ask(&ask, &self.cancel);
+        trail::note("planner.answer", || {
+            let said = reply.as_ref().map_or_else(|e| &e.0, |r| r);
+            format!("{} ms: {}", start.elapsed().as_millis(), masked(said))
+        });
+        reply
     }
 
     fn said(&self) -> String {
@@ -708,7 +718,10 @@ impl StepChooser for Planner<'_> {
                     self.feedback = None;
                     return choice;
                 }
-                Err(why) => self.feedback = Some(why),
+                Err(why) => {
+                    trail::note("planner.refused", || why.clone());
+                    self.feedback = Some(why);
+                }
             }
             // Keeping something new is no mistake.
             tries += u32::from(self.kept.len() == kept);

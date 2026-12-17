@@ -34,6 +34,7 @@ use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::text::{Transcript, UserText};
+use cay_skill_api::trail;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use crate::cloud::{Cloud, Refused};
@@ -1085,6 +1086,7 @@ impl Host<'_> {
         let result = match outcome {
             GpuOutcome::Done(_) => {
                 let text = reply.map_or_else(String::new, |r| r.text.trim().to_owned());
+                trail::note("hear.srota", || text.clone());
                 if !has_devanagari(&text) {
                     Decoded::Text(UserText(text))
                 } else if self.send_xlit(id, text) {
@@ -1380,6 +1382,9 @@ impl Host<'_> {
                     text: String::new(),
                     margin: 0.0,
                 });
+                trail::note("route.model", || {
+                    format!("{} (margin {:.2})", reply.text, reply.margin)
+                });
                 match self.read(&ask, &reply, done.stop, child, attempt) {
                     Verdict::Plan(plan) => Routed::Plan(plan),
                     Verdict::NoSkill => Routed::NoSkill,
@@ -1495,6 +1500,18 @@ impl Host<'_> {
     }
 
     fn tell(&self, m: FromModels) {
+        trail::note("models", || match &m {
+            FromModels::Heard { id, result } => match result {
+                Decoded::Text(t) => format!("heard {id}: {}", t.0),
+                other => format!("heard {id}: {other:?}"),
+            },
+            FromModels::Routed { id, result } => match result {
+                Routed::Plan(_) => format!("routed {id}: a plan"),
+                other => format!("routed {id}: {other:?}"),
+            },
+            FromModels::Refused(why) => format!("the cloud refused: {why:?}"),
+            FromModels::Show(_) | FromModels::State(_) => "state".into(),
+        });
         // The coordinator gone means the app is ending.
         let _ = self.to_coord.send(m);
     }

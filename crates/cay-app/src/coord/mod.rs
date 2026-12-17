@@ -43,12 +43,12 @@ use cay_core::sched::{
 use cay_core::screen::Screens;
 use cay_core::screen::quick;
 use cay_core::skills::SkillRegistry;
-use cay_core::speech::{Spoken, is_silent};
+use cay_core::speech::{SAMPLE_RATE, Spoken, is_silent};
 use cay_platform::{
     Anchor, Badge, Chord, Cue, HotkeyEvent, HotkeyId, Key, Mods, Platform, Rect, WindowEvent,
     WindowId,
 };
-use cay_skill_api::args::Args;
+use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
@@ -56,6 +56,7 @@ use cay_skill_api::memory::MemoryId;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
+use cay_skill_api::trail;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
@@ -889,6 +890,10 @@ impl Coord {
         let Some(press) = self.awaiting_audio.remove(&c.utt) else {
             return;
         };
+        trail::note("mic", || match &c.audio {
+            Some(samples) => loudness(samples),
+            None => "it could not be opened".into(),
+        });
         let early = self.take_early(&c);
         self.end_so_far();
         let mut decoded = None;
@@ -996,6 +1001,7 @@ impl Coord {
     pub fn on_task(&mut self, e: TaskEvent, now: Instant) {
         match e {
             TaskEvent::Sched(cmd) => {
+                trail::note("task", || format!("{cmd:?}"));
                 if matches!(&cmd, SchedCmd::NeedLocks { locks, .. } | SchedCmd::CardConfirmed { locks, .. } if locks.contains(&Lock::Input))
                 {
                     self.note_user_input(now);
@@ -1010,6 +1016,11 @@ impl Coord {
                 checked,
                 ok,
             } => {
+                trail::note("step.time", || {
+                    let [l, w, a, c] = [looked, waited, acted, checked].map(ms);
+                    let id = &skill.0;
+                    format!("{id}: looked {l} ms, waited {w}, acted {a}, checked {c}, ok {ok}")
+                });
                 if let Some(file) = &self.timings {
                     let row = Row {
                         skill: skill.0.to_string(),
@@ -1060,6 +1071,10 @@ impl Coord {
                 verified,
                 said,
             } => {
+                trail::note("step.done", || match &verified {
+                    Verified::Unknown(why) => format!("{} (unsure: {})", said.0, why.0),
+                    _ => said.0.clone(),
+                });
                 self.step_said(task, line, said);
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.step = line + 1;
@@ -1085,6 +1100,10 @@ impl Coord {
                 line,
                 choice,
             } => {
+                trail::note("step.failed", || {
+                    let skill = skill.as_ref().map_or("", |s| &s.0);
+                    format!("{skill} line {line}, code {code:?}: {}", why.0)
+                });
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.failed = Some(Failed { line, code, skill });
                     t.why = Some(why);
@@ -1122,6 +1141,7 @@ impl Coord {
     }
 
     fn tell(&self, mut e: UiEvent) {
+        trail_of(&e);
         if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &mut e
             && let Some(aside) = self.aside.take()
         {
@@ -1256,6 +1276,7 @@ impl Coord {
         }
         // Nothing else runs on this thread until the line is in, so no focus event is lost.
         let focus = std::mem::replace(&mut self.target, press.target);
+        trail::note("hear.command", || text.clone());
         if to_cards || !self.finish_begun(u.utt, &text, now) {
             self.route_line(&text, press.at, to_cards, now);
         }
@@ -1396,6 +1417,7 @@ impl Coord {
     /// A typed line: the rules decide it. Its first key's time is when it started, which is what a
     /// card's arm delay is measured against.
     fn on_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
+        trail::note("typed", || text.to_owned());
         if !to_cards {
             // Enter from a text box the machine did not open, as the tray's, is ignored there, and the
             // line is routed all the same.
@@ -1477,6 +1499,10 @@ impl Coord {
             return self.submit_for(plan, self.target, by, now);
         }
         let found = self.by_rules(text, to_cards, now);
+        trail::note("route.rules", || match &found {
+            L0Result::Plan(_) => "a plan".into(),
+            other => format!("{other:?}"),
+        });
         if !to_cards && self.opens_nothing(&found) && self.plain_commands(text, now) {
             return;
         }
@@ -1708,6 +1734,10 @@ impl Coord {
             self.say(line.clone());
             return self.ended(by, Stand::Failed(line), now);
         }
+        trail::note("plan", || {
+            let lines: Vec<String> = plan.lines.iter().map(told).collect();
+            format!("{:?}: {}", plan.source, lines.join("; "))
+        });
         let task = self.new_task();
         let titles: Vec<String> = plan
             .lines
@@ -2140,3 +2170,48 @@ fn transcript(text: &str) -> Transcript {
 mod chain_tests;
 #[cfg(test)]
 mod tests;
+
+/// What the island is told, for the debug log.
+fn trail_of(e: &UiEvent) {
+    trail::note("island", || {
+        let said = match e {
+            UiEvent::Thinking { transcript } => transcript.clone(),
+            UiEvent::Card(c) => c.title.0.clone(),
+            UiEvent::Note(line) | UiEvent::Done { line, .. } | UiEvent::Error { line } => {
+                line.clone()
+            }
+            UiEvent::Progress { title, steps, .. } => format!("{title}: {}", steps.join(", ")),
+            UiEvent::Waiting { why, .. } => why.unwrap_or("nothing").to_owned(),
+            UiEvent::Details(d) => d.code.clone(),
+            _ => String::new(),
+        };
+        format!("{e:?} {said}")
+    });
+}
+
+/// A step and what it was given, for the debug log.
+fn told(line: &PlanLine) -> String {
+    let args = line.args.0.iter().map(|(name, arg)| {
+        let value = match arg.value() {
+            ArgValue::Text(t) | ArgValue::Alias(_, t) => format!("{t:?}"),
+            other => format!("{other:?}"),
+        };
+        format!("{name} = {value}")
+    });
+    format!("{}({})", line.skill.0, args.collect::<Vec<_>>().join(", "))
+}
+
+/// How loud each tenth of a second was, and when sound began, for the debug log.
+fn loudness(samples: &[i16]) -> String {
+    let rms = |c: &[i16]| {
+        let sum: f64 = c.iter().map(|&s| f64::from(s).powi(2)).sum();
+        (sum / c.len() as f64).sqrt() as u32
+    };
+    let levels: Vec<u32> = samples.chunks(SAMPLE_RATE / 10).map(rms).collect();
+    let first = samples.iter().position(|s| s.unsigned_abs() > 2);
+    format!(
+        "{} ms, first sound at {:?} ms, level each 100 ms {levels:?}",
+        samples.len() * 1000 / SAMPLE_RATE,
+        first.map(|at| at * 1000 / SAMPLE_RATE),
+    )
+}

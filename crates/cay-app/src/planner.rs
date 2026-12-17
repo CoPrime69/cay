@@ -1,7 +1,8 @@
 //! The models that can plan for `cay_core::planner`: a company's, on the user's own key; any server that
 //! speaks the same chat format; or a command-line program the user is signed in to. Off unless the user
 //! picks one, and then the goal and what the window shows go there (docs/architecture.md, "Planner").
-//! What is asked and answered is never written to a file or a log.
+//! What is asked and answered is never written to a file, except the answers in the debug log, which is off
+//! unless the user turns it on.
 
 use std::fmt;
 use std::io::{Read, Write};
