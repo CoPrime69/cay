@@ -1282,9 +1282,7 @@ fn progress_ticks_each_verified_step_and_never_takes_focus() {
 fn progress_has_a_stop_button() {
     let mut t = T::new();
     progress(&mut t, 1);
-    let View::Progress { stop, .. } = t.view() else {
-        panic!("progress");
-    };
+    let stop = running(&t).2.remove(0);
     assert!(matches!(
         commands(&t.input(IslandInput::Control(stop.id)))[..],
         [UiCommand::Stop]
@@ -1354,12 +1352,105 @@ fn undo_goes_when_its_window_ends() {
     assert!(matches!(t.view(), View::Done { undo: None, .. }));
 }
 
-#[test]
-fn done_for_another_task_does_not_replace_what_shows() {
+/// Two tasks with two steps each, the second on top.
+fn two_tasks() -> T {
     let mut t = T::new();
-    progress(&mut t, 2);
-    done(&mut t, false);
-    assert!(matches!(t.view(), View::Progress { .. }));
+    for n in [1, 2] {
+        t.ev(UiEvent::Progress {
+            task: TaskId(n),
+            title: format!("Task {n}"),
+            steps: vec!["One".into(), "Two".into()],
+        });
+    }
+    t
+}
+
+fn running(t: &T) -> (String, Vec<TaskView>, Vec<Control>) {
+    let View::Progress {
+        title,
+        others,
+        stops,
+        ..
+    } = t.view()
+    else {
+        panic!("{:?}", t.view());
+    };
+    (title, others, stops)
+}
+
+#[test]
+fn a_task_that_still_runs_comes_back_after_whatever_took_its_place() {
+    let mut t = two_tasks();
+    t.ev(UiEvent::Ended(TaskId(1)));
+    t.ev(UiEvent::Done {
+        task: TaskId(1),
+        line: "One is done".into(),
+        undo: false,
+    });
+    assert!(matches!(t.view(), View::Done { .. }));
+    t.tick(DONE_HIDE);
+    assert!(!hides(&t.fired()));
+    assert_eq!(running(&t).0, "Task 2");
+    assert!(running(&t).1.is_empty());
+    t.ev(UiEvent::Thinking {
+        transcript: "mute".into(),
+    });
+    t.ev(UiEvent::Error { line: "No".into() });
+    t.tick(ERROR_HIDE);
+    t.fired();
+    assert_eq!(running(&t).0, "Task 2");
+    // It goes with its own end, and with nothing to say about it.
+    t.ev(UiEvent::Ended(TaskId(2)));
+    assert!(hides(&t.ev(UiEvent::Hide)));
+}
+
+#[test]
+fn the_other_tasks_are_listed_with_where_they_stand() {
+    let mut t = two_tasks();
+    assert_eq!(t.i.scene().hint, "step 1 of 2 · +1 more");
+    t.ev(UiEvent::StepDone {
+        task: TaskId(1),
+        line: 0,
+    });
+    let (title, others, _) = running(&t);
+    assert_eq!(
+        (title.as_str(), others[0].title.as_str()),
+        ("Task 2", "Task 1")
+    );
+    assert_eq!(others[0].note, "step 2 of 2");
+    let out = t.ev(UiEvent::Waiting {
+        task: TaskId(1),
+        why: Some(strings::WAITING_TYPING),
+    });
+    assert!(shown(&out).is_some());
+    assert_eq!(running(&t).1[0].note, "waiting: you're typing");
+}
+
+#[test]
+fn each_task_has_its_own_stop_and_a_late_click_never_stops_another() {
+    let mut t = two_tasks();
+    let (_, others, stops) = running(&t);
+    let labels: Vec<_> = stops.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Stop this", "Stop all"]);
+    let stopped = |t: &mut T, id| match commands(&t.input(IslandInput::Control(id)))[..] {
+        [UiCommand::StopTask(task)] => Some(task.0),
+        _ => None,
+    };
+    assert_eq!(stopped(&mut t, others[0].stop.id), Some(1));
+    assert_eq!(stopped(&mut t, stops[0].id), Some(2));
+    let out = t.input(IslandInput::Control(stops[1].id));
+    assert!(matches!(commands(&out)[..], [UiCommand::Stop]));
+    t.ev(UiEvent::Ended(TaskId(1)));
+    assert_eq!(stopped(&mut t, others[0].stop.id), None);
+    assert_eq!(running(&t).2.len(), 1);
+    t.ev(UiEvent::Progress {
+        task: TaskId(3),
+        title: "Task 3".into(),
+        steps: vec!["One".into()],
+    });
+    t.ev(UiEvent::Stopped);
+    t.tick(DONE_HIDE);
+    assert!(hides(&t.fired()), "a stop leaves none to come back");
 }
 
 #[test]
@@ -1804,7 +1895,7 @@ fn a_task_that_waits_says_for_what_in_place_of_its_step() {
     assert_eq!(t.i.scene().hint, "step 1 of 2");
     // It waited before it showed.
     t.ev(progress(2));
-    assert_eq!(t.i.scene().hint, "waiting for another task");
+    assert_eq!(t.i.scene().hint, "waiting for another task · +1 more");
 }
 
 #[test]

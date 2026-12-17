@@ -748,6 +748,42 @@ fn a_verify_it_cannot_confirm_is_the_done_line() {
 }
 
 #[test]
+fn stopping_one_task_says_so_and_leaves_the_other_running() {
+    let gate = Arc::new(Mutex::new(()));
+    let shut = gate.lock().unwrap();
+    let probe = |toml| {
+        let mut p = Probe::new(toml, ActionClass::Navigate);
+        p.gate = Some(gate.clone());
+        p
+    };
+    let mut h = start(vec![probe(READ), probe(WRITE)]);
+    h.line("read now");
+    h.line("write now");
+    let tasks: Vec<TaskId> = h
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            UiEvent::Progress { task, .. } => Some(*task),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks.len(), 2);
+    h.ui(UiCommand::StopTask(tasks[0]));
+    h.until("stopped", |e| done_line(e) == Some("Stopped"));
+    let ended = |h: &H, t| {
+        let mut all = h.events.iter();
+        all.any(|e| matches!(e, UiEvent::Ended(x) if *x == t))
+    };
+    assert!(ended(&h, tasks[0]) && !ended(&h, tasks[1]));
+    // One that has gone already stops nothing.
+    h.ui(UiCommand::StopTask(tasks[0]));
+    h.events.clear();
+    drop(shut);
+    h.until("done", |e| done_line(e).is_some());
+    assert!(ended(&h, tasks[1]));
+}
+
+#[test]
 fn undo_runs_the_skills_undo_as_a_task_and_says_done() {
     let mut p = Probe::new(WRITE, ActionClass::LocalUndoable);
     p.undo = Some(UndoRecord::CreatedPath("C:/x".into()));

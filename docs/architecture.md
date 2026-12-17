@@ -1503,7 +1503,10 @@ The island is built in three layers, so its look can change without touching wha
   draws nothing until it is given back. The island keeps its cards and arms them again when they
   return, and what ended meanwhile shows then, one line after the other. The undo window, a question's wait and
   a card's expiry keep running.
-- **Not here yet.** Task chips,
+- **Several tasks.** `Island::put` sets a task that still runs aside when something else shows, and `settle` brings
+  it back. `UiEvent::Ended` says that one is over, before what there is to say about it. Each keeps its own stop
+  button's id for as long as it runs, so a click that comes late never stops another.
+- **Not here yet.** The chip row,
   folding or parking a card, the chat sub-state, the mic menu, the overlay badges,
   toasts, and the status chip. A website's card has a letter tile until the extension
   can give the site's icon. F6 waits for the chip row.

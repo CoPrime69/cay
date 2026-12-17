@@ -4,7 +4,9 @@
 mod error;
 mod ring;
 
-use cay_platform::{CardView, Control, ControlId, Icon, Scene, StepState, StepView, View};
+use cay_platform::{
+    CardView, Control, ControlId, Icon, Scene, StepState, StepView, TaskView, View,
+};
 
 use super::companion::Mood;
 use super::motion::{BOX, CARD, COLLAPSE, MORPH, Token, WAKE};
@@ -398,6 +400,30 @@ impl Column<'_> {
         self.y = self.y.max(top + LINE) + 8.0;
     }
 
+    /// Another task: what it is and where it stands, with its own button at the right.
+    fn task(&mut self, t: &TaskView) {
+        let top = self.y;
+        let button = self.m.width(&t.stop.label, Style::Button) + 2.0 * BUTTON_PAD;
+        let w = INNER - button - GAP;
+        self.text_at(PAD, w, &t.title, Style::Body, Ink::Text);
+        if !t.note.is_empty() {
+            self.text_at(PAD, w, &t.note, Style::Small, Ink::Meta);
+        }
+        let bottom = self.y.max(top + BUTTON_H);
+        self.y = top;
+        self.push(
+            CARD_W - PAD - button,
+            button,
+            BUTTON_H,
+            Kind::Button {
+                id: t.stop.id,
+                label: t.stop.label.clone(),
+                primary: false,
+            },
+        );
+        self.y = bottom + 8.0;
+    }
+
     fn footer_lines(&mut self, note: &Option<String>, reply: &Option<String>) {
         if let Some(n) = note {
             self.text(n, Style::Small, Ink::Meta);
@@ -475,16 +501,24 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             let line = now.map_or("", |s| &s.line);
             pill(300.0, CARD_W, line, &scene.hint, Mood::Work, m)
         }
-        View::Progress { title, steps, stop } => {
+        View::Progress {
+            title,
+            steps,
+            others,
+            stops,
+        } => {
             let p = Parts {
                 header: column(m, |c| c.text(title, Style::Title, Ink::Text)),
                 body: column(m, |c| {
                     for s in steps {
                         c.step(s);
                     }
+                    for t in others {
+                        c.task(t);
+                    }
                     c.y += GAP - 8.0;
                 }),
-                footer: column(m, |c| c.buttons(&[stop])),
+                footer: column(m, |c| c.buttons(&stops.iter().collect::<Vec<_>>())),
             };
             Layout {
                 spins: true,
@@ -1007,7 +1041,12 @@ mod tests {
                 step("Find it", StepState::Done),
                 step("Zip it", StepState::Running),
             ],
-            stop: button(2, "Stop", false),
+            others: vec![TaskView {
+                title: "Copy the photos".into(),
+                note: "step 1 of 2".into(),
+                stop: button(7, "Stop", false),
+            }],
+            stops: vec![button(6, "Stop this", false), button(2, "Stop all", false)],
         }
     }
 
@@ -1028,6 +1067,14 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i.kind, Kind::Button { id, .. } if id == ControlId(2)),)
         );
+        let stop = open
+            .body
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Button { .. }))
+            .unwrap()
+            .at;
+        let at = open.hit(stop.x + 1.0, open.body_top + stop.y + 1.0, 0.0);
+        assert_eq!(at, Some(ControlId(7)));
     }
 
     #[test]
@@ -1062,7 +1109,12 @@ mod tests {
                     line: "a".repeat(500),
                     state: StepState::Running,
                 }],
-                stop: button(2, "Stop", false),
+                others: vec![TaskView {
+                    title: "a".repeat(500),
+                    note: "a".repeat(500),
+                    stop: button(7, "Stop", false),
+                }],
+                stops: vec![button(2, "Stop", false)],
             },
             View::Done {
                 line: "a".repeat(500),
