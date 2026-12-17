@@ -47,7 +47,8 @@ pub fn address(said: &str) -> Option<String> {
 const FILE_ENDINGS: &[&str] = &[
     "txt", "pdf", "exe", "zip", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "toml",
     "md", "py", "rs", "js", "ts", "html", "css", "png", "jpg", "jpeg", "gif", "mp", "mkv", "lnk",
-    "bat", "log",
+    "bat", "log", "cpp", "java", "jsx", "tsx", "ipynb", "xml", "yaml", "yml", "ini", "sql", "svg",
+    "webp", "rtf", "odt", "msi", "iso", "rar",
 ];
 
 /// A web search for `words`, with the site's name among them if one was named.
@@ -95,6 +96,7 @@ mod tests {
             "a.dev/x y",
             "report.pdf",
             "notes.txt",
+            "main.cpp",
             "1.5",
             "v1.2",
             "a..com",

@@ -7,7 +7,7 @@ what you say, type or see goes only to the services you ask Cay to use.
 
 Speech can be sent to OpenAI instead, on your own API key, if you turn that on
 ([cloud speech](docs/cloud-speech.md)). A model you pick can work out bigger goals step by step, and then
-it gets what the window shows ([planner](docs/cloud-speech.md#a-planner-of-your-choice)). Both are off by
+it gets your words, some while you still speak, and what the window shows ([planner](docs/cloud-speech.md#a-planner-of-your-choice)). Both are off by
 default.
 
 **Status:** the first release, v0.1.0, is being prepared. Cay opens apps and games, handles files, arranges
