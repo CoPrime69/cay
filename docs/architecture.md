@@ -1207,7 +1207,7 @@ decides nothing here.
   `Precheck::looked_at`, and `classifier::classify` picks the class from the role, the name and the
   form; with none the step stays `Unknown`. On a manifest skill it can raise the class and never
   lower it. Closed tables hold the verbs in English, romanised Hindi, Devanagari and the common
-  European and Indonesian words, matched as whole words: pay, buy, checkout, book, login, sign-up and
+  European and Indonesian words, matched as whole words: pay, buy, checkout, book (but not a book to read: "Find a book"), login, sign-up and
   any form with a password or one-time-code field are handed back; send, forward, post, publish,
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
