@@ -1084,6 +1084,25 @@ fn a_window_on_top_at_the_point_takes_no_click() {
 }
 
 #[test]
+fn the_island_over_the_middle_of_a_box_does_not_stop_the_click() {
+    let mut setup = Setup::new(App::default()).saying(CardAnswer::Confirmed);
+    let (x, y, w, h) = App::default().compose_rect;
+    let island = cay_platform::Rect {
+        x: x + w / 4,
+        y: 0,
+        w: w / 2,
+        h: y + h,
+    };
+    setup.on_top = Some((island, OTHER_WINDOW));
+    let (r, s, _) = run_plan(&send_plan(), setup);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    s.with(|a| {
+        assert_eq!(a.clicks.len(), 1);
+        assert_eq!(a.messages, [SENT]);
+    });
+}
+
+#[test]
 fn a_box_that_already_has_the_cursor_is_not_clicked() {
     let app = App {
         focused: true,

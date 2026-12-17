@@ -58,8 +58,8 @@ know, and Cay's own model no longer tries those first.
   are masked. Cay adds nothing from your files, your contacts or its memory, with one exception: if the request
   uses a name you gave someone or something, such as "mummy", what you said it means goes with it. What the
   window shows of any of these is part of its text.
-- **Still yours to decide:** sends wait for "send it", other buttons for "yes", and Cay never pays, buys or logs
-  in for you.
+- **Still yours to decide:** sends wait for "send it". Deleting, posting, accepting and submitting wait for "yes". Cay
+  never pays, buys or logs in for you. Searching, opening, plain buttons and typing into a box run without asking.
 
 To pick one, open Settings, go to Planner, type who plans and click Save. Remove turns it off. The choice is one
 line in `settings.toml`, in Cay's data folder, which you can also write yourself before Cay starts. Use one of

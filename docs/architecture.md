@@ -1265,13 +1265,13 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   `<redacted>` whatever built the element. Read text travels as `PageText`, whose `Debug` hides it and
   whose only argument form is labelled `Page`, which the executor never lets name a skill or a recipient.
 - **A step** acts on one element by id. Its class comes from the classifier reading the element as it is
-  now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" (or its Hindi); a box that lies this way is the header's limit below. A password anywhere on screen hands
+  now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. In a planner's goal `classify_in_goal` also runs plain buttons and typing without a card (ADR-0027). The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" (or its Hindi); a box that lies this way is the header's limit below. A password anywhere on screen hands
   back everything but plain navigation, since the tree has no forms. An element's action (`Invoke`) needs no
   focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, the same box for a real click, and no other window on top at that point. It is then read back, and the
   next step is chosen from that read. A send reads back until its box empties; with no box or no read it says to check, never that it failed.
 - **The loop** stops and asks after 25 steps or 240 s (est.) of its own time (not waits on cards or locks), after
   two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
-  the chooser asks. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
+  the chooser asks. A planner is told of a step that failed and looks again, up to three in a row, but never after a send. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
   scheduler's own limit on a loop task stays as the backstop. `TaskEvent::Asked` carries why and the steps
   so far; the answer is a new command until the coordinator lands.
 - **Page skills** (`browser.open`, `page.press`, `page.media`, `page.text`) are rules over the same step, for
@@ -1363,7 +1363,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
   also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
-  is not typed twice in a row into a box, and nothing is sent from an empty message box.
+  is not typed twice in a row into a box, new words in a search box replace the old ones, and nothing is sent from an empty message box.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop asks.
 - **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
