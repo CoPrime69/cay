@@ -22,6 +22,8 @@ pub const CODING_AGENTS: &str = "coding_agents";
 pub const PLANNER: &str = "planner";
 /// `"all"`, `"safety"` or `"none"`: see [`Sounds`].
 pub const SOUNDS: &str = "sounds";
+/// Programs the user said are not games, by file name.
+pub const NOT_GAMES: &str = "not_games";
 /// Whether the first run was finished; no line at all before it began.
 pub const SETUP_DONE: &str = "setup_done";
 
@@ -77,6 +79,13 @@ pub fn apply(file: &Path, o: &mut Options) {
     o.switches.sounds = text(SOUNDS)
         .and_then(Sounds::named)
         .unwrap_or(o.switches.sounds);
+    o.not_games = t
+        .get(NOT_GAMES)
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| Some(v.as_str()?.to_lowercase()))
+        .collect();
     o.setup_done = on(SETUP_DONE);
 }
 
@@ -95,8 +104,10 @@ pub fn set(file: &Path, key: &str, value: Option<toml::Value>) -> io::Result<()>
     };
     read(&text).ok_or_else(bad)?;
     let line = value.as_ref().map(|v| match v {
-        // A JSON string is also a TOML one.
-        toml::Value::String(s) => format!("{key} = {}\n", serde_json::json!(s)),
+        // A JSON string is also a TOML one, and so is a list of them.
+        toml::Value::String(_) | toml::Value::Array(_) => {
+            format!("{key} = {}\n", serde_json::json!(v))
+        }
         toml::Value::Boolean(b) => format!("{key} = {b}\n"),
         _ => String::new(),
     });

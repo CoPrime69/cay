@@ -1780,3 +1780,39 @@ fn a_tray_click_that_takes_the_game_away_still_gets_its_text_box() {
     assert!(takes_focus(&out));
     assert!(matches!(shown(&out).unwrap().view, View::Typing { .. }));
 }
+
+#[test]
+fn a_task_that_waits_says_for_what_in_place_of_its_step() {
+    let mut t = T::new();
+    let wait = |n: u32, why| UiEvent::Waiting {
+        task: TaskId(n),
+        why,
+    };
+    let progress = |n: u32| UiEvent::Progress {
+        task: TaskId(n),
+        title: "Zip it".into(),
+        steps: vec!["Find it".into(), "Zip it".into()],
+    };
+    t.ev(progress(1));
+    assert_eq!(t.i.scene().hint, "step 1 of 2");
+    let out = t.ev(wait(1, Some(strings::WAITING_TYPING)));
+    assert!(shown(&out).is_some());
+    assert_eq!(t.i.scene().hint, "waiting: you're typing");
+    t.ev(wait(2, Some(strings::WAITING_TASK)));
+    assert_eq!(t.i.scene().hint, "waiting: you're typing");
+    t.ev(wait(1, None));
+    assert_eq!(t.i.scene().hint, "step 1 of 2");
+    // It waited before it showed.
+    t.ev(progress(2));
+    assert_eq!(t.i.scene().hint, "waiting for another task");
+}
+
+#[test]
+fn the_tray_names_what_the_island_went_away_for() {
+    let has = |game| {
+        let menu = tray_menu(Switches::default(), false, game);
+        menu.into_iter().find(|i| i.id == TRAY_NOT_GAME)
+    };
+    assert!(has(None).is_none());
+    assert_eq!(has(Some("vlc.exe")).unwrap().label, "vlc.exe isn't a game");
+}

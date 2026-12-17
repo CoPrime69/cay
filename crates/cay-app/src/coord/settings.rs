@@ -37,7 +37,11 @@ impl Coord {
         self.platform.tray.menu(&if self.locked {
             setup_menu()
         } else {
-            tray_menu(self.switches(), self.last_error.is_some())
+            tray_menu(
+                self.switches(),
+                self.last_error.is_some(),
+                self.front.last.as_ref().map(|(name, _)| name.as_str()),
+            )
         });
     }
 
@@ -74,6 +78,7 @@ impl Coord {
             download: self.download.clone(),
             setup: self.setup(),
             donation: self.donation(),
+            not_games: self.front.not.clone(),
             trouble,
         }
     }

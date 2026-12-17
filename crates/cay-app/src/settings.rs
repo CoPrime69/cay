@@ -43,6 +43,8 @@ pub struct State {
     /// The first run isn't over.
     pub setup: Option<Setup>,
     pub donation: Donation,
+    /// Programs that are never taken for a game, by file name.
+    pub not_games: Vec<String>,
     /// Why the last change did not happen or was not kept.
     pub trouble: Option<String>,
 }
@@ -150,6 +152,9 @@ const CLIP: u32 = 10_000;
 const SHOWN: usize = 20;
 /// Windows' own microphone, and then each one by its place.
 const MIC: u32 = 100;
+
+/// Each program that isn't a game, by its place.
+const NOT_GAME: u32 = 5_000;
 
 /// What a press in the window leads to.
 #[derive(Debug, PartialEq)]
@@ -307,6 +312,12 @@ impl Window {
             ControlId(n @ SOUNDS..=62) => {
                 UiCommand::SetSounds(Sounds::EVERY[(n - SOUNDS) as usize])
             }
+            ControlId(n) if n >= NOT_GAME => {
+                match self.state.not_games.get((n - NOT_GAME) as usize) {
+                    Some(name) => UiCommand::MayBeAGame(name.clone()),
+                    None => return Act::Nothing,
+                }
+            }
             ControlId(MIC) => UiCommand::SetMic(None),
             ControlId(n) => {
                 let picked = n.checked_sub(MIC + 1);
@@ -419,6 +430,17 @@ impl Window {
                     id: ControlId(id),
                     on: self.state.switches.sounds == sounds,
                 },
+                ..Row::default()
+            }));
+        }
+        if !self.state.not_games.is_empty() {
+            page.blocks.push(Block::Section(s(k::SET_NOT_GAMES, &[])));
+        }
+        for (name, id) in self.state.not_games.iter().zip(NOT_GAME..) {
+            page.blocks.push(Block::Row(Row {
+                title: name.clone(),
+                detail: s(k::SET_NOT_GAMES_DETAIL, &[]),
+                end: End::Button(control(ControlId(id), k::SET_REMOVE, false)),
                 ..Row::default()
             }));
         }
