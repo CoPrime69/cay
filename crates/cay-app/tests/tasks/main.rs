@@ -67,6 +67,8 @@ struct Step {
     close: Option<String>,
     /// The command must end with an error.
     refused: bool,
+    /// It may end either way, as what isn't there can be told or asked about.
+    open_end: bool,
     then: Want,
 }
 
@@ -450,7 +452,10 @@ fn run(task: &Task, setting: &Setting, who: Option<&Choice>) -> Result<(), Strin
             a.w.close(name);
         }
         if let Some(text) = &step.say {
-            a.says(text, step.refused, limit)?;
+            let ended = a.says(text, step.refused, limit);
+            if !step.open_end || a.ended.is_empty() {
+                ended?;
+            }
         }
         a.settled(&step.then)?;
     }

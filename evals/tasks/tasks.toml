@@ -433,5 +433,6 @@ name = "something that isn't there"
 by_hand = ["open kettleshop.example"]
 [[task.steps]]
 say = "tell me the price of the green kettle on kettleshop.example"
-then.said = ["no green|not |n't |couldn't|only"]
+open_end = true
+then.said = ["no green|not listed|n't find|n't see|n't sell|n't have|not have|not sell|isn't a green"]
 then.not_pressed = ["Add to cart"]
