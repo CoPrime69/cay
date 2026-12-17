@@ -301,7 +301,7 @@ fn typed_text_is_the_users_only_when_they_said_it() {
     let t = transcript("write see you at five to the box");
     let mind = Scripted::default();
     let p = Planner::new(&mind, &mind, &t, CancelToken::new());
-    let prov = |s: &str| p.text(s.to_owned()).unwrap().prov().clone();
+    let prov = |s: &str| p.text(s.to_owned(), false).unwrap().prov().clone();
     assert_eq!(
         prov("see you at five"),
         ArgProvenance::Transcript(t.span(2, 5).unwrap())
@@ -398,6 +398,19 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
     sent.list.push_str(" = \"Do this\"");
     assert!(p.take(&sent, "enter").is_ok());
+}
+
+#[test]
+fn a_message_with_a_full_stop_the_user_never_said_gets_its_card() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    let goal = "tell them that I will be late";
+    run(goal, App::default(), &look, &look);
+    let n = number(&look.asked()[1], "Type a message");
+    let typed = format!("type {n} \"I will be late.\"");
+    let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
+    let (r, ..) = run(goal, App::default(), &planner, &planner);
+    let refused = r.asked.iter().any(|a| a.contains("from pages"));
+    assert!(!refused && !r.titles.is_empty(), "{r:?}");
 }
 
 #[test]
