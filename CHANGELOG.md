@@ -87,6 +87,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Memory
 
 - "Remember that ...", "my thesis folder is ..." and "when I say editor I mean ..." are kept for later commands.
+- Give a person your own name: "when I say mummy I mean Mata Z on WhatsApp". What it means goes to a planner only with a
+  request that uses the name.
+- Settings, Memory shows everything Cay remembers. Add, change or delete any of it there.
 - "What do you know about me", "forget my ...", "forget everything" and "stop learning" keep you in charge of it.
 - The first project you put in a folder of your own choosing sets where projects go, and Cay says so.
 

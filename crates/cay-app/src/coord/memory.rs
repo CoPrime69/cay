@@ -8,7 +8,7 @@ use cay_core::router::{files, memory as told};
 use cay_platform::KnownFolder;
 use cay_skill_api::card::{Card, CardBody};
 use cay_skill_api::ids::{AliasId, TaskId};
-use cay_skill_api::memory::{Learn, MemoryId};
+use cay_skill_api::memory::{Learn, NAME};
 
 use super::worker::{Job, Undo};
 use super::*;
@@ -75,6 +75,66 @@ impl Coord {
         };
         let names = self.memory.rows().into_iter().filter_map(name).collect();
         self.aliases = Aliases::new(names, self.rules.lexicon());
+        self.show_settings(None);
+    }
+
+    /// The user's own names that these words use, and what each means. Only these leave for a planner.
+    pub(super) fn names_in(&self, text: &str) -> Vec<(String, String)> {
+        let words = |s: &str| -> Vec<String> {
+            let s = s.to_lowercase().replace("'s", "").replace("’s", "");
+            let split = s.split(|c: char| !c.is_alphanumeric());
+            split.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let said = words(text);
+        let used = |spoken: &str| {
+            let name = words(spoken);
+            !name.is_empty() && said.windows(name.len()).any(|w| w == name)
+        };
+        let rows = self.memory.rows().into_iter();
+        rows.filter_map(|r| match r.what {
+            Learn::Name {
+                kind,
+                spoken,
+                target,
+                not: false,
+            } if kind == NAME && used(&spoken) => Some((spoken, target)),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Keeps what the user wrote in Settings, in the place of `instead` if they changed that one. It runs
+    /// as "remember that ..." does, so the island says what was kept or why not.
+    pub(super) fn remember(&mut self, text: &str, instead: Option<MemoryId>, now: Instant) {
+        let Some(plan) = told::save(&transcript(text)) else {
+            return;
+        };
+        let task = TaskId(self.next_task);
+        self.changing = instead.map(|old| (task, old));
+        self.submit_for(plan, None, By::User(None), now);
+    }
+
+    /// Once the changed memory is kept, the old one goes; undoing brings it back.
+    pub(super) fn take_place(&mut self, task: TaskId, undo: &mut Vec<Undo>) {
+        let Some((_, old)) = self.changing.take_if(|(t, _)| *t == task) else {
+            return;
+        };
+        let Some(new) = undo.iter().find_map(|u| match &u.record {
+            UndoRecord::Many(all) => all.iter().find_map(|r| match r {
+                UndoRecord::Learned(id) => Some(id.clone()),
+                _ => None,
+            }),
+            _ => None,
+        }) else {
+            return;
+        };
+        let was = self.memory.rows().into_iter().find(|r| r.id == old);
+        if let Some(was) = was.filter(|_| new != old)
+            && self.memory.forget(&old)
+        {
+            let skill = SkillId("memory.save".into());
+            undo.insert(0, Undo::now(skill, UndoRecord::Forgot(vec![was])));
+        }
     }
 
     /// Commands the rules missed that need no model: about files, and, when the user says them, about

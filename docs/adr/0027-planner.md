@@ -37,8 +37,9 @@ rules miss, in place of the router model, and these hold:
   that the user cancels, can leave the PC. The maintainer chose this on 2026-12-17 for an earlier start. Nothing of
   the screen goes with it, and typed commands are not affected.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
-  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
-  user's files or contacts. If the window worked in shows some of those, they are part of its text.
+  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from the
+  user's files, contacts or its memory, except what a name of the user's means ("mummy is Mata Z on WhatsApp"), and
+  that only when the goal uses the name. If the window worked in shows some of those, they are part of its text.
 - **What the command-line program adds.** It tells its model the folder it runs in and the account's email on its
   own. Cay runs it from the drive's root, tells the model to use neither, and never searches for an email address
   the goal doesn't hold.

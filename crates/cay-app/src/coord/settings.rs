@@ -79,6 +79,7 @@ impl Coord {
             setup: self.setup(),
             donation: self.donation(),
             not_games: self.front.not.clone(),
+            memories: self.memory.rows(),
             trouble,
         }
     }

@@ -14,6 +14,12 @@ const NAMED: &[&str] = &["folder", "directory", "profile", "account", "app"];
 /// Which words are the skill's one argument, by position.
 type Found = (&'static str, &'static str, Option<(usize, usize)>);
 
+/// The plan that keeps a statement, whether or not it says "remember".
+pub fn save(t: &Transcript) -> Option<Plan> {
+    let told = plan(t).filter(|p| &*p.lines[0].skill.0 == "memory.save");
+    told.or_else(|| finish(t, ("memory.save", "what", Some((0, t.words.len())))))
+}
+
 pub fn plan(t: &Transcript) -> Option<Plan> {
     let words: Vec<String> = t
         .words
@@ -24,7 +30,10 @@ pub fn plan(t: &Transcript) -> Option<Plan> {
         })
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (skill, arg, at) = read(&words)?;
+    finish(t, read(&words)?)
+}
+
+fn finish(t: &Transcript, (skill, arg, at): Found) -> Option<Plan> {
     let mut args = Args::default();
     if let Some((from, to)) = at {
         let span = t.span(u16::try_from(from + 1).ok()?, u16::try_from(to).ok()?)?;
@@ -33,7 +42,7 @@ pub fn plan(t: &Transcript) -> Option<Plan> {
         let heard = ArgProvenance::Transcript(span);
         args.0.insert(arg.into(), Arg::new(value, heard)?);
     } else if !arg.is_empty() {
-        let span = t.span(1, u16::try_from(words.len()).ok()?)?;
+        let span = t.span(1, u16::try_from(t.words.len()).ok()?)?;
         let value = ArgValue::Enum(arg.into());
         let heard = ArgProvenance::Transcript(span);
         args.0.insert("state".into(), Arg::new(value, heard)?);
@@ -78,6 +87,9 @@ fn read(words: &[&str]) -> Option<Found> {
         ["mere", "baare", "mein", "kya", ..] => Some(("memory.recall", "", None)),
         ["my" | "our" | "mera" | "meri" | "mere", rest @ ..] => {
             let is = rest.iter().position(|w| ["is", "hai"].contains(w))?;
+            if is > 0 && matches!(rest[is + 1..], ["saved", "as", _, ..]) {
+                return save(0);
+            }
             let names = is > 0 && NAMED.contains(&rest[is - 1]) && is + 1 < rest.len();
             names.then(|| save(0)).flatten()
         }
@@ -145,6 +157,10 @@ mod tests {
             (
                 "yaad rakhna ki mera bus 8 baje hai",
                 "memory.save(mera bus 8 baje hai)",
+            ),
+            (
+                "my mummy's WhatsApp is saved as Mata Z",
+                "memory.save(my mummy's WhatsApp is saved as Mata Z)",
             ),
             (
                 "My thesis folder is documents/uni",
