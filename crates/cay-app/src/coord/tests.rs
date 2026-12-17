@@ -1548,6 +1548,20 @@ fn focus_returns_to_the_last_foreign_window() {
 }
 
 #[test]
+fn a_press_finds_the_window_in_front_when_its_event_never_came() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.f.windows.state().foreground = Some(WindowId(7));
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    assert_eq!(h.c.target, Some(WindowId(7)));
+    // The island itself is no window to work in.
+    h.f.windows.state().foreground = Some(WindowId(99));
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    assert_eq!(h.c.target, Some(WindowId(7)));
+}
+
+#[test]
 fn the_island_opens_on_the_monitor_of_the_last_foreign_window() {
     let mut h = start(vec![]);
     let now = h.now;

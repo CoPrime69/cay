@@ -9,7 +9,7 @@ use cay_skill_api::notes::Entry;
 use cay_skill_api::skill::{Ctx, InputTurns, SkillError};
 
 use super::deny::denied;
-use super::said;
+use super::{said, same_name};
 use crate::exec::step::LOOK_FRESH;
 use crate::perception::same_text;
 
@@ -138,7 +138,7 @@ pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillErr
         &mut || {
             check()?;
             let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
-            if now.rect != e.rect || now.name != e.name || !now.enabled {
+            if now.rect != e.rect || !same_name(&now, e) || !now.enabled {
                 return Err(moved());
             }
             Ok(())

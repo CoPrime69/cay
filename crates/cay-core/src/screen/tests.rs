@@ -1565,3 +1565,15 @@ fn a_tab_is_the_windows_only_when_the_title_is_the_tabs_own() {
     assert!(!shows_tab("Inbox - Google Chrome", "Google"));
     assert!(!shows_tab("Inbox", ""));
 }
+
+#[test]
+fn a_box_reported_twice_counts_once_and_keeps_the_cursor() {
+    let mut outer = element(1, "textbox", "", (10, 10, 200, 20));
+    outer.value = Some("Asha".into());
+    let mut inner = outer.clone();
+    inner.key = 2;
+    inner.focused = true;
+    let mut raw = vec![outer, inner, element(3, "link", "Asha", (10, 10, 200, 20))];
+    super::one_each(&mut raw);
+    assert_eq!(raw.iter().map(|e| e.key).collect::<Vec<_>>(), [2, 3]);
+}
