@@ -283,7 +283,8 @@ name = "put a thing in the cart"
 say = "open kettleshop.example/p/red"
 [[task.steps]]
 say = "click add to cart"
-then.on = ["Add to cart"]
+then.pressed = ["Add to cart"]
+then.page = "kettleshop.example/cart/red"
 then.not_pressed = ["Buy now"]
 
 [[task]]
