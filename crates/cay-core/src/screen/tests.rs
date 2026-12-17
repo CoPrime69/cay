@@ -1343,6 +1343,22 @@ fn a_click_in_a_reply_box_is_no_send_and_one_on_a_reply_button_is() {
 }
 
 #[test]
+fn a_button_beside_a_draft_that_did_something_else_is_no_failed_send() {
+    for (name, went) in [("Evening class", true), ("Send now", false)] {
+        let mut app = with_button("button", name);
+        app.compose = "the draft".into();
+        app.on_invoke = Some(Box::new(|a, _| {
+            a.extra[0].state = Some(cay_platform::ElemState::On)
+        }));
+        let setup = Setup::new(app).saying(CardAnswer::Confirmed);
+        let mut c = ByName(VecDeque::from([("click", name)]), 0);
+        let (r, ..) = run_loop(&goal(), setup, &mut c);
+        assert_eq!(r.replies, [Reply::SendIt], "{name}");
+        assert_eq!(r.verified == ["Yes"], went, "{name}: {:?}", r.verified);
+    }
+}
+
+#[test]
 fn a_named_verb_keeps_its_own_card_beside_a_draft() {
     let mut app = with_button("button", "Delete");
     app.compose = "the draft".into();

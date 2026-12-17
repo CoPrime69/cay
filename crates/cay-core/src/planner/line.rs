@@ -64,6 +64,27 @@ fn quoted(s: &str) -> Option<(String, &str)> {
     None
 }
 
+/// The same up to the last quote: models forget to escape the ones inside, and half a message must not
+/// be typed for the whole.
+fn quoted_whole(s: &str) -> Option<(String, &str)> {
+    let s = s.trim_start();
+    let end = s.rfind('"').filter(|&i| i > 0)?;
+    let inside = s.strip_prefix('"')?.get(..end - 1)?;
+    let mut out = String::new();
+    let mut chars = inside.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(c) => out.push(c),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    Some((out, &s[end + 1..]))
+}
+
 /// The number `s` starts with, and what follows it.
 fn number(s: &str) -> Option<(u8, &str)> {
     let s = s.trim_start_matches('#');
@@ -76,7 +97,7 @@ fn line(s: &str) -> Option<Line> {
     let (word, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
     let rest = rest.trim();
     let text = || {
-        quoted(rest)
+        quoted_whole(rest)
             .map(|(t, _)| t)
             .filter(|t| !t.trim().is_empty())
     };
@@ -86,7 +107,7 @@ fn line(s: &str) -> Option<Line> {
         "click" => Some(Line::Click(number(rest)?.0)),
         "type" => {
             let (n, after) = number(rest)?;
-            let (text, after) = quoted(after)?;
+            let (text, after) = quoted_whole(after)?;
             Some(Line::Type {
                 at: n,
                 text,
@@ -108,8 +129,8 @@ fn line(s: &str) -> Option<Line> {
             _ => None,
         },
         "open" => {
-            let what = text()?;
-            let after = quoted(rest)?.1.trim_start();
+            let (what, after) = quoted(rest).filter(|(t, _)| !t.trim().is_empty())?;
+            let after = after.trim_start();
             let account = after.strip_prefix("as ").and_then(quoted);
             Some(Line::Open {
                 what,
@@ -167,6 +188,19 @@ mod tests {
             ("wait", Line::Wait),
             ("ask \"Which one?\"", Line::Ask("Which one?".into())),
             ("done \"It is 4.\"", Line::Done("It is 4.".into())),
+            // Quotes inside that nobody escaped.
+            (
+                "ask \"No \"green kettle\" here.\"",
+                Line::Ask("No \"green kettle\" here.".into()),
+            ),
+            (
+                "type 3 \"say \"hi\" to\" kept",
+                Line::Type {
+                    at: 3,
+                    text: "say \"hi\" to".into(),
+                    kept: true,
+                },
+            ),
         ] {
             assert_eq!(lines(said), [want], "{said}");
         }
@@ -178,6 +212,7 @@ mod tests {
             "type 3 hello",
             "open \"\"",
             "done",
+            "done \"",
             "scroll sideways",
             "",
         ] {
