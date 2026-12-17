@@ -694,8 +694,9 @@ impl UiLoop {
             Raw::Moved { x, y } => {
                 let hot = self.hit(x, y);
                 if hot != self.hot {
-                    self.hot = hot;
+                    let last = std::mem::replace(&mut self.hot, hot);
                     self.animating = true;
+                    self.open_why(last, h);
                 }
                 if !self.tracking_mouse {
                     self.tracking_mouse = true;
@@ -713,9 +714,10 @@ impl UiLoop {
             }
             Raw::Left => {
                 self.tracking_mouse = false;
-                self.hot = None;
+                let last = self.hot.take();
                 self.animating |= self.visible;
                 h.on_input(IslandInput::Pointer(false), now);
+                self.open_why(last, h);
                 self.open_steps(h);
             }
             Raw::Focus(focused) => {
@@ -894,6 +896,15 @@ impl UiLoop {
         }
     }
 
+    /// What is off normal is a few words until the pointer is on them.
+    fn open_why(&mut self, last: Option<ControlId>, h: &mut dyn IslandHandler) {
+        let trouble = self.scene.as_ref().and_then(|s| s.trouble.as_ref());
+        let on = trouble.map(|t| t.line.id);
+        if on.is_some() && last != self.hot && (last == on || self.hot == on) {
+            self.draw(h, false, false);
+        }
+    }
+
     /// Lays out the current scene and starts towards it. `fresh`: it is another view, so it starts at
     /// its top and fades in where the old one fades out. `reassert` also puts the island back on top.
     fn draw(&mut self, h: &mut dyn IslandHandler, fresh: bool, reassert: bool) {
@@ -906,7 +917,7 @@ impl UiLoop {
         let Some(text) = self.text.as_mut() else {
             return;
         };
-        let next = layout::layout(scene, self.tracking_mouse, text);
+        let next = layout::layout(scene, self.tracking_mouse, self.hot, text);
         // The first words said bring a header with them.
         let fresh = fresh || next.header.is_empty() != self.layout.header.is_empty();
         let last = std::mem::replace(&mut self.layout, next);

@@ -21,9 +21,18 @@ pub struct Scene {
     /// The control the keyboard is on, once Tab moved there; it has a ring. `None` with a text field
     /// means the keyboard is in the field.
     pub focus: Option<ControlId>,
-    /// What is off normal, such as "no mic", under whatever shows. A click on it opens Settings.
-    pub trouble: Option<Control>,
+    /// What is off normal, under whatever shows.
+    pub trouble: Option<Trouble>,
     pub view: View,
+}
+
+/// Something off normal, such as "no mic".
+#[derive(Clone, PartialEq)]
+pub struct Trouble {
+    /// A click on it opens the page of Settings that can mend it.
+    pub line: Control,
+    /// What it means and what to do, shown while the pointer or the keyboard is on the line.
+    pub why: String,
 }
 
 /// What the island shows.

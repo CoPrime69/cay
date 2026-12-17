@@ -190,7 +190,8 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
         }
     }
     if let Some(t) = scene.trouble.as_ref().filter(|_| !out.is_empty()) {
-        out.push(button(t.id, &t.label, None));
+        let name = format!("{}. {}", t.line.label, t.why);
+        out.push(button(t.line.id, &name, None));
     }
     for n in &mut out {
         n.focused |= n.control.is_some() && n.control == scene.focus;

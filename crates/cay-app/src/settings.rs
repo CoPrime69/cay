@@ -28,6 +28,8 @@ pub const SOURCE: &str = "https://github.com/CoPrime69/cay";
 /// What is true now, as the coordinator knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    /// The status to mend, by its string: the window goes to its page.
+    pub mend: Option<&'static str>,
     pub switches: Switches,
     /// `None` when Windows won't say.
     pub autostart: Option<bool>,
@@ -216,6 +218,13 @@ impl Window {
             (Some(_), Some(flow)) => Some(flow),
             (Some(setup), None) => Some(setup::Flow::new(setup, &state.download)),
         };
+        if let Some(status) = state.mend {
+            self.go_to(match status {
+                k::STATUS_NO_MIC => Group::Voice,
+                k::STATUS_GPU_TIER2 | k::STATUS_GPU_BUSY | k::STATUS_MEMORY_LIMIT => Group::Models,
+                _ => Group::Planner,
+            });
+        }
         self.state = state;
     }
 
@@ -256,6 +265,19 @@ impl Window {
         }
     }
 
+    /// Nothing half done on the page before comes along.
+    fn go_to(&mut self, group: Group) {
+        self.group = group;
+        self.asking = None;
+        self.refused = None;
+        self.sure = false;
+        self.adding = None;
+        self.ticked = Ticked::default();
+        self.more = 0;
+        self.memory = None;
+        self.dropping = None;
+    }
+
     fn on_press(&mut self, id: ControlId) -> Act {
         let was_asking = self.asking.take();
         self.refused = None;
@@ -267,12 +289,7 @@ impl Window {
             }
         } else if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize))
         {
-            self.group = *group;
-            self.adding = None;
-            self.ticked = Ticked::default();
-            self.more = 0;
-            self.memory = None;
-            self.dropping = None;
+            self.go_to(*group);
             self.state.trouble = None;
             return Act::Redraw;
         }
@@ -981,6 +998,26 @@ mod tests {
     fn go(w: &mut Window, group: Group) {
         let i = GROUPS.iter().position(|(g, _)| *g == group).unwrap();
         assert_eq!(press(w, ControlId(NAV + i as u32)), Act::Redraw);
+    }
+
+    #[test]
+    fn it_opens_on_the_page_that_mends_what_is_wrong_and_stays_where_the_user_goes() {
+        let mut w = window();
+        for (status, group) in [
+            (k::STATUS_NO_MIC, Group::Voice),
+            (k::STATUS_PLANNER_SIGNED_OUT, Group::Planner),
+            (k::STATUS_GPU_BUSY, Group::Models),
+        ] {
+            let mend = Some(status);
+            w.set(State {
+                mend,
+                ..State::default()
+            });
+            assert_eq!(w.group, group);
+        }
+        go(&mut w, Group::About);
+        w.set(State::default());
+        assert_eq!(w.group, Group::About);
     }
 
     fn rows(p: &Page) -> Vec<&Row> {

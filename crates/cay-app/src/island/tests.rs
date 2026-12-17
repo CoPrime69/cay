@@ -2129,10 +2129,11 @@ fn what_is_off_normal_shows_under_the_rest_and_opens_nothing_by_itself() {
     assert!(shown(&out).is_none());
     t.typing();
     let out = t.ev(UiEvent::Trouble(Some(strings::STATUS_GPU_BUSY)));
-    let line = shown(&out).unwrap().trouble.clone().unwrap();
+    let line = shown(&out).unwrap().trouble.clone().unwrap().line;
     assert_eq!(line.label, s(strings::STATUS_GPU_BUSY, &[]));
     let out = t.input(IslandInput::Control(line.id));
-    assert!(matches!(commands(&out)[..], [UiCommand::OpenSettings]));
+    let mends = [UiCommand::Mend(strings::STATUS_GPU_BUSY)];
+    assert!(commands(&out).into_iter().eq(&mends));
     // Tab reaches it last: the microphone, the send button, then this.
     t.focus();
     t.key(Key::Tab);

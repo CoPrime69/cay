@@ -4,7 +4,7 @@
 use cay_platform::ControlId;
 
 use super::super::draw::BUTTON_CORNER;
-use super::{GAP, Kind, Layout, Rc};
+use super::{GAP, Kind, Layout, Rc, TROUBLE_H};
 
 /// From a control's edge to the ring's outer edge.
 const OUT: f32 = 4.0;
@@ -45,7 +45,7 @@ impl Layout {
             Kind::Button { id: at, .. } | Kind::Option { id: at, .. } if at == id => {
                 Some((i.at, BUTTON_CORNER, scrolls))
             }
-            Kind::Trouble { id: at, .. } if at == id => Some((i.at, i.at.h / 2.0, scrolls)),
+            Kind::Trouble { id: at, .. } if at == id => Some((i.at, TROUBLE_H / 2.0, scrolls)),
             Kind::Send(at) | Kind::Mic(at) if at == id => Some((i.at, i.at.w / 2.0, scrolls)),
             _ => None,
         })

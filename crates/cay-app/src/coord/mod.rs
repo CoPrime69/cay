@@ -473,7 +473,7 @@ impl Coord {
         }
         if locked {
             c.show_switches();
-            c.open_settings();
+            c.open_settings(None);
             return c;
         }
         c.main_id = c.register(w.hotkey);
@@ -759,7 +759,8 @@ impl Coord {
                 self.show_switches();
                 self.keep_switch(prefs::CLOUD_SPEECH, self.cloud);
             }
-            UiCommand::OpenSettings => self.open_settings(),
+            UiCommand::OpenSettings => self.open_settings(None),
+            UiCommand::Mend(status) => self.open_settings(Some(status)),
             UiCommand::SettingsClosed => {
                 self.settings_open = false;
                 self.reading = None;

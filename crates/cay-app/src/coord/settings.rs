@@ -49,9 +49,14 @@ impl Coord {
         });
     }
 
-    pub(super) fn open_settings(&mut self) {
+    /// `mend`: the status whose page it opens on.
+    pub(super) fn open_settings(&mut self, mend: Option<&'static str>) {
         self.settings_open = true;
-        self.tell(UiEvent::OpenSettings(Box::new(self.state(None))));
+        let state = State {
+            mend,
+            ..self.state(None)
+        };
+        self.tell(UiEvent::OpenSettings(Box::new(state)));
     }
 
     pub(super) fn show_settings(&self, trouble: Option<String>) {
@@ -63,6 +68,7 @@ impl Coord {
     fn state(&self, trouble: Option<String>) -> State {
         let mics = self.platform.audio.devices().unwrap_or_default();
         State {
+            mend: None,
             switches: self.switches(),
             autostart: self.platform.settings.autostarts().ok(),
             hotkey: self.works(self.main_id, self.hotkey),
