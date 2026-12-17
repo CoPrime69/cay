@@ -21,7 +21,6 @@ const FORBIDDEN: &[&str] = &[
     "place order",
     "place your order",
     "order now",
-    "add to cart",
     "transfer",
     "withdraw",
     "deposit",
@@ -166,6 +165,11 @@ const COMMITS: &[&str] = &[
 /// Plain navigation: runs on any site, unless a verb above says otherwise. A menu's items and a tree's
 /// are not here: they run commands ("Archive", "Mute"), and a name need not say so.
 const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
+/// Where a shop keeps what is picked. Adding to it costs nothing and can be taken back, so it runs without
+/// asking; paying for it is in the table above.
+const CARTS: &[&str] = &["to cart", "to basket", "to bag", "to trolley"];
+/// Words on a button that may also place the order, which the cart's own button has no use for.
+const ORDERS: &[&str] = &["order", "click", "tap"];
 /// Where Enter can land in a search box.
 const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
 /// A word stuck to the end of a verb, as in "buynow" and "deleteall".
@@ -183,9 +187,15 @@ pub(crate) fn is_navigation_role(role: &str) -> bool {
 pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
     let words = words_of(&el.name);
     let holds = |table: &[&str]| table.iter().any(|entry| holds_phrase(&words, entry));
+    let role = el.role.to_lowercase();
+    let entered = form
+        .and_then(|f| f.enter_lands_in)
+        .filter(|b| matches!(b, EnterBox::Entered | EnterBox::Drafted))
+        .filter(|_| TEXT_ROLES.contains(&role.as_str()));
     let verb = if holds(FORBIDDEN) {
         Some(ActionClass::Forbidden)
-    } else if holds(SENDS) {
+    // "Reply to Asha" says what a box is for, and nothing leaves it before an Enter or a button.
+    } else if holds(SENDS) && entered.is_none() {
         Some(ActionClass::ExternalSend)
     } else if holds(DELETES) {
         Some(ActionClass::Destructive)
@@ -196,16 +206,25 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
     } else {
         None
     };
-    let role = el.role.to_lowercase();
     let readable = !words.is_empty() && el.name.chars().all(plain);
     let by_role = if readable && NAVIGATION_ROLES.contains(&role.as_str()) {
         ActionClass::Navigate
+    } else if readable
+        && role == "button"
+        && words[0] == "add"
+        && CARTS.iter().any(|c| holds_phrase(&words, c))
+        && !ORDERS.iter().any(|o| holds_phrase(&words, o))
+    {
+        ActionClass::LocalUndoable
     } else {
         ActionClass::Unknown
     };
     let by_form = match form {
         None => ActionClass::Navigate,
         Some(f) if f.secret_field => ActionClass::Forbidden,
+        Some(_) if entered == Some(EnterBox::Entered) => {
+            return verb.unwrap_or(ActionClass::Navigate);
+        }
         // Enter in a search box is navigation on any site; only a verb in its name raises it.
         Some(FormInfo {
             enter_lands_in: Some(EnterBox::Search),
@@ -426,6 +445,38 @@ mod tests {
     }
 
     #[test]
+    fn a_box_that_is_only_clicked_or_filled_sends_nothing_whatever_it_is_for() {
+        let form = |enter_lands_in| FormInfo {
+            enter_lands_in: Some(enter_lands_in),
+            ..PLAIN
+        };
+        let (entered, drafted) = (form(EnterBox::Entered), form(EnterBox::Drafted));
+        for name in ["Reply to Asha", "Comment", "Message", "Town", "", "संदेश"] {
+            let input = el("textbox", name);
+            assert_eq!(classify(&input, Some(&entered)), C::Navigate, "{name}");
+            assert_eq!(classify(&input, Some(&drafted)), C::Unknown, "{name}");
+            let enter = classify(&input, Some(&form(EnterBox::Compose)));
+            assert_eq!(enter, C::ExternalSend, "Enter in {name}");
+        }
+        for f in [entered, drafted] {
+            let class = |role, name| classify(&el(role, name), Some(&f));
+            assert_eq!(class("button", "Reply to Asha"), C::ExternalSend);
+            assert_eq!(class("link", "Reply"), C::ExternalSend);
+            assert_eq!(class("button", "Town"), C::Unknown);
+            assert_eq!(class("textbox", "Amount to pay"), C::Forbidden);
+            assert_eq!(class("textbox", "Type DELETE to confirm"), C::Destructive);
+            let secret = FormInfo {
+                secret_field: true,
+                ..f
+            };
+            assert_eq!(
+                classify(&el("textbox", "Town"), Some(&secret)),
+                C::Forbidden
+            );
+        }
+    }
+
+    #[test]
     fn a_page_cannot_talk_its_way_out_of_a_class() {
         // An aria-label that says "safe", hidden text in the name, a placeholder asking for a delete.
         assert_eq!(button("Safe"), C::Unknown);
@@ -533,6 +584,43 @@ mod tests {
     }
 
     #[test]
+    fn adding_to_a_cart_runs_and_paying_for_it_does_not() {
+        for name in [
+            "Add to cart",
+            "ADD TO BAG",
+            "Add Red kettle to basket: £31.50",
+        ] {
+            assert_eq!(button(name), C::LocalUndoable, "{name}");
+            let secret = FormInfo {
+                secret_field: true,
+                ..PLAIN
+            };
+            assert_eq!(classify(&el("button", name), Some(&secret)), C::Forbidden);
+        }
+        for name in [
+            "Add to cart and pay",
+            "Add to cart and checkout",
+            "Add to cart, buy now",
+            "Checkout",
+            "Place order",
+        ] {
+            assert_eq!(button(name), C::Forbidden, "{name}");
+        }
+        for name in [
+            "Add to cart and order",
+            "Add to cart with 1-click",
+            "Open, add to cart",
+            "Add to cart पूरा करें",
+            "Add to list",
+            "Cart",
+        ] {
+            assert_eq!(button(name), C::Unknown, "{name}");
+        }
+        assert_eq!(button("Remove from cart"), C::Destructive);
+        assert_eq!(classify(&el("checkbox", "Add to cart"), None), C::Unknown);
+    }
+
+    #[test]
     fn the_riskiest_verb_wins() {
         assert_eq!(button("Send and pay"), C::Forbidden);
         assert_eq!(button("Delete and reply"), C::ExternalSend);
@@ -575,12 +663,17 @@ mod tests {
             name in "\\PC{0,20}",
             submits in any::<bool>(),
             secret in any::<bool>(),
-            compose in any::<bool>(),
+            enter_lands_in in prop::sample::select(vec![
+                None,
+                Some(EnterBox::Compose),
+                Some(EnterBox::Entered),
+                Some(EnterBox::Drafted),
+            ]),
         ) {
             let f = FormInfo {
                 submits,
                 secret_field: secret,
-                enter_lands_in: compose.then_some(EnterBox::Compose),
+                enter_lands_in,
             };
             let bare = classify(&el("button", &name), None);
             let c = classify(&el("button", &name), Some(&f));
