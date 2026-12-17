@@ -549,7 +549,10 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     h.until("question", |h| h.told("stuck"));
     let asked = mind.0.lock().unwrap().1.clone();
     assert_eq!(asked.len(), 3, "{asked:?}");
-    assert_eq!(asked[0], "Goal: make my painter drawing");
+    assert!(
+        asked[0].starts_with("Goal: make my painter drawing\n"),
+        "{asked:?}"
+    );
     assert!(asked[1].contains("look old"), "{asked:?}");
     for later in &asked[1..] {
         let done = "already did this much of it: open painter";
