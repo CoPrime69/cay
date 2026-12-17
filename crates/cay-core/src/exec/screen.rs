@@ -15,7 +15,7 @@ use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
-use cay_skill_api::web;
+use cay_skill_api::{trail, web};
 
 use super::TaskProvenance;
 use super::composite::Step;
@@ -28,6 +28,7 @@ use crate::screen::{SCREEN_LIST, Screens};
 const STEP_SKILL: &str = "t16.step";
 /// The skill that presses a player's own button.
 pub(super) const MEDIA: &str = "page.media";
+pub(super) const KEYS: &str = "app.keys";
 /// Steps in a row that may change nothing before the loop asks.
 const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
@@ -42,8 +43,8 @@ const MAX_TEXT: usize = 6000;
 const NOTE_CHARS: usize = 200;
 /// How many questions a planner may ask with no step between them.
 const ROUNDS: u32 = 2;
-/// How many of a planner's steps may fail before its goal ends.
-const MISSES: u32 = 2;
+/// How many of a planner's steps may fail in a row before its goal ends.
+const MISSES: u32 = 3;
 
 /// What a chooser gets: the goal, the last three steps, and the list as text. All of it is data, and
 /// what came from the screen has had control characters and the grammar's symbols taken out.
@@ -84,6 +85,8 @@ pub enum Action {
     Open(PlanLine, UserText),
     /// Fills the screen with the player in the window, or leaves that, with the skill for it.
     FullScreen(bool),
+    /// The browser's page before this one.
+    Back,
     /// Gives the screen a moment.
     Wait,
 }
@@ -118,6 +121,9 @@ pub trait StepChooser {
 
     /// What the user said to its question.
     fn answered(&mut self, _answer: &UserText) {}
+
+    /// The step it chose last did not happen.
+    fn missed(&mut self) {}
 
     /// Whether it can use a longer list, with numbers for ids, and the window's text.
     fn wide(&self) -> bool {
@@ -155,7 +161,7 @@ impl Executor<'_> {
         let mut steps = 0;
         let mut still = 0;
         let mut looked_again = false;
-        // How many opens, and other steps of Cay's own skills, did nothing.
+        // How many steps did nothing since one last did.
         let mut missed = 0;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
         let goal = goal.collect::<Vec<_>>().join(" ");
@@ -253,6 +259,7 @@ impl Executor<'_> {
             if over_limit(steps, spent()) {
                 break far_enough();
             }
+            let looked = Instant::now();
             let read = match screens.seen(&ctx) {
                 Ok(r) => r,
                 Err(e) => break end_of(e.into()),
@@ -285,6 +292,11 @@ impl Executor<'_> {
                     String::new()
                 },
             };
+            trail::note("screen.look", || {
+                let (things, text) = (seen.ids.len(), seen.text.len());
+                let ms = looked.elapsed().as_millis();
+                format!("{ms} ms: {things} things, {text} bytes of text, unchanged {still}")
+            });
             let action = match chooser.choose(&seen) {
                 Choice::Done | Choice::Hand(_) => break End::Done,
                 Choice::Finished(line) => {
@@ -333,22 +345,33 @@ impl Executor<'_> {
                 // It did nothing, so the next look would see the same screen and choose the same step.
                 Ok(_) if self.previewing() => break End::Done,
                 Ok(_) => {}
-                // It pressed nothing, and the planner may see another way.
-                Err(Stop::Failed(why, _)) if own && missed < MISSES => {
+                // The page moved on under it, or something was in the way: the planner looks again and may
+                // see another way. Never after a send, which may have gone.
+                Err(Stop::Failed(why, _))
+                    if wide && missed < MISSES && (own || !screens.sending(run.id)) =>
+                {
                     missed += 1;
+                    trail::note("screen.missed", || format!("{missed} in a row: {}", why.0));
                     self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                     steps += 1;
+                    let what = if own {
+                        "Pressed nothing".into()
+                    } else {
+                        format!("This did not work: {}", doing(&action, &read))
+                    };
                     did.push(UserText(format!(
-                        "Pressed nothing. {}",
+                        "{what}. {}",
                         clean_to(&why.0, NOTE_CHARS)
                     )));
                     screens.moved(run.id, wide);
+                    chooser.missed();
                     continue;
                 }
                 Err(stop) => break end_of(stop),
             }
             steps += 1;
             rounds = 0;
+            missed = 0;
             did.push(UserText(summary(&action, &read)));
             if own {
                 // That skill ended this task's look at the screen.
@@ -487,6 +510,7 @@ fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListE
         | Action::ScrollDown
         | Action::Open(..)
         | Action::FullScreen(_)
+        | Action::Back
         | Action::Wait => None,
     }
 }
@@ -504,6 +528,7 @@ fn doing(action: &Action, read: &ScreenRead) -> String {
         Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
         Action::FullScreen(true) => "Going full screen".into(),
         Action::FullScreen(false) => "Leaving full screen".into(),
+        Action::Back => "Going back".into(),
         Action::Open(_, n) => format!("Opening {}", clean(&n.0)),
         Action::Wait => "Waiting".into(),
     }
@@ -523,6 +548,7 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
             "Made it full screen, though its button may look the same".into()
         }
         Action::FullScreen(false) => "Left full screen".into(),
+        Action::Back => "Went back a page".into(),
         Action::Open(_, n) => format!("Opened {}", clean(&n.0)),
         Action::Wait => "Waited".into(),
     }
@@ -577,6 +603,10 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
                 "exit full screen"
             };
             args.insert("action".into(), act(what)?);
+        }
+        Action::Back => {
+            skill = KEYS;
+            args.insert("action".into(), act("go back")?);
         }
         Action::Open(..) | Action::Wait => return None,
     }

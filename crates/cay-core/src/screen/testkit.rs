@@ -394,6 +394,9 @@ impl Input for Stage {
                     a.unheld_press = true;
                 }
                 if a.focused && !a.typing_lost {
+                    if std::mem::take(&mut a.selected) {
+                        a.compose.clear();
+                    }
                     a.compose.push_str(part);
                 }
                 a.typed_batches += 1;
@@ -517,6 +520,7 @@ pub struct Setup {
     pub title: String,
     /// A window that is not the foreground one but sits over the whole screen.
     pub over_all: Option<WindowId>,
+    pub on_top: Option<(Rect, WindowId)>,
     /// The program the window belongs to, and whether it is a terminal.
     pub program: &'static str,
     pub terminal: bool,
@@ -537,6 +541,7 @@ impl Setup {
             on_input_grant: None,
             title: "Chat app".into(),
             over_all: None,
+            on_top: None,
             program: "chat",
             terminal: false,
             says: Vec::new(),
@@ -569,6 +574,7 @@ pub fn drive(
     let stage = setup.stage.clone();
     let (platform, fakes) = platform(&stage, setup.foreground, &setup.title);
     fakes.windows.state().over_all = setup.over_all;
+    fakes.windows.state().on_top = setup.on_top;
     fakes.windows.state().list = vec![WindowInfo {
         window: WINDOW,
         app: AppInstance { pid: 7, started: 1 },

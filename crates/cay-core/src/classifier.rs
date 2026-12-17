@@ -170,6 +170,10 @@ const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
 const CARTS: &[&str] = &["to cart", "to basket", "to bag", "to trolley"];
 /// Words on a button that may also place the order, which the cart's own button has no use for.
 const ORDERS: &[&str] = &["order", "click", "tap"];
+/// A row or a link this many words long, or more, names what it opens, such as a video or a chat with
+/// its last message, and not what a click does.
+const CONTENT_WORDS: usize = 5;
+const CONTENT_ROLES: &[&str] = &["link", "listitem", "row", "cell", "gridcell", "dataitem"];
 /// Where Enter can land in a search box.
 const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
 /// Words that make the "book" after them a thing to read, unless "now" follows: "Find a book". Any other
@@ -262,6 +266,70 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         Some(_) => ActionClass::Navigate,
     };
     raise(verb.unwrap_or(by_role), by_form)
+}
+
+/// The part of a name that can say what a press does. A long one on a row or a link is a title, or a chat
+/// with its last message: only its start can, though "pay" and the like count anywhere.
+pub fn press_name<'a>(role: &str, name: &'a str) -> std::borrow::Cow<'a, str> {
+    let words = words_of(name);
+    let title =
+        words.len() >= CONTENT_WORDS && CONTENT_ROLES.contains(&role.to_lowercase().as_str());
+    if !title || FORBIDDEN.iter().any(|f| holds_phrase(&words, f)) {
+        return name.into();
+    }
+    let mut start = name.split_whitespace();
+    let first = start.next().unwrap_or_default();
+    match start.next() {
+        Some(second) if second.eq_ignore_ascii_case("do") => format!("{first} {second}").into(),
+        _ => first.into(),
+    }
+}
+
+/// The class of a step of a goal the user gave: [`classify`]'s, but what is [`routine`] runs.
+pub fn classify_in_goal(el: &Element, form: Option<&FormInfo>) -> ActionClass {
+    match classify(el, form) {
+        ActionClass::Unknown if routine(el, form) => ActionClass::Navigate,
+        class => class,
+    }
+}
+
+/// Whether a step of a goal the user gave may go on without a "yes", though [`classify`] can't place it:
+/// text put in a box, and a press that names no verb it would commit to. What sends, deletes, posts or
+/// pays has a class of its own and never gets here.
+fn routine(el: &Element, form: Option<&FormInfo>) -> bool {
+    if form.is_some_and(|f| f.submits || f.secret_field) {
+        return false;
+    }
+    let lands = form.and_then(|f| f.enter_lands_in);
+    if matches!(lands, Some(EnterBox::Entered | EnterBox::Drafted)) {
+        return true;
+    }
+    if lands.is_some() {
+        return false;
+    }
+    let words = words_of(&el.name);
+    let role = el.role.to_lowercase();
+    let content = CONTENT_ROLES.contains(&role.as_str());
+    let commits = COMMITS.iter().any(|v| holds_phrase(&words, v));
+    // A title can be in any script; what a button does has to be readable.
+    let legible = if content {
+        el.name.split_whitespace().all(one_script)
+    } else {
+        el.name.chars().all(plain)
+    };
+    !words.is_empty() && legible && !commits
+}
+
+/// Whether a word hides nothing: no characters without a width, and no letters that pass for Latin ones
+/// beside real ones.
+fn one_script(word: &str) -> bool {
+    let latin = word.chars().any(|c| c.is_ascii_alphabetic());
+    word.chars().all(|c| {
+        let unseen = c.is_control()
+            || matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        let alike = matches!(c, '\u{370}'..='\u{52f}');
+        !unseen && !(latin && alike)
+    })
 }
 
 /// A character that can hide no word from the tables: ASCII, a space, or a label's usual punctuation.
@@ -669,6 +737,65 @@ mod tests {
         }
         assert_eq!(button("Remove from cart"), C::Destructive);
         assert_eq!(classify(&el("checkbox", "Add to cart"), None), C::Unknown);
+    }
+
+    #[test]
+    fn a_goals_plain_presses_and_typing_are_routine() {
+        let press = |role: &str, name: &str| routine(&el(role, name), Some(&PLAIN));
+        for (role, name) in [
+            ("button", "Collaboration channels"),
+            ("button", "Next"),
+            ("listitem", "Asha"),
+            ("link", "तिहाड़ जेल | Stand-up Comedy"),
+            ("checkbox", "Show completed tasks"),
+        ] {
+            assert!(press(role, name), "{name}");
+        }
+        for (role, name) in [
+            ("button", "OK"),
+            ("button", "Submit"),
+            ("button", "Accept all"),
+            ("button", "दिखाएं"),
+            ("button", ""),
+            ("link", "Cоntinue"),
+            ("link", "Show\u{200b}more"),
+            ("checkbox", "I agree to the terms of this site"),
+        ] {
+            assert!(!press(role, name), "{name}");
+        }
+        for (lands, ok) in [
+            (EnterBox::Drafted, true),
+            (EnterBox::Entered, true),
+            (EnterBox::Compose, false),
+        ] {
+            let f = FormInfo {
+                enter_lands_in: Some(lands),
+                ..PLAIN
+            };
+            assert_eq!(routine(&el("textbox", ""), Some(&f)), ok);
+            let submits = FormInfo { submits: true, ..f };
+            assert!(!routine(&el("textbox", ""), Some(&submits)));
+        }
+    }
+
+    #[test]
+    fn only_the_start_of_a_long_title_can_be_what_a_press_does() {
+        let class = |role: &str, name: &str| {
+            let name = press_name(role, name);
+            classify(&el(role, &name), Some(&PLAIN))
+        };
+        let row = |name: &str| class("listitem", name);
+        assert_eq!(class("link", "Why I had to delete my channel"), C::Navigate);
+        assert_eq!(row("Asha ok please send the file"), C::Unknown);
+        assert!(routine(&el("listitem", "Asha"), Some(&PLAIN)));
+        assert_eq!(row("Delete this chat and all of it"), C::Destructive);
+        assert_eq!(row("Hata do yeh chat abhi ke abhi"), C::Destructive);
+        assert_eq!(row("The last step is to pay now"), C::Forbidden);
+        assert_eq!(row("Please send the file"), C::ExternalSend);
+        assert_eq!(
+            class("button", "Yes, please delete all of it"),
+            C::Destructive
+        );
     }
 
     #[test]

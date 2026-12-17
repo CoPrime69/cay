@@ -20,9 +20,9 @@ use cay_skill_api::skill::{
 };
 use cay_skill_api::text::UserText;
 
-use super::act::{Check, click, entry_for, input_error, point_at, press, put_text};
+use super::act::{Check, click, entry_for, input_error, point_at, press, put_text, select_all};
 use super::{Screens, said};
-use crate::classifier::{classify, is_navigation_role};
+use crate::classifier::{classify, classify_in_goal, is_navigation_role, press_name};
 use crate::perception::{
     ChatRead, ListElem, ListSource, ScreenRead, filled_boxes, read_chat, same_text, shown_name,
 };
@@ -140,11 +140,21 @@ fn as_classified(ctx: &Ctx, e: &ListElem, read: &ScreenRead) -> (String, String)
 /// name, and a password anywhere on screen, except for plain navigation. A button that would be asked
 /// about with a "yes", beside a box holding a draft, may be what sends it, whatever it is called or
 /// if it has no name at all, and "yes" never confirms a send: so it waits for "send it".
-fn looked_at(ctx: &Ctx, act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> LookedAt {
+fn looked_at(
+    ctx: &Ctx,
+    act: &Act,
+    el: Option<&ListElem>,
+    read: &ScreenRead,
+    planned: bool,
+) -> LookedAt {
     let (role, name) = match (act, el) {
         (Act::Scroll(_), _) | (_, None) => ("scrollbar".to_owned(), "scroll".to_owned()),
         (Act::Click | Act::Enter, Some(e)) => as_classified(ctx, e, read),
         (Act::Type(_), Some(e)) => (e.role.clone(), e.name.as_str().to_owned()),
+    };
+    let name = match act {
+        Act::Click if planned => press_name(&role, &name).into_owned(),
+        _ => name,
     };
     let element = Element {
         // A list numbers from the focus, so the id can move between reads; the re-check compares
@@ -178,7 +188,7 @@ fn looked_at(ctx: &Ctx, act: &Act, el: Option<&ListElem>, read: &ScreenRead) -> 
 
 /// What the classifier reads about a click on `e`.
 pub(super) fn element_looked_at(ctx: &Ctx, e: &ListElem, read: &ScreenRead) -> LookedAt {
-    looked_at(ctx, &Act::Click, Some(e), read)
+    looked_at(ctx, &Act::Click, Some(e), read, false)
 }
 
 impl ScreenStep {
@@ -296,7 +306,8 @@ impl Skill for ScreenStep {
                 return Ok(refuse("I never type into a password field."));
             }
         }
-        let mut seen = looked_at(ctx, &act, element.as_ref(), &read);
+        let planned = self.screens.with(ctx.task, |s| s.wide);
+        let mut seen = looked_at(ctx, &act, element.as_ref(), &read, planned);
         // The user's own words in a box are what they asked for, and go nowhere until an Enter or a button.
         // A page's, or a model's, are not: the box may be where another site reads them, so they are shown
         // first. So is a line break, which some boxes take as Enter.
@@ -310,7 +321,11 @@ impl Skill for ScreenStep {
         {
             form.enter_lands_in = Some(EnterBox::Entered);
         }
-        let class = classify(&seen.element, seen.form.as_ref());
+        let class = if planned {
+            classify_in_goal(&seen.element, seen.form.as_ref())
+        } else {
+            classify(&seen.element, seen.form.as_ref())
+        };
         let named_send =
             act == Act::Enter || classify(&seen.element, None) == ActionClass::ExternalSend;
         let chat = read_chat(&read.raw, None);
@@ -549,7 +564,13 @@ impl ScreenStep {
                 let raw = raw.ok_or_else(|| said("I lost sight of that."))?;
                 let note = self.screens.note(read.title.as_str());
                 let entry = entry_for(text, note.and_then(|n| n.entry));
-                put_text(ctx, raw, text, entry, &mut || still_there(ctx, t, raw))?;
+                let mut check = || still_there(ctx, t, raw);
+                // New words for a search replace the old ones.
+                let search = t.element.as_ref().is_some_and(|e| e.hints.search);
+                if search && raw.value.as_ref().is_some_and(|v| !v.is_empty()) {
+                    select_all(ctx, raw, &mut check)?;
+                }
+                put_text(ctx, raw, text, entry, &mut check)?;
                 Ok(done("Typed into"))
             }
             Act::Enter => {

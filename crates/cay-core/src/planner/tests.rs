@@ -233,20 +233,6 @@ fn what_the_goal_names_can_open_later() {
 }
 
 #[test]
-fn a_button_waits_for_yes() {
-    let mut app = links(&[]);
-    app.extra = vec![element(K_EXTRA, "button", "Options", (20, 100, 80, 20))];
-    app.invokable = vec![K_EXTRA];
-    let look = Scripted::new(&["here", "ask \"what?\""]);
-    run("x", links(&["Options"]), &look, &look);
-    let n = number(&look.asked()[1], "Options");
-    let planner = Scripted::new(&["here", &format!("click {n}")]);
-    let (r, s, _) = run("tidy up", app, &planner, &planner);
-    assert_eq!(r.titles.len(), 1, "{r:?}");
-    s.with(|a| assert!(a.invoked.is_empty(), "the card was declined"));
-}
-
-#[test]
 fn a_screen_with_a_password_box_is_never_sent() {
     let mut app = links(&["Bills"]);
     let mut secret = element(K_EXTRA + 5, "textbox", "Password", (20, 400, 100, 20));
@@ -504,28 +490,31 @@ fn what_the_last_windows_said_stays_known() {
 }
 
 #[test]
-fn a_message_with_a_full_stop_the_user_never_said_gets_its_card() {
+fn a_message_with_a_full_stop_the_user_never_said_asks_only_before_it_goes() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     let goal = "tell them that I will be late";
     run(goal, App::default(), &look, &look);
     let n = number(&look.asked()[1], "Type a message");
     let typed = format!("type {n} \"I will be late.\"");
-    let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
-    let (r, ..) = run(goal, App::default(), &planner, &planner);
+    let planner = Scripted::new(&["here", &format!("{typed}\nenter")]);
+    let (r, s, _) = run(goal, App::default(), &planner, &planner);
     let refused = r.asked.iter().any(|a| a.contains("from pages"));
-    assert!(!refused && !r.titles.is_empty(), "{r:?}");
+    assert!(!refused, "{r:?}");
+    assert_eq!(r.replies, [cay_skill_api::card::Reply::SendIt]);
+    assert_eq!(r.bodies, ["I will be late."]);
+    s.with(|a| assert!(a.messages.is_empty()));
 }
 
 #[test]
-fn only_the_users_own_words_go_in_a_box_without_a_card() {
+fn typing_shows_no_card_whoever_the_words_are_from() {
     for (text, cards, name) in [
         ("blue shoes", 0, "Search"),
         ("shoes, blue", 0, "Search"),
-        ("42 rupees", 1, "Search"),
+        ("42 rupees", 0, "Search"),
         ("blue shoes", 0, "Town"),
-        ("42 rupees", 1, "Town"),
+        ("42 rupees", 0, "Town"),
         ("blue shoes", 0, "Reply to Nadia"),
-        ("42 rupees", 1, "Reply to Nadia"),
+        ("42 rupees", 0, "Reply to Nadia"),
     ] {
         let app = || {
             let mut search = element(K_EXTRA, "textbox", name, (20, 100, 200, 30));
@@ -547,6 +536,60 @@ fn only_the_users_own_words_go_in_a_box_without_a_card() {
             "{text} in {name}"
         );
     }
+}
+
+#[test]
+fn a_new_search_replaces_the_old_one_and_a_draft_stays() {
+    for (name, want) in [
+        ("Search", "blue shoes"),
+        ("Type a message", "red blue shoes"),
+    ] {
+        let app = || App {
+            compose_name: name.into(),
+            compose: "red ".into(),
+            ..App::default()
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("look for blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let typed = format!("type {n} \"blue shoes\"");
+        let planner = Scripted::new(&["here", &typed, "ask \"what?\""]);
+        let (_, s, _) = run("look for blue shoes", app(), &planner, &planner);
+        s.with(|a| assert_eq!(a.compose, want));
+    }
+}
+
+#[test]
+fn a_plain_button_is_pressed_and_one_that_agrees_waits() {
+    for (name, cards) in [("Collaboration channels", 0), ("Accept all", 1)] {
+        let app = || {
+            let mut app = links(&["x"]);
+            app.extra[0].role = "button".into();
+            app.extra[0].name = name.into();
+            app
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("show the channels", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let planner = Scripted::new(&["here", &format!("click {n}"), "ask \"what?\""]);
+        let (r, s, _) = run("show the channels", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), cards, "{name}");
+        s.with(|a| assert_eq!(a.invoked.len(), 1 - cards, "{name}"));
+    }
+}
+
+#[test]
+fn a_thing_that_went_away_is_told_to_the_planner_which_picks_again() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("open the bills", links(&["Bills"]), &look, &look);
+    let n = number(&look.asked()[1], "Bills");
+    let mut app = links(&["Bills"]);
+    app.extra[0].enabled = false;
+    let click = format!("click {n}");
+    let planner = Scripted::new(&["here", &click, "ask \"what now?\""]);
+    let (r, ..) = run("open the bills", app, &planner, &planner);
+    assert_eq!(r.asked, ["what now?"]);
+    assert!(planner.asked()[2].contains("This did not work: Clicking Bills"));
 }
 
 #[test]

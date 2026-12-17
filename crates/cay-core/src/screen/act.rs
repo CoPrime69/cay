@@ -109,19 +109,30 @@ pub(super) fn point_at(ctx: &Ctx, e: &Element) {
     }
 }
 
-/// A real click at the element's centre, as long as that is still where it is: the same point can be
-/// another control by now, and the classifier never saw that one. A click goes to whatever is at the
-/// point, not to the window in front, so a window on top of the target there stops it too.
+/// A point of the element that no other window covers, its centre if that is free. Cay's own island sits
+/// at the top of the screen, over the middle of many a site's search box.
+fn bare(ctx: &Ctx, e: &Element) -> Option<Point> {
+    let part = |from: i32, size: i32, eighths: i32| from + size * eighths / 8;
+    let points = [4, 6, 2].into_iter().flat_map(|y| {
+        [4, 1, 7, 2, 6].into_iter().map(move |x| Point {
+            x: part(e.rect.x, e.rect.w, x),
+            y: part(e.rect.y, e.rect.h, y),
+        })
+    });
+    let mut points = points;
+    points.find(|p| ctx.platform.windows.window_at(*p) == ctx.target)
+}
+
+/// A real click on the element, as long as that is still where it is: the same point can be another
+/// control by now, and the classifier never saw that one. A click goes to whatever is at the point, not
+/// to the window in front, so a window on top of all of the target stops it too.
 pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
-    let at = centre(e);
     let moved = || said("That moved, so I didn't click it.");
     point_at(ctx, e);
     press(
         ctx,
         &mut || {
-            if ctx.platform.windows.window_at(at) != ctx.target {
-                return Err(PlatformError::Denied);
-            }
+            let at = bare(ctx, e).ok_or(PlatformError::Denied)?;
             ctx.platform.input.click(ctx.locks, at, Button::Left)
         },
         &mut || {
@@ -143,6 +154,52 @@ pub(super) fn entry_for(text: &str, note: Option<Entry>) -> Entry {
     note.unwrap_or(Entry::Type)
 }
 
+/// Selects what a search box holds, so the next words replace it.
+pub(super) fn select_all(ctx: &Ctx, target: &Element, check: Check) -> Result<(), SkillError> {
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: false,
+    };
+    put_cursor(ctx, target, &mut *check)?;
+    press(
+        ctx,
+        &mut || ctx.platform.input.key(ctx.locks, Key::Char('a'), CTRL),
+        &mut || {
+            check()?;
+            if has_cursor(ctx, target) {
+                Ok(())
+            } else {
+                Err(said("The cursor left the box, so I stopped."))
+            }
+        },
+    )
+}
+
+fn has_cursor(ctx: &Ctx, target: &Element) -> bool {
+    let now = ctx.platform.a11y.refresh(target);
+    now.is_ok_and(|e| e.focused && !e.password)
+}
+
+fn put_cursor(ctx: &Ctx, target: &Element, check: Check) -> Result<(), SkillError> {
+    if has_cursor(ctx, target) {
+        return Ok(());
+    }
+    click(ctx, target, check)?;
+    turns(ctx)?.give_back();
+    let until = Instant::now() + FOCUS_WAIT;
+    while !has_cursor(ctx, target) {
+        if Instant::now() >= until {
+            return Err(said(
+                "I couldn't put the cursor in the box, so nothing was typed.",
+            ));
+        }
+        sleep(POLL);
+    }
+    Ok(())
+}
+
 /// Puts the cursor in the box, if it isn't there, and the text in it, then holds nothing. `check` guards
 /// each press and each batch, and so does the cursor still being in the box: a key with no box to go
 /// to can be an app's shortcut. An error after typing began can leave part of the text in the box, and
@@ -160,24 +217,10 @@ pub(super) fn put_text(
             "That text could delete or change things in a terminal, so I won't type it there.",
         ));
     }
-    let a11y = &ctx.platform.a11y;
-    let has_cursor = || a11y.refresh(target).is_ok_and(|e| e.focused && !e.password);
-    if !has_cursor() {
-        click(ctx, target, &mut *check)?;
-        turns.give_back();
-        let until = Instant::now() + FOCUS_WAIT;
-        while !has_cursor() {
-            if Instant::now() >= until {
-                return Err(said(
-                    "I couldn't put the cursor in the box, so nothing was typed.",
-                ));
-            }
-            sleep(POLL);
-        }
-    }
+    put_cursor(ctx, target, &mut *check)?;
     let mut guarded = || {
         check()?;
-        if has_cursor() {
+        if has_cursor(ctx, target) {
             Ok(())
         } else {
             Err(said("The cursor left the box, so I stopped."))
