@@ -293,6 +293,8 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
     a.says("remember that my class starts at 9 am").unwrap();
     a.says("when I say editor I mean visual studio code")
         .unwrap();
+    a.says("when I say mummy I mean Mata Z on WhatsApp")
+        .unwrap();
     a.says("my projects folder is downloads/work").unwrap();
     a.says("create a project called bot").unwrap();
     assert!(h.has("Downloads/work/bot"));
@@ -314,6 +316,7 @@ fn what_is_told_is_used_kept_shown_and_forgotten() {
         "class starts at 9 am",
         "Visual Studio Code",
         "projects folder",
+        "mummy is Mata Z on WhatsApp",
     ] {
         assert!(all.contains(part), "{all}");
     }

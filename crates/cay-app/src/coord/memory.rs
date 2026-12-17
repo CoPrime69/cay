@@ -8,7 +8,7 @@ use cay_core::router::{files, memory as told};
 use cay_platform::KnownFolder;
 use cay_skill_api::card::{Card, CardBody};
 use cay_skill_api::ids::{AliasId, TaskId};
-use cay_skill_api::memory::{Learn, MemoryId};
+use cay_skill_api::memory::{Learn, MemoryId, NAME};
 
 use super::worker::{Job, Undo};
 use super::*;
@@ -75,6 +75,31 @@ impl Coord {
         };
         let names = self.memory.rows().into_iter().filter_map(name).collect();
         self.aliases = Aliases::new(names, self.rules.lexicon());
+    }
+
+    /// The user's own names that these words use, and what each means. Only these leave for a planner.
+    pub(super) fn names_in(&self, text: &str) -> Vec<(String, String)> {
+        let words = |s: &str| -> Vec<String> {
+            let s = s.to_lowercase().replace("'s", "").replace("’s", "");
+            let split = s.split(|c: char| !c.is_alphanumeric());
+            split.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let said = words(text);
+        let used = |spoken: &str| {
+            let name = words(spoken);
+            !name.is_empty() && said.windows(name.len()).any(|w| w == name)
+        };
+        let rows = self.memory.rows().into_iter();
+        rows.filter_map(|r| match r.what {
+            Learn::Name {
+                kind,
+                spoken,
+                target,
+                not: false,
+            } if kind == NAME && used(&spoken) => Some((spoken, target)),
+            _ => None,
+        })
+        .collect()
     }
 
     /// Commands the rules missed that need no model: about files, and, when the user says them, about

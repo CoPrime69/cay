@@ -645,6 +645,24 @@ fn a_video_made_full_screen_is_not_made_so_again() {
 }
 
 #[test]
+fn a_name_the_user_gave_is_told_and_counts_as_their_words() {
+    let planner = Scripted::new(&["ask \"what now?\""]);
+    let names = [("mummy".to_owned(), "Mata Z on WhatsApp".to_owned())];
+    let plan = goal("tell mummy that I ate");
+    let cancel = CancelToken::default();
+    let bare = Planner::new(&planner, &planner, &plan.transcript, cancel.clone());
+    assert!(!bare.user_named("Mata Z"));
+    let mut p = Planner::new(&planner, &planner, &plan.transcript, cancel).knowing(&names);
+    assert!(p.user_named("Mata Z") && !p.user_named("Someone Else"));
+    p.opening();
+    let asked = &planner.asked()[0];
+    assert!(
+        asked.contains("In the goal, \"mummy\" means Mata Z on WhatsApp."),
+        "{asked}"
+    );
+}
+
+#[test]
 fn a_goal_without_full_screen_may_not_use_the_players_skill() {
     let holds = |text: &str| {
         let p = crate::exec::TaskProvenance::for_goal(&goal(text));

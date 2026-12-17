@@ -1333,7 +1333,12 @@ impl Coord {
                 By::Chain { id, .. } => self.chains.before(id),
                 _ => Vec::new(),
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), Known { examples, before });
+            let known = Known {
+                examples,
+                before,
+                names: self.names_in(text),
+            };
+            let job = Job::Goal(goal(text), picked.minds.clone(), known);
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));

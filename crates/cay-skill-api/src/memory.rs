@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{AliasId, SkillId, TaskId};
 use crate::skill::UndoRecord;
 
+/// The kind of a name for anything no skill looks up, such as a person: its target is the user's own
+/// words, "Mata Z on WhatsApp".
+pub const NAME: &str = "name";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryId {
     Name(i64),
@@ -49,8 +53,11 @@ impl Learn {
                 target,
                 not,
             } => {
-                let kind = kind.replace('_', " ");
                 let not = if *not { " not" } else { "" };
+                if kind == NAME {
+                    return format!("{spoken} is{not} {target}");
+                }
+                let kind = kind.replace('_', " ");
                 format!("your {spoken} {kind} is{not} {target}")
             }
             Learn::Note(text) => text.clone(),

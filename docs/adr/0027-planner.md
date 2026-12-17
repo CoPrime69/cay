@@ -33,8 +33,9 @@ rules miss, in place of the router model, and these hold:
   start of the whole page and not only the part on show; and the steps done so far, with the names of what they
   acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. So does the start of what the last two windows it left said. The check at the end sends the same with the planner's summary.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
-  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
-  user's files or contacts. If the window worked in shows some of those, they are part of its text.
+  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from the
+  user's files, contacts or its memory, except what a name of the user's means ("mummy is Mata Z on WhatsApp"), and
+  that only when the goal uses the name. If the window worked in shows some of those, they are part of its text.
 - **What the command-line program adds.** It tells its model the folder it runs in and the account's email on its
   own. Cay runs it from the drive's root, tells the model to use neither, and never searches for an email address
   the goal doesn't hold.

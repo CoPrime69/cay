@@ -9,7 +9,7 @@ use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::card::Fingerprint;
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::manifest::Manifest;
-use cay_skill_api::memory::{Learn, MemoryRow, NotKept};
+use cay_skill_api::memory::{Learn, MemoryRow, NAME, NotKept};
 use cay_skill_api::skill::{
     Ctx, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError, UndoRecord, Verified,
 };
@@ -133,10 +133,23 @@ fn read(text: &str, ctx: &Ctx) -> Result<Learn, SkillError> {
         if let Ok(p) = folder(value, None, ctx) {
             return Ok(named("folder", name, path(p)));
         }
-        if let Some(app) = apps::only(value, ctx)? {
+        // "Mata Z on WhatsApp" is somebody there, not an app.
+        if cut(value, &["on"]).is_none()
+            && let Some(app) = apps::only(value, ctx)?
+        {
             return Ok(named("app", name, app));
         }
-        return note();
+        return Ok(named(NAME, name, value.to_string()));
+    }
+    if let Some((name, value)) = cut(text, &["is saved as"]) {
+        let name = after(name, &["my", "our", "mera", "meri", "mere"]).unwrap_or(name);
+        let value = clean(value);
+        // "My mummy's WhatsApp is saved as ..." names mummy, and says where.
+        let owned = name.split_once("'s ").or_else(|| name.split_once("’s "));
+        return Ok(match owned {
+            Some((who, place)) => named(NAME, clean(who), format!("{value} on {}", clean(place))),
+            None => named(NAME, clean(name), value.to_string()),
+        });
     }
     if let Some((name, place)) = after(text, &["i keep my", "i put my", "i save my", "i store my"])
         .and_then(|rest| cut(rest, &["in", "inside", "on"]))
@@ -498,6 +511,18 @@ mod tests {
             (
                 "when I say stuff I mean downloads",
                 format!("your stuff folder is {downloads}"),
+            ),
+            (
+                "when I say mummy I mean Mata Z on WhatsApp",
+                "mummy is Mata Z on WhatsApp".into(),
+            ),
+            (
+                "my mummy's WhatsApp is saved as Mata Z",
+                "mummy is Mata Z on WhatsApp".into(),
+            ),
+            (
+                "mummy is saved as Mata Z on WhatsApp",
+                "mummy is Mata Z on WhatsApp".into(),
             ),
             (
                 "my college Chrome profile is a@b.in",
