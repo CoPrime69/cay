@@ -68,6 +68,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay unloads its models while a game runs, so the game has the memory.
 - The island stays out of sight while a game has the whole screen. What needs you waits, with one soft sound, until you leave the game.
   If Cay takes an app for a game by mistake, the tray menu has "isn't a game" for it.
+- With several tasks at once, point at the island to see each one and stop it by itself. One that still runs no longer
+  goes out of sight when another starts or ends.
 - A task that is paused says what it waits for, such as "waiting: you're typing".
 
 #### Windows and display

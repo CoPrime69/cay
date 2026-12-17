@@ -747,6 +747,12 @@ impl Coord {
             UiCommand::Download(picks) => self.start_download(picks),
             UiCommand::FinishSetup { autostart } => self.finish_setup(autostart),
             UiCommand::Stop => self.machine_step(Input::StopDown, now),
+            UiCommand::StopTask(task) => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.declined = Some(s(strings::STOPPED, &[]));
+                    self.sched_do(SchedCmd::Cancel(task), now);
+                }
+            }
             UiCommand::ReleaseFocus => {
                 if let Some(w) = self.target {
                     // The window may have closed; focus then stays where Windows puts it.
@@ -1882,6 +1888,7 @@ impl Coord {
         let Some(mut t) = self.tasks.remove(&task) else {
             return;
         };
+        self.tell(UiEvent::Ended(task));
         t.cancel.cancel();
         if let Some(w) = &t.to_worker {
             let _ = w.send(WorkerCmd::Cancel);
