@@ -462,6 +462,46 @@ fn a_message_that_went_is_not_typed_again() {
 }
 
 #[test]
+fn what_the_last_windows_said_stays_known() {
+    let t = transcript("write the price in the note");
+    let seen = |title: &str, text: &str| Seen {
+        goal: "write the price in the note",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: title.into(),
+        list: "3 button \"Buy now\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: text.into(),
+    };
+    let mind = Scripted::new(&[
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "click 3",
+        "ask \"what now?\"",
+    ]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let wait = |c: Choice| matches!(c, Choice::Act(Action::Wait));
+    assert!(wait(p.choose(&seen("Shop", "It costs 31"))));
+    assert!(wait(p.choose(&seen("Shop", "It costs 32"))));
+    assert!(wait(p.choose(&seen("Mail", "Hello"))));
+    assert!(wait(p.choose(&seen("Note", "Empty"))));
+    let asked = mind.asked();
+    assert!(!asked[1].contains("Earlier"), "{}", asked[1]);
+    assert!(
+        asked[3].contains("the window Shop said:\nIt costs 32"),
+        "{}",
+        asked[3]
+    );
+    assert!(!asked[3].contains("31") && asked[3].contains("Mail said"));
+    // Cay would refuse this press and end the goal, so the planner hears of it first.
+    assert!(matches!(p.choose(&seen("Note", "Empty")), Choice::Ask(_)));
+    assert!(mind.asked()[5].contains("never presses"));
+}
+
+#[test]
 fn a_message_with_a_full_stop_the_user_never_said_gets_its_card() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     let goal = "tell them that I will be late";
