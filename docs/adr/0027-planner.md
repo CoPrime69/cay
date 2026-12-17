@@ -47,9 +47,14 @@ rules miss, in place of the router model, and these hold:
   shown to the model. After that only those can be opened, or ones the goal names. So a page can't choose an
   address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on
   the page still leads where the page says.
-- **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
-  apps and pages, press a player's full screen button if the user's words ask for that, or, before any screen is shown, be turned into plain commands that run as if the user had given them. Each click, key and typed text gets the class and the card it would get from any other
-  command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.
+- **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps, go back a page, open
+  apps and pages, press a player's full screen button if the user's words ask for that, or, before any screen is shown, be turned into plain commands that run as if the user had given them. A send waits for "send it", and pay, buy and login are handed back, as for any other command.
+- **What runs without asking.** The maintainer chose on 2026-12-17 that a goal does not stop for small steps. So in a
+  goal, and only there, a plain button is pressed and text goes into a box without a card. What still waits for
+  "yes": a button whose words commit to something (delete, accept, confirm, post and the like), one whose name can't
+  be read, anything that submits a form, and a like or another public act. Nothing is put in a cart unless the goal
+  asks. The risk taken: a page that saves or shares what is typed as it is typed gets the text before any card, and a
+  button that does more than its name says gets pressed.
 - **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
   command that has waited for something goes to the router model as before.
 - **Done is checked.** When the planner says the goal is met, a second question asks if the steps and the
@@ -68,7 +73,10 @@ These are single steps on made-up screens, not whole goals on real sites.
 - The command-line option uses a sign-in that belongs to another program. It is meant for the developer's own
   use. Before the first public release it must be reviewed against that program's terms, or removed:
   ADR-0026 option 2 says why.
-- A planned step takes seconds and not under 1 s, since it waits for the model. So a loop now stops to ask after
+- The command-line program is started ahead of each question, because starting and ending it took most of the time:
+  2.3 to 3.6 s for a question before, 0.7 to 0.8 s now (one laptop, a few questions each, the larger model).
+  So one more of its processes waits while a goal runs. It ends with the goal.
+- A planned step can still take seconds, since it waits for the model. So a loop now stops to ask after
   25 steps or 240 s (est.), where it was 15 steps or 60 s.
 - With a planner on, a command the rules miss leaves the PC even if the router model on it would have known it,
   misheard ones included.

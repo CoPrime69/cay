@@ -27,6 +27,8 @@ pub(super) enum Line {
     FullScreen {
         on: bool,
     },
+    /// The browser's page before this one.
+    Back,
     Here,
     Wait,
     Ask(String),
@@ -104,7 +106,14 @@ fn line(s: &str) -> Option<Line> {
     // A word alone is a command only with nothing after it: "Wait for the page" is not one.
     let alone = |l: Line| rest.is_empty().then_some(l);
     match word.to_lowercase().as_str() {
-        "click" => Some(Line::Click(number(rest)?.0)),
+        "click" => {
+            // The thing's role and name may follow, but "click 0 is not needed" is no click.
+            let (n, after) = number(rest)?;
+            let (role, name) = after.split_once('"').unwrap_or((after, ""));
+            let named = name.ends_with('"') && role.split_whitespace().count() < 2;
+            let bare = after.trim_matches(['.', ' ']).is_empty();
+            (named || bare).then_some(Line::Click(n))
+        }
         "type" => {
             let (n, after) = number(rest)?;
             let (text, after) = quoted_whole(after)?;
@@ -115,6 +124,7 @@ fn line(s: &str) -> Option<Line> {
             })
         }
         "enter" => alone(Line::Enter),
+        "back" => alone(Line::Back),
         "here" => alone(Line::Here),
         "keep" => alone(Line::Keep),
         "wait" => alone(Line::Wait),
@@ -158,6 +168,7 @@ mod tests {
         for (said, want) in [
             ("click 12", Line::Click(12)),
             ("Click #130 \"Next\"", Line::Click(130)),
+            ("click 4 link \"Next\"", Line::Click(4)),
             ("`enter`", Line::Enter),
             (
                 "type 3 \"a \\\"b\\\" c\"",
@@ -184,6 +195,7 @@ mod tests {
                 open("a.org", Some("college")),
             ),
             ("search \"red kettle\"", Line::Search("red kettle".into())),
+            ("back", Line::Back),
             ("here", Line::Here),
             ("wait", Line::Wait),
             ("ask \"Which one?\"", Line::Ask("Which one?".into())),
@@ -208,12 +220,15 @@ mod tests {
             "I will click the button",
             "wait for the page",
             "click next",
+            "click 0 is not needed; go back",
+            "click 0 is not \"Next\"",
             "click 900",
             "type 3 hello",
             "open \"\"",
             "done",
             "done \"",
             "scroll sideways",
+            "back to the list",
             "",
         ] {
             assert!(lines(not).is_empty(), "{not}");

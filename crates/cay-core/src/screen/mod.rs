@@ -25,6 +25,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cay_platform::{Integrity, PlatformError};
+use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{TaskId, WindowId};
 use cay_skill_api::notes::AppNote;
 use cay_skill_api::skill::{Ctx, ReadReq, SkillError};
@@ -253,6 +254,18 @@ impl Screens {
             s.chosen = el;
             s.target = None;
         });
+    }
+
+    /// Whether the step under way got as far as something that leaves as the user, is deleted or is public.
+    pub fn sending(&self, task: TaskId) -> bool {
+        self.with(task, |s| {
+            s.target.as_ref().is_some_and(|t| {
+                !matches!(
+                    t.class,
+                    ActionClass::Navigate | ActionClass::LocalUndoable | ActionClass::Unknown
+                )
+            })
+        })
     }
 
     /// Whether the last step's read-back saw the screen change.

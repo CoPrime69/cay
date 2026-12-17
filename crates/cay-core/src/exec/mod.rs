@@ -91,6 +91,7 @@ pub struct TaskProvenance {
     skills: BTreeSet<SkillId>,
     local_outputs: BTreeSet<usize>,
     origin: Origin,
+    goal: bool,
 }
 
 /// Whether the user's own words ask for full screen.
@@ -130,14 +131,15 @@ impl TaskProvenance {
             skills,
             local_outputs: BTreeSet::new(),
             origin,
+            goal: false,
         }
     }
 
-    /// For a goal a planner works out step by step: it may use the window in front and open apps and
-    /// pages, and nothing else, whatever a page says. A player's own button is one more only if the user's
+    /// For a goal a planner works out step by step: it may use the window in front, go back a page and
+    /// open apps and pages, and nothing else, whatever a page says. A player's own button is one more only if the user's
     /// words ask for full screen.
     pub fn for_goal(plan: &Plan) -> TaskProvenance {
-        let mut skills = vec!["t16.step", LAUNCH, BROWSE];
+        let mut skills = vec!["t16.step", LAUNCH, BROWSE, screen::KEYS];
         if asks_full_screen(&plan.transcript) {
             skills.push(screen::MEDIA);
         }
@@ -147,6 +149,7 @@ impl TaskProvenance {
             skills: skills.into_iter().map(|s| SkillId(s.into())).collect(),
             local_outputs: BTreeSet::new(),
             origin: Origin::Command,
+            goal: true,
         }
     }
 
@@ -166,6 +169,11 @@ impl TaskProvenance {
 
     fn holds_skill(&self, skill: &SkillId) -> bool {
         self.skills.contains(skill)
+    }
+
+    /// A goal the user gave in their own words, which a planner works out step by step.
+    fn is_goal(&self) -> bool {
+        self.goal
     }
 
     fn is_trigger(&self) -> bool {
