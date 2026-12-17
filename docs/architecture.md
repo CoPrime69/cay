@@ -1373,7 +1373,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be
   opened or typed. The gate and the send card stay as they are. Cancel or "stop" ends the task. A third question in a row, with
   no step between, ends it too. An `ask` with no choices and no question mark only says why it can't go on (`Choice::Ask`).
-- **Done** is checked by a second question, to a small model for Anthropic's and the program's, else to the same one. The first "no"
+- **Done** is checked by a second question, to a small model for Anthropic's, else to the same one. The first "no"
   goes back to the planner; the next "done" stands, and a checker that can't answer holds nothing up. The
   summary is the task's last line (`TaskEvent::Told`), and `TaskEvent::Doing` names each step on the island.
 - **Trying it.** `cay-bench page --url URL --planner WHO --goal GOAL` runs goals on a real page and declines every

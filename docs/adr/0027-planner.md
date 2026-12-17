@@ -58,7 +58,7 @@ rules miss, in place of the router model, and these hold:
 - **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
   command that has waited for something goes to the router model as before.
 - **Done is checked.** When the planner says the goal is met, a second question asks if the steps and the
-  window agree. It goes to a small model for Anthropic's models and the command-line program, else to the same one. A "no" goes back to the planner once. The
+  window agree. It goes to a small model for Anthropic's models, else to the same one. A "no" goes back to the planner once. The
   next "done" stands, and so does the first if the check can't be made.
 - **Keys** live in Windows Credential Manager, never in a file, a log or a command line. A company's key goes
   only to that company. Plain `http` is taken only for a server on this PC.
@@ -75,7 +75,9 @@ These are single steps on made-up screens, not whole goals on real sites.
   ADR-0026 option 2 says why.
 - The command-line program is started ahead of each question, because starting and ending it took most of the time:
   2.3 to 3.6 s for a question before, 0.7 to 0.8 s now (one laptop, a few questions each, the larger model).
-  So one more of its processes waits while a goal runs. It ends with the goal.
+  The first starts at the press of the hotkey, before anything is said, and is told nothing until there is a
+  question. While a goal runs, one waits for the next step and one for the check, about 140 MB each. They end
+  with the goal, and one that is not used ends after 60 s (est.).
 - A planned step can still take seconds, since it waits for the model. So a loop now stops to ask after
   25 steps or 240 s (est.), where it was 15 steps or 60 s.
 - With a planner on, a command the rules miss leaves the PC even if the router model on it would have known it,

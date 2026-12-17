@@ -27,6 +27,8 @@ use crate::strings::{self, s};
 const CONNECT: Duration = Duration::from_secs(5); // (est.)
 /// One question, with the answer.
 const LIMIT: Duration = Duration::from_secs(60); // (est.)
+/// How long one started ahead waits for a question.
+const KEPT: Duration = Duration::from_secs(60); // (est.)
 /// Before the one other try, when a server is busy.
 const RETRY: Duration = Duration::from_secs(1); // (est.)
 const MAX_REPLY: u64 = 1024 * 1024;
@@ -135,19 +137,16 @@ impl Minds {
                     exe: program(),
                     model: model.clone(),
                     folder: folder.clone(),
-                    spare: Mutex::new(None),
+                    spares: Arc::default(),
                 }),
             }
         };
-        // A yes or no about one screen: the small model of the same maker does it sooner.
+        // A yes or no about one screen: the small model of the same maker does it sooner. Through the
+        // command-line program it does not: about 1.5 s against 0.8 s, so the planner's own does it.
         let quick = match choice {
             Choice::Company(Provider::Anthropic, _) => {
                 Choice::Company(Provider::Anthropic, "claude-haiku-5-5".into())
             }
-            Choice::Program { folder, .. } => Choice::Program {
-                model: "haiku".into(),
-                folder: folder.clone(),
-            },
             same => same.clone(),
         };
         Minds {
@@ -369,8 +368,8 @@ struct Program {
     exe: Option<PathBuf>,
     model: String,
     folder: Option<PathBuf>,
-    /// Started ahead of the next question of a goal.
-    spare: Mutex<Option<Session>>,
+    /// Started ahead of the questions that come next.
+    spares: Arc<Mutex<Vec<Session>>>,
 }
 
 /// The program itself, not the script beside it: a script can't take a line break in an argument.
@@ -449,18 +448,29 @@ impl Program {
         }
         Ok(Session {
             system: system.to_owned(),
+            since: Instant::now(),
             child,
             stdin,
             lines,
         })
     }
 
-    fn spare(&self) -> MutexGuard<'_, Option<Session>> {
-        self.spare.lock().unwrap_or_else(PoisonError::into_inner)
+    fn spares(&self) -> MutexGuard<'_, Vec<Session>> {
+        self.spares.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spare(&self, system: &str) -> Option<Session> {
+        let mut spares = self.spares();
+        let i = spares.iter().position(|s| s.system == system)?;
+        Some(spares.remove(i))
     }
 
     fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
-        let spare = self.spare().take_if(|s| s.system == ask.system);
+        let spare = self.spare(ask.system);
+        if ask.again {
+            // Now and not after the answer, so it has started by the next question.
+            self.ready(ask.system);
+        }
         // One that waited may have ended by itself; then a new one is asked.
         if let Some(Ok(answer)) = spare.map(|s| s.ask(ask, cancel)) {
             return read(&answer);
@@ -475,6 +485,7 @@ impl Program {
 /// The program, started and waiting for its one question. Starting takes it longer than answering.
 struct Session {
     system: String,
+    since: Instant,
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
@@ -545,14 +556,26 @@ impl Mind for Program {
     }
 
     fn ready(&self, system: &str) {
-        let mut spare = self.spare();
-        if spare.as_ref().is_none_or(|s| s.system != system) {
-            *spare = self.start(system).ok();
+        let mut spares = self.spares();
+        if spares.iter().any(|s| s.system == system) {
+            return;
         }
+        let Ok(new) = self.start(system) else { return };
+        spares.push(new);
+        drop(spares);
+        // Each holds about 140 MB, and a press may come to nothing.
+        let spares = Arc::downgrade(&self.spares);
+        spawn(move || {
+            sleep(KEPT);
+            if let Some(spares) = spares.upgrade() {
+                let mut spares = spares.lock().unwrap_or_else(PoisonError::into_inner);
+                spares.retain(|s| s.since.elapsed() < KEPT);
+            }
+        });
     }
 
     fn rest(&self) {
-        self.spare().take();
+        self.spares().clear();
     }
 }
 
@@ -568,6 +591,7 @@ mod tests {
         system: "plan",
         user: "the goal",
         max_tokens: 10,
+        again: false,
     };
 
     #[test]
@@ -746,7 +770,7 @@ mod tests {
             exe: None,
             model: "m".into(),
             folder: None,
-            spare: Mutex::new(None),
+            spares: Arc::default(),
         };
         p.ready("plan");
         let why = p.ask(&ASK, &CancelToken::new()).unwrap_err().0;
