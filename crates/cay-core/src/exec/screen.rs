@@ -20,7 +20,7 @@ use cay_skill_api::web;
 use super::TaskProvenance;
 use super::composite::Step;
 use super::step::{Executor, Stop, TaskEvent, TaskRun};
-use crate::perception::{ScreenRead, clean};
+use crate::perception::{ScreenRead, clean, clean_to};
 use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT, SchedCmd};
 use crate::screen::{SCREEN_LIST, Screens};
@@ -37,6 +37,9 @@ const READ_LIMIT: Duration = Duration::from_secs(8);
 const WAIT: Duration = Duration::from_secs(1);
 /// How much of a window's text a planner gets, in characters (est.).
 const MAX_TEXT: usize = 6000;
+/// How much of an address with its profile, or of why a step failed, the planner is told: cut short, it
+/// can't tell which profile a page is in.
+const NOTE_CHARS: usize = 200;
 /// How many of a planner's steps may fail before its goal ends.
 const MISSES: u32 = 2;
 
@@ -181,8 +184,8 @@ impl Executor<'_> {
                             steps += 1;
                             did.push(UserText(format!(
                                 "Could not open {}: {}",
-                                clean(&name.0),
-                                clean(&why.0)
+                                clean_to(&name.0, NOTE_CHARS),
+                                clean_to(&why.0, NOTE_CHARS)
                             )));
                             continue;
                         }
@@ -191,7 +194,7 @@ impl Executor<'_> {
                     steps += 1;
                     still = 0;
                     screens.moved(run.id, wide);
-                    let name = clean(&name.0);
+                    let name = clean_to(&name.0, NOTE_CHARS);
                     did.push(UserText(if wide && on_the_web && !web::is_address(&name) {
                         format!(
                             "No app is called {name}, so opened it or a search for it on the web"
@@ -300,7 +303,10 @@ impl Executor<'_> {
                     missed += 1;
                     self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
                     steps += 1;
-                    did.push(UserText(format!("No full screen: {}", clean(&why.0))));
+                    did.push(UserText(format!(
+                        "No full screen: {}",
+                        clean_to(&why.0, NOTE_CHARS)
+                    )));
                     screens.moved(run.id, wide);
                     continue;
                 }

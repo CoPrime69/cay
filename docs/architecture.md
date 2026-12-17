@@ -1335,7 +1335,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   words said now: `By::User`, or a joined command that hasn't waited yet. A coding agent's, a routine's and a waited
   step's words go to the router model. With a planner on, the router gets no early start at a pause. The task is a
   `TaskKind::Loop`.
-- **What it may do.** `TaskProvenance::for_goal` allows `t16.step`, `app.launch` and `browser.open` and nothing else.
+- **What it may do.** `TaskProvenance::for_goal` allows `t16.step`, `app.launch` and `browser.open`, and `page.media` only
+  when the goal asks for full screen (`fullscreen on`), and nothing else.
   Every step is a step of the executor, with the same gate, card, re-check and locks as any other. Text it types
   counts as the user's only where every word of it is in the goal; the rest is labelled `Page`, so it has to be
   shown whole.

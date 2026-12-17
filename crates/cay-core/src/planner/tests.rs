@@ -483,19 +483,14 @@ fn a_goal_without_full_screen_may_not_use_the_players_skill() {
 }
 
 #[test]
-fn an_opening_that_forgets_the_profile_is_asked_for_once_more() {
-    let t = transcript("open my work profile and go to a.example");
-    let with = "open \"a.example\" as \"work\"";
-    let mind = Scripted::new(&["open \"a.example\"", with]);
-    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
-    let Some(Choice::Act(Action::Open(line, _))) = p.opening() else {
-        panic!("it should open");
-    };
-    assert_eq!(line.args.text("account"), Some("work"));
-    assert!(mind.asked()[1].contains("names a browser profile"));
-
-    let mind = Scripted::new(&["open \"a.example\"", "open \"a.example\""]);
-    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
-    assert!(p.opening().is_some(), "a second miss is taken as it is");
-    assert_eq!(mind.asked().len(), 2);
+fn a_step_names_the_whole_address_and_the_profile() {
+    let long = "console.somewhere.example/billing/reports/all";
+    let open = format!("open \"{long}\" as \"office\"");
+    let planner = Scripted::new(&[&open, "ask \"what now?\""]);
+    let goal = format!("in my office profile open {long}");
+    run(&goal, links(&[]), &planner, &planner);
+    let asked = planner.asked();
+    // There is no such profile here. The note of an open that worked is cut the same way.
+    let want = format!("{long} in the office profile: I can't find any");
+    assert!(asked[1].contains(&want), "{}", asked[1]);
 }
