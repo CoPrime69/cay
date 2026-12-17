@@ -48,6 +48,7 @@ pub const TRAY_AGENTS: u32 = 4;
 pub const TRAY_ENGLISH: u32 = 5;
 pub const TRAY_CLOUD: u32 = 6;
 pub const TRAY_SETTINGS: u32 = 7;
+pub const TRAY_ERROR: u32 = 8;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,13 +67,14 @@ pub struct Switches {
     pub sounds: Sounds,
 }
 
-pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
+/// `error`: there is a last error to show.
+pub fn tray_menu(on: Switches, error: bool) -> Vec<MenuItem> {
     let item = |id, key, checked| MenuItem {
         id,
         label: s(key, &[]),
         checked,
     };
-    vec![
+    let mut items = vec![
         item(TRAY_OPEN, strings::TRAY_OPEN, false),
         item(TRAY_PREVIEW, strings::TRAY_PREVIEW, on.preview),
         item(TRAY_AGENTS, strings::TRAY_AGENTS, on.agents),
@@ -80,7 +82,11 @@ pub fn tray_menu(on: Switches) -> Vec<MenuItem> {
         item(TRAY_CLOUD, strings::TRAY_CLOUD, on.cloud),
         item(TRAY_SETTINGS, strings::TRAY_SETTINGS, false),
         item(TRAY_QUIT, strings::TRAY_QUIT, false),
-    ]
+    ];
+    if error {
+        items.insert(1, item(TRAY_ERROR, strings::TRAY_ERROR, false));
+    }
+    items
 }
 
 /// The menu before the first run is finished.
@@ -270,6 +276,9 @@ pub enum UiCommand {
     DefaultHotkeys,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
+    SetSounds(Sounds),
+    /// The tray's "Show the last error".
+    ShowLastError,
     /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
     SetPlanner(Option<String>),
     /// One of the user's keys, for Credential Manager.
@@ -316,6 +325,8 @@ impl fmt::Debug for UiCommand {
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
             Self::SetMic(_) => "SetMic",
+            Self::SetSounds(_) => "SetSounds",
+            Self::ShowLastError => "ShowLastError",
             Self::SetPlanner(_) => "SetPlanner",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
@@ -481,7 +492,9 @@ impl Island {
                     (h, u) => h.or(*u),
                 }
             }
-            Base::Error { since, .. } => (!self.pointer).then_some(*since + ERROR_HIDE),
+            Base::Error { since, .. } => {
+                (!self.pointer && !self.focused).then_some(*since + ERROR_HIDE)
+            }
             _ => None,
         }
     }
@@ -494,7 +507,7 @@ impl Island {
                 Base::Done { since, line, .. } if now >= *since + done_hide(line) => {
                     self.base = Base::Hidden;
                 }
-                Base::Error { since, .. } if now >= *since + ERROR_HIDE => {
+                Base::Error { since, .. } if !self.focused && now >= *since + ERROR_HIDE => {
                     self.base = Base::Hidden;
                 }
                 _ => {}
@@ -526,6 +539,9 @@ impl Island {
             UiEvent::OpenTextBox => self.open_text_box(&mut out),
             UiEvent::FocusIsland => {
                 if !self.cards.is_empty() {
+                    self.take_focus(&mut out);
+                } else if matches!(self.base, Base::Error { .. }) {
+                    self.click_focus = true;
                     self.take_focus(&mut out);
                 }
             }
@@ -724,6 +740,10 @@ impl Island {
                     }
                     self.click_focus = false;
                     self.ring = None;
+                    // As when a pointer leaves.
+                    if let Base::Error { since, .. } = &mut self.base {
+                        *since = now;
+                    }
                     if matches!(self.open, Open::Typing(_)) {
                         self.open = Open::None;
                         out.push(Effect::Send(UiCommand::TextBoxClosed { esc: false }));
@@ -750,6 +770,7 @@ impl Island {
                     self.take_focus(&mut out);
                 }
             }
+            IslandInput::Tray(TRAY_ERROR) => out.push(Effect::Send(UiCommand::ShowLastError)),
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
             IslandInput::Tray(TRAY_PREVIEW) => out.push(Effect::Send(UiCommand::TogglePreview)),
             IslandInput::Tray(TRAY_AGENTS) => out.push(Effect::Send(UiCommand::ToggleAgents)),

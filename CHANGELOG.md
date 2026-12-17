@@ -21,7 +21,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   Windows' animation and high-contrast settings.
 - A card shows the real icon of the app it is about, read from the app on your PC.
 - The island works from the keyboard: Tab and Shift+Tab move a focus ring, Space presses what it is on, and a screen reader
-  follows. A failed step's card has "Show details", with the error code and the step.
+  follows. A failed step's card has "Show details", with the error code and the step, and
+  "Show the last error" in the tray brings it back.
 
 #### Voice and typing
 
@@ -29,7 +30,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay starts while you are still speaking: in "open Chrome and go to ...", Chrome opens as soon as you go on to the next part.
   Only opening an app or an address starts early. Anything else waits until you finish.
 - While Cay listens, 12 bars beside its face move with your voice, and soft sounds say it is listening, heard you, finished, needs
-  you or stopped. `sounds = "safety"` in `settings.toml` keeps only the last two, `"none"` mutes them all.
+  you or stopped. Settings can keep only the last two, or mute them all.
 - Cay works out a command while you pause, so it acts about 0.6 s sooner on the test laptop. Nothing happens until you have
   finished ([benchmarks](docs/benchmarks.md)).
 - "I speak only English to Cay", a switch in the tray: fewer mistakes if you never mix in Hindi.

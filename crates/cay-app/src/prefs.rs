@@ -36,13 +36,19 @@ pub enum Sounds {
 }
 
 impl Sounds {
-    fn named(name: &str) -> Option<Sounds> {
-        match name {
-            "all" => Some(Sounds::All),
-            "safety" => Some(Sounds::Safety),
-            "none" => Some(Sounds::None),
-            _ => None,
+    pub const EVERY: [Sounds; 3] = [Sounds::All, Sounds::Safety, Sounds::None];
+
+    /// As the file says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Sounds::All => "all",
+            Sounds::Safety => "safety",
+            Sounds::None => "none",
         }
+    }
+
+    fn named(name: &str) -> Option<Sounds> {
+        Self::EVERY.into_iter().find(|s| s.name() == name)
     }
 }
 

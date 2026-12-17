@@ -11,7 +11,7 @@ use crate::install::{Build, Installed, Layout, Manifest, builds_for};
 use crate::island::{Switches, UiEvent, setup_menu, tray_menu};
 use crate::keys::{self, Provider};
 use crate::planner::{Choice, Picked};
-use crate::prefs;
+use crate::prefs::{self, Sounds};
 use crate::settings::{Link, Part, SOURCE, State, Which, chord_name};
 use crate::strings::{self, s};
 
@@ -29,12 +29,16 @@ impl Coord {
 
     /// Something a switch shows has changed: in the tray, and in Settings if it is open.
     pub(super) fn show_switches(&self) {
+        self.show_tray();
+        self.show_settings(None);
+    }
+
+    pub(super) fn show_tray(&self) {
         self.platform.tray.menu(&if self.locked {
             setup_menu()
         } else {
-            tray_menu(self.switches())
+            tray_menu(self.switches(), self.last_error.is_some())
         });
-        self.show_settings(None);
     }
 
     pub(super) fn open_settings(&mut self) {
@@ -115,6 +119,13 @@ impl Coord {
     pub(super) fn set_mic(&mut self, name: Option<String>) {
         self.mic = name.clone();
         let trouble = self.keep(prefs::MICROPHONE, name.map(Into::into));
+        self.show_settings(trouble);
+    }
+
+    pub(super) fn set_sounds(&mut self, sounds: Sounds) {
+        self.sounds = sounds;
+        let value = (sounds != Sounds::default()).then(|| sounds.name().into());
+        let trouble = self.keep(prefs::SOUNDS, value);
         self.show_settings(trouble);
     }
 
