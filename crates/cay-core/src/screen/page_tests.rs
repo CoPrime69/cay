@@ -450,6 +450,18 @@ fn a_players_own_buttons_run_without_asking() {
     s.with(|a| assert!(a.invoked.is_empty()));
 }
 
+#[test]
+fn a_video_already_full_screen_is_not_pressed_out_of_it() {
+    let mut full = at(0, "button", "Full screen (f)");
+    full.state = Some(ElemState::On);
+    let (r, s, _) = run_plan(
+        &plan_for("make it fullscreen"),
+        Setup::new(page(vec![full])),
+    );
+    assert!(r.failed[0].contains("already full screen"), "{r:?}");
+    s.with(|a| assert!(a.invoked.is_empty()));
+}
+
 fn search_page(name: &str) -> App {
     App {
         compose_name: name.into(),

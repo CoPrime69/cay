@@ -93,6 +93,13 @@ pub struct TaskProvenance {
     origin: Origin,
 }
 
+/// Whether the user's own words ask for full screen.
+pub(crate) fn asks_full_screen(said: &Transcript) -> bool {
+    let said: Vec<String> = said.words.iter().map(|w| w.w.to_lowercase()).collect();
+    let said = said.join(" ").replace('-', " ");
+    said.contains("full screen") || said.contains("fullscreen")
+}
+
 impl TaskProvenance {
     pub fn new(plan: &Plan, set: &ManifestSet) -> TaskProvenance {
         let mut alias_ids = BTreeSet::new();
@@ -127,13 +134,17 @@ impl TaskProvenance {
     }
 
     /// For a goal a planner works out step by step: it may use the window in front and open apps and
-    /// pages, and nothing else, whatever a page says.
+    /// pages, and nothing else, whatever a page says. A player's own button is one more only if the user's
+    /// words ask for full screen.
     pub fn for_goal(plan: &Plan) -> TaskProvenance {
-        let skills = ["t16.step", LAUNCH, BROWSE];
+        let mut skills = vec!["t16.step", LAUNCH, BROWSE];
+        if asks_full_screen(&plan.transcript) {
+            skills.push(screen::MEDIA);
+        }
         TaskProvenance {
             transcript: plan.transcript.clone(),
             alias_ids: BTreeSet::new(),
-            skills: skills.map(|s| SkillId(s.into())).into(),
+            skills: skills.into_iter().map(|s| SkillId(s.into())).collect(),
             local_outputs: BTreeSet::new(),
             origin: Origin::Command,
         }

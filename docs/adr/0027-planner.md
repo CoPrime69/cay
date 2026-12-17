@@ -43,7 +43,7 @@ rules miss, in place of the router model, and these hold:
   address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on
   the page still leads where the page says.
 - **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
-  apps and pages, or, before any screen is shown, be turned into plain commands that run as if the user had given them. Each click, key and typed text gets the class and the card it would get from any other
+  apps and pages, press a player's full screen button if the user's words ask for that, or, before any screen is shown, be turned into plain commands that run as if the user had given them. Each click, key and typed text gets the class and the card it would get from any other
   command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.
 - **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
   command that has waited for something goes to the router model as before.

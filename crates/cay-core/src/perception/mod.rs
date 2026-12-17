@@ -340,6 +340,11 @@ fn described(e: &ListElem) -> String {
 /// Page text reaches the model only as a name: no line breaks, no quotes to end it and none of the
 /// grammar's own symbols, cut to the list's length.
 pub fn clean(s: &str) -> String {
+    clean_to(s, NAME_CHARS)
+}
+
+/// The same, cut to `chars`.
+pub fn clean_to(s: &str, chars: usize) -> String {
     let mapped: String = s
         .chars()
         .map(|c| {
@@ -351,7 +356,7 @@ pub fn clean(s: &str) -> String {
         })
         .collect();
     let words: Vec<&str> = mapped.split_whitespace().collect();
-    words.join(" ").chars().take(NAME_CHARS).collect()
+    words.join(" ").chars().take(chars).collect()
 }
 
 /// Nearest the focus first, as many as fit, numbered in that order.

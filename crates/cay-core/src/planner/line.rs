@@ -23,6 +23,10 @@ pub(super) enum Line {
     Search(String),
     /// A command Cay's own rules or another goal take.
     Do(String),
+    /// Fill the screen with the player in the window, or leave that.
+    FullScreen {
+        on: bool,
+    },
     Here,
     Wait,
     Ask(String),
@@ -93,6 +97,11 @@ fn line(s: &str) -> Option<Line> {
         "here" => alone(Line::Here),
         "keep" => alone(Line::Keep),
         "wait" => alone(Line::Wait),
+        "fullscreen" => match rest.to_lowercase().as_str() {
+            "on" => Some(Line::FullScreen { on: true }),
+            "off" => Some(Line::FullScreen { on: false }),
+            _ => None,
+        },
         "scroll" => match rest.to_lowercase().as_str() {
             "up" => Some(Line::Scroll { down: false }),
             "down" | "" => Some(Line::Scroll { down: true }),
@@ -145,6 +154,7 @@ mod tests {
                     kept: false,
                 },
             ),
+            ("fullscreen on", Line::FullScreen { on: true }),
             ("scroll up", Line::Scroll { down: false }),
             ("scroll down", Line::Scroll { down: true }),
             ("open \"github.com\"", open("github.com", None)),

@@ -158,6 +158,12 @@ fn without_wrappers(hits: Vec<&ListElem>) -> Vec<&ListElem> {
     hits.iter().copied().filter(|e| !wraps(e)).collect()
 }
 
+fn is_on(ctx: &Ctx, read: &ScreenRead, e: &ListElem) -> bool {
+    let now = read.raw_of(e);
+    let now = now.and_then(|raw| ctx.platform.a11y.refresh(raw).ok());
+    now.and_then(|e| e.state) == Some(ElemState::On)
+}
+
 /// Presses a control the user named.
 pub(super) struct PressNamed {
     screens: Arc<Screens>,
@@ -203,10 +209,7 @@ impl PressNamed {
                 .collect();
         }
         let one = only(ctx, read, &hits)?;
-        let now = read
-            .raw_of(one)
-            .and_then(|raw| ctx.platform.a11y.refresh(raw).ok());
-        if now.and_then(|e| e.state) == Some(ElemState::On) {
+        if is_on(ctx, read, one) {
             return Err(said(
                 "That's already done, and pressing it again would undo it.",
             ));
@@ -334,6 +337,8 @@ impl Media {
                     .collect()
             };
             match those(is)[..] {
+                // A player that keeps the button's name says it is on instead, and a press would undo it.
+                [one] if is == FULL && is_on(ctx, read, one) => Err(said(already)),
                 [one] => Ok(one.clone()),
                 [] if !those(opposite).is_empty() => Err(said(already)),
                 [] => Err(said(

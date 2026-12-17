@@ -14,6 +14,7 @@ use cay_skill_api::text::{Transcript, UserText, WordSpan};
 use cay_skill_api::web;
 
 use crate::classifier::classify;
+use crate::exec::asks_full_screen;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
 use crate::sched::LOOP_STEP_LIMIT;
 
@@ -79,6 +80,7 @@ type 12 "text" kept     type the text and, after it, everything you kept; the li
 enter                   press Enter in the box that has the cursor
 scroll down             or scroll up, to see more
 open "name"             go to an app or an address, only one the goal or "You may open" names
+fullscreen on           only when the goal asks for full screen: make the video in the window fill the screen, or off; never click the player's button for it
 wait                    the window is still loading
 ask "question"          you need the user: something is unclear, or only they can do it
 done "summary"          the goal is met, and the window or the steps show it; if it asked for information, the summary holds the answer, from the window
@@ -441,6 +443,12 @@ impl<'a> Planner<'a> {
             }
             Line::Scroll { down: true } => Choice::Act(Action::ScrollDown),
             Line::Scroll { down: false } => Choice::Act(Action::ScrollUp),
+            Line::FullScreen { on } => {
+                if !asks_full_screen(self.goal) {
+                    return Err("The goal does not ask for full screen.".into());
+                }
+                Choice::Act(Action::FullScreen(*on))
+            }
             Line::Wait | Line::Here => Choice::Act(Action::Wait),
             place @ (Line::Open { .. } | Line::Search(_)) => {
                 let named = match place {
