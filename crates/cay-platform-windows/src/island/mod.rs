@@ -1084,6 +1084,8 @@ impl UiLoop {
         self.stop_frames();
         self.old = None;
         self.visible = false;
+        // No `Left` comes for a window that is hidden, and the next pointer over it counts as new.
+        self.tracking_mouse = false;
         // SAFETY: the window belongs to this thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
