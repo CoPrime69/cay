@@ -22,6 +22,16 @@ HOTKEYS (change them in Settings)
 
 When Cay asks before doing something, say, type or click your answer.
 
+NEW IN THIS BUILD, please check
+  Speak right after Ctrl+Space     the first word used to get lost
+  the second zip in downloads      say "find" or "open" before it; the newest is the first
+  Ask for something long           the answer should close by itself, also after you point at it
+With a planner on (Settings, Planner)
+  Leave something open, such as "message someone that I ate"
+                                   Cay asks on a numbered card: press a number, or type or say it
+  find Asha in WhatsApp            use a contact of yours; no send card for a search
+  text myself hello on WhatsApp    it waits for "send it" and goes once
+
 TRY THESE, by voice or by typing
 
 Apps and windows
