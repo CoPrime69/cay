@@ -1,16 +1,18 @@
 //! Where Cay's clicks land: `clicks` serves a page of targets that are easy to miss, picks each from the list
-//! a planner gets, and compares what the page says was hit. `--rounds 3` does it three times, and `--still` with a page that does not
-//! change by itself.
+//! a planner gets, and compares what the page says was hit. `--rounds 3` does it three times, and `--still`
+//! with a page that does not change by itself. It starts a Chrome of its own on a temporary profile, and takes
+//! the pointer only while nobody is using it.
 //!
-//! It starts a Chrome of its own on a temporary profile, and takes the pointer only while nobody is using it.
+//! `clicks --front` clicks nothing: it says how many controls of the window in front a click would reach, and
+//! prints no name of any.
 
 use std::fmt::Write as _;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cay_core::exec::screen::{Action, Choice, Seen, StepChooser};
-use cay_platform::Windows;
-use cay_platform_windows::{WinWindows, set_dpi_aware, top_windows_of};
+use cay_platform::{A11y, Windows};
+use cay_platform_windows::{WinA11y, WinWindows, set_dpi_aware, top_windows_of};
 use cay_skill_api::ids::{ElemId, ShortId, WindowId};
 use cay_skill_api::text::UserText;
 
@@ -21,6 +23,7 @@ const FIXTURE: &str = include_str!("../../../bench/fixtures/targets.html");
 /// How long a planner takes to answer, in which the page goes on changing.
 const THINKING: Duration = Duration::from_millis(1100);
 
+/// How long the browser may take to put a page's new title on its window.
 const TITLE_WAIT: Duration = Duration::from_millis(600);
 
 /// What to click, as the list names it, what has to come right before it, and what the page then says.
@@ -58,7 +61,6 @@ impl Picks<'_> {
             return;
         };
         let took = self.began.elapsed().as_millis();
-        // The browser puts a page's new title on its window in its own time.
         let until = Instant::now() + TITLE_WAIT;
         let (title, hit) = loop {
             let title = self.windows.title(self.window).unwrap_or_default();
@@ -129,8 +131,54 @@ impl StepChooser for Picks<'_> {
     }
 }
 
+/// Roles a planner is offered to click.
+const PRESSED: &[&str] = &[
+    "button", "link", "tab", "listitem", "row", "gridcell", "dataitem", "checkbox", "radio",
+    "menuitem", "textbox", "combobox", "treeitem",
+];
+
+fn front() -> Result<Report, String> {
+    let windows = WinWindows::new().map_err(|e| format!("{e:?}"))?;
+    let window = windows.foreground().ok_or("no window is in front")?;
+    let a11y = WinA11y::new();
+    let read = || a11y.tree(window, 32, Duration::from_millis(1500));
+    read().map_err(|e| format!("{e:?}"))?;
+    sleep(Duration::from_millis(300));
+    let began = Instant::now();
+    let all = read().map_err(|e| format!("{e:?}"))?;
+    let took = began.elapsed().as_millis();
+    let mut out = format!("read {} things in {took} ms\n", all.len());
+    let (mut hits, mut tried) = (0, 0);
+    let began = Instant::now();
+    for role in PRESSED {
+        let of = all.iter().filter(|e| e.role == *role && e.enabled);
+        let free = of.filter(|e| windows.window_at(e.rect.centre()) == Some(window));
+        let free: Vec<_> = free.take(40).collect();
+        if free.is_empty() {
+            continue;
+        }
+        let reach = |e: &&&_| a11y.reaches(e, e.rect.centre()).unwrap_or(false);
+        let hit = free.iter().filter(reach).count();
+        let _ = writeln!(out, "  {role}: {hit} of {}", free.len());
+        hits += hit;
+        tried += free.len();
+    }
+    let each = began.elapsed().as_millis() / (tried.max(1) as u128);
+    let _ = writeln!(
+        out,
+        "a click at the middle would reach {hits} of {tried}, {each} ms each"
+    );
+    Ok(Report {
+        report: out,
+        pass: tried > 0,
+    })
+}
+
 pub fn run(args: &[String]) -> Result<Report, String> {
     set_dpi_aware();
+    if args.iter().any(|a| a == "--front") {
+        return front();
+    }
     let rounds = number(args, "--rounds", 1)?;
     let still = args.iter().any(|a| a == "--still");
     let port = serve(FIXTURE.to_owned())?;

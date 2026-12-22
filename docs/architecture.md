@@ -1280,6 +1280,7 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   is now where the chosen one was may look just like it. So a step finds its element by identity first. When that is lost, a
   name that several share counts only where it was, and a name only one has counts anywhere. `cay-bench clicks` checks
   this on a page of its own that gains a row a second and has covered, nested, wrapped and sliding things to click: the page says what was hit.
+  `cay-bench clicks --front` clicks nothing and says how many controls of the window in front a click would reach.
 - **The loop** stops and asks after 25 steps or 240 s (est.) of its own time (not waits on cards or locks), after
   two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
   the chooser asks. A planner is told of a step that failed and looks again, up to three in a row, but never after a send. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
