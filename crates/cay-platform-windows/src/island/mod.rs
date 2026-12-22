@@ -425,6 +425,8 @@ pub struct UiLoop {
     gliding: bool,
     page: page::PageWindow,
     timer_set: bool,
+    /// When the app wants to be woken next.
+    wake_at: Option<Instant>,
 }
 
 impl UiLoop {
@@ -517,6 +519,7 @@ impl UiLoop {
                 gliding: false,
                 page,
                 timer_set: false,
+                wake_at: None,
             },
             overlay,
             tray,
@@ -589,7 +592,8 @@ impl UiLoop {
 
     /// Acts on everything recorded and queued, until nothing is left.
     fn pump(&mut self, h: &mut dyn IslandHandler) {
-        let mut woken = false;
+        // Each frame sets the timer anew, which would put the wake off for as long as something moves.
+        let mut woken = self.wake_at.is_some_and(|at| at <= Instant::now());
         loop {
             let mut idle = true;
             while let Some(raw) = RAW.with(|q| q.borrow_mut().pop_front()) {
@@ -624,6 +628,7 @@ impl UiLoop {
     }
 
     fn set_wake_timer(&mut self, next: Option<Instant>) {
+        self.wake_at = next;
         match next {
             Some(at) => {
                 let ms = at.saturating_duration_since(Instant::now()).as_millis() as u32;

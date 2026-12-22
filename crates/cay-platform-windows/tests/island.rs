@@ -347,6 +347,8 @@ fn a_frame_is_presented_and_timed() {
 fn the_waveform_keeps_drawing_while_it_listens_and_nothing_does_once_it_is_over() {
     let counted = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
     let keep = counted.clone();
+    let longest = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let gap = longest.clone();
     run(move |overlay, _, _| {
         let listening = Scene {
             version: 1,
@@ -360,8 +362,15 @@ fn the_waveform_keeps_drawing_while_it_listens_and_nothing_does_once_it_is_over(
         let overlay = overlay.clone();
         let start = Instant::now();
         let (mut settled, mut heard, mut after) = (None, None, None);
+        let mut woke = 0;
         Box::new(move |_| {
             let (t, n) = (start.elapsed().as_millis(), overlay.frames());
+            // Its own first frames may wait for the other tests' windows.
+            if t > 1000 {
+                let mut longest = gap.lock().unwrap();
+                *longest = (*longest).max(t - woke);
+            }
+            woke = t;
             // Grown to its size by now, so only the waveform asks for frames.
             if t > 1500 && settled.is_none() {
                 settled = Some(n);
@@ -381,6 +390,8 @@ fn the_waveform_keeps_drawing_while_it_listens_and_nothing_does_once_it_is_over(
             false
         })
     });
+    let longest = *longest.lock().unwrap();
+    assert!(longest < 300, "{longest} ms without a wake while it drew");
     let (listening, over) = *counted.lock().unwrap();
     println!("{listening} frames in a second of listening");
     assert!((5..=70).contains(&listening), "{listening}");
