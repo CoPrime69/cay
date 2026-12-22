@@ -192,7 +192,9 @@ pub fn meant_for(
         masked(doing),
         masked(words)
     );
-    let reply = p.ask(mind, MEANT, &user, false).unwrap_or_default();
+    // Once a second word begins, the first is whole.
+    let enough = |reply: &str| self::words(reply).len() > 1;
+    let reply = p.ask(mind, MEANT, &user, false, enough).unwrap_or_default();
     match self::words(&reply).first().map(String::as_str) {
         Some("same") => Meant::Same,
         Some("new") => Meant::New,

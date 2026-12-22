@@ -896,4 +896,13 @@ mod tests {
             assert_eq!(listed, known);
         }
     }
+
+    #[test]
+    fn a_key_that_closes_runs_and_one_that_deletes_asks() {
+        let when = |name| KEYS.iter().find(|k| k.0 == name).unwrap().3;
+        for name in ["ctrl w", "alt f4", "ctrl x"] {
+            assert!(when(name) == When::Always, "{name}");
+        }
+        assert!(when("delete") == When::Asks);
+    }
 }
