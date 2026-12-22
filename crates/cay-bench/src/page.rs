@@ -15,6 +15,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cay_app::planner::{Choice, Minds};
+use cay_core::exec::screen::StepChooser;
 use cay_core::exec::step::CardAnswer;
 use cay_core::planner::Planner;
 use cay_core::router::alias::Aliases;
@@ -35,6 +36,7 @@ use cay_skill_api::card::Card;
 use cay_skill_api::manifest::ManifestSet;
 use cay_skill_api::notes::{SHIPPED_NOTES, parse_notes};
 use cay_skill_api::plan::{Plan, PlanSource};
+use cay_skill_api::skill::CancelToken;
 use cay_skill_api::text::{Transcript, Word};
 
 use crate::s28::{Ran, Report, find_chrome, focus_ours, own_chrome, run_plan, run_with};
@@ -155,12 +157,10 @@ pub fn run(args: &[String]) -> Result<Report, String> {
         for goal in goals {
             sleep(SETTLE);
             let t = Instant::now();
-            let shell = OwnShell {
-                chrome: find_chrome(args)?,
-                profile: own.profile().to_owned(),
-                rest: cay_platform::fakes::platform().0.shell,
-            };
-            let r = run_goal(goal, window, &windows, &minds, shell)?;
+            let shell = OwnShell::new(find_chrome(args)?, own.profile());
+            let said = transcript(goal);
+            let mut p = Planner::new(&*minds.planner, &*minds.checker, &said, CancelToken::new());
+            let r = run_goal(goal, window, &windows, shell, &mut p)?;
             let _ = writeln!(
                 out,
                 "  {goal}: {:?} in {:.1} s, {} steps\n    did {:?}\n    cards {:?}\n    said {:?} {:?}",
@@ -181,10 +181,20 @@ pub fn run(args: &[String]) -> Result<Report, String> {
 }
 
 /// Opens pages in the run's own Chrome and never in the user's. Nothing else of it is real.
-struct OwnShell {
+pub(crate) struct OwnShell {
     chrome: PathBuf,
     profile: PathBuf,
     rest: Box<dyn Shell>,
+}
+
+impl OwnShell {
+    pub(crate) fn new(chrome: PathBuf, profile: &Path) -> OwnShell {
+        OwnShell {
+            chrome,
+            profile: profile.to_owned(),
+            rest: cay_platform::fakes::platform().0.shell,
+        }
+    }
 }
 
 impl Shell for OwnShell {
@@ -230,12 +240,12 @@ fn build_platform_for_keys() -> Platform {
     p
 }
 
-fn run_goal(
+pub(crate) fn run_goal(
     goal: &str,
     window: WindowId,
     windows: &WinWindows,
-    minds: &Minds,
     shell: OwnShell,
+    chooser: &mut dyn StepChooser,
 ) -> Result<Ran, String> {
     focus_ours(windows, window, &WinInput::new())?;
     let screens = Screens::new(parse_notes(SHIPPED_NOTES)?, None);
@@ -263,11 +273,7 @@ fn run_goal(
         TaskKind::Loop,
         shell,
         declined,
-        |exec, run| {
-            let cancel = run.cancel.clone();
-            let mut p = Planner::new(&*minds.planner, &*minds.checker, &plan.transcript, cancel);
-            exec.run_goal(run, &screens, &mut p);
-        },
+        |exec, run| exec.run_goal(run, &screens, chooser),
     )
 }
 

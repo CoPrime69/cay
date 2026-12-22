@@ -135,7 +135,8 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
   focus first; hidden on any key or click outside the island.
 - **Pointer and outline.** What Cay points out gets a Lagoon outline between two thin navy lines, with
   round corners. Cay's own pointer, a Lagoon arrow with a navy edge, glides there from the island, or from
-  the user's pointer while the island is hidden. It glides to a click's target too. Both are pictures in
+  the user's pointer while the island is hidden. It sets out for a click's target as soon as that is
+  chosen, so it is there when the click comes, and leaves soon after. Both are pictures in
   click-through windows of their own: the click never waits for them, and with reduced motion the arrow
   appears in place.
 

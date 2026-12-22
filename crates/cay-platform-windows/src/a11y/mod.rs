@@ -6,28 +6,32 @@ mod walk;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::{size_of, size_of_val};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cay_platform::{A11y, ElemState, Element, Integrity, PlatformError, Rect, Result, WindowId};
-use crossbeam_channel::{Sender, TrySendError, bounded};
-use windows::Win32::Foundation::{HWND, VARIANT_FALSE, VARIANT_TRUE};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+use cay_platform::{
+    A11y, ElemState, Element, Integrity, PlatformError, Point, Rect, Result, WindowId,
 };
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantClear};
+use crossbeam_channel::{Sender, TrySendError, bounded};
+use windows::Win32::Foundation::{HWND, POINT, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, TreeScope_Children, TreeScope_Descendants,
+    IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Children, TreeScope_Descendants,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_HasKeyboardFocusPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId,
-    UIA_TextPatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId,
+    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_RuntimeIdPropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_TextPatternId, UIA_ToggleToggleStatePropertyId,
+    UIA_ValuePatternId, UIA_ValueValuePropertyId,
 };
 use windows::core::{BSTR, HRESULT};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -59,6 +63,9 @@ const MAX_VALUES: usize = 8;
 const MAX_STATES: usize = 12;
 /// Descendants one `inner_text` reads: a control's label is a few words.
 const MAX_INNER_ELEMENTS: i32 = 64;
+/// How far above an element, or a point, its other holders are looked for.
+const MAX_ABOVE: usize = 24;
+const HIT_AGAIN: Duration = Duration::from_millis(40);
 /// The thread only makes COM calls, but they can run provider code in-process.
 const STACK: usize = 512 * 1024;
 const UIA_E_ELEMENTNOTENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
@@ -75,11 +82,13 @@ enum Call {
     Refresh(u64),
     InnerText(u64),
     DocumentText(u64),
+    Reaches(u64, Point),
     Invoke(u64),
     SetValue(u64, String),
 }
 
 enum Answer {
+    Yes(bool),
     One(Element),
     Many(Vec<Element>),
     Text(String),
@@ -206,6 +215,13 @@ impl A11y for WinA11y {
         }
     }
 
+    fn reaches(&self, e: &Element, p: Point) -> Result<bool> {
+        match self.ask(Call::Reaches(e.key, p), CALL_LIMIT)? {
+            Answer::Yes(b) => Ok(b),
+            _ => Err(PlatformError::NotFound),
+        }
+    }
+
     fn invoke(&self, e: &Element) -> Result<()> {
         self.ask(Call::Invoke(e.key), CALL_LIMIT).map(|_| ())
     }
@@ -278,6 +294,7 @@ struct Reader {
     uia: IUIAutomation2,
     cache: IUIAutomationCacheRequest,
     view: IUIAutomationCondition,
+    parents: IUIAutomationTreeWalker,
     /// What each key names, and the window read it came from. A new read of a window replaces that
     /// window's keys, so this holds one read per window since the reader opened.
     elements: HashMap<u64, (u64, IUIAutomationElement)>,
@@ -292,7 +309,7 @@ struct UiaNode<'a> {
 
 impl Node for UiaNode<'_> {
     fn props(&self) -> Option<Props> {
-        read_props(&self.el)
+        self.reader.props(&self.el)
     }
 
     fn children(&self) -> Vec<Self> {
@@ -327,6 +344,7 @@ impl Reader {
                 UIA_IsPasswordPropertyId,
                 UIA_HasKeyboardFocusPropertyId,
                 UIA_IsOffscreenPropertyId,
+                UIA_RuntimeIdPropertyId,
             ] {
                 cache.AddProperty(p).map_err(map)?;
             }
@@ -341,10 +359,12 @@ impl Reader {
             let view = uia
                 .CreateAndCondition(&uia.ControlViewCondition().map_err(map)?, &visible)
                 .map_err(map)?;
+            let parents = uia.RawViewWalker().map_err(map)?;
             Ok(Self {
                 uia,
                 cache,
                 view,
+                parents,
                 elements: HashMap::new(),
                 next_key: 1,
             })
@@ -357,7 +377,8 @@ impl Reader {
                 // SAFETY: a COM call with a live cache request; see `new`.
                 let el =
                     unsafe { self.uia.GetFocusedElementBuildCache(&self.cache) }.map_err(map)?;
-                let mut e = read_props(&el)
+                let mut e = self
+                    .props(&el)
                     .ok_or(PlatformError::NotFound)?
                     .element(0, 0);
                 e.value = read_value(&el, &e);
@@ -375,7 +396,7 @@ impl Reader {
                 let (root, el) = self.element(key)?;
                 // SAFETY: as above.
                 let fresh = unsafe { el.BuildUpdatedCache(&self.cache) }.map_err(map)?;
-                let props = read_props(&fresh).ok_or(PlatformError::NotFound)?;
+                let props = self.props(&fresh).ok_or(PlatformError::NotFound)?;
                 if props.gone() {
                     return Err(PlatformError::NotFound);
                 }
@@ -416,6 +437,16 @@ impl Reader {
                 };
                 Ok(Answer::Text(text.to_string()))
             }
+            Call::Reaches(key, p) => {
+                let (_, el) = self.element(key)?;
+                if self.reaches(&el, p) {
+                    return Ok(Answer::Yes(true));
+                }
+                // Chromium answers the first question about a point from what it drew before, and the next
+                // one from the page as it is.
+                thread::sleep(HIT_AGAIN);
+                Ok(Answer::Yes(self.reaches(&el, p)))
+            }
             Call::Invoke(key) => {
                 let (_, el) = self.element(key)?;
                 // SAFETY: as above. The pattern object is released on drop.
@@ -444,11 +475,82 @@ impl Reader {
         }
     }
 
+    fn props(&self, el: &IUIAutomationElement) -> Option<Props> {
+        let mut p = read_props(el)?;
+        p.same = self.same_id(el);
+        Some(p)
+    }
+
     fn element(&self, key: u64) -> Result<(u64, IUIAutomationElement)> {
         self.elements
             .get(&key)
             .cloned()
             .ok_or(PlatformError::NotFound)
+    }
+
+    /// See [`A11y::reaches`].
+    fn reaches(&self, el: &IUIAutomationElement, p: Point) -> bool {
+        // SAFETY: COM calls with live elements; see `new`.
+        unsafe {
+            let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| {
+                self.uia.CompareElements(a, b).is_ok_and(|s| s.as_bool())
+            };
+            let above = |e: &IUIAutomationElement| self.parents.GetParentElement(e).ok();
+            let Ok(hit) = self.uia.ElementFromPoint(POINT { x: p.x, y: p.y }) else {
+                return true;
+            };
+            let mut at = Some(hit.clone());
+            for _ in 0..MAX_ABOVE {
+                let Some(e) = at else { break };
+                if same(&e, el) {
+                    return true;
+                }
+                // Another control inside it takes the press for itself.
+                if e.CurrentControlType()
+                    .is_ok_and(|t| walk::takes_a_press(t.0))
+                {
+                    break;
+                }
+                at = above(&e);
+            }
+            // An app that knows no more of the point than what the element is in says nothing against it.
+            let mut at = above(el);
+            for _ in 0..MAX_ABOVE {
+                let Some(e) = at else { break };
+                if same(&e, &hit) {
+                    return true;
+                }
+                at = above(&e);
+            }
+            false
+        }
+    }
+
+    /// See [`Element::same`]. A hash, since only two ids being alike says anything.
+    fn same_id(&self, el: &IUIAutomationElement) -> u64 {
+        // SAFETY: reads a property cached with the element. The array lives as long as `v`, and the copy of
+        // it is UIA's to allocate and ours to free.
+        unsafe {
+            let Ok(v) = el.GetCachedPropertyValue(UIA_RuntimeIdPropertyId) else {
+                return 0;
+            };
+            let v = Var(v);
+            if v.0.Anonymous.Anonymous.vt.0 != VT_ARRAY.0 | VT_I4.0 {
+                return 0;
+            }
+            let mut ids = std::ptr::null_mut();
+            let array = v.0.Anonymous.Anonymous.Anonymous.parray;
+            let Ok(n) = self.uia.IntSafeArrayToNativeArray(array, &mut ids) else {
+                return 0;
+            };
+            if ids.is_null() {
+                return 0;
+            }
+            let mut h = DefaultHasher::new();
+            std::slice::from_raw_parts(ids, n.max(0) as usize).hash(&mut h);
+            CoTaskMemFree(Some(ids.cast()));
+            h.finish().max(1)
+        }
     }
 
     fn keep(&mut self, root: u64, el: IUIAutomationElement) -> u64 {
@@ -476,17 +578,12 @@ impl Reader {
         let top =
             unsafe { self.uia.ElementFromHandleBuildCache(hwnd, &self.cache) }.map_err(map)?;
         let start = Instant::now();
-        let mut found: Vec<(IUIAutomationElement, Props, u8)> = Vec::new();
-        walk(
-            UiaNode {
-                el: top,
-                reader: self,
-            },
-            depth,
-            budget,
-            &Instant::now,
-            &mut |node, props, d| found.push((node.el, props, d)),
-        );
+        let top = UiaNode {
+            el: top,
+            reader: self,
+        };
+        let found = walk(top, depth, budget, &Instant::now).into_iter();
+        let found: Vec<_> = found.map(|(node, props, d)| (node.el, props, d)).collect();
         self.elements.retain(|_, (r, _)| *r != root.0);
         let mut out = Vec::with_capacity(found.len());
         let (mut values, mut states) = (0, 0);
@@ -546,6 +643,7 @@ fn read_props(el: &IUIAutomationElement) -> Option<Props> {
             password: el.CachedIsPassword().is_ok_and(|b| b.as_bool()),
             offscreen: el.CachedIsOffscreen().is_ok_and(|b| b.as_bool()),
             state: None,
+            same: 0,
         })
     }
 }
