@@ -23,6 +23,11 @@ HOTKEYS (change them in Settings)
 When Cay asks before doing something, say, type or click your answer.
 
 NEW IN THIS BUILD, please check
+  Press Ctrl+Space once and keep talking
+                                   Cay keeps listening while it works, until you press again or say
+                                   "that's all". Add to what it is doing, say "stop", or talk to
+                                   someone else: it should leave that alone. Settings, Voice turns
+                                   it off, and the voice that reads results too
   Speak right after Ctrl+Space     the first word used to get lost
   the second zip in downloads      say "find" or "open" before it; the newest is the first
   find the zip I downloaded on     say the date of a download you still have
@@ -37,6 +42,10 @@ With a planner on (Settings, Planner)
   open YouTube and play a jazz video
                                    and other goals with clicks: does Cay's arrow go to the right thing,
                                    and does the click land there? Lists that move are the hard ones
+  Ask for the same thing twice     the second time should be faster
+  "no, the other one"              right after it did the wrong thing: it should put it right, and get
+                                   it right the next time. Settings, Memory lists what it learned
+  "Turn in", "Restart", a call     buttons like these wait for your "yes"
   Leave something open, such as "message someone that I ate"
                                    Cay asks on a numbered card: press a number, or type or say it
   find Asha in WhatsApp            use a contact of yours; no send card for a search
