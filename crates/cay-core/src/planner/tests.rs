@@ -8,7 +8,7 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use super::*;
 use crate::exec::testkit::{args, line, plan, transcript};
 use crate::sched::{TaskKind, TaskState};
-use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, drive, element};
+use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, WINDOW, drive, element};
 
 /// Answers from a script, and keeps what it was asked.
 #[derive(Default)]
@@ -297,6 +297,38 @@ fn a_browsers_own_buttons_are_not_listed_while_a_page_loads() {
     let asked = planner.asked();
     assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
     assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
+fn the_page_a_link_leads_to_is_asked_about_once_it_has_filled_in() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("tell me the bill", links(&["Bills"]), &look, &look);
+    let click = format!("click {}", number(&look.asked()[1], "Bills"));
+    let planner = Scripted::new(&["here", &click, "ask \"what?\""]);
+    let mut app = links(&["Bills"]);
+    app.on_invoke = Some(Box::new(|a, _| {
+        // The page it leaves shows the click first.
+        a.messages.push("one moment".into());
+        let windows = a.windows.clone().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            windows.state().titles.insert(WINDOW, "Bills of May".into());
+        });
+        let bill = |i: u64| element(20 + i, "link", &format!("Bill {i}"), (400, 20, 100, 20));
+        a.coming = (0..6).map(bill).collect();
+    }));
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    let plan = goal("tell me the bill");
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Bills of May"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Bill 0\""), "{}", asked[2]);
 }
 
 #[test]
