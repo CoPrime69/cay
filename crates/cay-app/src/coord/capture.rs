@@ -1,9 +1,10 @@
 //! The microphone after a press: its own thread opens it, fills a buffer and notices when the speaker
 //! has finished, so neither a slow device nor a long capture ever waits on the coordinator or holds it up.
 
-use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use cay_core::speech::SAMPLE_RATE;
 use cay_platform::{AudioDevice, Meter, MicSource, MicStream, Platform};
@@ -40,6 +41,23 @@ const MIN_STILL_RMS: f64 = 100.0;
 /// This long with no speech, 6 s, ends it with nothing heard.
 const NO_SPEECH_FRAMES: usize = 300;
 
+/// A session judges the room by its last 4 s (est.): people pause that often, and a fan that has come
+/// on does not.
+const ROOM_FRAMES: usize = 200;
+/// What a session keeps from before the first loud frame, 500 ms: a word can start softly.
+const LEAD_FRAMES: usize = 25;
+/// A session whose microphone goes away opens one again, unless it had worked for less than this.
+const WORTH_REOPENING: Duration = Duration::from_secs(2);
+/// The PC plays something when its output's peak is over this.
+const AUDIBLE: f32 = 0.01;
+/// What it plays is over in the room this long after, 300 ms (est.).
+const TAIL_FRAMES: usize = 15;
+/// How loud it comes back is judged over this many frames, 5 s, and from this many on.
+const ECHO_FRAMES: usize = 250;
+const ECHO_KNOWN: usize = 15;
+/// A voice over it is this many times louder than it usually comes back (est.).
+const OVER_ECHO: f64 = 1.5;
+
 /// What one press heard. Never in a log: it has no `Debug`. Only in memory, unless the user donates
 /// their voice (`crate::donate`).
 pub struct Captured {
@@ -58,8 +76,13 @@ pub enum FromMic {
     Paused { utt: u64, samples: Vec<i16> },
     /// They had not finished.
     Resumed { utt: u64 },
-    /// Comes once, last.
+    /// In a session: someone began to speak, at this time. A press's own time says that otherwise.
+    Started { utt: u64, at: Instant },
+    /// An utterance is over. Comes last, except in a session.
     Done(Captured),
+    /// A session has no microphone any more, or never had one. Comes last, with the utterance it would
+    /// have heard next.
+    Lost { utt: u64 },
 }
 
 /// A running capture. Tells its thread whether the audio is wanted; dropped, it counts as not.
@@ -101,16 +124,21 @@ pub fn pick_mic(devices: &[AudioDevice], wanted: Option<&str>) -> MicSource {
 
 /// `None` only if the OS refuses a thread. What was heard arrives on `out`, once, when the capture
 /// ends by itself or by [`Capture::finish`]; a capture dropped first sends no [`FromMic::Done`].
+/// A `session` goes on after each utterance, whose numbers count up from `utt`, until it is stopped.
 pub fn start(
     platform: Arc<Platform>,
     mic: Option<String>,
     utt: u64,
+    session: bool,
     out: Sender<FromMic>,
 ) -> Option<Capture> {
     let (stop, stopped) = bounded(1);
     thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
+            if session {
+                return converse(&platform, mic.as_deref(), utt, &stopped, &out);
+            }
             // Echo cancellation stays off: on Windows it can turn other apps' sound down.
             let devices = platform.audio.devices().unwrap_or_default();
             let source = pick_mic(&devices, mic.as_deref());
@@ -119,7 +147,7 @@ pub fn start(
             let mut samples = Vec::new();
             let meter = platform.overlay.meter();
             let ended = match mic {
-                Some((mic, _)) => gather(mic, &stopped, &mut samples, utt, &out, &meter),
+                Some((mic, _)) => gather(&mic, &stopped, &mut samples, utt, &out, &meter),
                 None => Some(false),
             };
             meter.set(0);
@@ -135,18 +163,139 @@ pub fn start(
     Some(Capture { stop })
 }
 
+/// A session: one utterance after another, over a microphone that stays open. Silence is never told.
+fn converse(
+    platform: &Platform,
+    wanted: Option<&str>,
+    mut utt: u64,
+    stop: &Receiver<bool>,
+    out: &Sender<FromMic>,
+) {
+    let meter = platform.overlay.meter();
+    let mut ear = Endpoint {
+        session: true,
+        ..Endpoint::press()
+    };
+    loop {
+        let devices = platform.audio.devices().unwrap_or_default();
+        let mic = pick_mic(&devices, wanted);
+        let mic = platform.audio.open_mic(false, mic);
+        let Ok((mic, _)) = mic else { break };
+        let opened = Instant::now();
+        // Asked for anew with the microphone: a headset that came or went changes both.
+        let playing = platform.audio.output_level();
+        let playing = || playing.as_ref().map_or(0.0, |p| p());
+        let gone = listen(&mic, &mut ear, &mut utt, stop, out, &meter, &playing);
+        meter.set(0);
+        if !gone {
+            return;
+        }
+        if opened.elapsed() < WORTH_REOPENING {
+            break;
+        }
+    }
+    let _ = out.send(FromMic::Lost { utt });
+}
+
+/// Returns whether the microphone went away, and not the user.
+fn listen(
+    mic: &MicStream,
+    ear: &mut Endpoint,
+    utt: &mut u64,
+    stop: &Receiver<bool>,
+    out: &Sender<FromMic>,
+    meter: &Meter,
+    playing: &dyn Fn() -> f32,
+) -> bool {
+    let mut samples = Vec::new();
+    let mut told = 0;
+    // What an utterance had, and whether its last pause had all of it.
+    let done = |utt, samples, as_paused| {
+        let _ = out.send(FromMic::Done(Captured {
+            utt,
+            audio: Some(samples),
+            as_paused,
+        }));
+    };
+    loop {
+        select! {
+            recv(stop) -> wanted => {
+                if wanted.unwrap_or(false) {
+                    let mut as_paused = ear.paused;
+                    for frame in mic.frames.try_iter() {
+                        push(&mut samples, &frame);
+                        ear.hear(&frame);
+                        as_paused &= ear.paused;
+                    }
+                    if !ear.heard {
+                        samples.clear();
+                    }
+                    done(*utt, samples, as_paused);
+                }
+                return false;
+            }
+            recv(mic.frames) -> frame => {
+                let Ok(frame) = frame else {
+                    if ear.heard {
+                        done(*utt, samples, ear.paused);
+                        *utt += 1;
+                    }
+                    ear.next();
+                    return true;
+                };
+                ear.playing = playing();
+                let room = push(&mut samples, &frame);
+                let (spoke, was) = (ear.heard, ear.paused);
+                let heard = ear.hear(&frame);
+                meter.set(ear.levels.last().map_or(0, |rms| *rms as u16));
+                if !ear.heard {
+                    let old = ear.levels.len().saturating_sub(ROOM_FRAMES);
+                    ear.forget(old);
+                    samples.drain(..old * FRAME);
+                    continue;
+                }
+                if !spoke {
+                    let lead = ear.began.saturating_sub(LEAD_FRAMES);
+                    ear.forget(lead);
+                    samples.drain(..lead * FRAME);
+                    told = 0;
+                    let ago = Duration::from_millis(20) * (ear.levels.len() - ear.began) as u32;
+                    let at = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+                    let _ = out.send(FromMic::Started { utt: *utt, at });
+                }
+                if ear.paused != was {
+                    let _ = out.send(if was {
+                        FromMic::Resumed { utt: *utt }
+                    } else {
+                        FromMic::Paused { utt: *utt, samples: samples.clone() }
+                    });
+                }
+                if !ear.paused && ear.levels.len() >= told + SO_FAR_FRAMES {
+                    told = ear.levels.len();
+                    let _ = out.send(FromMic::SoFar { utt: *utt, samples: samples.clone() });
+                }
+                if heard.is_some() || !room {
+                    done(*utt, std::mem::take(&mut samples), ear.paused);
+                    *utt += 1;
+                    ear.next();
+                }
+            }
+        }
+    }
+}
+
 /// Until the stop or the end of the speech. `None`: the audio isn't wanted; otherwise whether the last
 /// pause told on `out` had every word. A lost microphone or a full buffer sends what came; if nobody
 /// spoke, `samples` ends empty. `meter` gets how loud each 20 ms is.
 fn gather(
-    mic: MicStream,
+    mic: &MicStream,
     stop: &Receiver<bool>,
     samples: &mut Vec<i16>,
     utt: u64,
     out: &Sender<FromMic>,
     meter: &Meter,
 ) -> Option<bool> {
-    let mut ear = Endpoint::default();
+    let mut ear = Endpoint::press();
     let mut told = 0;
     loop {
         select! {
@@ -207,10 +356,16 @@ enum Heard {
     Nothing,
 }
 
-/// Notices the end of speech from the loudness of each frame. It counts samples, not the clock, and
-/// keeps no audio.
+/// Notices the end of speech, and in a session its start, from the loudness of each frame. It counts
+/// samples, not the clock, and keeps no audio.
 #[derive(Default)]
 struct Endpoint {
+    session: bool,
+    /// How many of the first frames may hold Cay's own cue.
+    cue: usize,
+    /// The peak of what the PC plays now, for a session.
+    playing: f32,
+    echo: Echo,
     /// Sum of squares and count of the frame being filled.
     sum: f64,
     count: usize,
@@ -220,12 +375,23 @@ struct Endpoint {
     /// Someone already speaking at the press raises it until their first pause, which is why `heard`
     /// looks back over every level.
     floor: f64,
+    /// `floor` says something about the room.
+    settled: bool,
     heard: bool,
+    /// The frame the speech began with.
+    began: usize,
     /// In a pause after speech, with nothing since it began that could be a word.
     paused: bool,
 }
 
 impl Endpoint {
+    fn press() -> Endpoint {
+        Endpoint {
+            cue: CUE_FRAMES,
+            ..Endpoint::default()
+        }
+    }
+
     fn hear(&mut self, samples: &[i16]) -> Option<Heard> {
         let mut ended = None;
         for &s in samples {
@@ -240,21 +406,52 @@ impl Endpoint {
         ended
     }
 
+    /// The next utterance of a session, in the room as the last one left it.
+    fn next(&mut self) {
+        let last = self.levels.len().saturating_sub(ROOM_FRAMES);
+        self.floor = quietest(&self.levels[last..]).unwrap_or(self.floor);
+        self.levels.clear();
+        (self.heard, self.paused, self.cue) = (false, false, 0);
+    }
+
+    /// Drops the first `n` frames.
+    fn forget(&mut self, n: usize) {
+        self.levels.drain(..n);
+        self.cue = self.cue.saturating_sub(n);
+        self.began = self.began.saturating_sub(n);
+    }
+
     fn frame(&mut self, rms: f64) -> Option<Heard> {
+        // What the PC itself plays counts as quiet.
+        let covered = self.session && self.echo.covers(rms, self.playing, self.heard);
+        let rms = if covered && self.settled {
+            rms.min(self.floor)
+        } else {
+            rms
+        };
         self.levels.push(rms);
         let n = self.levels.len();
-        match n.cmp(&NOISE_FRAMES) {
-            Ordering::Less => return None,
-            Ordering::Equal => {
-                let mut first = self.levels.clone();
-                first.sort_by(f64::total_cmp);
-                self.floor = first[NOISE_FRAMES / 2];
+        if self.settled {
+            self.floor = self.floor.min(rms);
+            if self.session && n >= ROOM_FRAMES {
+                let room = &self.levels[n - ROOM_FRAMES..];
+                self.floor = quietest(room).unwrap_or(self.floor);
             }
-            Ordering::Greater => self.floor = self.floor.min(rms),
+        } else if n < NOISE_FRAMES {
+            return None;
+        } else {
+            let mut first = self.levels.clone();
+            first.sort_by(f64::total_cmp);
+            self.floor = first[NOISE_FRAMES / 2];
+            self.settled = true;
         }
         let speech = (self.floor * OVER_NOISE).max(MIN_SPEECH_RMS);
         let loud = |level: &f64| *level >= speech;
-        self.heard = self.heard || spoke(&self.levels, loud);
+        if !self.heard
+            && let Some(began) = spoke(&self.levels, self.cue, loud)
+        {
+            (self.heard, self.began) = (true, began);
+        }
         let quiet = self.levels.iter().rev().take_while(|l| !loud(l)).count();
         let still = (self.floor * OVER_STILL).max(MIN_STILL_RMS);
         self.paused = if self.paused {
@@ -265,7 +462,7 @@ impl Endpoint {
         };
         if self.heard && quiet >= QUIET_FRAMES {
             Some(Heard::Finished)
-        } else if !self.heard && n >= NO_SPEECH_FRAMES {
+        } else if !self.heard && !self.session && n >= NO_SPEECH_FRAMES {
             Some(Heard::Nothing)
         } else {
             None
@@ -273,18 +470,61 @@ impl Endpoint {
     }
 }
 
-/// Whether enough frames in a row are loud to be a word, and not the hotkey's click or Cay's own cue.
-fn spoke(levels: &[f64], loud: impl Fn(&f64) -> bool) -> bool {
+fn quietest(levels: &[f64]) -> Option<f64> {
+    levels.iter().copied().min_by(f64::total_cmp)
+}
+
+/// The frame where enough of them in a row are loud to be a word, and not the hotkey's click or Cay's own
+/// cue, which may be in the first `cue`.
+fn spoke(levels: &[f64], cue: usize, loud: impl Fn(&f64) -> bool) -> Option<usize> {
     let mut run = 0;
-    levels.iter().enumerate().any(|(i, level)| {
+    levels.iter().enumerate().find_map(|(i, level)| {
         run = if loud(level) { run + 1 } else { 0 };
         let began = i + 1 - run;
-        run >= if began < CUE_FRAMES {
+        let enough = if began < cue {
             PAST_CUE_FRAMES
         } else {
             SPEECH_FRAMES
-        }
+        };
+        (run >= enough).then_some(began)
     })
+}
+
+/// How loud what the PC plays comes back to the microphone: hardly at all with headphones. It is judged
+/// from the frames where nobody was speaking.
+#[derive(Default)]
+struct Echo {
+    /// The output's last peaks: the sound takes a moment to get here and to fade.
+    peaks: VecDeque<f32>,
+    /// The microphone's level over the peak, the newest last.
+    ratios: VecDeque<f64>,
+}
+
+impl Echo {
+    /// Whether a frame this loud may be only what the PC plays. `heard`: someone is speaking already.
+    fn covers(&mut self, rms: f64, peak: f32, heard: bool) -> bool {
+        self.peaks.push_back(peak);
+        if self.peaks.len() > TAIL_FRAMES {
+            self.peaks.pop_front();
+        }
+        let peak = self.peaks.iter().copied().fold(0.0, f32::max);
+        if peak < AUDIBLE {
+            return false;
+        }
+        let peak = f64::from(peak);
+        if !heard {
+            self.ratios.push_back(rms / peak);
+            if self.ratios.len() > ECHO_FRAMES {
+                self.ratios.pop_front();
+            }
+        }
+        if self.ratios.len() < ECHO_KNOWN {
+            return !heard;
+        }
+        let mut usual: Vec<f64> = self.ratios.iter().copied().collect();
+        usual.sort_by(f64::total_cmp);
+        rms <= usual[usual.len() * 17 / 20] * peak * OVER_ECHO
+    }
 }
 
 #[cfg(test)]
@@ -319,7 +559,7 @@ mod tests {
     /// audio.
     fn listen(parts: &[(f64, f64)]) -> Option<(Heard, f64)> {
         let mut rng = 0x9e37_79b9;
-        let mut ear = Endpoint::default();
+        let mut ear = Endpoint::press();
         let mut fed = 0;
         for &(rms, secs) in parts {
             for frame in noise(&mut rng, rms, secs).chunks(160) {
@@ -339,7 +579,7 @@ mod tests {
     /// Every change of `paused` over these parts, with the time in seconds it came at.
     fn pauses(parts: &[(f64, f64)]) -> Vec<(bool, f64)> {
         let mut rng = 0x9e37_79b9;
-        let mut ear = Endpoint::default();
+        let mut ear = Endpoint::press();
         let (mut fed, mut out) = (0, Vec::new());
         for &(rms, secs) in parts {
             for frame in noise(&mut rng, rms, secs).chunks(160) {
@@ -470,7 +710,7 @@ mod tests {
         let (platform, f) = cay_platform::fakes::platform();
         let meter = platform.overlay.meter();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let capture = start(Arc::new(platform), None, 1, tx).unwrap();
+        let capture = start(Arc::new(platform), None, 1, false, tx).unwrap();
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let until = |what: &str, done: &dyn Fn() -> bool| {
             while !done() {
@@ -498,6 +738,200 @@ mod tests {
         near(at, 3.0);
     }
 
+    /// Every utterance a session hears in these parts, each (RMS, how loud the PC plays, seconds): when
+    /// its first loud frame came and when it ended.
+    fn session(parts: &[(f64, f32, f64)]) -> Vec<(f64, f64)> {
+        let mut rng = 0x9e37_79b9;
+        let mut ear = Endpoint {
+            session: true,
+            ..Endpoint::press()
+        };
+        let secs = |samples: usize| samples as f64 / SAMPLE_RATE as f64;
+        let (mut fed, mut began, mut out) = (0, None, Vec::new());
+        for &(rms, playing, long) in parts {
+            ear.playing = playing;
+            for frame in noise(&mut rng, rms, long).chunks(FRAME) {
+                fed += frame.len();
+                let ended = ear.hear(frame);
+                if ear.heard && began.is_none() {
+                    let since = ear.levels.len() - ear.began;
+                    began = Some(secs(fed) - secs(since * FRAME));
+                }
+                if !ear.heard {
+                    let old = ear.levels.len().saturating_sub(ROOM_FRAMES);
+                    ear.forget(old);
+                }
+                assert_ne!(ended, Some(Heard::Nothing));
+                if ended.is_some() {
+                    out.push((began.take().unwrap(), secs(fed)));
+                    ear.next();
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_session_hears_each_command_and_never_ends_for_silence() {
+        let heard = session(&[
+            (40.0, 0.0, 9.0),
+            (2500.0, 0.0, 1.0),
+            (40.0, 0.0, 30.0),
+            (2500.0, 0.0, 2.0),
+            (40.0, 0.0, 2.0),
+        ]);
+        let [(a, b), (c, d)] = heard[..] else {
+            panic!("{heard:?}");
+        };
+        near(a, 9.0);
+        near(b, 11.0);
+        near(c, 40.0);
+        near(d, 43.0);
+    }
+
+    #[test]
+    fn a_fan_that_comes_on_in_a_session_is_one_noise_at_most() {
+        let heard = session(&[
+            (40.0, 0.0, 3.0),
+            (600.0, 0.0, 60.0),
+            (6000.0, 0.0, 1.0),
+            (600.0, 0.0, 3.0),
+        ]);
+        assert!(heard.len() <= 2, "{heard:?}");
+        let (began, ended) = *heard.last().unwrap();
+        near(began, 63.0);
+        near(ended, 65.0);
+    }
+
+    #[test]
+    fn what_the_pc_plays_is_not_speech_and_a_voice_over_it_is() {
+        // It comes back at 6000 times its peak, now louder and now softer.
+        let mut video = vec![(40.0, 0.0, 1.0)];
+        for i in 0..40 {
+            let peak = [0.1, 0.3, 0.2, 0.05][i % 4];
+            video.push((6000.0 * f64::from(peak), peak, 0.25));
+        }
+        assert_eq!(session(&video), []);
+        video.push((6000.0, 0.2, 1.0));
+        video.push((1200.0, 0.2, 2.0));
+        let heard = session(&video);
+        let [(began, ended)] = heard[..] else {
+            panic!("{heard:?}");
+        };
+        near(began, 11.0);
+        near(ended, 13.0);
+    }
+
+    #[test]
+    fn headphones_leave_the_microphone_to_the_voice() {
+        let heard = session(&[(40.0, 0.4, 3.0), (1500.0, 0.4, 1.0), (40.0, 0.4, 2.0)]);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+    }
+
+    #[test]
+    fn a_session_numbers_what_it_hears_and_leaves_the_silence_out() {
+        let (platform, f) = cay_platform::fakes::platform();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let capture = start(Arc::new(platform), None, 7, true, tx).unwrap();
+        let wait = Duration::from_secs(10);
+        let limit = Instant::now() + wait;
+        while f.audio.open_mics() != 1 {
+            assert!(Instant::now() < limit, "the microphone");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let feed = |level: i16, frames: usize| {
+            for _ in 0..frames {
+                f.audio.state().mic.send([level; FRAME]);
+            }
+        };
+        for utt in [7, 8] {
+            feed(10, 300);
+            feed(3000, 40);
+            feed(10, QUIET_FRAMES);
+            let began = rx.recv_timeout(wait).unwrap();
+            assert!(matches!(began, FromMic::Started { utt: u, .. } if u == utt));
+            let done = loop {
+                if let FromMic::Done(c) = rx.recv_timeout(wait).unwrap() {
+                    break c;
+                }
+            };
+            assert_eq!((done.utt, done.as_paused), (utt, true));
+            let frames = done.audio.unwrap().len() / FRAME;
+            assert_eq!(frames, LEAD_FRAMES + 40 + QUIET_FRAMES);
+        }
+        assert_eq!(f.audio.open_mics(), 1, "one microphone all along");
+        drop(capture);
+        assert!(rx.recv_timeout(wait).is_err());
+        assert_eq!(f.audio.open_mics(), 0);
+    }
+
+    /// Cay talks for some 15 s through the real speakers with nobody else speaking. Only levels are kept.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "talks aloud and opens the real microphone"]
+    fn a_real_session_leaves_cays_own_voice_out() {
+        let audio = cay_platform_windows::audio::WinAudio::default();
+        let audio: &dyn cay_platform::Audio = &audio;
+        let devices = audio.devices().unwrap();
+        let (mic, _) = audio.open_mic(false, pick_mic(&devices, None)).unwrap();
+        let level = audio.output_level().unwrap();
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(20));
+            assert!(level() < AUDIBLE, "something is playing");
+        }
+        let mut ear = Endpoint {
+            session: true,
+            ..Endpoint::press()
+        };
+        let lines = [
+            "I opened YouTube and found the latest episode.",
+            "Which Rahul do you want?",
+            "The bill for the last three days is four hundred and twelve rupees.",
+        ];
+        let (mut began, mut loud, mut played) = (0, Vec::new(), Vec::new());
+        let start = Instant::now();
+        let mut said = 0;
+        while start.elapsed() < Duration::from_secs(17) {
+            if said < lines.len() && start.elapsed() > Duration::from_secs(2 + 5 * said as u64) {
+                audio.speak(lines[said]);
+                said += 1;
+            }
+            let Ok(frame) = mic.frames.recv_timeout(Duration::from_secs(2)) else {
+                panic!("no microphone");
+            };
+            ear.playing = level();
+            let was = ear.heard;
+            let rms = {
+                let sum: f64 = frame.iter().map(|s| f64::from(*s).powi(2)).sum();
+                (sum / frame.len() as f64).sqrt()
+            };
+            if ear.playing > AUDIBLE {
+                loud.push(rms);
+                played.push(ear.playing);
+            }
+            if ear.hear(&frame).is_some() {
+                ear.next();
+            }
+            if ear.heard && !was {
+                began += 1;
+                println!("taken for speech at {:?}, RMS {rms:.0}", start.elapsed());
+            }
+        }
+        loud.sort_by(f64::total_cmp);
+        let at = |p: usize| loud.get(loud.len() * p / 100).copied().unwrap_or(0.0);
+        println!(
+            "{} frames with sound, microphone RMS median {:.0}, 90th {:.0}, most {:.0}, room {:.0}, peak {:.2}",
+            loud.len(),
+            at(50),
+            at(90),
+            loud.last().copied().unwrap_or(0.0),
+            ear.floor,
+            played.iter().copied().fold(0.0, f32::max),
+        );
+        assert!(!loud.is_empty(), "nothing played");
+        assert_eq!(began, 0);
+    }
+
     /// `CAY_VOICE_CLIP`: a 16 kHz mono 16-bit WAV with a 44-byte header.
     #[test]
     #[ignore = "needs a real clip"]
@@ -509,7 +943,7 @@ mod tests {
             .iter()
             .map(|b| i16::from_le_bytes(*b))
             .collect();
-        let mut ear = Endpoint::default();
+        let mut ear = Endpoint::press();
         let silent = vec![0; 2 * SAMPLE_RATE];
         let ended = clip
             .chunks(160)

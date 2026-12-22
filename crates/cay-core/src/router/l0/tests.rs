@@ -864,10 +864,12 @@ fn the_reply_vocabulary_as_listed() {
     use Reply::*;
     let cases: &[(&str, Reply)] = &[
         ("send it", Send(None)),
-        ("send", Send(None)),
+        ("send", BareSend),
         ("bhej do", Send(None)),
-        ("bhejo", Send(None)),
-        ("bejo", Send(None)),
+        ("bhejo", BareSend),
+        ("bejo", BareSend),
+        ("yes, send it", Send(None)),
+        ("haan bhej do", Send(None)),
         ("send 1", Send(Some(1))),
         ("send 9", Send(Some(9))),
         ("send two", Send(Some(2))),
@@ -904,10 +906,13 @@ fn the_reply_vocabulary_as_listed() {
         ("ruko", No),
         ("stop", No),
         ("rehne do", No),
+        ("never mind", No),
+        ("stop it", No),
         ("cancel all", CancelAll),
         ("done", EndSession),
         ("bas", EndSession),
         ("that's all", EndSession),
+        ("stop listening", EndSession),
     ];
     for (text, want) in cases {
         let forms = [
@@ -925,9 +930,8 @@ fn the_reply_vocabulary_as_listed() {
 fn filler_phrases_are_not_replies() {
     for text in [
         "haan, aur Rahul ko bhi bhej",
-        "haan bhej do",
         "yes please",
-        "ok send it",
+        "ok send",
         "send it now please",
         "send it to Rahul",
         "no wait",
@@ -1108,7 +1112,7 @@ fn any_context() -> impl Strategy<Value = Context> {
 
 proptest! {
     #[test]
-    fn a_reply_with_anything_added_is_never_an_answer(
+    fn a_reply_with_anything_added_is_never_another_answer(
         key in proptest::sample::select(vocabulary_keys()),
         before in proptest::collection::vec(proptest::sample::select(FILLER), 0..3),
         after in proptest::collection::vec(proptest::sample::select(FILLER), 0..3),
@@ -1117,7 +1121,8 @@ proptest! {
         prop_assume!(!before.is_empty() || !after.is_empty());
         let text = [before.join(" "), key.to_string(), after.join(" ")].join(" ");
         let r = route_with(&text, aliases(), ctx);
-        prop_assert!(!is_answer(&r), "{:?}: {:?}", text, r);
+        // "the second" says no more than "second".
+        prop_assert!(!is_answer(&r) || r == route_with(key, aliases(), ctx), "{:?}: {:?}", text, r);
     }
 
     #[test]

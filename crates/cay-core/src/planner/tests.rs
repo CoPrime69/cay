@@ -949,6 +949,92 @@ fn one_that_only_says_why_it_stopped_asks_nothing() {
     assert_eq!(planner.asked().len(), 2);
 }
 
+/// The screen a message goes from, and its box.
+fn chat() -> App {
+    App {
+        header: "Asha".into(),
+        compose_name: "Type a message to Asha".into(),
+        ..App::default()
+    }
+}
+
+#[test]
+fn what_the_user_adds_while_a_card_waits_takes_the_card_away_and_reaches_the_planner() {
+    let said = "text asha that I'll be late";
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run(said, chat(), &look, &look);
+    let n = number(&look.asked()[1], "Type a message to Asha");
+    // The end it wrote ahead goes too: it was for the goal as it was.
+    let send = format!("type {n} \"I'll be late\"\nenter\ndone \"Sent it.\"");
+    let planner = Scripted::new(&["here", &send, "done \"Left it unsent.\""]);
+    let checker = Scripted::new(&["yes"]);
+    let plan = goal(said);
+    let setup = Setup {
+        adds: vec!["no wait, don't send it"],
+        ..Setup::new(chat())
+    };
+    let (r, s, _) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &checker, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert_eq!(r.told, ["Left it unsent."], "{r:?}");
+    s.with(|a| assert!(a.messages.is_empty(), "{:?}", a.messages));
+    let last = planner.asked().pop().unwrap();
+    assert!(
+        last.contains("The user just said: no wait, don't send it"),
+        "{last}"
+    );
+    assert!(last.contains("Did not do this"), "{last}");
+    assert!(r.way.is_none(), "a change of mind is not learned: {r:?}");
+}
+
+#[test]
+fn words_overheard_that_ask_nothing_end_with_nothing_done() {
+    for overheard in [true, false] {
+        let planner = Scripted::new(&["ignore", "ask \"what?\""]);
+        let plan = goal("and that is why the bridge fell");
+        let (r, ..) = drive(
+            &plan,
+            Setup::new(links(&["A"])),
+            TaskKind::Loop,
+            |e, r, _, s| {
+                let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone())
+                    .overheard(overheard);
+                e.run_goal(r, s, &mut p);
+            },
+        );
+        let told: &[&str] = if overheard { &["not mine"] } else { &[] };
+        assert_eq!(r.told, told, "{r:?}");
+        assert_eq!(planner.asked().len(), if overheard { 1 } else { 2 });
+        assert_eq!(planner.asked()[0].contains("microphone open"), overheard);
+    }
+}
+
+#[test]
+fn whose_words_they_are_is_one_word_and_anything_else_is_nobodys() {
+    for (reply, want) in [
+        ("same", Meant::Same),
+        ("New.", Meant::New),
+        ("ignore", Meant::Ignore),
+        ("It could be either.", Meant::Ignore),
+    ] {
+        let mind = Scripted::new(&[reply]);
+        let t = transcript("text asha that I'll be late");
+        let cancel = CancelToken::new();
+        let got = meant_for(&mind, &t, "Opening WhatsApp", "make it six", &cancel);
+        assert_eq!(got, want, "{reply}");
+        let asked = &mind.asked()[0];
+        for part in ["text asha", "Opening WhatsApp", "make it six"] {
+            assert!(asked.contains(part), "{asked}");
+        }
+    }
+    let silent = Scripted::default();
+    let cancel = CancelToken::new();
+    let got = meant_for(&silent, &transcript("x"), "", "y", &cancel);
+    assert_eq!(got, Meant::Ignore);
+}
+
 /// The same as `run`, with a planner `make` has told more.
 fn run_as<'a>(
     plan: &'a Plan,

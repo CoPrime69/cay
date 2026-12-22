@@ -7,6 +7,9 @@ commands to OpenAI instead, on your own API key. It is off until you turn it on.
 
 - **Sent to OpenAI:** what the microphone hears from the hotkey until you finish, and a short fixed note
   about what to expect. It goes while you speak, so a command you take back has usually been sent already.
+- **While Cay keeps listening** after a command, each thing it hears someone say is sent when they pause, and
+  that can be another person or a video. Silence is not sent. The island says "Mic on" all along, and Settings,
+  Voice, "Keep listening after a command" turns it off.
 - **Never sent:** your screen, files, typed commands, contacts, or anything Cay remembers. A planner, if you
   pick one, is separate and does get some of these ([below](#a-planner-of-your-choice)).
 - **Cost:** OpenAI bills your key $0.0045 a minute (December 2026). Cay sends what you have said so far about
@@ -54,6 +57,8 @@ know, and Cay's own model no longer tries those first.
   words, so that the app or site you need can open early. This happens before you finish, so it can include the
   start of a command that Cay then handles itself, or that you cancel. Typed commands are sent only when you press
   Enter.
+- **Sent while Cay keeps listening:** what it hears that no rule of its own knows, with the goal it is working on,
+  to find out whether it was meant for Cay.
 - **Never sent:** a window that shows a password box. Cay stops there and asks you. Numbers of 12 digits or more
   are masked. If a request goes on from the one just before, such as "no, the blue one", that one goes too. Cay adds
   nothing from your files, your contacts or its memory, with two exceptions. What you added to a request, such as an

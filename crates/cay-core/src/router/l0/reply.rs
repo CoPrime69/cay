@@ -14,6 +14,8 @@ pub const MAX_REPLY_WORDS: usize = 4;
 pub enum Reply {
     /// "send it", "bhej do"; with a number ("send 2", "doosra bhejo") it names the card.
     Send(Option<u8>),
+    /// "send" or "bhejo" alone, a word anyone near an open microphone may say: a session needs more.
+    BareSend,
     /// "yes", "haan", "ok"; "yes 2" names the card.
     Yes(Option<u8>),
     /// A card's own verb ("delete it", "hata do", "delete 2"), which a voice session needs in place
@@ -50,7 +52,17 @@ pub enum Closed {
     Badge(u8),
 }
 
-const SEND: &[&str] = &["send it", "send", "bhej do", "bhejo"];
+const SEND: &[&str] = &[
+    "send it",
+    "yes send it",
+    "ok send it",
+    "bhej do",
+    "haan bhej do",
+    "bhej de",
+    "send kar do",
+    "send karo",
+];
+const BARE_SEND: &[&str] = &["send", "bhejo"];
 const YES: &[&str] = &[
     "yes", "yeah", "yep", "haan", "ha", "ok", "okay", "do it", "karo",
 ];
@@ -61,10 +73,24 @@ const NO: &[&str] = &[
     "cancel",
     "cancel it",
     "ruko",
+    "ruk jao",
     "stop",
+    "stop it",
+    "stop that",
+    "never mind",
     "rehne do",
+    "mat karo",
 ];
-const END_SESSION: &[&str] = &["done", "bas", "thats all"];
+const END_SESSION: &[&str] = &[
+    "done",
+    "bas",
+    "thats all",
+    "thats it",
+    "stop listening",
+    "bas itna hi",
+    "goodbye",
+    "bye",
+];
 const VERBS: &[(&str, CardVerb)] = &[
     ("delete", CardVerb::Delete),
     ("like", CardVerb::Like),
@@ -109,6 +135,9 @@ fn build() -> HashMap<String, Closed> {
     for s in SEND {
         add(s.to_string(), reply(Reply::Send(None)));
     }
+    for s in BARE_SEND {
+        add(s.to_string(), reply(Reply::BareSend));
+    }
     for s in YES {
         add(s.to_string(), reply(Reply::Yes(None)));
     }
@@ -139,6 +168,20 @@ fn build() -> HashMap<String, Closed> {
         let (word, ordinal, hindi) = (NUMBER_WORDS[i], ORDINALS[i], HINDI_ORDINALS[i]);
         for w in [word, ordinal, hindi] {
             add(w.to_string(), Closed::Number(n));
+        }
+        for w in [
+            format!("number {n}"),
+            format!("number {word}"),
+            format!("the {ordinal}"),
+            format!("{ordinal} one"),
+            format!("the {ordinal} one"),
+            format!("{ordinal} wala"),
+            format!("{hindi} wala"),
+            format!("{hindi} option"),
+            format!("{ordinal} option"),
+            format!("the {ordinal} option"),
+        ] {
+            add(w, Closed::Number(n));
         }
         add(format!("option {word}"), Closed::Option(n));
         add(format!("click {word}"), Closed::Badge(n));

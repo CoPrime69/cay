@@ -138,6 +138,8 @@ const FETCH: ControlId = ControlId(32);
 const SAVE_PLANNER: ControlId = ControlId(33);
 const REMOVE_PLANNER: ControlId = ControlId(34);
 const PICK_PLANNER: ControlId = ControlId(35);
+const SESSIONS: ControlId = ControlId(36);
+const ALOUD: ControlId = ControlId(37);
 /// On the Planner page, each of these plus a company's place in `Provider::ALL`.
 const KEY_ADD: u32 = 70;
 const KEY_SAVE: u32 = 80;
@@ -306,6 +308,8 @@ impl Window {
             AUTOSTART => UiCommand::ToggleAutostart,
             PREVIEW => UiCommand::TogglePreview,
             ENGLISH => UiCommand::ToggleEnglish,
+            SESSIONS => UiCommand::ToggleSessions,
+            ALOUD => UiCommand::ToggleAloud,
             CLOUD => UiCommand::ToggleCloud,
             AGENTS => UiCommand::ToggleAgents,
             REMOVE_KEY => UiCommand::ForgetKey(Provider::OpenAi),
@@ -561,6 +565,19 @@ impl Window {
 
     fn voice(&self, page: &mut Page) {
         let state = &self.state;
+        page.blocks.push(Block::Section(s(k::SET_TALK, &[])));
+        page.blocks.push(switch(
+            SESSIONS,
+            k::SET_SESSIONS,
+            k::SET_SESSIONS_DETAIL,
+            !state.switches.one_command,
+        ));
+        page.blocks.push(switch(
+            ALOUD,
+            k::SET_ALOUD,
+            k::SET_ALOUD_DETAIL,
+            !state.switches.silent,
+        ));
         page.blocks.push(Block::Section(s(k::SET_CLOUD, &[])));
         page.blocks.push(Block::Text(s(k::SET_CLOUD_ABOUT, &[])));
         if state.keys.contains(&Provider::OpenAi) {
@@ -1259,6 +1276,33 @@ mod tests {
                 Act::Send(UiCommand::SetSounds(sounds))
             );
         }
+    }
+
+    #[test]
+    fn listening_on_and_speaking_are_on_until_turned_off() {
+        let mut w = window();
+        go(&mut w, Group::Voice);
+        let on = |w: &Window, id| {
+            let page = w.page();
+            let all = rows(&page).into_iter();
+            all.filter_map(|r| match r.end {
+                End::Switch { id: i, on } if i == id => Some(on),
+                _ => None,
+            })
+            .next()
+        };
+        assert_eq!((on(&w, SESSIONS), on(&w, ALOUD)), (Some(true), Some(true)));
+        w.state.switches.one_command = true;
+        w.state.switches.silent = true;
+        assert_eq!(
+            (on(&w, SESSIONS), on(&w, ALOUD)),
+            (Some(false), Some(false))
+        );
+        assert_eq!(
+            press(&mut w, SESSIONS),
+            Act::Send(UiCommand::ToggleSessions)
+        );
+        assert_eq!(press(&mut w, ALOUD), Act::Send(UiCommand::ToggleAloud));
     }
 
     #[test]

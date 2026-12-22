@@ -556,6 +556,8 @@ pub struct Setup {
     pub terminal: bool,
     /// What the user says to each question, in order; with none left they cancel it.
     pub says: Vec<&'static str>,
+    /// What the user adds to the goal in place of an answer to each other card, before `on_card` answers.
+    pub adds: Vec<&'static str>,
 }
 
 impl Setup {
@@ -575,6 +577,7 @@ impl Setup {
             program: "chat",
             terminal: false,
             says: Vec::new(),
+            adds: Vec::new(),
         }
     }
 
@@ -646,6 +649,7 @@ pub fn drive(
         to_coord,
         from_coord,
         waited: Default::default(),
+        added: Default::default(),
         preview: &preview,
     };
     let target = setup.target;
@@ -654,6 +658,7 @@ pub fn drive(
     let grant_stage = stage.clone();
     let mut on_card = setup.on_card;
     let mut says = setup.says.into_iter();
+    let mut adds = setup.adds.into_iter();
     let mut on_input_grant = setup.on_input_grant;
     let coord = std::thread::spawn(move || {
         let mut sched = Scheduler::new();
@@ -744,6 +749,11 @@ pub fn drive(
                         CardBody::Preview(lines) => format!("{lines:?}"),
                         _ => String::new(),
                     });
+                    if let Some(text) = adds.next() {
+                        let text = cay_skill_api::text::UserText(text.into());
+                        let _ = commands.send(WorkerCmd::Added(text));
+                        continue;
+                    }
                     let answer = on_card(&c, &coord_stage);
                     let _ = commands.send(WorkerCmd::Card {
                         shown: c.armed_at,
@@ -766,11 +776,17 @@ pub fn drive(
                 Ok(TaskEvent::Commands { commands, .. }) => {
                     ran.told.extend(commands.into_iter().map(|c| c.0));
                 }
+                Ok(TaskEvent::NotMine(_)) => ran.told.push("not mine".into()),
+                Ok(
+                    TaskEvent::Doing { .. }
+                    | TaskEvent::Undo { .. }
+                    | TaskEvent::Timed { .. }
+                    | TaskEvent::Withdrawn(_),
+                ) => {}
                 Ok(TaskEvent::Went { did, way, .. }) => {
                     ran.did = did.into_iter().map(|d| d.0).collect();
                     ran.way = way.map(|w| *w);
                 }
-                Ok(TaskEvent::Doing { .. } | TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();
                     sched

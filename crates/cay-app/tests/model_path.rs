@@ -296,7 +296,10 @@ fn app_at(
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
-        switches: Default::default(),
+        switches: cay_app::island::Switches {
+            one_command: true,
+            ..Default::default()
+        },
         data: Some(data.clone()),
         platform: Arc::new(platform),
         registry: Arc::new(registry),

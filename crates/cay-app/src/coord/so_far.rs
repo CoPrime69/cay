@@ -66,7 +66,8 @@ fn bare(word: &str) -> String {
 impl Coord {
     /// The audio so far, from a capture that goes on.
     pub(super) fn on_so_far(&mut self, utt: u64, samples: Vec<i16>) {
-        if self.capture.as_ref().is_none_or(|(p, _)| p.utt != utt) {
+        // Nothing begins early in a session, so there each part would be decoded for nothing.
+        if self.session.is_some() || self.capture.as_ref().is_none_or(|(p, _)| p.utt != utt) {
             return;
         }
         let so_far = self.so_far_of(utt);

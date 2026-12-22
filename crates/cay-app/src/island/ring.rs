@@ -8,8 +8,8 @@ use cay_platform::{ControlId, Key, Mods, View};
 use cay_skill_api::ids::CardId;
 
 use super::{
-    CARD_BASE, CARD_CONTROLS, CONTROL_MICS, CONTROL_TASKS, CONTROL_TROUBLE, Effect, Island,
-    OFFSET_PRIMARY, Open,
+    CARD_BASE, CARD_CONTROLS, CONTROL_LIVE, CONTROL_MICS, CONTROL_TASKS, CONTROL_TROUBLE, Effect,
+    Island, OFFSET_PRIMARY, Open,
 };
 
 /// Where the ring is. A control on a card is kept by its card, since the ids of controls move up when
@@ -54,6 +54,7 @@ impl Island {
     fn stops(&self, view: &View) -> Vec<ControlId> {
         let mut all = view.controls();
         all.extend(self.tasks_for(view).map(|_| CONTROL_TASKS));
+        all.extend(self.live_for(view).map(|_| CONTROL_LIVE));
         all.extend(self.trouble_for(view).map(|_| CONTROL_TROUBLE));
         all
     }

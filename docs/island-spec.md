@@ -119,9 +119,13 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
   there are words; then they share the row over the words.
 - **Top row of a card.** A few words say what the card is ("Check this before I send it"), with the
   companion at the right.
-- **Mic control.** The island in Typing, and in Listening during a session, carries the mic glyph at the
+- **Mic control.** The island in Typing carries the mic glyph at the
   left edge (`mic_glyph`) with a chevron beside it (`mic_chevron`). While listening it shows the
   glyph without the chevron.
+- **Live line.** While a voice session keeps the microphone open, a line in the error colour under whatever
+  shows says "Mic on · click to end", and a click or Enter on it ends the session. For 4 s (est.) after each
+  utterance it shows the words instead, or that they were not for Cay. With nothing else to show, the
+  Listening island stands over it.
 - **Card.** The island showing Question, Confirm, Progress, Done or Error. A long message scrolls in
   the card and never grows it past `island_height_max`.
 - **App icons.** Cards always show the app's icon. Cay reads it from the installed app at run time, keeps
@@ -401,7 +405,7 @@ the line `sounds = "all"`, `"safety"` or `"none"` in `settings.toml`.
 | Cue | When | Sound |
 | --- | --- | --- |
 | Listen | Hotkey down, session start | A short rising two-note, 120 ms (est.), soft |
-| Heard | End of speech | A single soft tick, 60 ms (est.) |
+| Heard | End of speech, except in a voice session | A single soft tick, 60 ms (est.) |
 | Done | A task's last step verified, unless the microphone is open, which would hear it | A short falling two-note, 150 ms (est.) |
 | Needs you | A card is waiting or a question appeared while the island was not in front | A soft double tick, 180 ms (est.), repeated once after 10 s (est.) if unanswered, never more |
 | Stop | The emergency stop fired | A low single tone, 200 ms (est.), slightly louder |
@@ -659,7 +663,10 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `error_not_found` | I can't find {name} on this account. |
 | `error_timeout` | That took too long, so I stopped. Nothing was changed. |
 | `status_listening` | Listening |
-| `status_session` | Listening · session |
+| `status_session` | Listening |
+| `live` | Mic on · click to end |
+| `live_heard` | “{said}” |
+| `live_ignored` | Not for me: “{said}” |
 | `status_working` | Working on it |
 | `status_question` | Quick question |
 | `status_send` | Check this before I send it |
@@ -762,7 +769,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `task_running` | 1 task running |
 | `tasks_running` | {n} tasks running |
 | `send_glyph` | Send |
-| `card_needs` | This card needs "{reply}". |
+| `card_needs` | To go ahead, say or type "{reply}". |
+| `card_needs_aloud` | I need the words on its button. |
 | `no_card` | no card {n} |
 | `hotkey_busy` | {chord} is taken by another app, so that hotkey is off. Open me from the tray. |
 | `keep_display_title` | Keep this display? |
@@ -882,6 +890,11 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `set_planner_key_none` | Not saved. Only needed if {company} plans. |
 | `set_planner_key_paste` | Paste your {company} API key. It stays in Windows Credential Manager on this PC. |
 | `set_language` | Language |
+| `set_talk` | Talking to Cay |
+| `set_sessions` | Keep listening after a command |
+| `set_sessions_detail` | The shortcut starts it and ends it, like a call. It also ends after 5 quiet minutes and when a game starts. Default: on |
+| `set_aloud` | Say results aloud |
+| `set_aloud_detail` | One short line each, with Windows' own voice, only while Cay keeps listening. Default: on |
 | `set_english` | I speak only English to Cay |
 | `set_english_detail` | Fewer mistakes if you never mix in Hindi. Default: off |
 | `set_sounds` | Sounds |

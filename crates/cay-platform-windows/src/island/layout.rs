@@ -499,6 +499,9 @@ pub fn layout(scene: &Scene, hover: bool, hot: Option<ControlId>, m: &mut dyn Me
     if let Some(tasks) = &scene.tasks {
         l = with_line(l, tasks, Ink::Accent, m);
     }
+    if let Some(live) = &scene.live {
+        l = with_line(l, live, Ink::Bad, m);
+    }
     match &scene.trouble {
         Some(t) => {
             let on = |id: Option<ControlId>| id == Some(t.line.id);
@@ -691,7 +694,8 @@ fn view(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
 fn listening(scene: &Scene, session: bool, transcript: &str, m: &mut dyn Measure) -> Layout {
     let base = Layout {
         mood: Mood::Listen,
-        breathes: true,
+        // A session can last long, so only a voice moves it.
+        breathes: !session,
         waves: true,
         ..Layout::default()
     };
@@ -1023,6 +1027,7 @@ mod tests {
             hint: "step 1 of 2".into(),
             focus: None,
             tasks: None,
+            live: None,
             trouble: None,
             view,
         };
@@ -1051,6 +1056,29 @@ mod tests {
             assert!(l.height <= HEIGHT_MAX);
             let (x, y) = (tasks.at.x + 1.0, tasks.at.y + 1.0);
             assert_eq!(l.hit(x, y, 0.0), Some(ControlId(0x2_0001)));
+        }
+    }
+
+    #[test]
+    fn a_session_says_the_microphone_is_on_under_whatever_shows() {
+        let listening = View::Listening {
+            session: true,
+            transcript: String::new(),
+        };
+        let think = View::Thinking {
+            transcript: "open notepad".into(),
+        };
+        for view in [listening, think, cards(vec![send_card("hi")])] {
+            let scene = Scene {
+                live: Some(button(0x2_0002, "Mic on", false)),
+                view,
+                ..Scene::default()
+            };
+            let l = layout(&scene, false, None, &mut Fixed);
+            let line = l.footer.last().unwrap();
+            assert!(line.at.y + line.at.h <= l.height && l.height <= HEIGHT_MAX);
+            let (x, y) = (line.at.x + 1.0, line.at.y + 1.0);
+            assert_eq!(l.hit(x, y, 0.0), Some(ControlId(0x2_0002)));
         }
     }
 

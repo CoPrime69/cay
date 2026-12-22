@@ -1,7 +1,7 @@
 //! The step loop, on the task's worker thread: check, preview, gate, locks, run, verify. It talks to
 //! the coordinator only through channels, so it reaches the scheduler through its commands.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -107,6 +107,10 @@ pub enum TaskEvent {
     },
     /// What a goal has to say at its end, such as the answer it was asked for.
     Told { task: TaskId, line: UserText },
+    /// Its card no longer waits for an answer: take it away.
+    Withdrawn(TaskId),
+    /// What was heard on an open microphone was not meant for Cay; the task ends with nothing done.
+    NotMine(TaskId),
     /// The steps a goal took, and, when it was met, how to go that way again.
     Went {
         task: TaskId,
@@ -138,6 +142,8 @@ pub enum WorkerCmd {
         shown: Instant,
         text: UserText,
     },
+    /// What the user said about this goal while it runs. A card of it that shows goes away unanswered.
+    Added(UserText),
     /// The scheduler took these locks back; the worker asks again before it acts.
     Revoked(Vec<Lock>),
     Cancel,
@@ -172,6 +178,8 @@ pub struct Executor<'a> {
     pub from_coord: Receiver<WorkerCmd>,
     /// Time spent waiting on locks and cards so far, which a screen task's clock leaves out.
     pub waited: Cell<Duration>,
+    /// What the user said about the goal that its planner hasn't been told yet.
+    pub added: RefCell<Vec<UserText>>,
     /// While true, no skill runs: each step only says what it would do, opening an app included. Read
     /// again just before each action, so turning it on also stops a task already going.
     pub preview: &'a AtomicBool,
@@ -183,6 +191,8 @@ pub(super) enum Stop {
     Quiet,
     /// The sentence to show, and [`TaskEvent::Failed`]'s code.
     Failed(UserText, String),
+    /// The user said something about the goal while its card showed, so the step did not run.
+    Changed,
 }
 
 fn failed(why: UserText, code: &str) -> Stop {
@@ -525,7 +535,23 @@ impl Executor<'_> {
                     }
                     self.send(TaskEvent::Card(card));
                     shown_before = true;
-                    if self.wait_card(shown)? == CardAnswer::Declined {
+                    // What was said before it showed is not in it.
+                    let answer = if self.added.borrow().is_empty() {
+                        self.wait_card(shown)
+                    } else {
+                        Err(Stop::Changed)
+                    };
+                    if matches!(answer, Err(Stop::Changed)) {
+                        // The wait is over, and nothing is held or done.
+                        self.send(TaskEvent::Withdrawn(run.id));
+                        self.send(TaskEvent::Sched(SchedCmd::CardConfirmed {
+                            task: run.id,
+                            locks: Vec::new(),
+                        }));
+                        self.wait_granted()?;
+                        return Err(Stop::Changed);
+                    }
+                    if answer? == CardAnswer::Declined {
                         self.send(TaskEvent::Sched(SchedCmd::CardDeclined { task: run.id }));
                         return Err(Stop::Quiet);
                     }
@@ -650,12 +676,13 @@ impl Executor<'_> {
 
     /// Whether a lock was taken back since the last grant. Called just before `run`, so a stop that
     /// came after the grant also ends here.
-    fn taken_back(&self) -> Result<bool, Stop> {
+    pub(super) fn taken_back(&self) -> Result<bool, Stop> {
         let mut taken = false;
         while let Ok(cmd) = self.from_coord.try_recv() {
             match cmd {
                 WorkerCmd::Cancel => return Err(Stop::Quiet),
                 WorkerCmd::Revoked(_) => taken = true,
+                WorkerCmd::Added(text) => self.added.borrow_mut().push(text),
                 WorkerCmd::Granted { .. } | WorkerCmd::Card { .. } | WorkerCmd::Said { .. } => {}
             }
         }
@@ -712,6 +739,7 @@ impl Executor<'_> {
         let got = loop {
             match self.from_coord.recv() {
                 Ok(WorkerCmd::Granted { locks, .. }) => break Ok(locks),
+                Ok(WorkerCmd::Added(text)) => self.added.borrow_mut().push(text),
                 Ok(WorkerCmd::Card { .. } | WorkerCmd::Said { .. } | WorkerCmd::Revoked(_)) => {}
                 Ok(WorkerCmd::Cancel) | Err(_) => break Err(Stop::Quiet),
             }
@@ -727,6 +755,10 @@ impl Executor<'_> {
         let got = loop {
             match self.from_coord.recv() {
                 Ok(WorkerCmd::Card { shown, answer }) if shown == now_shown => break Ok(answer),
+                Ok(WorkerCmd::Added(text)) => {
+                    self.added.borrow_mut().push(text);
+                    break Err(Stop::Changed);
+                }
                 Ok(WorkerCmd::Card { .. })
                 | Ok(WorkerCmd::Said { .. })
                 | Ok(WorkerCmd::Granted { .. })
@@ -773,6 +805,7 @@ impl Executor<'_> {
             match self.from_coord.recv() {
                 Ok(WorkerCmd::Said { shown, text }) if shown == now_shown => break Some(text),
                 Ok(WorkerCmd::Card { shown, .. }) if shown == now_shown => break None,
+                Ok(WorkerCmd::Added(text)) => self.added.borrow_mut().push(text),
                 Ok(WorkerCmd::Cancel) | Err(_) => return Err(Stop::Quiet),
                 Ok(_) => {}
             }

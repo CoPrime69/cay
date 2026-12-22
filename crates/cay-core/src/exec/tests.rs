@@ -838,6 +838,15 @@ fn send_it_confirms_a_send_in_either_mode() {
 }
 
 #[test]
+fn a_bare_send_is_too_little_to_send_in_a_session() {
+    let now = Instant::now();
+    let c = [send_card(now, 1, None)];
+    assert_eq!(on_reply(ptt(H::BareSend), &c, now), E::Confirm(CardId(1)));
+    let heard = on_reply(session(H::BareSend), &c, now);
+    assert_eq!(heard, E::NeedsReply(CardId(1)));
+}
+
+#[test]
 fn nothing_but_send_it_confirms_a_send_by_voice() {
     let now = Instant::now();
     let c = [send_card(now, 1, Some(1))];
@@ -1201,7 +1210,9 @@ fn no_entry_of_the_reply_vocabulary_but_a_send_confirms_a_send() {
                     now,
                 );
                 if e == E::Confirm(c.id) {
-                    assert!(matches!(reply, H::Send(_)), "{phrase:?} confirmed a send");
+                    let full = matches!(reply, H::Send(_));
+                    let bare = reply == H::BareSend && !in_session;
+                    assert!(full || bare, "{phrase:?} confirmed a send");
                 }
             }
         }

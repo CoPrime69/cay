@@ -853,8 +853,9 @@ with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulk
 
 `cay-core::input` holds the hotkey state machine, the one place that decides what a press means.
 It is pure: the caller passes every input with the monotonic time and acts on the outputs, so it
-runs and is tested without the OS. Nothing is held: one press starts listening and the capture ends
-by itself. Voice sessions aren't built, so no hotkey gesture starts one.
+runs and is tested without the OS. Nothing is held. A press starts a voice session, which stays open
+until the next press or its own end ([below](#voice-session)). With "Keep listening after a command" off in
+Settings, or over a game, a press hears one command and the capture ends by itself, as the table says.
 
 | What you do | What happens |
 | --- | --- |
@@ -877,6 +878,37 @@ starts a new utterance and both are routed in press order. The caller sends one 
 finalised utterance, even an empty or failed one, since later utterances wait for it; a final for an
 utterance the machine no longer awaits, such as one finalised before an emergency stop or a dropped
 capture, routes nothing. In Typing, Enter routes the typed text and Esc or a focus loss closes the box.
+In a session the end of speech gives `Next` in place of `Finalise`: the words go on their way, and the open
+capture goes on with the next id.
+
+### Voice session
+
+The microphone stays open while Cay works, like a call. `coord/session.rs` decides what each utterance is.
+
+- **What leaves the PC.** The capture finds the start of speech as well as its end, so silence is never
+  decoded, sent or kept. Speech is, whoever's it is, until the words show that it was for nobody. Nothing
+  starts early from half a sentence, and voice donation keeps nothing from a session.
+- **The room.** The noise floor is the quietest 20 ms of the last 4 s, so a fan that comes on stops counting as
+  speech. What the PC itself plays comes back through the microphone: while the output meter shows sound, a
+  frame is speech only if it is 1.5 times louder than that sound has lately come back (est.). With headphones
+  it hardly comes back, so nothing changes.
+- **Whose words.** What the rules know runs at once. For the rest a planner decides. A new goal is planned with
+  a note that it may be overheard, and `ignore` ends it with nothing done. While a goal runs, a one-word
+  question (`meant_for`) says whether the words are about it, are a new command or are nobody's; no answer
+  means nobody's. The island shows what was ignored for 4 s.
+- **More about a running goal.** The words join the goal as the user's own (`WorkerCmd::Added`). The planner reads
+  them before its next step, and a card on show goes away unanswered, since it was drawn up without them.
+- **Stop.** "Stop", "ruko" and the like end the work at the first pause and leave the microphone open. The stop
+  hotkey ends both.
+- **Answers.** An option's name, its place ("the second one", "dusra wala") or its number picks it. A planner's
+  question takes any words said within 20 s (est.); later ones are first asked about as above. "Send it" sends
+  and a card's own verb confirms it. A bare "yes", "send" or number that picks nothing does neither, as anyone
+  nearby may say one.
+- **Cay's voice.** Results and new cards are said in one sentence with Windows' own voice, which works offline
+  (`Audio::speak`), and it stops when the user speaks. Words that began while it spoke, and are mostly its own,
+  are dropped.
+- **End.** A press, a click on "Mic on", "that's all" or "stop listening", 5 minutes (est.) with nothing asked of
+  Cay, a game in front, or a microphone that can't be opened again.
 
 - **End of speech.** The capture thread in `cay-app` (`coord/capture.rs`) judges each 20 ms frame's RMS.
   The median of the first 12 frames, about 240 ms, is the room's noise, lowered if the room later gets

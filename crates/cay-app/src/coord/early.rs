@@ -56,7 +56,10 @@ impl Coord {
                     self.drop_early();
                 }
             }
+            FromMic::Started { utt, at } => self.on_started(utt, at),
+            FromMic::Lost { utt } => self.on_mic_lost(utt, now),
             FromMic::Done(c) => {
+                self.spoke_up();
                 if let Some(c) = self.on_read(c) {
                     self.on_captured(c, now);
                 }
@@ -92,6 +95,13 @@ impl Coord {
         };
         early.text = Some(result);
         let utt = early.utt;
+        // An open microphone hears more than commands, so nothing begins before the words are all in.
+        if self.session.is_some() {
+            if let Some(text) = text {
+                self.hear_stop(utt, &text, now);
+            }
+            return;
+        }
         if let Some(text) = &text {
             self.tell_so_far(utt, text, true, now);
         }
@@ -149,7 +159,13 @@ impl Coord {
             id, asked, result, ..
         } = ahead;
         let asked = result.is_none().then_some(asked);
-        self.routing.insert(id, Pending { target, by, asked });
+        let pending = Pending {
+            target,
+            by,
+            asked,
+            overheard: false,
+        };
+        self.routing.insert(id, pending);
         if let Some(result) = result {
             self.on_models(FromModels::Routed { id, result }, now);
         }

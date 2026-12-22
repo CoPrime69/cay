@@ -238,7 +238,7 @@ fn said(reply: Heard, in_session: bool, pending: &[&Card]) -> ReplyEffect {
     let number = match reply {
         Heard::Send(n) | Heard::Yes(n) | Heard::Verb(_, n) => n,
         Heard::Number(n) => Some(n),
-        Heard::No | Heard::CancelAll | Heard::EndSession => None,
+        Heard::BareSend | Heard::No | Heard::CancelAll | Heard::EndSession => None,
     };
     if let Some(n) = number {
         if let Heard::Number(_) = reply {
@@ -269,11 +269,13 @@ fn said(reply: Heard, in_session: bool, pending: &[&Card]) -> ReplyEffect {
 }
 
 /// "Yes" never confirms a send, and neither does a bare number: only "send it" does. In a session a
-/// bare "yes" or number confirms nothing either; the card's verb does.
+/// bare "yes", "send" or number confirms nothing either, as anyone nearby may say one: "send it" and the
+/// card's own verb do.
 fn accepts(c: &Card, reply: Heard, in_session: bool) -> bool {
     match (&c.accepts, reply) {
         (_, Heard::No) => true,
         (Reply::SendIt, Heard::Send(_)) => true,
+        (Reply::SendIt, Heard::BareSend) => !in_session,
         (Reply::Yes { .. }, Heard::Yes(_) | Heard::Number(_)) => !in_session,
         (Reply::Words(_), Heard::Yes(_)) => !in_session,
         (Reply::Yes { verb, .. }, Heard::Verb(v, _)) => *verb == verb_phrase(v),

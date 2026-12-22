@@ -128,7 +128,7 @@ fn hides(effects: &[Effect]) -> bool {
 
 fn shown(effects: &[Effect]) -> Option<&Scene> {
     effects.iter().rev().find_map(|e| match e {
-        Effect::Show(_, s) => Some(s),
+        Effect::Show(_, s) => Some(&**s),
         _ => None,
     })
 }
@@ -224,7 +224,7 @@ fn a_frame_of_something_else_says_nothing_about_a_card_behind_it() {
     let now = t.now;
     t.ev(UiEvent::Card(send(1, now)));
     t.tick(ARM);
-    let out = t.ev(UiEvent::Listening { session: true });
+    let out = t.ev(UiEvent::Listening { session: false });
     t.input(IslandInput::Viewed {
         version: shown(&out).unwrap().version,
         at_end: true,
@@ -252,7 +252,7 @@ fn a_card_behind_the_listening_island_arms_again_when_it_comes_back() {
     let now = t.now;
     t.ev(UiEvent::Card(delete(1, now)));
     t.tick(ARM);
-    t.ev(UiEvent::Listening { session: true });
+    t.ev(UiEvent::Listening { session: false });
     t.tick(ARM);
     t.ev(UiEvent::ListeningEnded);
     assert!(commands(&t.input(IslandInput::Control(ControlId(16)))).is_empty());
@@ -447,6 +447,46 @@ fn a_session_closes_the_text_box_and_gives_focus_back() {
     let out = t.ev(UiEvent::Listening { session: true });
     assert!(matches!(t.view(), View::Listening { session: true, .. }));
     assert!(matches!(commands(&out)[..], [UiCommand::ReleaseFocus]));
+}
+
+#[test]
+fn a_session_says_the_microphone_is_on_over_whatever_shows_and_a_click_ends_it() {
+    let mut t = T::new();
+    let now = t.now;
+    let live = |t: &T| t.i.scene().live.map(|c| c.label);
+    t.ev(UiEvent::Listening { session: true });
+    let on = live(&t).expect("the line");
+    t.ev(UiEvent::Card(send(1, now)));
+    assert!(matches!(t.view(), View::Cards { .. }));
+    assert_eq!(live(&t).as_ref(), Some(&on));
+    let out = t.input(IslandInput::Control(CONTROL_LIVE));
+    assert!(matches!(commands(&out)[..], [UiCommand::EndSession]));
+    t.ev(UiEvent::ListeningEnded);
+    assert_eq!(live(&t), None);
+    assert!(matches!(t.view(), View::Cards { .. }));
+}
+
+#[test]
+fn a_session_shows_what_it_heard_for_a_moment() {
+    let mut t = T::new();
+    t.ev(UiEvent::Listening { session: true });
+    let live = |t: &T| t.i.scene().live.unwrap().label;
+    let on = live(&t);
+    let said = "a very long sentence that somebody in a video is saying to somebody else";
+    for ignored in [false, true] {
+        t.ev(UiEvent::Heard {
+            said: said.into(),
+            ignored,
+        });
+        let line = live(&t);
+        assert!(line.contains("a very long") && line.contains('…'), "{line}");
+        assert_eq!(line.starts_with("Not for me"), ignored);
+        assert!(t.i.next_wake().is_some());
+        t.tick(HEARD_SHOWS);
+        t.fired();
+        assert_eq!(live(&t), on);
+    }
+    assert!(matches!(t.view(), View::Listening { session: true, .. }));
 }
 
 // Typing.

@@ -45,7 +45,11 @@ const fn said(utt: u64) -> Utterance {
 }
 
 fn start(utt: u64) -> Output {
-    Output::StartCapture { warm: true, utt }
+    Output::StartCapture {
+        warm: true,
+        utt,
+        session: false,
+    }
 }
 
 // ---- One press ----
@@ -261,7 +265,8 @@ fn in_front_of_a_game_a_press_starts_no_warming_and_esc_opens_nothing() {
         r.at(10, Input::HotkeyDown),
         vec![Output::StartCapture {
             warm: false,
-            utt: 1
+            utt: 1,
+            session: false,
         }]
     );
     assert_eq!(r.at(100, Input::Esc), vec![Output::StopCapture]);
@@ -348,6 +353,98 @@ fn inputs_outside_their_state_are_ignored() {
     }
 }
 
+// ---- Voice sessions ----
+
+/// A rig with a session under way, begun at 0.
+fn session() -> Rig {
+    let mut r = Rig::new();
+    r.at(0, Input::Sessions(true));
+    let out = r.press(0);
+    assert_eq!(
+        out,
+        vec![Output::StartCapture {
+            warm: true,
+            utt: 1,
+            session: true,
+        }]
+    );
+    r
+}
+
+#[test]
+fn a_session_goes_on_listening_after_each_command() {
+    let mut r = session();
+    assert!(r.m.in_session());
+    let next = |utt| vec![Output::Next(said(utt))];
+    assert_eq!(r.at(3_000, Input::EndOfSpeech), next(1));
+    assert_eq!(r.at(6_000, Input::EndOfSpeech), next(2));
+    assert_eq!(r.phase(), Phase::Listening);
+    let routed = r.at(6_500, Input::FinalTranscript(1));
+    assert_eq!(routed, vec![Output::Route(said(1))]);
+    assert!(r.m.in_session());
+}
+
+#[test]
+fn a_press_ends_a_session_and_sends_what_was_being_said() {
+    let mut r = session();
+    r.at(3_000, Input::EndOfSpeech);
+    assert_eq!(r.press(5_000), vec![Output::Finalise(said(2))]);
+    assert!(!r.m.in_session());
+    r.at(5_100, Input::FinalTranscript(1));
+    r.at(5_200, Input::FinalTranscript(2));
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_session_ends_when_told_and_what_was_said_before_still_routes() {
+    let mut r = session();
+    r.at(3_000, Input::EndOfSpeech);
+    assert_eq!(r.at(3_100, Input::EndSession), vec![Output::StopCapture]);
+    assert_eq!(r.phase(), Phase::Finalising);
+    let routed = r.at(3_200, Input::FinalTranscript(1));
+    assert_eq!(routed, vec![Output::Route(said(1))]);
+    assert_eq!(r.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_game_ends_a_session_and_a_press_over_it_starts_none() {
+    let mut r = session();
+    assert_eq!(
+        r.at(1_000, Input::GameFront(true)),
+        vec![Output::StopCapture]
+    );
+    let out = r.press(2_000);
+    assert_eq!(
+        out,
+        vec![Output::StartCapture {
+            warm: false,
+            utt: 2,
+            session: false,
+        }]
+    );
+    assert!(!r.m.in_session());
+}
+
+#[test]
+fn what_is_said_after_a_question_shows_is_the_answer_to_it() {
+    let mut r = session();
+    r.at(3_000, Input::EndOfSpeech);
+    r.at(3_500, Input::QuestionOpen(true));
+    let answer = Utterance {
+        utt: 2,
+        clarification: true,
+    };
+    assert_eq!(r.at(6_000, Input::EndOfSpeech), vec![Output::Next(answer)]);
+}
+
+#[test]
+fn without_a_session_ending_one_means_nothing() {
+    let mut r = Rig::new();
+    r.press(0);
+    assert_eq!(r.at(100, Input::EndSession), vec![]);
+    assert_eq!(r.phase(), Phase::Listening);
+}
+
 // ---- Properties over generated key sequences ----
 
 /// A small deterministic generator (xorshift64*), so a failure replays from its seed.
@@ -366,7 +463,7 @@ impl Gen {
     }
 }
 
-const INPUTS: [Input; 16] = [
+const INPUTS: [Input; 19] = [
     Input::HotkeyDown,
     Input::HotkeyUp,
     Input::HotkeyDown,
@@ -384,6 +481,9 @@ const INPUTS: [Input; 16] = [
     Input::QuestionOpen(false),
     Input::GameFront(true),
     Input::GameFront(false),
+    Input::Sessions(true),
+    Input::Sessions(false),
+    Input::EndSession,
 ];
 
 /// Clock steps around the guard.
@@ -416,6 +516,12 @@ impl Ledger {
                 assert!(self.capturing, "finalise without capture: {ctx}");
                 assert_eq!(u.utt, self.utt, "finalised another capture: {ctx}");
                 self.capturing = false;
+                self.finalised.push_back((u, false));
+            }
+            Output::Next(u) => {
+                assert!(self.capturing, "next without capture: {ctx}");
+                assert_eq!(u.utt, self.utt, "ended another utterance: {ctx}");
+                self.utt += 1;
                 self.finalised.push_back((u, false));
             }
             Output::Route(u) => {
@@ -540,7 +646,12 @@ fn stop_after_any_sequence_reaches_idle() {
 fn any_sequence_settles_once_the_capture_ends_and_finals_arrive() {
     for seed in 4_000..5_000 {
         let (mut r, mut now, mut ledger) = run(seed, 40);
-        for input in [Input::HotkeyUp, Input::EndOfSpeech, Input::Esc] {
+        for input in [
+            Input::HotkeyUp,
+            Input::EndOfSpeech,
+            Input::EndSession,
+            Input::Esc,
+        ] {
             now += ms(30_000);
             for o in r.m.step(now, input) {
                 ledger.check(o, &format!("settle seed {seed}"));

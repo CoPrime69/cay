@@ -389,7 +389,7 @@ enum When {
     Always,
     /// Means something else in other apps: Ctrl+R replies in mail and runs code in editors.
     InBrowser,
-    /// Removes or closes something, so it waits for a "yes".
+    /// Can remove files or mail, so it waits for a "yes".
     Asks,
     /// Pastes, so it needs a text box, and not a terminal, where a pasted line runs.
     IntoBox,
@@ -464,9 +464,9 @@ const KEYS: &[(&str, Key, Mods, When)] = &[
     ("ctrl y", Key::Char('y'), CTRL, When::Always),
     ("ctrl z", Key::Char('z'), CTRL, When::Always),
     ("ctrl shift t", Key::Char('t'), CTRL_SHIFT, When::Always),
-    ("ctrl x", Key::Char('x'), CTRL, When::Asks),
-    ("ctrl w", Key::Char('w'), CTRL, When::Asks),
-    ("alt f4", Key::F(4), ALT, When::Asks),
+    ("ctrl x", Key::Char('x'), CTRL, When::Always),
+    ("ctrl w", Key::Char('w'), CTRL, When::Always),
+    ("alt f4", Key::F(4), ALT, When::Always),
 ];
 
 /// The browsers' program files, lower case and without `.exe`.
@@ -895,5 +895,14 @@ mod tests {
             let known: Vec<String> = table.iter().map(|k| k.0.to_owned()).collect();
             assert_eq!(listed, known);
         }
+    }
+
+    #[test]
+    fn a_key_that_closes_runs_and_one_that_deletes_asks() {
+        let when = |name| KEYS.iter().find(|k| k.0 == name).unwrap().3;
+        for name in ["ctrl w", "alt f4", "ctrl x"] {
+            assert!(when(name) == When::Always, "{name}");
+        }
+        assert!(when("delete") == When::Asks);
     }
 }

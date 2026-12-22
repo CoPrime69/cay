@@ -105,6 +105,15 @@ const BEGUN: &str = "Part of the goal is done already. Give only what is still n
 /// Said with the goal while the user is still speaking.
 const SPEAKING: &str = "The user is still speaking, and these are only the first words. Reply with one open line, and no other kind: the one app or website that any way of ending them needs open first, or here if that isn't certain yet.";
 
+/// Said with a goal that came over an open microphone.
+const OVERHEARD: &str = "The user keeps a microphone open to talk to this PC, so these words may be someone else's: people talking to each other, a call, a video or a song. If they ask nothing of a PC, reply with the one word ignore. A request that is short, misheard or in another language is still a request.";
+
+const MEANT: &str = "The user keeps a microphone open to talk to Cay, which operates their Windows PC, while Cay works on a goal. You get the goal, what Cay is doing now, and what the microphone just heard. It may be misheard, and it may be someone else: people talking to each other, a call, a video or a song.
+Reply with one word only:
+same     it is about this goal: it adds to it, corrects it, or tells Cay how to go on
+new      it asks the PC for something apart from this goal
+ignore   it asks nothing of the PC";
+
 const STEPS: &str = r#"You operate a Windows PC for the user, one step at a time. You get the goal, the steps done so far, and what the window in front shows now: a numbered list of things to use, then its text.
 Reply with the next command line, no other words:
 click 12                click thing 12
@@ -121,6 +130,8 @@ ask "question?" "choice" "choice"   only the user can do it, or a wrong guess wo
 done "summary"          the goal is met, and the window or the steps show it; if it asked for information, the summary holds the answer, from the window; one short sentence
 Add the lines after it too, up to 4, when they are certain already: more boxes and buttons of this same list, fullscreen on for the video a click opens, and done when this is the last step the goal needs. The window is checked before done counts, so do not wait to see it. Leave out what depends on something you have not read yet, such as an answer. A line is dropped if its thing is not there any more.
 Rules:
+- Never ask for permission. Cay itself asks the user before anything is sent or deleted.
+- When a step says "The user just said", the goal has those words at its end. They win over what came before: change course, and undo only what they make wrong.
 - Decide small things yourself. When the goal leaves a choice open, such as "a video" or "some music", take the first sensible one; never ask which.
 - The goal may have been misheard or misspelt. When the window shows a close match, such as "Aakash Gupta" for "aakash roopta", take it and name it in the summary. Ask only when two are equally likely.
 - If things you expect are missing, the window may still be loading: wait.
@@ -165,6 +176,42 @@ pub fn first_place(
             Some((what, account))
         }
         _ => None,
+    }
+}
+
+/// Who words heard on an open microphone are for, while a goal is under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meant {
+    /// The goal under way.
+    Same,
+    /// Cay, as a command of its own.
+    New,
+    /// Nobody here.
+    Ignore,
+}
+
+/// Asks who `words` are for. A model that gives no answer leaves the goal as it is.
+pub fn meant_for(
+    mind: &dyn Mind,
+    goal: &Transcript,
+    doing: &str,
+    words: &str,
+    cancel: &CancelToken,
+) -> Meant {
+    let p = Planner::new(mind, mind, goal, cancel.clone());
+    let user = format!(
+        "Goal: {}\nCay is doing: {}\nHeard: {}",
+        masked(&p.said()),
+        masked(doing),
+        masked(words)
+    );
+    // Once a second word begins, the first is whole.
+    let enough = |reply: &str| self::words(reply).len() > 1;
+    let reply = p.ask(mind, MEANT, &user, false, enough).unwrap_or_default();
+    match self::words(&reply).first().map(String::as_str) {
+        Some("same") => Meant::Same,
+        Some("new") => Meant::New,
+        _ => Meant::Ignore,
     }
 }
 
@@ -299,6 +346,8 @@ pub struct Planner<'a> {
     feedback: Option<String>,
     /// A "done" was doubted once; the next one stands.
     doubted: bool,
+    /// The goal came over an open microphone, so it may be nobody's.
+    overheard: bool,
     /// It plans a goal, so what waits for its questions can go when it does.
     begun: bool,
     /// What the user asked just before.
@@ -340,6 +389,7 @@ impl<'a> Planner<'a> {
             names: Vec::new(),
             commands: Vec::new(),
             begun: false,
+            overheard: false,
             next: None,
             account: None,
             typed: None,
@@ -393,6 +443,13 @@ impl<'a> Planner<'a> {
     #[must_use]
     pub fn knowing(mut self, names: &[(String, String)]) -> Planner<'a> {
         self.names = names.to_vec();
+        self
+    }
+
+    /// Tells it that the goal came over an open microphone, and lets it answer [`Choice::NotMine`].
+    #[must_use]
+    pub fn overheard(mut self, on: bool) -> Planner<'a> {
+        self.overheard = on;
         self
     }
 
@@ -796,7 +853,7 @@ impl<'a> Planner<'a> {
                 }
                 Choice::Act(Action::FullScreen(*on))
             }
-            Line::Wait | Line::Here => Choice::Act(Action::Wait),
+            Line::Wait | Line::Here | Line::Ignore => Choice::Act(Action::Wait),
             place @ (Line::Open { .. } | Line::Search(_)) => {
                 let named = match place {
                     Line::Open { what, account } => {
@@ -1189,6 +1246,10 @@ impl<'a> Planner<'a> {
         let mut goal = format!("Goal: {}\n{}", masked(&self.said()), self.told(false));
         if !self.before.is_empty() {
             goal.push_str(BEGUN);
+            goal.push('\n');
+        }
+        if self.overheard {
+            goal.push_str(OVERHEARD);
         }
         let examples = if handing { &self.commands[..] } else { &[] };
         let system = opening_system(examples);
@@ -1198,6 +1259,9 @@ impl<'a> Planner<'a> {
             Err(why) => return Some(Choice::Ask(why)),
         };
         let answer = lines(&reply);
+        if self.overheard && matches!(answer.first(), Some(Line::Ignore)) {
+            return Some(Choice::NotMine);
+        }
         // Only the first place may have something looked up in it: the rest are gone to later.
         let mut rest = &answer[..];
         // A browser and then a site is one place.
@@ -1302,7 +1366,17 @@ impl StepChooser for Planner<'_> {
         self.goal.add(answer);
         self.kept_way.also.push(answer.0.clone());
         self.next = None;
+        self.typed = None;
+        // The goal is another now, so what made it done before says nothing.
+        self.doubted = false;
         self.drop_ahead();
+    }
+
+    fn added(&mut self, text: &UserText) {
+        self.answered(text);
+        // A change of mind belongs to this once, and so do the steps taken before it.
+        self.kept_way.also.pop();
+        self.kept_way.doubted = true;
     }
 
     fn missed(&mut self) {

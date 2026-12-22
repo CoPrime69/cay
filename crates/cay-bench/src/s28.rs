@@ -626,6 +626,7 @@ pub(crate) fn run_with(
         to_coord,
         from_coord,
         waited: Default::default(),
+        added: Default::default(),
         preview: &preview,
     };
     let run = TaskRun {
@@ -739,6 +740,8 @@ fn coordinate(
                 TaskEvent::Undo { .. }
                 | TaskEvent::Would { .. }
                 | TaskEvent::Timed { .. }
+                | TaskEvent::NotMine(_)
+                | TaskEvent::Withdrawn(_)
                 | TaskEvent::Went { .. },
             ) => {}
             Err(RecvTimeoutError::Timeout) => {

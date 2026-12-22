@@ -23,6 +23,9 @@ pub struct Scene {
     pub focus: Option<ControlId>,
     /// How many tasks run, under a card or the text box. A click on it lists them.
     pub tasks: Option<Control>,
+    /// The microphone stays open in a voice session: the words under whatever shows, with a red dot. A
+    /// click on them ends the session.
+    pub live: Option<Control>,
     /// What is off normal, under whatever shows.
     pub trouble: Option<Box<Trouble>>,
     pub view: View,

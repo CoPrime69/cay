@@ -73,7 +73,10 @@ impl Coord {
             });
             if corrects(text) {
                 let about = last.about.clone();
-                self.way_failed(&about);
+                // Someone else may have said it. The way is replaced once this goal is met.
+                if !known.overheard {
+                    self.way_failed(&about);
+                }
                 known.fixes = Some(about);
             }
         }

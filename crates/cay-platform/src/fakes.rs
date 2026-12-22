@@ -511,6 +511,8 @@ pub struct AudioState {
     pub volume: u8,
     /// Every file given to `play_wav`.
     pub played: Vec<Vec<u8>>,
+    /// How loud the output is.
+    pub output_level: f32,
     open_mics: usize,
 }
 
@@ -523,6 +525,7 @@ impl Default for AudioState {
             changes: Channel::default(),
             volume: 50,
             played: Vec::new(),
+            output_level: 0.0,
             open_mics: 0,
         }
     }
@@ -625,6 +628,19 @@ impl Audio for FakeAudio {
         self.log.act("play_wav", format!("{} bytes", wav.len()))?;
         self.state().played.push(wav.to_vec());
         Ok(())
+    }
+
+    fn output_level(&self) -> Option<Box<dyn Fn() -> f32>> {
+        let state = Arc::clone(&self.state);
+        Some(Box::new(move || lock(&state).output_level))
+    }
+
+    fn speak(&self, line: &str) {
+        self.log.record("speak", line.to_owned());
+    }
+
+    fn hush(&self) {
+        self.log.record("hush", String::new());
     }
 }
 

@@ -74,6 +74,10 @@ pub struct Switches {
     pub debug_log: bool,
     /// Which cues play. It has no tray item.
     pub sounds: Sounds,
+    /// The microphone closes after each command. It has no tray item, and nor has the next.
+    pub one_command: bool,
+    /// Nothing is said aloud.
+    pub silent: bool,
 }
 
 /// `error`: there is a last error to show. `game`: what the island last went away for.
@@ -173,6 +177,11 @@ const MIC_ROWS: u32 = 9;
 const CONTROL_TROUBLE: ControlId = ControlId(0x2_0000);
 /// Lists the tasks that run behind a card or the text box.
 const CONTROL_TASKS: ControlId = ControlId(0x2_0001);
+/// The line that says the microphone is open; ends the voice session.
+const CONTROL_LIVE: ControlId = ControlId(0x2_0002);
+/// How long that line shows what was heard (est.), and how much of it.
+const HEARD_SHOWS: Duration = Duration::from_secs(4);
+const HEARD_CHARS: usize = 40;
 
 /// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
 /// user said, wrote or has.
@@ -204,8 +213,13 @@ pub enum UiEvent {
     Listening {
         session: bool,
     },
-    /// The capture ended with nothing to route.
+    /// The capture ended with nothing to route, or the session did.
     ListeningEnded,
+    /// What the user said in a session. `ignored`: it was not for Cay.
+    Heard {
+        said: String,
+        ignored: bool,
+    },
     OpenTextBox,
     /// A tap while a card shows: give it focus.
     FocusIsland,
@@ -274,6 +288,7 @@ impl fmt::Debug for UiEvent {
             Self::Anchor(_) => "Anchor",
             Self::Listening { .. } => "Listening",
             Self::ListeningEnded => "ListeningEnded",
+            Self::Heard { .. } => "Heard",
             Self::OpenTextBox => "OpenTextBox",
             Self::FocusIsland => "FocusIsland",
             Self::Thinking { .. } => "Thinking",
@@ -337,6 +352,8 @@ pub enum UiCommand {
     },
     /// A click turned the listening island into the text box, so the capture stops.
     ListeningToTyping,
+    /// The microphone may close.
+    EndSession,
     /// Esc on a focused Thinking island.
     CancelThinking,
     Undo(TaskId),
@@ -346,6 +363,8 @@ pub enum UiCommand {
     ToggleAgents,
     /// The tray's English only item.
     ToggleEnglish,
+    ToggleSessions,
+    ToggleAloud,
     ToggleCloud,
     /// Ctrl+, or the tray's Settings item.
     OpenSettings,
@@ -407,11 +426,14 @@ impl fmt::Debug for UiCommand {
             Self::Dismiss { .. } => "Dismiss",
             Self::TextBoxClosed { .. } => "TextBoxClosed",
             Self::ListeningToTyping => "ListeningToTyping",
+            Self::EndSession => "EndSession",
             Self::CancelThinking => "CancelThinking",
             Self::Undo(_) => "Undo",
             Self::TogglePreview => "TogglePreview",
             Self::ToggleAgents => "ToggleAgents",
             Self::ToggleEnglish => "ToggleEnglish",
+            Self::ToggleSessions => "ToggleSessions",
+            Self::ToggleAloud => "ToggleAloud",
             Self::ToggleCloud => "ToggleCloud",
             Self::OpenSettings => "OpenSettings",
             Self::Mend(_) => "Mend",
@@ -448,7 +470,7 @@ impl fmt::Debug for UiCommand {
 /// What the UI thread must do, in order.
 #[derive(Debug)]
 pub enum Effect {
-    Show(Anchor, Scene),
+    Show(Anchor, Box<Scene>),
     Hide,
     TakeFocus,
     Send(UiCommand),
@@ -485,9 +507,7 @@ impl Mics {
 /// What the user drives directly; it stays on top of everything else.
 enum Open {
     None,
-    Listening {
-        session: bool,
-    },
+    Listening,
     Typing(TextField),
     /// The tasks under way, over the cards, or over the text box with what was typed in it.
     Tasks(Option<TextField>),
@@ -542,6 +562,13 @@ struct Shown {
     full_seen: bool,
 }
 
+/// A voice session, whose microphone stays open whatever shows.
+#[derive(Default)]
+struct Live {
+    /// The line for what was last heard, and until when it shows.
+    heard: Option<(String, Instant)>,
+}
+
 /// What each status means and what to do about it.
 fn why(status: &str) -> &'static str {
     match status {
@@ -560,6 +587,9 @@ fn why(status: &str) -> &'static str {
 pub struct Island {
     open: Open,
     base: Base,
+    live: Option<Live>,
+    /// The line the last frame had for it.
+    live_shown: Option<String>,
     cards: Vec<Shown>,
     note: Option<String>,
     /// The tasks that run while something else shows, the latest last.
@@ -619,6 +649,8 @@ impl Island {
         Island {
             open: Open::None,
             base: Base::Hidden,
+            live: None,
+            live_shown: None,
             cards: Vec::new(),
             note: None,
             behind: Vec::new(),
@@ -656,14 +688,20 @@ impl Island {
 
     /// When `on_wake` must next run; `None` means nothing is timed.
     pub fn next_wake(&self) -> Option<Instant> {
+        let heard = self.live.as_ref().and_then(|l| l.heard.as_ref());
+        let heard = heard.map(|(_, until)| *until);
         if !matches!(self.open, Open::None) || !self.cards.is_empty() {
-            return None;
+            return heard;
         }
         let undo_ends = match &self.base {
             Base::Done { undo_until, .. } => *undo_until,
             _ => None,
         };
-        self.hides_at().into_iter().chain(undo_ends).min()
+        self.hides_at()
+            .into_iter()
+            .chain(undo_ends)
+            .chain(heard)
+            .min()
     }
 
     /// When a finished card goes by itself.
@@ -687,6 +725,9 @@ impl Island {
         if on_top && self.hides_at().is_some_and(|at| now >= at) {
             self.base = Base::Hidden;
         }
+        if let Some(live) = &mut self.live {
+            live.heard.take_if(|(_, until)| now >= *until);
+        }
         if let Base::Done { undo_until, .. } = &mut self.base
             && undo_until.is_some_and(|u| now >= u)
         {
@@ -701,13 +742,34 @@ impl Island {
         let details = self.details.take();
         match e {
             UiEvent::Anchor(a) => self.next_anchor = a,
-            UiEvent::Listening { session } => {
+            UiEvent::Listening { session: true } => {
                 self.clear_finished();
-                self.open = Open::Listening { session };
+                self.open = Open::None;
+                self.live = Some(Live::default());
+            }
+            UiEvent::Listening { session: false } => {
+                self.clear_finished();
+                self.live = None;
+                self.open = Open::Listening;
             }
             UiEvent::ListeningEnded => {
-                if matches!(self.open, Open::Listening { .. }) {
+                self.live = None;
+                if matches!(self.open, Open::Listening) {
                     self.open = Open::None;
+                }
+            }
+            UiEvent::Heard { said, ignored } => {
+                if let Some(live) = &mut self.live {
+                    let mut short: String = said.chars().take(HEARD_CHARS).collect();
+                    if short.len() < said.len() {
+                        short.push('…');
+                    }
+                    let key = if ignored {
+                        strings::LIVE_IGNORED
+                    } else {
+                        strings::LIVE_HEARD
+                    };
+                    live.heard = Some((s(key, &[("said", &short)]), now + HEARD_SHOWS));
                 }
             }
             UiEvent::OpenTextBox => self.open_text_box(&mut out),
@@ -1291,6 +1353,7 @@ impl Island {
                 }
             }
             CONTROL_OPEN => out.push(Effect::Send(UiCommand::Unfold)),
+            CONTROL_LIVE => out.push(Effect::Send(UiCommand::EndSession)),
             CONTROL_TROUBLE => {
                 out.extend(self.trouble.map(|key| Effect::Send(UiCommand::Mend(key))));
             }
@@ -1373,7 +1436,7 @@ impl Island {
         self.ring = None;
         if matches!(self.open, Open::Tasks(_)) {
             self.close_tasks();
-        } else if matches!(self.open, Open::Listening { .. }) {
+        } else if matches!(self.open, Open::Listening) {
             self.open = Open::Typing(TextField::default());
             out.push(Effect::TakeFocus);
             out.push(Effect::Send(UiCommand::ListeningToTyping));
@@ -1386,6 +1449,9 @@ impl Island {
             self.base = Base::Hidden;
         } else if self.shows_folded() {
             out.push(Effect::Send(UiCommand::Unfold));
+        } else if self.live.is_some() && matches!(self.base, Base::Hidden) {
+            // The session goes on beside the text box.
+            self.open_text_box(out);
         }
     }
 
@@ -1508,8 +1574,10 @@ impl Island {
         }
         // A line that comes or goes can move a card's buttons, so a click on its way may land on another.
         let tasks = self.tasks_behind();
+        let live = self.live_line();
         if (tasks > 0) != (self.tasks_shown > 0)
             || self.trouble.is_some() != self.trouble_shown.is_some()
+            || live.is_some() != self.live_shown.is_some()
         {
             for c in &mut self.cards {
                 c.shown_at = None;
@@ -1558,14 +1626,16 @@ impl Island {
                 || self.wait_shown != waiting
                 || self.trouble_shown != self.trouble
                 || self.tasks_shown != tasks
+                || self.live_shown != live
             {
                 self.version += 1;
                 self.ring_shown = ringed;
                 self.wait_shown = waiting;
                 self.trouble_shown = self.trouble;
                 self.tasks_shown = tasks;
+                self.live_shown = live;
                 self.on_screen = Some(view.clone());
-                out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
+                out.insert(0, Effect::Show(self.anchor, Box::new(self.scene_of(view))));
             }
         } else if self.on_screen.is_some() && !key_down {
             self.on_screen = None;
@@ -1690,6 +1760,11 @@ impl Island {
                 },
                 primary: false,
             }),
+            live: self.live_for(&view).map(|label| Control {
+                id: CONTROL_LIVE,
+                label,
+                primary: false,
+            }),
             trouble: self.trouble_for(&view).map(|key| {
                 Box::new(Trouble {
                     line: Control {
@@ -1713,6 +1788,17 @@ impl Island {
     fn tasks_for(&self, view: &View) -> Option<usize> {
         let over = matches!(view, View::Cards { .. } | View::Typing { .. });
         Some(self.tasks_behind()).filter(|n| over && *n > 0)
+    }
+
+    /// What the line about the open microphone says.
+    fn live_line(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        let heard = live.heard.as_ref().map(|(line, _)| line.clone());
+        Some(heard.unwrap_or_else(|| s(strings::LIVE, &[])))
+    }
+
+    fn live_for(&self, view: &View) -> Option<String> {
+        self.live_line().filter(|_| *view != View::Empty)
     }
 
     /// The list of microphones has no room to spare, and is there to mend one of them.
@@ -1791,9 +1877,9 @@ impl Island {
             };
         }
         match &self.open {
-            Open::Listening { session } => {
+            Open::Listening => {
                 return View::Listening {
-                    session: *session,
+                    session: false,
                     transcript: String::new(),
                 };
             }
@@ -1857,6 +1943,10 @@ impl Island {
             });
         }
         match &self.base {
+            Base::Hidden if self.live.is_some() => View::Listening {
+                session: true,
+                transcript: String::new(),
+            },
             Base::Hidden => View::Empty,
             Base::Thinking { transcript } => View::Thinking {
                 transcript: transcript.clone(),
