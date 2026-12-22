@@ -37,6 +37,11 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 #### Voice and typing
 
+- Talk to Cay like a call. Press the shortcut once and it keeps listening, also while it works: give the next command, add to
+  or correct the one it is on, say "stop", or pick an option by its name or number. It tells you results aloud in one short
+  line. The island says "Mic on" all along; press again, or say "that's all", to end it. Both can be turned off in Settings, Voice.
+- Cay asks less. It opens rows and pictures that have no name, and saves, archives or closes things in a goal you gave. It
+  still asks before it sends, deletes, posts or agrees to anything.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers.

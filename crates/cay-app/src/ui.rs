@@ -43,7 +43,7 @@ impl UiDriver {
             match e {
                 // A frame the backend refuses leaves the last one up; nothing here can fix it.
                 Effect::Show(anchor, scene) => {
-                    let _ = self.overlay.show(anchor, scene);
+                    let _ = self.overlay.show(anchor, *scene);
                 }
                 Effect::Hide => self.overlay.hide(),
                 Effect::TakeFocus => self.overlay.take_focus(),

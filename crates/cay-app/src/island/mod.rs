@@ -470,7 +470,7 @@ impl fmt::Debug for UiCommand {
 /// What the UI thread must do, in order.
 #[derive(Debug)]
 pub enum Effect {
-    Show(Anchor, Scene),
+    Show(Anchor, Box<Scene>),
     Hide,
     TakeFocus,
     Send(UiCommand),
@@ -1635,7 +1635,7 @@ impl Island {
                 self.tasks_shown = tasks;
                 self.live_shown = live;
                 self.on_screen = Some(view.clone());
-                out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
+                out.insert(0, Effect::Show(self.anchor, Box::new(self.scene_of(view))));
             }
         } else if self.on_screen.is_some() && !key_down {
             self.on_screen = None;

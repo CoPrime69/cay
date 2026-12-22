@@ -865,6 +865,69 @@ mod tests {
         assert_eq!(f.audio.open_mics(), 0);
     }
 
+    /// Cay talks for some 15 s through the real speakers with nobody else speaking. Only levels are kept.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "talks aloud and opens the real microphone"]
+    fn a_real_session_leaves_cays_own_voice_out() {
+        let audio = cay_platform_windows::audio::WinAudio::default();
+        let audio: &dyn cay_platform::Audio = &audio;
+        let devices = audio.devices().unwrap();
+        let (mic, _) = audio.open_mic(false, pick_mic(&devices, None)).unwrap();
+        let level = audio.output_level().unwrap();
+        let mut ear = Endpoint {
+            session: true,
+            ..Endpoint::press()
+        };
+        let lines = [
+            "I opened YouTube and found the latest episode.",
+            "Which Rahul do you want?",
+            "The bill for the last three days is four hundred and twelve rupees.",
+        ];
+        let (mut began, mut loud, mut played) = (0, Vec::new(), Vec::new());
+        let start = Instant::now();
+        let mut said = 0;
+        while start.elapsed() < Duration::from_secs(17) {
+            if said < lines.len() && start.elapsed() > Duration::from_secs(2 + 5 * said as u64) {
+                audio.speak(lines[said]);
+                said += 1;
+            }
+            let Ok(frame) = mic.frames.recv_timeout(Duration::from_secs(2)) else {
+                panic!("no microphone");
+            };
+            ear.playing = level();
+            let was = ear.heard;
+            let rms = {
+                let sum: f64 = frame.iter().map(|s| f64::from(*s).powi(2)).sum();
+                (sum / frame.len() as f64).sqrt()
+            };
+            if ear.playing > AUDIBLE {
+                loud.push(rms);
+                played.push(ear.playing);
+            }
+            if ear.hear(&frame).is_some() {
+                ear.next();
+            }
+            if ear.heard && !was {
+                began += 1;
+                println!("taken for speech at {:?}, RMS {rms:.0}", start.elapsed());
+            }
+        }
+        loud.sort_by(f64::total_cmp);
+        let at = |p: usize| loud.get(loud.len() * p / 100).copied().unwrap_or(0.0);
+        println!(
+            "{} frames with sound, microphone RMS median {:.0}, 90th {:.0}, most {:.0}, room {:.0}, peak {:.2}",
+            loud.len(),
+            at(50),
+            at(90),
+            loud.last().copied().unwrap_or(0.0),
+            ear.floor,
+            played.iter().copied().fold(0.0, f32::max),
+        );
+        assert!(!loud.is_empty(), "nothing played");
+        assert_eq!(began, 0);
+    }
+
     /// `CAY_VOICE_CLIP`: a 16 kHz mono 16-bit WAV with a 44-byte header.
     #[test]
     #[ignore = "needs a real clip"]

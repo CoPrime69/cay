@@ -128,7 +128,7 @@ fn hides(effects: &[Effect]) -> bool {
 
 fn shown(effects: &[Effect]) -> Option<&Scene> {
     effects.iter().rev().find_map(|e| match e {
-        Effect::Show(_, s) => Some(s),
+        Effect::Show(_, s) => Some(&**s),
         _ => None,
     })
 }

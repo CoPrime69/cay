@@ -296,7 +296,7 @@ fn app_at(
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
-        switches: Switches {
+        switches: cay_app::island::Switches {
             one_command: true,
             ..Default::default()
         },

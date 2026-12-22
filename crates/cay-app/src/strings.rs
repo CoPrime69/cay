@@ -100,6 +100,7 @@ keys! {
     TASKS_RUNNING = "tasks_running",
     SEND_GLYPH = "send_glyph",
     CARD_NEEDS = "card_needs",
+    CARD_NEEDS_ALOUD = "card_needs_aloud",
     NO_CARD = "no_card",
     HOTKEY_BUSY = "hotkey_busy",
     UNDOING = "undoing",

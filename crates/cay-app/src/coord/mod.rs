@@ -1776,10 +1776,13 @@ impl Coord {
                         Reply::Yes { verb, .. } => verb.clone(),
                         _ => String::new(),
                     });
-                self.tell(UiEvent::Note(s(
+                let line = s(
                     strings::CARD_NEEDS,
                     &[("reply", &needed.unwrap_or_default())],
-                )));
+                );
+                // Never the phrase itself: heard back from the speakers, it would be the answer.
+                self.say_aloud(&s(strings::CARD_NEEDS_ALOUD, &[]));
+                self.tell(UiEvent::Note(line));
             }
             ReplyEffect::NoSuchCard(n) => {
                 self.tell(UiEvent::Note(s(strings::NO_CARD, &[("n", &n.to_string())])));

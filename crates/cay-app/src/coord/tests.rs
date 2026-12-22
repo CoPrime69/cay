@@ -3001,7 +3001,7 @@ fn words_nobody_meant_for_cay_do_nothing() {
     h.says("and that is why the bridge fell down");
     h.until("end", |e| e.iter().any(|e| matches!(e, UiEvent::Quiet(_))));
     assert_eq!(done_line(&h.events), None);
-    assert_eq!(h.heard().last().unwrap().1, false);
+    assert!(!h.heard().last().unwrap().1);
     // A stray answer never reaches a planner.
     h.says("yes");
     h.says("the second one");
