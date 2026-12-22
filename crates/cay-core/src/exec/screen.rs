@@ -355,7 +355,12 @@ impl Executor<'_> {
             };
             looked_again = false;
             let own = matches!(action, Action::FullScreen(_));
-            screens.choose(run.id, chosen(&action, &read));
+            let target = chosen(&action, &read);
+            // It sets out now, so it is there by the time of the press, which looks at the screen first.
+            if let Some(r) = target.as_ref().and_then(|t| t.rect) {
+                let _ = self.platform.overlay.point(r.centre());
+            }
+            screens.choose(run.id, target);
             if wide {
                 self.doing(run, doing(&action, &read));
             }

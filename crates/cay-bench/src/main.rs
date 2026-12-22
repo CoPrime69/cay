@@ -11,6 +11,8 @@ fn main() -> ExitCode {
         Some("personal") => cay_bench::personal::run(&args).map(|report| (report, true)),
         Some("size") => cay_bench::size::run(&args).map(|o| (o.report, o.pass)),
         #[cfg(windows)]
+        Some("clicks") => cay_bench::clicks::run(&args).map(|o| (o.report, o.pass)),
+        #[cfg(windows)]
         Some("page") => cay_bench::page::run(&args).map(|o| (o.report, o.pass)),
         #[cfg(windows)]
         Some("s28") => cay_bench::s28::run(&args).map(|o| (o.report, o.pass)),

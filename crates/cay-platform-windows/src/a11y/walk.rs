@@ -30,6 +30,8 @@ pub(super) struct Props {
     pub password: bool,
     pub offscreen: bool,
     pub state: Option<ElemState>,
+    /// See [`Element::same`].
+    pub same: u64,
 }
 
 impl Props {
@@ -37,6 +39,7 @@ impl Props {
     pub fn element(self, key: u64, depth: u8) -> Element {
         Element {
             key,
+            same: self.same,
             role: self.role.into(),
             name: if self.password {
                 String::new()
@@ -97,27 +100,30 @@ pub(super) fn cut_text(s: String) -> String {
 /// Breadth first from `root`, so a cut leaves the shallow elements, except that anything under a
 /// document comes before anything outside it: a browser's page is what a read is for, and sits deeper
 /// than its toolbars. One call per parent, and the clock is read between calls. A provider that hangs
-/// inside a call is the caller's timeout's job.
+/// inside a call is the caller's timeout's job. What it found comes back in the app's own order, each
+/// element before what is in it, which is how a person reads it.
 pub(super) fn walk<N: Node>(
     root: N,
     depth: u8,
     budget: Duration,
     now: &dyn Fn() -> Instant,
-    emit: &mut dyn FnMut(N, Props, u8),
-) {
+) -> Vec<(N, Props, u8)> {
     let end = now() + budget;
-    let mut outside = VecDeque::from([(root, 0u8)]);
+    // Each with its place under every one above it.
+    let mut outside = VecDeque::from([(root, Vec::<u16>::new())]);
     let mut page = VecDeque::new();
-    let (mut looked, mut shown) = (0, 0);
+    let mut looked = 0;
+    let mut found = Vec::new();
     loop {
         let in_page = !page.is_empty();
-        let Some((node, d)) = page.pop_front().or_else(|| outside.pop_front()) else {
-            return;
+        let Some((node, at)) = page.pop_front().or_else(|| outside.pop_front()) else {
+            break;
         };
-        if now() >= end || looked >= MAX_NODES || shown >= MAX_ELEMENTS {
-            return;
+        if now() >= end || looked >= MAX_NODES || found.len() >= MAX_ELEMENTS {
+            break;
         }
         looked += 1;
+        let d = at.len() as u8;
         let Some(props) = node.props() else { continue };
         let kids = if d < depth && props.descend() {
             node.children()
@@ -126,17 +132,24 @@ pub(super) fn walk<N: Node>(
         };
         // BFS reads at most `MAX_NODES`, so no more than that need wait.
         let room = MAX_NODES.saturating_sub(page.len() + outside.len());
-        let next = kids.into_iter().take(room).map(|k| (k, d + 1));
+        let next = kids.into_iter().take(room).zip(0..).map(|(k, i)| {
+            let mut place = at.clone();
+            place.push(i);
+            (k, place)
+        });
         if in_page || props.role == "document" {
             page.extend(next);
         } else {
             outside.extend(next);
         }
         if props.shown() {
-            shown += 1;
-            emit(node, props, d);
+            found.push((at, node, props));
         }
     }
+    found.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+    let depth = |at: &Vec<u16>| at.len() as u8;
+    let found = found.into_iter();
+    found.map(|(at, n, p)| (n, p, depth(&at))).collect()
 }
 
 /// A UIA control type id as a role: the ARIA spelling where one exists, so the classifier and the
@@ -188,6 +201,26 @@ pub(super) fn role_name(control_type: i32) -> &'static str {
     }
 }
 
+/// Whether a press inside something of this type is that thing's own, and not what it lies in.
+pub(super) fn takes_a_press(control_type: i32) -> bool {
+    matches!(
+        role_name(control_type),
+        "button"
+            | "checkbox"
+            | "combobox"
+            | "link"
+            | "listitem"
+            | "menuitem"
+            | "radio"
+            | "slider"
+            | "spinbutton"
+            | "splitbutton"
+            | "tab"
+            | "textbox"
+            | "treeitem"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -232,33 +265,27 @@ mod tests {
     }
 
     fn names(root: Fake, depth: u8) -> Vec<(String, u8)> {
-        let mut out = Vec::new();
-        walk(
-            root,
-            depth,
-            Duration::from_secs(60),
-            &Instant::now,
-            &mut |_, p, d| out.push((p.name, d)),
-        );
-        out
+        let limit = Duration::from_secs(60);
+        let found = walk(root, depth, limit, &Instant::now).into_iter();
+        found.map(|(_, p, d)| (p.name, d)).collect()
     }
 
     #[test]
-    fn it_goes_breadth_first_and_stops_at_the_depth() {
+    fn it_reads_in_the_apps_order_and_stops_at_the_depth() {
         let v = Rc::new(Cell::new(0));
         let deep = node("button", "deep", vec![], &v);
         let b = node("list", "b", vec![deep], &v);
         let a = node("button", "a", vec![], &v);
         let root = node("window", "w", vec![b, a], &v);
         let all: Vec<_> = names(root.clone(), 9).into_iter().map(|x| x.0).collect();
-        assert_eq!(all, ["w", "b", "a", "deep"]);
+        assert_eq!(all, ["w", "b", "deep", "a"]);
         let cut = names(root, 1);
         assert_eq!(cut.len(), 3, "the level at the depth is read, not below it");
         assert!(cut.iter().all(|x| x.1 <= 1));
     }
 
     #[test]
-    fn a_page_comes_before_the_browser_around_it() {
+    fn a_page_is_read_before_the_browser_around_it_when_there_is_no_time_for_both() {
         let v = Rc::new(Cell::new(0));
         let deep = node("button", "in the page", vec![], &v);
         let doc = node("document", "page", vec![deep], &v);
@@ -270,8 +297,17 @@ mod tests {
             &v,
         );
         let root = node("window", "w", vec![holder, bar], &v);
-        let got: Vec<_> = names(root, 9).into_iter().map(|x| x.0).collect();
-        assert_eq!(got, ["w", "holder", "bar", "page", "in the page", "Back"]);
+        let got: Vec<_> = names(root.clone(), 9).into_iter().map(|x| x.0).collect();
+        assert_eq!(got, ["w", "holder", "page", "in the page", "bar", "Back"]);
+        let start = Instant::now();
+        let looks = Cell::new(0u32);
+        let clock = || {
+            looks.set(looks.get() + 1);
+            start + Duration::from_millis(100) * looks.get()
+        };
+        let found = walk(root, 9, Duration::from_millis(550), &clock);
+        let got: Vec<_> = found.into_iter().map(|(_, p, _)| p.name).collect();
+        assert_eq!(got, ["w", "holder", "page", "in the page", "bar"]);
     }
 
     #[test]
@@ -319,10 +355,8 @@ mod tests {
             ticks.set(ticks.get() + 1);
             start + Duration::from_millis(100) * ticks.get()
         };
-        let mut out = Vec::new();
-        walk(a, 9, Duration::from_millis(250), &clock, &mut |_, p, _| {
-            out.push(p.name)
-        });
+        let found = walk(a, 9, Duration::from_millis(250), &clock);
+        let out: Vec<_> = found.into_iter().map(|(_, p, _)| p.name).collect();
         assert_eq!(out, ["a", "b"]);
         assert_eq!(v.get(), 2, "no call after the budget ran out");
     }

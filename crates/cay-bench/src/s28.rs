@@ -68,7 +68,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
-fn number(args: &[String], name: &str, default: usize) -> Result<usize, String> {
+pub(crate) fn number(args: &[String], name: &str, default: usize) -> Result<usize, String> {
     flag(args, name).map_or(Ok(default), |v| {
         v.parse().map_err(|_| format!("{name} takes a number"))
     })
@@ -201,7 +201,7 @@ pub(crate) fn own_chrome(chrome: &Path, url: &str) -> Result<OwnChrome, String> 
     Ok(OwnChrome { child, profile })
 }
 
-fn serve(page: String) -> Result<u16, String> {
+pub(crate) fn serve(page: String) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     thread::spawn(move || {

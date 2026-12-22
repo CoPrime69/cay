@@ -76,6 +76,10 @@ pub struct App {
     /// A click in the box does not give it focus.
     pub refuses_focus: bool,
     pub extra: Vec<Element>,
+    /// What a test added moves on each time it is looked at.
+    pub drifts: bool,
+    /// Where something else in the window lies over what is there.
+    pub covered: Vec<Rect>,
     /// Elements whose `invoke` works; the rest are `Unsupported`.
     pub invokable: Vec<u64>,
     pub invoked: Vec<u64>,
@@ -145,6 +149,8 @@ impl Default for App {
             typing_lost: false,
             refuses_focus: false,
             extra: Vec::new(),
+            drifts: false,
+            covered: Vec::new(),
             invokable: vec![K_SEND],
             invoked: Vec::new(),
             on_invoke: None,
@@ -320,6 +326,9 @@ impl A11y for Stage {
         std::thread::sleep(delay);
         self.with(|a| {
             let key = a.live_key(e.key)?;
+            if a.drifts {
+                a.extra.iter_mut().for_each(|e| e.rect.x += 3);
+            }
             let mut found = a.elements().into_iter().find(|x| x.key == key)?;
             found.key = e.key;
             Some(found)
@@ -333,6 +342,11 @@ impl A11y for Stage {
             let found = a.inner.iter().find(|(k, _)| *k == key);
             Ok(found.map_or(String::new(), |(_, t)| t.clone()))
         })
+    }
+
+    fn reaches(&self, _: &Element, p: Point) -> Result<bool> {
+        let over = |r: &Rect| (r.x..r.x + r.w).contains(&p.x) && (r.y..r.y + r.h).contains(&p.y);
+        Ok(!self.with(|a| a.covered.iter().any(over)))
     }
 
     fn document_text(&self, e: &Element) -> Result<String> {

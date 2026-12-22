@@ -63,6 +63,15 @@ pub struct Rect {
     pub h: i32,
 }
 
+impl Rect {
+    pub fn centre(self) -> Point {
+        Point {
+            x: self.x + self.w / 2,
+            y: self.y + self.h / 2,
+        }
+    }
+}
+
 /// Held modifier keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mods {
@@ -135,6 +144,9 @@ pub struct Element {
     /// Backend key for `invoke`, `set_value` and `refresh`; valid only for the reader that returned
     /// it, until that reader reads the same window again.
     pub key: u64,
+    /// The same in every read for as long as its app keeps the element, and 0 where the app gives nothing to
+    /// tell it by. An app may use it again for what takes the element's place, so its name counts too.
+    pub same: u64,
     /// The role in lower case, in the ARIA spelling where one exists (`link`, `textbox`, `tab`).
     pub role: String,
     /// Empty for a password field.

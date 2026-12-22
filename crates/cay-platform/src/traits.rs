@@ -65,8 +65,8 @@ pub trait Input: Send + Sync {
 pub trait A11y: Send + Sync {
     /// The element with keyboard focus.
     fn focused(&self) -> Result<Element>;
-    /// On-screen elements under `root`, nearest the root first, down to `depth`. At `budget` it stops
-    /// and returns what it has.
+    /// On-screen elements under `root` in the app's own order, down to `depth`. At `budget` it stops and
+    /// returns what it has, which is what is nearest the root.
     fn tree(&self, root: WindowId, depth: u8, budget: Duration) -> Result<Vec<Element>>;
     /// The same element read again, in one quick call to its app; `NotFound` once it has gone or a
     /// page has hidden it.
@@ -77,6 +77,11 @@ pub trait A11y: Send + Sync {
     /// such reading.
     fn document_text(&self, _: &Element) -> Result<String> {
         Err(PlatformError::Unsupported)
+    }
+    /// Whether a press at this point goes to the element: what is there is the element or a part of it, and no
+    /// other control. Where the app can't say, it counts as yes.
+    fn reaches(&self, _: &Element, _: Point) -> Result<bool> {
+        Ok(true)
     }
     /// Invokes an element's default action; `Unsupported` when it has none. A `Busy` may have acted.
     fn invoke(&self, e: &Element) -> Result<()>;

@@ -24,6 +24,8 @@ use crate::error::from_hresult;
 const GLIDE: Duration = Duration::from_millis(280);
 /// How long it stays once there, unless an outline keeps it (est.).
 const STAY: Duration = Duration::from_millis(900);
+/// How long it stays after the press, which often changes what is under it (est.).
+const PRESSED: Duration = Duration::from_millis(250);
 const FADE: Duration = Duration::from_millis(180);
 /// How far the way bends, as a part of its length.
 const BEND: f32 = 0.08;
@@ -271,11 +273,19 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
-    /// Sends it to a point: from where it is, or from `start` when it isn't showing.
+    /// Sends it to a point: from where it is, or from `start` when it isn't showing. Sent to the point it is
+    /// on its way to, or on, it has been told of the press there.
     pub(super) fn go(&mut self, to: Point, start: Point, hold: bool, reduced: bool) {
         let now = Instant::now();
         let place = |p: Point| (p.x as f32, p.y as f32);
         let shown = self.way.and_then(|w| w.at(now)).map(|(at, _)| at);
+        if let Some(way) = &mut self.way
+            && shown.is_some()
+            && way.to == place(to)
+        {
+            way.leaves = (!hold).then(|| now.max(way.begun + GLIDE) + PRESSED);
+            return;
+        }
         self.way = Some(Way {
             from: shown.unwrap_or(place(start)),
             to: place(to),
@@ -355,6 +365,22 @@ mod tests {
         way.reduced = true;
         assert_eq!(way.at(t), Some(((10.0, 0.0), 1.0)));
         assert_eq!(way.need(t), Need::Nothing);
+    }
+
+    #[test]
+    fn a_press_where_it_already_is_does_not_send_it_again_and_lets_it_leave_soon() {
+        let at = |x| Point { x, y: -20000 };
+        let mut p = Pointer::default();
+        p.go(at(-20000), at(-30000), false, false);
+        let begun = p.way.unwrap().begun;
+        p.go(at(-20000), at(-30000), false, false);
+        let way = p.way.unwrap();
+        assert_eq!(way.begun, begun);
+        assert_eq!(way.leaves, Some(begun + GLIDE + PRESSED));
+        p.go(at(-20000), at(-30000), true, false);
+        assert_eq!(p.way.unwrap().leaves, None, "an outline holds it");
+        p.go(at(-21000), at(-30000), false, false);
+        assert_eq!(p.way.unwrap().to.0, -21000.0);
     }
 
     #[test]
