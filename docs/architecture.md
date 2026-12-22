@@ -323,7 +323,10 @@ code maps like the code), the rest are `Os(code)`.
   one more call may wait behind a stuck one, and any other is `Busy` at once. A request that waited past
   its caller is dropped, while a `Busy` from an `invoke` already under way may still have acted. The client
   opens on first use and closes on `release`. A read is breadth first with one call per parent, anything under a
-  document ahead of what is outside it, with the clock read between calls. Children are asked for with a
+  document ahead of what is outside it, with the clock read between calls, and is given back in the app's own order,
+  the way it reads. `Element.same` is a hash of UIA's runtime id, so a control is known again wherever it has moved
+  to. `reaches` asks what is under a point and says whether a press there lands on an element: on it, on something
+  inside it that takes no press of its own, or on something it is inside. Children are asked for with a
   condition that leaves out offscreen ones, because UIA asks an app for the condition's property first and
   the rest only on a match: this took 300 rows below the fold from about 410 ms to about 190 ms. So a
   visible child of an offscreen parent is missed. Roles whose text is already their name (`button`, `link`,
@@ -1269,8 +1272,15 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
 - **A step** acts on one element by id. Its class comes from the classifier reading the element as it is
   now, never from the chooser: plain navigation runs, any other click waits for "yes", a send for "send it", and pay, buy and login are handed back. In a planner's goal `classify_in_goal` also runs plain buttons and typing without a card (ADR-0027). The classifier reads the label and any text the tree shows inside the control; Chromium shows links and buttons as leaves (measured on Chrome), so through the tree a web page's `aria-label` can still hide what its control shows, and the extension's list must carry both. A link with no real target (`#`, `javascript:`, or none reported) is a button. A button that would ask "yes", beside a box holding a draft, may be what sends it, so it asks "send it", with every filled box on the card. Enter runs free only in a box whose name starts with "search" or "find" (or the Hindi); a box that lies this way is the header's limit below. Some boxes are named only by the hint they show while empty (WhatsApp's search), so a read remembers what a box was called and gives it that name once it is filled. A password anywhere on screen hands
   back everything but plain navigation, since the tree has no forms. An element's action (`Invoke`) needs no
-  focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, the same box for a real click, and no other window on top at that point. It is then read back, and the
+  focus, so it runs without `input`; with none, a real click at its centre. Right before it acts, the element is read again: same name, the cursor still on it for Enter, the same chat and box text for a send, no other window on top at that point, and for a real click the page itself: Cay waits up to 0.8 s (est.) for the
+  element to hold still, takes a point on it that nothing in the window covers, and works that point out again right
+  before the press. With no such point it says what is in the way. It is then read back, and the
   next step is chosen from that read. A send reads back until its box empties; with no box or no read it says to check, never that it failed.
+- **The same element.** A list can move while a chooser thinks: a new message pushes the rows down, and the row that
+  is now where the chosen one was may look just like it. So a step finds its element by identity first. When that is lost, a
+  name that several share counts only where it was, and a name only one has counts anywhere. `cay-bench clicks` checks
+  this on a page of its own that gains a row a second and has covered, nested, wrapped and sliding things to click: the page says what was hit.
+  `cay-bench clicks --front` clicks nothing and says how many controls of the window in front a click would reach.
 - **The loop** stops and asks after 25 steps or 240 s (est.) of its own time (not waits on cards or locks), after
   two steps in a row that changed nothing, when an id or an element is gone after one more read, or when
   the chooser asks. A planner is told of a step that failed and looks again, up to three in a row, but never after a send. `StepChooser` is the seam for the model's choice, which runs with no lock held. The
@@ -1359,7 +1369,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   the goal holds it, and the next question says so; a name the goal doesn't hold opens nothing. The planner is told of up to two
   opens that fail. If the opening named one browser profile, later addresses open in it too.
 - **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
-  numbers for ids and what each box holds. With it go the title, up to 6,000 characters (est.) of text, every step done
+  numbers for ids and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, up to 6,000 characters (est.) of text, every step done
   and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
