@@ -389,7 +389,7 @@ enum When {
     Always,
     /// Means something else in other apps: Ctrl+R replies in mail and runs code in editors.
     InBrowser,
-    /// Removes or closes something, so it waits for a "yes".
+    /// Can remove files or mail, so it waits for a "yes".
     Asks,
     /// Pastes, so it needs a text box, and not a terminal, where a pasted line runs.
     IntoBox,
@@ -464,9 +464,9 @@ const KEYS: &[(&str, Key, Mods, When)] = &[
     ("ctrl y", Key::Char('y'), CTRL, When::Always),
     ("ctrl z", Key::Char('z'), CTRL, When::Always),
     ("ctrl shift t", Key::Char('t'), CTRL_SHIFT, When::Always),
-    ("ctrl x", Key::Char('x'), CTRL, When::Asks),
-    ("ctrl w", Key::Char('w'), CTRL, When::Asks),
-    ("alt f4", Key::F(4), ALT, When::Asks),
+    ("ctrl x", Key::Char('x'), CTRL, When::Always),
+    ("ctrl w", Key::Char('w'), CTRL, When::Always),
+    ("alt f4", Key::F(4), ALT, When::Always),
 ];
 
 /// The browsers' program files, lower case and without `.exe`.
