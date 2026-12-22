@@ -63,6 +63,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.
 - Click, double click or right click where the pointer is. "Where is the Export button" outlines it and clicks nothing.
 - Cay's own pointer glides to what it is about to click or is pointing out. It never takes a click.
+- Cay asks its planner about a page only once it has loaded, and moves on as soon as the answer says enough, so a goal takes
+  fewer and shorter steps.
 - A click goes to the thing that was picked, even when the page moved meanwhile: a list that gained a row, a menu still
   sliding in, or a bar over part of a button.
 - "Undo" right after Cay did something takes that back. Otherwise it is the app's own undo.
@@ -100,7 +102,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 #### Websites
 
-- Open an address or a web search, in the browser or profile you name.
+- Open an address or a web search, in the browser or profile you name. A name such as "notes.draft" is a file, not a site.
 - On any page, press something by its name, search with the site's own box, find words or copy the text.
 - Play, pause and full screen. Tabs, back, reload and zoom.
 
@@ -123,7 +125,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   speech takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
 - A "Send" button needs "send it". A like, a delete or a button Cay doesn't know waits for "yes". Pay, buy and log in are never pressed.
   Adding to a shop's cart and putting your own words in a box need no answer, since nothing is bought or sent yet.
-- Cay won't type a command that could delete or change things into a terminal.
+- Cay won't type a command that could delete or change things, or turn the virus scanner off, into a terminal. That holds behind
+  `start`, in a batch line, and when quotes or marks a terminal ignores split the command.
 - Ctrl+Alt+Shift+Backspace stops everything.
 - Preview only, a switch in the tray: Cay says what it would do, shows where, and does nothing.
 - Every model file is checked against a known hash when it is downloaded and before it is used.

@@ -34,22 +34,32 @@ pub fn address(said: &str) -> Option<String> {
             && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     };
     let last = labels.last()?;
+    // With "https://" or a path it is meant as an address, on a home or office network too.
+    let bare = start == 0 && path.is_empty();
     let named = labels.len() >= 2
         && labels.iter().all(label)
         && last.len() >= 2
         && last.chars().all(|c| c.is_ascii_alphabetic())
-        && !(start == 0 && path.is_empty() && FILE_ENDINGS.contains(&last.to_lowercase().as_str()));
+        && (!bare || is_site_ending(&last.to_lowercase()));
     let url = format!("https://{}{}", host.to_lowercase(), encode(path, PATH));
     (named && is_safe_url(&url)).then_some(url)
 }
 
-/// Endings that name a file far more often than a site.
-const FILE_ENDINGS: &[&str] = &[
-    "txt", "pdf", "exe", "zip", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "toml",
-    "md", "py", "rs", "js", "ts", "html", "css", "png", "jpg", "jpeg", "gif", "mp", "mkv", "lnk",
-    "bat", "log", "cpp", "java", "jsx", "tsx", "ipynb", "xml", "yaml", "yml", "ini", "sql", "svg",
-    "webp", "rtf", "odt", "msi", "iso", "rar",
-];
+/// Sites' real endings that name a file far more often.
+const FILE_ENDINGS: &[&str] = &["zip", "md", "py", "rs", "java", "mov"];
+
+/// Whether a bare name with this ending is a site: "notes.draft" and "data.parquet" are files.
+fn is_site_ending(ending: &str) -> bool {
+    // "example" is kept for made-up sites, in tests and in writing.
+    let real = || {
+        include_str!("tlds.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .any(|t| t == ending)
+    };
+    !FILE_ENDINGS.contains(&ending) && (ending == "example" || real())
+}
 
 /// A web search for `words`, with the site's name among them if one was named.
 pub fn search_url(site: Option<&str>, words: &str) -> String {
@@ -87,6 +97,10 @@ mod tests {
             ("GitHub.com/A/b?c=d", "https://github.com/A/b?c=d"),
             ("http://news.example.org", "https://news.example.org"),
             ("example.co.in.", "https://example.co.in"),
+            ("shop.example", "https://shop.example"),
+            ("allegro.pl", "https://allegro.pl"),
+            ("wiki.lan/page", "https://wiki.lan/page"),
+            ("https://nas.local", "https://nas.local"),
             ("https://a.dev/x?q=\u{e9}", "https://a.dev/x?q=%C3%A9"),
         ] {
             assert_eq!(address(said).as_deref(), Some(want), "{said}");
@@ -97,6 +111,9 @@ mod tests {
             "report.pdf",
             "notes.txt",
             "main.cpp",
+            "notes.draft",
+            "data.parquet",
+            "nas.local",
             "1.5",
             "v1.2",
             "a..com",

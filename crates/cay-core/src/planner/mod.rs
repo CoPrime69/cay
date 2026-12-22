@@ -28,7 +28,7 @@ mod line;
 mod tests;
 pub mod way;
 
-use line::{Line, lines, words};
+use line::{Line, a_verdict, all_steps, lines, words};
 use way::{find, has_state, is_plain_name, is_quiet, same_goal, thing};
 
 /// A language model that answers one question. It may be a service on the internet, so everything in an
@@ -52,6 +52,8 @@ pub struct Ask<'a> {
     pub max_tokens: u32,
     /// Another question with this `system` comes soon after.
     pub again: bool,
+    /// Whether an answer that has only begun holds all that is read of it, so nobody waits for the rest.
+    pub enough: fn(&str) -> bool,
 }
 
 const REPLY_TOKENS: u32 = 300;
@@ -156,7 +158,8 @@ pub fn first_place(
     let p = Planner::new(mind, mind, words, cancel.clone());
     let user = format!("Goal: {}\n{SPEAKING}", masked(&p.said()));
     // The whole goal is asked about next, the same way.
-    let reply = p.ask(mind, &opening_system(examples), &user, true).ok()?;
+    let system = opening_system(examples);
+    let reply = p.ask(mind, &system, &user, true, all_steps).ok()?;
     match lines(&reply).into_iter().next()? {
         Line::Open { what, account } if web::is_address(&what) || p.user_named(&what) => {
             Some((what, account))
@@ -435,12 +438,14 @@ impl<'a> Planner<'a> {
         system: &str,
         user: &str,
         again: bool,
+        enough: fn(&str) -> bool,
     ) -> Result<String, UserText> {
         let ask = Ask {
             system,
             user,
             max_tokens: REPLY_TOKENS,
             again,
+            enough,
         };
         trail::note("planner.asks", || {
             format!("{} in {} characters", masked(&self.said()), user.len())
@@ -633,7 +638,9 @@ impl<'a> Planner<'a> {
             return None;
         }
         let user = format!("{}Summary: {}\n", self.context(seen), masked(summary));
-        let reply = self.ask(self.checker, CHECK, &user, false).ok()?;
+        let reply = self
+            .ask(self.checker, CHECK, &user, false, a_verdict)
+            .ok()?;
         let no = words(&reply).first().is_some_and(|w| w == "no");
         self.kept_way.doubted |= no;
         no.then(|| format!("A check says the goal is not met yet: {}", short(&reply).0))
@@ -1186,7 +1193,7 @@ impl<'a> Planner<'a> {
         let examples = if handing { &self.commands[..] } else { &[] };
         let system = opening_system(examples);
         self.planner.ready(STEPS);
-        let reply = match self.ask(self.planner, &system, goal.trim_end(), false) {
+        let reply = match self.ask(self.planner, &system, goal.trim_end(), false, |_| false) {
             Ok(r) => r,
             Err(why) => return Some(Choice::Ask(why)),
         };
@@ -1378,7 +1385,7 @@ impl StepChooser for Planner<'_> {
         let mut tries = 0;
         while tries < 3 {
             let kept = self.kept.len();
-            let reply = match self.ask(self.planner, STEPS, &self.prompt(seen), true) {
+            let reply = match self.ask(self.planner, STEPS, &self.prompt(seen), true, all_steps) {
                 Ok(r) => r,
                 Err(why) => return Choice::Ask(why),
             };

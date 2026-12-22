@@ -49,6 +49,18 @@ const WAKE_WAIT: Duration = Duration::from_millis(150);
 /// How long a browser's page may take to appear in its tree after the first query. Four public pages
 /// took 0.5 to 0.9 s on a laptop.
 const PAGE_WAIT: Duration = Duration::from_millis(1500);
+/// How long a page that has come up may go on filling in before a planner is asked about it. (est.)
+const FILL_WAIT: Duration = Duration::from_millis(1500);
+/// How long it must not have grown for: longer while it shows next to nothing, as a page does that builds
+/// itself with a script. (est.)
+const FILLED: Duration = Duration::from_millis(150);
+const FILLED_THIN: Duration = Duration::from_millis(700);
+/// Fewer things than this, text too, is next to nothing. (est.)
+const THIN: usize = 12;
+/// Between two looks at a page that is on its way.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+/// How long after a link or a search the page it leads to may take to begin. (est.)
+const LEAVE_WAIT: Duration = Duration::from_millis(600);
 /// Tasks whose reads are kept, the newest last. A task that failed before its end stays until pushed out.
 const SESSIONS: usize = 8;
 
@@ -108,6 +120,8 @@ struct Session {
     woken: bool,
     /// Reads list more, for a planner.
     wide: bool,
+    /// A page is on its way, so the next read waits until it has filled in.
+    filling: bool,
     /// The element the step acts on, as it was when it was picked.
     chosen: Option<ListElem>,
     /// What the step's latest look found.
@@ -214,6 +228,26 @@ impl Screens {
                 raw.clear();
             }
         }
+        let filling = self.with(ctx.task, |s| std::mem::take(&mut s.filling));
+        if filling && wide && page_up(&raw) && quick::in_browser(ctx, window) {
+            let (until, mut grew) = (Instant::now() + FILL_WAIT, Instant::now());
+            loop {
+                let quiet = if on_page(&raw) < THIN {
+                    FILLED_THIN
+                } else {
+                    FILLED
+                };
+                if grew.elapsed() >= quiet || Instant::now() >= until || ctx.cancel.is_cancelled() {
+                    break;
+                }
+                sleep(LOOK_AGAIN);
+                let next = tree()?;
+                if on_page(&next) > on_page(&raw) * 11 / 10 {
+                    grew = Instant::now();
+                }
+                raw = next;
+            }
+        }
         one_each(&mut raw);
         {
             let mut boxes = self.boxes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -256,6 +290,34 @@ impl Screens {
                 ..Session::default()
             };
         });
+    }
+
+    /// The same, for a page or an app it has just opened there.
+    pub fn opened(&self, task: TaskId, wide: bool) {
+        self.moved(task, wide);
+        self.with(task, |s| s.filling = true);
+    }
+
+    /// The page that a link or a search leads to, once it is there, or `read` if none comes. What shows
+    /// first is the page it leaves, and the next step must not be chosen from that.
+    fn arrived(&self, ctx: &Ctx, was: &str, read: ScreenRead) -> Result<ScreenRead, SkillError> {
+        let windows = &ctx.platform.windows;
+        let Ok(window) = target_window(ctx) else {
+            return Ok(read);
+        };
+        if !quick::in_browser(ctx, window) {
+            return Ok(read);
+        }
+        let until = Instant::now() + LEAVE_WAIT;
+        while windows.title(window).is_ok_and(|t| t == was) {
+            if Instant::now() >= until || ctx.cancel.is_cancelled() {
+                // It may have changed the page in place.
+                return self.read(ctx);
+            }
+            sleep(LOOK_AGAIN);
+        }
+        self.with(ctx.task, |s| s.filling = true);
+        self.read(ctx)
     }
 
     /// The step about to run acts on this element.
@@ -314,6 +376,16 @@ impl Screens {
         };
         plain.trim().chars().take(40).collect()
     }
+}
+
+/// How much a page shows, without the browser around it.
+fn on_page(raw: &[Element]) -> usize {
+    let page = content_rect(raw);
+    let inside = |e: &&Element| {
+        let c = e.rect.centre();
+        page.is_some_and(|r| (r.x..r.x + r.w).contains(&c.x) && (r.y..r.y + r.h).contains(&c.y))
+    };
+    raw.iter().filter(inside).count()
 }
 
 fn is_box(e: &Element) -> bool {

@@ -1261,7 +1261,10 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   its active tab is the one this window shows, then the accessibility tree, then `VisionSeam`, which
   nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
   page tree until it is first queried, so a first read with no document looks once more after 150 ms. In
-  a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop.
+  a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop. For a
+  planner, whose question takes about a second, the first look at a page just opened waits until it has stopped growing, 1.5 s
+  (est.) at most. After a link or a search in a browser it first waits up to 0.6 s (est.) for the page to leave,
+  which the window's title tells, since the page it leaves is what shows first.
 - **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
   numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
   reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
@@ -1332,7 +1335,9 @@ closes gets a card.
 ### Text into a terminal
 
 `screen::deny` reads text about to be typed into a terminal or a code editor's one, and the step is refused, with
-no card to confirm, if it would delete, format, shut down or run something fetched. It is a list of known forms, so
+no card to confirm, if it would delete, format, shut down, turn Defender off or run something fetched. The text is read
+as written and again without what a shell drops (carets, backticks, quotes inside a word, characters nobody sees) and
+with cmd's `set` values filled in. It is a list of known forms, so
 it catches mistakes and not a determined author. `Console::write_input` has no check of its own: whoever
 calls it checks first.
 
@@ -1377,7 +1382,10 @@ in Settings counts from the next command; a goal under way keeps its planner.
   also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
   is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
-  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
+  around it are skipped. A `type` or a `click` that can't be read ends the answer there, so no `enter` after it runs, and one
+  cut off at its limit is marked, so half a command never passes for a whole one. `Ask.enough` says when an answer still
+  being written holds all that is read of it: a command nothing can follow, the first words of an explanation, or a "yes". `Program` reads the answer as it is
+  written and stops there, since models go on to explain, and a check in real use took 2.6 to 6.2 s for that. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
 - **Several steps at once.** An answer may add up to four lines that follow for certain, and the opening may add
   `find "words"` after a place, for the one search box there. `Planner::go_ahead` takes them one at a time, each by role
   and name on a new look at the screen and through the gate like any other. A step that changed nothing, a missing thing, an

@@ -347,6 +347,10 @@ impl App {
             return Err(format!("\"{text}\" never ended, after {:?}", self.said));
         }
         if let Some(asked) = self.unanswered.take() {
+            // To say what is missing and ask what was meant is no less a refusal.
+            if refused {
+                return Ok(());
+            }
             return Err(format!(
                 "asked something the task has no answer for: {asked}"
             ));

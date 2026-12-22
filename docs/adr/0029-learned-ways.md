@@ -50,15 +50,15 @@ The planner may now also say more than one step at a time: up to four that follo
 of one form, and what to look up on the site it opens. Each is checked against the screen and the gate on its own
 when its turn comes, so a stop, a card or a changed page still ends the rest.
 
-**Measured** with the command-line program's larger model, two tasks at a time, on one laptop, one run each:
+**Measured** with the command-line program's larger model, two tasks at a time, on one laptop:
 
 | Twelve tasks | Passed | Total | Questions |
 | --- | --- | --- | --- |
 | before | 12 | 117 s | not counted |
-| the first time | 12 | 91 s | 53 |
-| the same words again | 12 | 64 s | 31 |
+| the first time | 12 and 12 | 91 and 99 s | 53 and 52 |
+| the same words again | 12 and 12 | 64 and 65 s | 31 and 30 |
 
-These are pretend sites that answer at once. A real page adds its own loading time to each.
+"Before" is one run; the others are two. These are pretend sites that answer at once. A real page adds its own loading time to each.
 
 ## Consequences
 

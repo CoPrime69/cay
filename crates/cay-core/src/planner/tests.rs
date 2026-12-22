@@ -8,7 +8,7 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use super::*;
 use crate::exec::testkit::{args, line, plan, transcript};
 use crate::sched::{TaskKind, TaskState};
-use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, drive, element};
+use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, WINDOW, drive, element};
 
 /// Answers from a script, and keeps what it was asked.
 #[derive(Default)]
@@ -68,7 +68,7 @@ fn run(text: &str, app: App, planner: &Scripted, checker: &Scripted) -> (Ran, St
 fn link(key: u64, name: &str) -> Element {
     let y = 100 + i32::try_from(key).unwrap() * 30;
     let mut e = element(key, "link", name, (20, y, 100, 20));
-    e.value = Some("https://example.test/next".into());
+    e.value = Some("https://example.com/next".into());
     e
 }
 
@@ -185,7 +185,7 @@ fn a_site_named_before_any_screen_opens_in_the_browser() {
 
 #[test]
 fn an_address_the_user_never_said_is_not_searched_for() {
-    let planner = Scripted::new(&["search \"me@example.test bill\"", "ask \"stuck\""]);
+    let planner = Scripted::new(&["search \"me@example.com bill\"", "ask \"stuck\""]);
     let (_, _, f) = run("find my bill", links(&["A"]), &planner, &planner);
     assert!(opened(&f).is_empty());
 }
@@ -193,7 +193,7 @@ fn an_address_the_user_never_said_is_not_searched_for() {
 #[test]
 fn commands_are_handed_back_before_a_screen_is_shown_and_never_after() {
     let commands = [
-        "do \"volume 30\"\ndo \"mail me@example.test\"",
+        "do \"volume 30\"\ndo \"mail me@example.com\"",
         "ask \"stuck\"",
     ];
     let goal = goal("make it quieter");
@@ -297,6 +297,38 @@ fn a_browsers_own_buttons_are_not_listed_while_a_page_loads() {
     let asked = planner.asked();
     assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
     assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
+fn the_page_a_link_leads_to_is_asked_about_once_it_has_filled_in() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("tell me the bill", links(&["Bills"]), &look, &look);
+    let click = format!("click {}", number(&look.asked()[1], "Bills"));
+    let planner = Scripted::new(&["here", &click, "ask \"what?\""]);
+    let mut app = links(&["Bills"]);
+    app.on_invoke = Some(Box::new(|a, _| {
+        // The page it leaves shows the click first.
+        a.messages.push("one moment".into());
+        let windows = a.windows.clone().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            windows.state().titles.insert(WINDOW, "Bills of May".into());
+        });
+        let bill = |i: u64| element(20 + i, "link", &format!("Bill {i}"), (400, 20, 100, 20));
+        a.coming = (0..6).map(bill).collect();
+    }));
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    let plan = goal("tell me the bill");
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Bills of May"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Bill 0\""), "{}", asked[2]);
 }
 
 #[test]
@@ -959,19 +991,19 @@ fn known(goal: &str, steps: Vec<Went>) -> Way {
     }
 }
 
-const BILL: &str = "open example.test and tell me the bill";
+const BILL: &str = "open example.com and tell me the bill";
 
 #[test]
 fn a_goal_that_was_met_says_how_and_the_next_time_asks_only_for_the_answer() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     run(BILL, links(&["Bills"]), &look, &look);
     let click = format!("click {}", number(&look.asked()[1], "Bills"));
-    let planner = Scripted::new(&["open \"example.test\"", &click, "done \"It is 42 rupees.\""]);
+    let planner = Scripted::new(&["open \"example.com\"", &click, "done \"It is 42 rupees.\""]);
     let checker = Scripted::new(&["yes"]);
     let (r, ..) = run(BILL, links(&["Bills"]), &planner, &checker);
     let way = r.way.clone().expect("a way");
     assert!(
-        way == known(BILL, vec![opens("example.test"), clicks("Bills")]),
+        way == known(BILL, vec![opens("example.com"), clicks("Bills")]),
         "{r:?}"
     );
 
@@ -982,7 +1014,7 @@ fn a_goal_that_was_met_says_how_and_the_next_time_asks_only_for_the_answer() {
         p.going(way::fit(&way, BILL))
     });
     assert_eq!(r.told, ["It is 42 rupees."], "{r:?}");
-    assert_eq!(r.did, ["Opened example.test", "Clicked Bills"]);
+    assert_eq!(r.did, ["Opened example.com", "Clicked Bills"]);
     s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
     assert_eq!(opened(&f).len(), 1);
     assert_eq!(planner.asked().len(), 1);
@@ -993,7 +1025,7 @@ fn a_goal_that_was_met_says_how_and_the_next_time_asks_only_for_the_answer() {
 #[test]
 fn a_way_whose_next_thing_is_gone_leaves_the_rest_to_the_planner() {
     let plan = goal(BILL);
-    let old = known(BILL, vec![opens("example.test"), clicks("Bill")]);
+    let old = known(BILL, vec![opens("example.com"), clicks("Bill")]);
     let planner = Scripted::new(&["done \"It is 42 rupees.\""]);
     let checker = Scripted::new(&["yes"]);
     let (r, s, _) = run_as(&plan, links(&["Invoices"]), &planner, &checker, |p| {
@@ -1007,7 +1039,7 @@ fn a_way_whose_next_thing_is_gone_leaves_the_rest_to_the_planner() {
         1,
         "this end was never checked before"
     );
-    assert!(r.way.unwrap().steps == [opens("example.test")]);
+    assert!(r.way.unwrap().steps == [opens("example.com")]);
 }
 
 #[test]
@@ -1034,11 +1066,11 @@ fn a_way_that_no_longer_opens_is_planned_again() {
 #[test]
 fn a_way_never_sends_nor_picks_what_the_user_did_not_name() {
     for (name, role) in [("Send", "button"), ("Dinner on Friday?", "link")] {
-        let plan = goal("open example.test and reply to it");
+        let plan = goal("open example.com and reply to it");
         let old = known(
-            "open example.test and reply to it",
+            "open example.com and reply to it",
             vec![
-                opens("example.test"),
+                opens("example.com"),
                 Went::Click {
                     role: role.into(),
                     name: name.into(),
@@ -1057,11 +1089,11 @@ fn a_way_never_sends_nor_picks_what_the_user_did_not_name() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     run(BILL, links(&["Dinner on Friday?"]), &look, &look);
     let click = format!("click {}", number(&look.asked()[1], "Dinner on Friday?"));
-    let planner = Scripted::new(&["open \"example.test\"", &click, "done \"ok\""]);
+    let planner = Scripted::new(&["open \"example.com\"", &click, "done \"ok\""]);
     let checker = Scripted::new(&["yes"]);
     let (r, ..) = run(BILL, links(&["Dinner on Friday?"]), &planner, &checker);
     let way = r.way.unwrap();
-    assert!(way.steps == [opens("example.test")] && !way.whole);
+    assert!(way.steps == [opens("example.com")] && !way.whole);
 }
 
 #[test]
@@ -1070,7 +1102,7 @@ fn a_search_is_learned_without_what_a_model_added() {
         compose_name: "Search".into(),
         ..App::default()
     };
-    let text = "open example.test and look for blue shoes";
+    let text = "open example.com and look for blue shoes";
     let look = Scripted::new(&["here", "ask \"what?\""]);
     run(text, app(), &look, &look);
     let n = number(&look.asked()[1], "Search");
@@ -1079,7 +1111,7 @@ fn a_search_is_learned_without_what_a_model_added() {
         ("blue shoes for my secret trip", false),
     ] {
         let step = format!("type {n} \"{typed}\"\nenter");
-        let planner = Scripted::new(&["open \"example.test\"", &step, "done \"ok\""]);
+        let planner = Scripted::new(&["open \"example.com\"", &step, "done \"ok\""]);
         let checker = Scripted::new(&["yes"]);
         let (r, ..) = run(text, app(), &planner, &checker);
         let way = r.way.clone().unwrap();
@@ -1090,7 +1122,7 @@ fn a_search_is_learned_without_what_a_model_added() {
         assert_eq!((search, way.whole), (learned, learned), "{typed}: {r:?}");
         if learned {
             // The next search is for something else.
-            let text = "open example.test and look for red cups";
+            let text = "open example.com and look for red cups";
             let plan = goal(text);
             let planner = Scripted::new(&["done \"ok\""]);
             let checker = Scripted::new(&["yes"]);
@@ -1107,10 +1139,10 @@ fn a_search_is_learned_without_what_a_model_added() {
 #[test]
 fn what_began_while_the_user_spoke_is_not_opened_twice() {
     let plan = goal(BILL);
-    let old = known(BILL, vec![opens("example.test"), clicks("Bills")]);
+    let old = known(BILL, vec![opens("example.com"), clicks("Bills")]);
     let planner = Scripted::new(&["done \"It is 42 rupees.\""]);
     let (r, s, f) = run_as(&plan, links(&["Bills"]), &planner, &planner, |p| {
-        p.after(&["open example.test".into()])
+        p.after(&["open example.com".into()])
             .going(Some((old.clone(), true)))
     });
     assert_eq!(r.told, ["It is 42 rupees."], "{r:?}");
@@ -1157,10 +1189,10 @@ fn steps_an_answer_adds_stop_before_a_send() {
 
 #[test]
 fn a_goal_handed_back_as_itself_is_asked_again_for_what_to_open() {
-    let text = "open example.test and play some music";
+    let text = "open example.com and play some music";
     let plan = goal(text);
     let again = format!("do \"{text}\"");
-    let planner = Scripted::new(&[&again, "open \"example.test\"", "ask \"stuck\""]);
+    let planner = Scripted::new(&[&again, "open \"example.com\"", "ask \"stuck\""]);
     let (r, _, f) = run_as(&plan, links(&["A"]), &planner, &planner, |p| {
         p.handing(&["set volume to 30".into()])
     });
@@ -1173,7 +1205,7 @@ fn what_was_asked_before_is_told_and_its_screens_only_after_the_opening() {
     let plan = goal("no, the other one");
     let earlier = Earlier {
         said: "open my bill".into(),
-        did: vec!["Opened example.test".into(), "Clicked May bill".into()],
+        did: vec!["Opened example.com".into(), "Clicked May bill".into()],
         end: "Your May bill is open.".into(),
     };
     let planner = Scripted::new(&["here", "ask \"stuck\""]);
@@ -1181,7 +1213,7 @@ fn what_was_asked_before_is_told_and_its_screens_only_after_the_opening() {
         p.since(Some(earlier))
     });
     let asked = planner.asked();
-    assert!(asked[0].contains("open my bill") && asked[0].contains("Opened example.test"));
+    assert!(asked[0].contains("open my bill") && asked[0].contains("Opened example.com"));
     assert!(!asked[0].contains("May"), "{}", asked[0]);
     assert!(asked[1].contains("Clicked May bill; ") || asked[1].contains("Clicked May bill"));
     assert!(asked[1].contains("Your May bill is open."));
@@ -1209,8 +1241,8 @@ fn what_to_find_is_typed_without_asking_when_there_is_one_place_for_it() {
         compose_name: "Search".into(),
         ..links(&["Bags"])
     };
-    let goal = "find red cups on example.test";
-    let says = ["open \"example.test\"\nfind \"red cups\"", "ask \"stuck\""];
+    let goal = "find red cups on example.com";
+    let says = ["open \"example.com\"\nfind \"red cups\"", "ask \"stuck\""];
     let planner = Scripted::new(&says);
     let (r, s, _) = run(goal, shop(), &planner, &planner);
     assert_eq!(r.asked, ["stuck"], "{r:?}");
