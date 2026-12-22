@@ -8,6 +8,8 @@ use cay_platform::{
     Block, Chord, Control, ControlId, Dot, End, Field, Key, Mods, Page, PageInput, Row,
 };
 
+use cay_skill_api::memory::{MemoryId, MemoryRow};
+
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
 use crate::donate::{self, Clip, ClipId, Ticked, Wish};
 use crate::island::{Switches, UiCommand};
@@ -26,6 +28,8 @@ pub const SOURCE: &str = "https://github.com/CoPrime69/cay";
 /// What is true now, as the coordinator knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    /// The status to mend, by its string: the window goes to its page.
+    pub mend: Option<&'static str>,
     pub switches: Switches,
     /// `None` when Windows won't say.
     pub autostart: Option<bool>,
@@ -45,6 +49,8 @@ pub struct State {
     pub donation: Donation,
     /// Programs that are never taken for a game, by file name.
     pub not_games: Vec<String>,
+    /// What Cay remembers: names, then notes.
+    pub memories: Vec<MemoryRow>,
     /// Why the last change did not happen or was not kept.
     pub trouble: Option<String>,
 }
@@ -95,17 +101,19 @@ enum Group {
     Hotkeys,
     Voice,
     Planner,
+    Memory,
     Donation,
     Agents,
     Models,
     About,
 }
 
-const GROUPS: [(Group, &str); 8] = [
+const GROUPS: [(Group, &str); 9] = [
     (Group::General, k::SET_GENERAL),
     (Group::Hotkeys, k::SET_HOTKEYS),
     (Group::Voice, k::SET_VOICE),
     (Group::Planner, k::SET_PLANNER),
+    (Group::Memory, k::SET_MEMORY),
     (Group::Donation, k::SET_DONATION),
     (Group::Agents, k::SET_AGENTS),
     (Group::Models, k::SET_MODELS),
@@ -144,6 +152,15 @@ const WITHDRAW_SURE: ControlId = ControlId(56);
 const PLAY: ControlId = ControlId(57);
 const DELETE: ControlId = ControlId(58);
 const MORE: ControlId = ControlId(59);
+const ADD_MEMORY: ControlId = ControlId(63);
+/// Deletes the one that was asked about.
+const DELETE_MEMORY: ControlId = ControlId(64);
+/// Each memory by its place, past any number of recordings.
+const MEMORY: u32 = 1_000_000;
+/// Saves each one's new text. The box is cleared when its button changes, so no two share one.
+const CHANGE_MEMORY: u32 = 2_000_000;
+/// The button on each one's row that asks before it deletes.
+const DROP_MEMORY: u32 = 3_000_000;
 /// This plus a choice's place in `Sounds::EVERY`.
 const SOUNDS: u32 = 60;
 /// Each recording by its place, far past any number of microphones.
@@ -186,6 +203,10 @@ pub struct Window {
     sure: bool,
     /// The recording whose buttons show.
     clip: Option<ClipId>,
+    /// The memory being changed, whose box shows.
+    memory: Option<MemoryId>,
+    /// The one to delete if the user says so once more. Nothing brings it back.
+    dropping: Option<MemoryId>,
     /// How many more than [`SHOWN`] show.
     more: usize,
 }
@@ -197,6 +218,13 @@ impl Window {
             (Some(_), Some(flow)) => Some(flow),
             (Some(setup), None) => Some(setup::Flow::new(setup, &state.download)),
         };
+        if let Some(status) = state.mend {
+            self.go_to(match status {
+                k::STATUS_NO_MIC => Group::Voice,
+                k::STATUS_GPU_TIER2 | k::STATUS_GPU_BUSY | k::STATUS_MEMORY_LIMIT => Group::Models,
+                _ => Group::Planner,
+            });
+        }
         self.state = state;
     }
 
@@ -218,6 +246,14 @@ impl Window {
                 let text = String::from_utf8_lossy(&text.0).into_owned();
                 Act::Send(UiCommand::SetPlanner(Some(text)))
             }
+            PageInput::Submit { id, text } if id == ADD_MEMORY || id.0 >= CHANGE_MEMORY => {
+                let text = String::from_utf8_lossy(&text.0).trim().to_owned();
+                let instead = self.memory.take().filter(|_| id != ADD_MEMORY);
+                if text.is_empty() {
+                    return Act::Redraw;
+                }
+                Act::Send(UiCommand::Remember(text, instead))
+            }
             PageInput::Submit { id, text } => match company(id, KEY_SAVE) {
                 Some(provider) => {
                     self.adding = None;
@@ -227,6 +263,19 @@ impl Window {
             },
             PageInput::Press(id) => self.on_press(id),
         }
+    }
+
+    /// Nothing half done on the page before comes along.
+    fn go_to(&mut self, group: Group) {
+        self.group = group;
+        self.asking = None;
+        self.refused = None;
+        self.sure = false;
+        self.adding = None;
+        self.ticked = Ticked::default();
+        self.more = 0;
+        self.memory = None;
+        self.dropping = None;
     }
 
     fn on_press(&mut self, id: ControlId) -> Act {
@@ -240,10 +289,7 @@ impl Window {
             }
         } else if let Some((group, _)) = id.0.checked_sub(NAV).and_then(|i| GROUPS.get(i as usize))
         {
-            self.group = *group;
-            self.adding = None;
-            self.ticked = Ticked::default();
-            self.more = 0;
+            self.go_to(*group);
             self.state.trouble = None;
             return Act::Redraw;
         }
@@ -299,6 +345,24 @@ impl Window {
                 Some(clip) => UiCommand::Donate(Wish::Delete(clip)),
                 None => return Act::Nothing,
             },
+            DELETE_MEMORY => match self.dropping.take() {
+                Some(id) => UiCommand::Forget(id),
+                None => return Act::Nothing,
+            },
+            ControlId(n) if n >= DROP_MEMORY => {
+                let picked = self.state.memories.get((n - DROP_MEMORY) as usize);
+                self.dropping = picked.map(|m| m.id.clone());
+                self.memory = None;
+                return Act::Redraw;
+            }
+            // Edit, and Cancel for both.
+            ControlId(n) if n >= MEMORY => {
+                let picked = self.state.memories.get((n - MEMORY) as usize);
+                let picked = picked.map(|m| m.id.clone());
+                let open = [self.memory.take(), self.dropping.take()];
+                self.memory = picked.filter(|p| !open.iter().flatten().any(|o| o == p));
+                return Act::Redraw;
+            }
             MORE => {
                 self.more += SHOWN;
                 return Act::Redraw;
@@ -378,6 +442,7 @@ impl Window {
             Group::Hotkeys => self.hotkeys(&mut page),
             Group::Voice => self.voice(&mut page),
             Group::Planner => self.planner(&mut page),
+            Group::Memory => self.memory(&mut page),
             Group::Donation => self.donation(&mut page),
             Group::Agents => page.blocks.push(switch(
                 AGENTS,
@@ -516,6 +581,7 @@ impl Window {
                 label: s(k::SET_KEY_PASTE, &[]),
                 secret: true,
                 button: control(SAVE_KEY, k::SET_SAVE, true),
+                ..Field::default()
             }));
         }
         page.blocks.push(Block::Section(s(k::SET_LANGUAGE, &[])));
@@ -693,6 +759,7 @@ impl Window {
                 label,
                 secret,
                 button: control(id, k::SET_SAVE, true),
+                ..Field::default()
             })
         };
         page.blocks.push(Block::Text(s(k::SET_PLANNER_ABOUT, &[])));
@@ -729,6 +796,62 @@ impl Window {
                 let detail = say(k::SET_PLANNER_KEY_NONE);
                 row(title, detail, ControlId(KEY_ADD + i), k::SET_ADD)
             });
+        }
+    }
+
+    fn memory(&self, page: &mut Page) {
+        let blocks = &mut page.blocks;
+        blocks.push(Block::Text(s(k::SET_MEMORY_ABOUT, &[])));
+        let field = |label, text, id| {
+            Block::Field(Field {
+                label: s(label, &[]),
+                secret: false,
+                text,
+                button: control(id, k::SET_SAVE, true),
+            })
+        };
+        // A page has one box, which is for the memory being changed while there is one.
+        if self.memory.is_none() {
+            blocks.push(field(k::SET_MEMORY_ADD, String::new(), ADD_MEMORY));
+        }
+        let all = &self.state.memories;
+        let n = all.len().to_string();
+        blocks.push(Block::Section(s(k::SET_MEMORY_ALL, &[("n", &n)])));
+        if all.is_empty() {
+            blocks.push(Block::Text(s(k::SET_MEMORY_NONE, &[])));
+        }
+        let shown = SHOWN + self.more;
+        for (m, id) in all.iter().zip(MEMORY..).take(shown) {
+            let at = id - MEMORY;
+            let open = self.memory.as_ref() == Some(&m.id);
+            let button = |id, label| control(ControlId(id), label, false);
+            let buttons = if open {
+                vec![button(id, k::CARD_CANCEL)]
+            } else if self.dropping.as_ref() == Some(&m.id) {
+                // Cancel is where Delete was, so a double click deletes nothing.
+                vec![
+                    control(DELETE_MEMORY, k::SET_MEMORY_DELETE, false),
+                    button(id, k::CARD_CANCEL),
+                ]
+            } else {
+                vec![
+                    button(id, k::SET_EDIT),
+                    button(DROP_MEMORY + at, k::DONATE_DELETE),
+                ]
+            };
+            blocks.push(Block::Row(Row {
+                title: m.what.shown(),
+                end: End::Buttons(buttons),
+                ..Row::default()
+            }));
+            if open {
+                let save = ControlId(CHANGE_MEMORY + at);
+                let text = m.what.said().unwrap_or_default();
+                blocks.push(field(k::SET_MEMORY_INSTEAD, text, save));
+            }
+        }
+        if all.len() > shown {
+            page.footer.push(control(MORE, k::DONATE_MORE, false));
         }
     }
 
@@ -877,6 +1000,26 @@ mod tests {
         assert_eq!(press(w, ControlId(NAV + i as u32)), Act::Redraw);
     }
 
+    #[test]
+    fn it_opens_on_the_page_that_mends_what_is_wrong_and_stays_where_the_user_goes() {
+        let mut w = window();
+        for (status, group) in [
+            (k::STATUS_NO_MIC, Group::Voice),
+            (k::STATUS_PLANNER_SIGNED_OUT, Group::Planner),
+            (k::STATUS_GPU_BUSY, Group::Models),
+        ] {
+            let mend = Some(status);
+            w.set(State {
+                mend,
+                ..State::default()
+            });
+            assert_eq!(w.group, group);
+        }
+        go(&mut w, Group::About);
+        w.set(State::default());
+        assert_eq!(w.group, Group::About);
+    }
+
     fn rows(p: &Page) -> Vec<&Row> {
         let mut out = Vec::new();
         for b in &p.blocks {
@@ -903,6 +1046,67 @@ mod tests {
         state.switches.preview = true;
         w.set(state);
         assert!(on(&w));
+    }
+
+    #[test]
+    fn a_memory_is_added_changed_and_deleted_by_hand() {
+        let mut w = window();
+        go(&mut w, Group::Memory);
+        let fields = |w: &Window| -> Vec<ControlId> {
+            let all = w.page().blocks.into_iter();
+            all.filter_map(|b| match b {
+                Block::Field(f) => Some(f.button.id),
+                _ => None,
+            })
+            .collect()
+        };
+        let write = |w: &mut Window, id, text: &str| {
+            w.on_input(PageInput::Submit {
+                id,
+                text: Secret(text.as_bytes().to_vec()),
+            })
+        };
+        assert_eq!(fields(&w), [ADD_MEMORY]);
+        assert_eq!(write(&mut w, ADD_MEMORY, "  "), Act::Redraw);
+        assert_eq!(
+            write(&mut w, ADD_MEMORY, "I like tea"),
+            Act::Send(UiCommand::Remember("I like tea".into(), None))
+        );
+        let note = |i, text: &str| MemoryRow {
+            id: MemoryId::Name(i),
+            what: cay_skill_api::memory::Learn::Note(text.into()),
+        };
+        let mut state = w.state.clone();
+        state.memories = vec![note(7, "I like tea"), note(8, "I like jazz")];
+        w.set(state);
+        assert!(rows(&w.page()).iter().any(|r| r.title == "I like jazz"));
+        press(&mut w, ControlId(MEMORY + 1));
+        assert_eq!(fields(&w), [ControlId(CHANGE_MEMORY + 1)]);
+        let text = |b: &Block| matches!(b, Block::Field(f) if f.text == "I like jazz");
+        assert!(w.page().blocks.iter().any(text));
+        assert_eq!(
+            write(&mut w, ControlId(CHANGE_MEMORY + 1), "I like rock"),
+            Act::Send(UiCommand::Remember(
+                "I like rock".into(),
+                Some(MemoryId::Name(8))
+            ))
+        );
+        // Delete asks first, and what is under the pointer then is Cancel.
+        press(&mut w, ControlId(DROP_MEMORY));
+        let last = |w: &Window| match &rows(&w.page())[0].end {
+            End::Buttons(all) => all.last().unwrap().id,
+            _ => panic!("buttons"),
+        };
+        assert_eq!(last(&w), ControlId(MEMORY));
+        press(&mut w, ControlId(MEMORY));
+        assert_eq!(last(&w), ControlId(DROP_MEMORY));
+        assert_eq!(press(&mut w, DELETE_MEMORY), Act::Nothing);
+        press(&mut w, ControlId(DROP_MEMORY));
+        assert_eq!(
+            press(&mut w, DELETE_MEMORY),
+            Act::Send(UiCommand::Forget(MemoryId::Name(7)))
+        );
+        assert_eq!(press(&mut w, DELETE_MEMORY), Act::Nothing);
     }
 
     #[test]
@@ -1231,6 +1435,12 @@ mod tests {
             w.state.hotkey = None;
             if saved {
                 w.state.donation = donating();
+                w.state.memories = (0..3)
+                    .map(|i| MemoryRow {
+                        id: MemoryId::Name(i),
+                        what: cay_skill_api::memory::Learn::Note("tea".into()),
+                    })
+                    .collect();
                 w.clip = Some(w.state.donation.clips[0].id.clone());
             }
             for (g, _) in GROUPS {
@@ -1248,6 +1458,13 @@ mod tests {
                     }) => Some(id.0),
                     Block::Field(f) => Some(f.button.id.0),
                     _ => None,
+                }));
+                ids.extend(p.blocks.iter().flat_map(|b| match b {
+                    Block::Row(Row {
+                        end: End::Buttons(all),
+                        ..
+                    }) => all.iter().map(|c| c.id.0).collect(),
+                    _ => Vec::new(),
                 }));
                 let count = ids.len();
                 ids.sort_unstable();

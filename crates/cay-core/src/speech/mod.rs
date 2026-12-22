@@ -4,20 +4,6 @@
 pub mod names;
 pub mod proto;
 
-/// What Srota is told. The names help it spell them; these are the apps and folders it was measured
-/// on, with no person's name, since no contact reaches it yet.
-macro_rules! srota_system {
-    ($spoken:literal) => {
-        concat!(
-            "Transcribe the command exactly as spoken, in ",
-            $spoken,
-            ". Names that may occur: Notion, Discord, Steam, Chrome, VS Code, WhatsApp, Instagram, \
-             Gmail, Spotify, Claude Code, Windows Terminal, Downloads, Documents, Desktop, Pictures, \
-             OneDrive, GitHub."
-        )
-    };
-}
-
 /// What the user speaks to Cay. There are only these two, since the rules and the router know no
 /// other language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,14 +15,6 @@ pub enum Spoken {
 }
 
 impl Spoken {
-    /// Srota's instructions.
-    pub fn system(self) -> &'static str {
-        match self {
-            Spoken::HinglishAndEnglish => srota_system!("Hinglish or English"),
-            Spoken::English => srota_system!("English"),
-        }
-    }
-
     /// The language Srota's reply opens with. It has no name for a mix of two.
     pub fn name(self) -> &'static str {
         match self {
@@ -53,11 +31,47 @@ pub const SAMPLE_RATE: usize = 16_000;
 /// under quiet speech (est.; no VAD runs yet, so this is all that stands before Srota).
 const SOUND_RMS: f64 = 150.0;
 
+/// Kept before the first sound, 200 ms, and after the last, 300 ms: a soft first or last letter is under
+/// [`SOUND_RMS`] (est.).
+const KEEP_BEFORE: usize = SAMPLE_RATE / 5;
+const KEEP_AFTER: usize = SAMPLE_RATE * 3 / 10;
+
 /// Whether a capture holds nothing worth decoding: no frame in it rises over the noise floor.
 pub fn is_silent(samples: &[i16]) -> bool {
-    !samples.chunks(SAMPLE_RATE / 50).any(|frame| {
-        let sum: f64 = frame.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
-        (sum / frame.len() as f64).sqrt() >= SOUND_RMS
+    !samples.chunks(SOUND_FRAME).any(is_sound)
+}
+
+const SOUND_FRAME: usize = SAMPLE_RATE / 50;
+
+fn is_sound(frame: &[i16]) -> bool {
+    let sum: f64 = frame.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    (sum / frame.len() as f64).sqrt() >= SOUND_RMS
+}
+
+/// The capture without the quiet at either end, where Srota makes up words (docs/benchmarks.md). A
+/// microphone that starts late sends half a second of it.
+pub fn without_quiet(samples: &[i16]) -> &[i16] {
+    let sound = |f: &[i16]| is_sound(f);
+    let first = samples.chunks(SOUND_FRAME).position(sound);
+    let last = samples.chunks(SOUND_FRAME).rposition(sound);
+    let (Some(first), Some(last)) = (first, last) else {
+        return samples;
+    };
+    let from = (first * SOUND_FRAME).saturating_sub(KEEP_BEFORE);
+    let to = ((last + 1) * SOUND_FRAME + KEEP_AFTER).min(samples.len());
+    &samples[from..to]
+}
+
+/// The same words this many times in a row are the model stuck, not a command (est.).
+const STUCK: usize = 6;
+
+/// Whether a transcript goes round and round: one to three words again and again.
+pub fn is_stuck(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (1..=3).any(|n| {
+        words
+            .windows(n * STUCK)
+            .any(|w| w.iter().zip(&w[n..]).all(|(a, b)| a == b))
     })
 }
 
@@ -112,17 +126,10 @@ pub fn trim_window(samples: &[i16]) -> &[i16] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Spoken, has_devanagari, is_silent, trim_window, wav};
-
-    #[test]
-    fn srota_is_told_what_is_spoken_and_the_names_either_way() {
-        let (both, english) = (Spoken::default().system(), Spoken::English.system());
-        assert!(both.starts_with(
-            "Transcribe the command exactly as spoken, in Hinglish or English. Names that may occur: Notion, "
-        ));
-        assert_eq!(english, both.replace("Hinglish or ", ""));
-        assert!(!both.contains("  "), "{both}");
-    }
+    use super::{
+        KEEP_AFTER, KEEP_BEFORE, has_devanagari, is_silent, is_stuck, trim_window, wav,
+        without_quiet,
+    };
 
     #[test]
     fn whole_seconds_lose_one_mel_frame_and_other_lengths_nothing() {
@@ -174,6 +181,28 @@ mod tests {
         let mut samples = vec![100; 16_000];
         samples[8_000..8_320].fill(2_000);
         assert!(!is_silent(&samples));
+    }
+
+    #[test]
+    fn the_quiet_at_either_end_goes_and_the_quiet_between_words_stays() {
+        let mut samples = vec![0; 48_000];
+        samples[16_000..16_320].fill(2_000);
+        samples[24_000..24_320].fill(2_000);
+        let cut = without_quiet(&samples);
+        assert_eq!(cut, &samples[16_000 - KEEP_BEFORE..24_320 + KEEP_AFTER]);
+        // Nothing to cut from a clip that is all speech, and no speech to find in one that has none.
+        assert_eq!(without_quiet(&samples[16_000..24_320]).len(), 8_320);
+        assert_eq!(without_quiet(&[0; 900]).len(), 900);
+        assert!(without_quiet(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_transcript_that_goes_round_is_stuck_and_a_repeated_word_is_not() {
+        assert!(is_stuck(&"phir ".repeat(60)));
+        assert!(is_stuck(&format!("mail {}", "ek baar phir ".repeat(8))));
+        assert!(!is_stuck("no no no, open notepad"));
+        assert!(!is_stuck("hello hello hello"));
+        assert!(!is_stuck(""));
     }
 
     #[test]

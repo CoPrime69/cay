@@ -38,7 +38,7 @@ no version that acts early was built.
 
 ## Speech language
 
-Word error rate of Srota with its usual instructions, and with those of "I speak only English to Cay".
+Word error rate of Srota as it was first built, with instructions and a list of names to expect, and with those of "I speak only English to Cay".
 Forty clips a row: twenty from each of two voices. No spelling lexicon is applied, so a Hindi word spelled
 another way counts as an error.
 
@@ -50,6 +50,33 @@ another way counts as an error.
 
 Short commands make these rates jumpy: the first row is 30 of 40 commands heard exactly, against 33. The
 setting is off unless the user turns it on, since Hinglish is no better with it.
+
+## Speech with no instructions
+
+Instructions and names made Srota hear worse. On a short command after some quiet it made a sentence up, went round
+on one word, or answered with the instructions. The same 160 clips on 17 December 2026, with the instructions, and
+with none and the quiet at both ends cut off, which is what Cay does now. Devanagari is written in Latin letters first, as Cay does.
+
+| Clips | With instructions | Without |
+| --- | --- | --- |
+| English, Indian voices | 16.9% | 5.4% |
+| English, US voices | 14.9% | 8.1% |
+| Hinglish, Indian voices | 34.5% | 34.5% |
+| Hinglish, US voices | 81.0% | 77.5% |
+
+Exact commands went from 62 of 80 to 69 in English, and from 20 of 80 to 17 in Hinglish. Without the cut, one US
+clip went round on one word and that row was 27.0%.
+
+Part of the Hinglish was heard right and then spelt badly in Latin letters: of 271 everyday command words, 80 came out of
+IndicXlit unlike the spelling Cay's phrases use, such as "baind" for "band". 81 more rows in
+`training/romanise_overrides.tsv` leave 6. On the same transcripts, spelt again:
+
+| Clips | Before | After |
+| --- | --- | --- |
+| Hinglish, Indian voices | 34.5%, 14 of 40 exact | 27.5%, 19 of 40 exact |
+| Hinglish, US voices | 77.5%, 3 of 40 exact | 74.6%, 3 of 40 exact |
+
+The words are common ones written down by hand, but a few, "baind" among them, were first seen in these clips.
 
 ## Cloud speech
 

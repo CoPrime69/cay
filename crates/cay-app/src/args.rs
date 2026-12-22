@@ -84,7 +84,8 @@ pub fn parse_doctor(args: impl IntoIterator<Item = String>) -> Option<DoctorOpti
 }
 
 /// Reads `--hotkey <chord>`, `--stop <chord>`, `--projects <folder>`, `--data-dir <folder>`,
-/// `--mic <name>`, `--planner <who, or off>`, `--speech <hinglish or english>`, and `--cloud-speech`, `--preview`, `--agents` and `--timings`, each `on` or
+/// `--mic <name>`, `--planner <who, or off>`, `--speech <hinglish or english>`, and `--cloud-speech`, `--preview`, `--agents`,
+/// `--timings` and `--debug-log`, each `on` or
 /// `off`. `None` for anything else, so a mistyped test chord can never fall back to the user's real hotkey.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Options> {
     parse_over(Options::default(), args)
@@ -113,6 +114,7 @@ pub fn parse_over(mut o: Options, args: impl IntoIterator<Item = String>) -> Opt
             "--cloud-speech" => o.switches.cloud = on(&value)?,
             "--preview" => o.switches.preview = on(&value)?,
             "--agents" => o.switches.agents = on(&value)?,
+            "--debug-log" => o.switches.debug_log = on(&value)?,
             "--timings" => o.switches.timings = on(&value)?,
             _ => return None,
         }

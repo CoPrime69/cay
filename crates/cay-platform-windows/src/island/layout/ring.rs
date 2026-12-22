@@ -4,7 +4,7 @@
 use cay_platform::ControlId;
 
 use super::super::draw::BUTTON_CORNER;
-use super::{GAP, Kind, Layout, Rc};
+use super::{GAP, Kind, Layout, Rc, TROUBLE_H};
 
 /// From a control's edge to the ring's outer edge.
 const OUT: f32 = 4.0;
@@ -45,7 +45,8 @@ impl Layout {
             Kind::Button { id: at, .. } | Kind::Option { id: at, .. } if at == id => {
                 Some((i.at, BUTTON_CORNER, scrolls))
             }
-            Kind::Send(at) if at == id => Some((i.at, i.at.w / 2.0, scrolls)),
+            Kind::Status { id: at, .. } if at == id => Some((i.at, TROUBLE_H / 2.0, scrolls)),
+            Kind::Send(at) | Kind::Mic(at) if at == id => Some((i.at, i.at.w / 2.0, scrolls)),
             _ => None,
         })
     }
@@ -164,6 +165,15 @@ mod tests {
                 caret: 0,
                 placeholder: "Type".into(),
                 send: button(1, "Send", true),
+                mic: button(6, "Mic", false),
+            },
+            View::Mics {
+                title: "Choose microphone".into(),
+                rows: vec![
+                    button(7, "Windows default", false),
+                    button(8, "Headset", false),
+                ],
+                on: 1,
             },
         ];
         for v in views {

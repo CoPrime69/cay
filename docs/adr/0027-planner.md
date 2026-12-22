@@ -31,10 +31,15 @@ rules miss, in place of the router model, and these hold:
 - **What leaves the PC,** to the model the user picked and nobody else: the goal's words; the title of the
   window worked in, the list of its controls with what its boxes hold, and its text, which for a web page is the
   start of the whole page and not only the part on show; and the steps done so far, with the names of what they
-  acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. So does the start of what the last two windows it left said. The check at the end sends the same with the planner's summary.
+  acted on. Text it keeps from one window to type in another goes with the later questions, cut to its start. So does the start of what the last six windows it left said. The check at the end sends the same with the planner's summary.
+- **Before the user has finished.** Once four words of a spoken command are settled and are no command Cay knows, those
+  words go to the planner once, which says what to open first. So the start of a command Cay then handles itself, or
+  that the user cancels, can leave the PC. The maintainer chose this on 2026-12-17 for an earlier start. Nothing of
+  the screen goes with it, and typed commands are not affected.
 - **What never does:** anything of a window that shows a password box, where Cay stops and asks. Runs of 12 or
-  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from its memory, the
-  user's files or contacts. If the window worked in shows some of those, they are part of its text.
+  more digits, in any script, with the spaces, dots and hyphens between them, are masked. Cay adds nothing from the
+  user's files, contacts or its memory, except what a name of the user's means ("mummy is Mata Z on WhatsApp"), and
+  that only when the goal uses the name. If the window worked in shows some of those, they are part of its text.
 - **What the command-line program adds.** It tells its model the folder it runs in and the account's email on its
   own. Cay runs it from the drive's root, tells the model to use neither, and never searches for an email address
   the goal doesn't hold.
@@ -42,13 +47,18 @@ rules miss, in place of the router model, and these hold:
   shown to the model. After that only those can be opened, or ones the goal names. So a page can't choose an
   address, and nothing a page says can be put in one: an address the goal names has to be in it whole. A link on
   the page still leads where the page says.
-- **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps and open
-  apps and pages, press a player's full screen button if the user's words ask for that, or, before any screen is shown, be turned into plain commands that run as if the user had given them. Each click, key and typed text gets the class and the card it would get from any other
-  command: "send it" for a send, "yes" for a button, and pay, buy and login are handed back.
+- **Risk.** The executor's gate and cards decide it, not the model. A goal may only take screen steps, go back a page, open
+  apps and pages, press a player's full screen button if the user's words ask for that, or, before any screen is shown, be turned into plain commands that run as if the user had given them. A send waits for "send it", and pay, buy and login are handed back, as for any other command.
+- **What runs without asking.** The maintainer chose on 2026-12-17 that a goal does not stop for small steps. So in a
+  goal, and only there, a plain button is pressed and text goes into a box without a card. What still waits for
+  "yes": a button whose words commit to something (delete, accept, confirm, post and the like), one whose name can't
+  be read, anything that submits a form, and a like or another public act. Nothing is put in a cart unless the goal
+  asks. The risk taken: a page that saves or shares what is typed as it is typed gets the text before any card, and a
+  button that does more than its name says gets pressed.
 - **Who can start one.** Only the user's own live words, typed or spoken. A coding agent, a routine, or a joined
   command that has waited for something goes to the router model as before.
 - **Done is checked.** When the planner says the goal is met, a second question asks if the steps and the
-  window agree. It goes to a small model for Anthropic's models and the command-line program, else to the same one. A "no" goes back to the planner once. The
+  window agree. It goes to a small model for Anthropic's models, else to the same one. A "no" goes back to the planner once. The
   next "done" stands, and so does the first if the check can't be made.
 - **Keys** live in Windows Credential Manager, never in a file, a log or a command line. A company's key goes
   only to that company. Plain `http` is taken only for a server on this PC.
@@ -63,7 +73,12 @@ These are single steps on made-up screens, not whole goals on real sites.
 - The command-line option uses a sign-in that belongs to another program. It is meant for the developer's own
   use. Before the first public release it must be reviewed against that program's terms, or removed:
   ADR-0026 option 2 says why.
-- A planned step takes seconds and not under 1 s, since it waits for the model. So a loop now stops to ask after
+- The command-line program is started ahead of each question, because starting and ending it took most of the time:
+  2.3 to 3.6 s for a question before, 0.7 to 0.8 s now (one laptop, a few questions each, the larger model).
+  The first starts at the press of the hotkey, before anything is said, and is told nothing until there is a
+  question. While a goal runs, one waits for the next step and one for the check, about 140 MB each. They end
+  with the goal, and one that is not used ends after 60 s (est.).
+- A planned step can still take seconds, since it waits for the model. So a loop now stops to ask after
   25 steps or 240 s (est.), where it was 15 steps or 60 s.
 - With a planner on, a command the rules miss leaves the PC even if the router model on it would have known it,
   misheard ones included.

@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use cay_core::exec::gate::ARM_DELAY;
 use cay_platform::{
     Anchor, CardView, Chord, Control, ControlId, Icon, IslandInput, Key, MenuItem, Scene, Secret,
-    StepState, StepView, TaskView, View,
+    StepState, StepView, TaskView, Trouble, View,
 };
 use cay_skill_api::card::{Card, CardBody, CardKind, Reply};
 use cay_skill_api::ids::{CardId, TaskId};
+use cay_skill_api::memory::MemoryId;
 use cay_skill_api::skill::PreviewLine;
 
 use self::field::TextField;
@@ -30,6 +31,10 @@ use crate::strings::{self, s};
 pub const DONE_HIDE: Duration = Duration::from_secs(3);
 /// A longer line stays this much per character instead (est., about 200 words a minute).
 const READ_PER_CHAR: Duration = Duration::from_millis(60);
+
+/// A pointer over a finished card keeps it this much longer, from when it came up or the pointer last
+/// left. Not for good: one that only rests there isn't reading.
+pub const HOVER_HOLD: Duration = Duration::from_secs(30);
 
 fn done_hide(line: &str) -> Duration {
     DONE_HIDE.max(READ_PER_CHAR * line.chars().count() as u32)
@@ -50,6 +55,7 @@ pub const TRAY_CLOUD: u32 = 6;
 pub const TRAY_SETTINGS: u32 = 7;
 pub const TRAY_ERROR: u32 = 8;
 pub const TRAY_NOT_GAME: u32 = 9;
+pub const TRAY_FOLDED: u32 = 10;
 
 /// What the tray menu turns on and off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,12 +70,19 @@ pub struct Switches {
     pub cloud: bool,
     /// Write the timing log. It has no tray item.
     pub timings: bool,
+    /// Write the debug log (`cay_skill_api::trail`). It has no tray item.
+    pub debug_log: bool,
     /// Which cues play. It has no tray item.
     pub sounds: Sounds,
 }
 
 /// `error`: there is a last error to show. `game`: what the island last went away for.
-pub fn tray_menu(on: Switches, error: bool, game: Option<&str>) -> Vec<MenuItem> {
+pub fn tray_menu(
+    on: Switches,
+    error: bool,
+    game: Option<&str>,
+    folded: &[CardKind],
+) -> Vec<MenuItem> {
     let item = |id, key, checked| MenuItem {
         id,
         label: s(key, &[]),
@@ -97,7 +110,31 @@ pub fn tray_menu(on: Switches, error: bool, game: Option<&str>) -> Vec<MenuItem>
     if error {
         items.insert(1, item(TRAY_ERROR, strings::TRAY_ERROR, false));
     }
+    if !folded.is_empty() {
+        items.insert(
+            0,
+            MenuItem {
+                id: TRAY_FOLDED,
+                label: cards_waiting(folded),
+                checked: false,
+            },
+        );
+    }
     items
+}
+
+/// What the folded cards are, in a few words.
+fn cards_waiting(folded: &[CardKind]) -> String {
+    let n = folded.len();
+    let questions = folded.iter().filter(|k| **k == CardKind::Question).count();
+    let key = match (n - questions, questions) {
+        (1, 0) => strings::MESSAGE_WAITING,
+        (_, 0) => strings::MESSAGES_WAITING,
+        (0, 1) => strings::QUESTION_WAITING,
+        (0, _) => strings::QUESTIONS_WAITING,
+        _ => strings::THINGS_WAITING,
+    };
+    s(key, &[("n", &n.to_string())])
 }
 
 /// The menu before the first run is finished.
@@ -114,17 +151,28 @@ pub fn setup_menu() -> Vec<MenuItem> {
 }
 
 const CONTROL_SEND: ControlId = ControlId(1);
+/// Opens the folded cards.
+const CONTROL_OPEN: ControlId = ControlId(5);
 const CONTROL_STOP: ControlId = ControlId(2);
 const CONTROL_UNDO: ControlId = ControlId(3);
 const CONTROL_DETAILS: ControlId = ControlId(4);
 /// Each task's own stop button, by its slot.
-const TASK_BASE: u32 = 5;
+const TASK_BASE: u32 = 6;
 /// A card's controls: its index times this, plus the offset below.
 const CARD_CONTROLS: u32 = 16;
 const CARD_BASE: u32 = 16;
 const OFFSET_PRIMARY: u32 = 0;
 const OFFSET_CANCEL: u32 = 1;
 const OFFSET_OPTIONS: u32 = 2;
+/// Opens the list of microphones; past any card's controls.
+const CONTROL_MICS: ControlId = ControlId(0x1_0000);
+/// Each row of that list: Windows' own choice, then the microphones that fit.
+const MIC_BASE: u32 = CONTROL_MICS.0 + 1;
+const MIC_ROWS: u32 = 9;
+/// The line that says what is off normal.
+const CONTROL_TROUBLE: ControlId = ControlId(0x2_0000);
+/// Lists the tasks that run behind a card or the text box.
+const CONTROL_TASKS: ControlId = ControlId(0x2_0001);
 
 /// What "Show details" on an Error card opens: Cay's own words and numbers only, never anything the
 /// user said, wrote or has.
@@ -172,6 +220,12 @@ pub enum UiEvent {
     Icon(CardId, Icon),
     /// A line under the cards.
     Note(String),
+    /// What is off normal, by its string. It shows under whatever shows, and opens nothing by itself.
+    Trouble(Option<&'static str>),
+    /// The tasks whose card waited too long to stay open, every time that changes.
+    Folded(Vec<(TaskId, CardKind)>),
+    /// The microphones there are, asked for by `ListMics`.
+    Mics(Mics),
     /// This task is over, however it went; what there is to say about it comes next.
     Ended(TaskId),
     /// What this task waits for, by its string, until it comes again with none.
@@ -227,9 +281,12 @@ impl fmt::Debug for UiEvent {
             Self::CardGone(_) => "CardGone",
             Self::Icon(..) => "Icon",
             Self::Note(_) => "Note",
+            Self::Trouble(_) => "Trouble",
             Self::Progress { .. } => "Progress",
             Self::Waiting { .. } => "Waiting",
             Self::Ended(_) => "Ended",
+            Self::Folded(_) => "Folded",
+            Self::Mics(_) => "Mics",
             Self::StepDone { .. } => "StepDone",
             Self::Done { .. } => "Done",
             Self::Error { .. } => "Error",
@@ -292,10 +349,14 @@ pub enum UiCommand {
     ToggleCloud,
     /// Ctrl+, or the tray's Settings item.
     OpenSettings,
+    /// Open it on the page that can mend what is off normal, which this string names.
+    Mend(&'static str),
     SettingsClosed,
     ToggleAutostart,
     SetHotkey(Which, Chord),
     DefaultHotkeys,
+    /// The microphone list opened; `UiEvent::Mics` answers.
+    ListMics,
     /// A microphone by its name; `None` follows Windows.
     SetMic(Option<String>),
     SetSounds(Sounds),
@@ -307,6 +368,9 @@ pub enum UiCommand {
     ShowLastError,
     /// Who plans, as `crate::planner::Choice` reads it; `None` is nobody.
     SetPlanner(Option<String>),
+    /// Something to keep in memory, in the place of the one given if it changes that.
+    Remember(String, Option<MemoryId>),
+    Forget(MemoryId),
     /// One of the user's keys, for Credential Manager.
     SaveKey(Provider, Secret),
     ForgetKey(Provider),
@@ -321,6 +385,8 @@ pub enum UiCommand {
     },
     /// The stop button.
     Stop,
+    /// Show the folded cards again.
+    Unfold,
     /// One task's own stop button.
     StopTask(TaskId),
     /// The island no longer needs focus: put it back where it was.
@@ -348,16 +414,20 @@ impl fmt::Debug for UiCommand {
             Self::ToggleEnglish => "ToggleEnglish",
             Self::ToggleCloud => "ToggleCloud",
             Self::OpenSettings => "OpenSettings",
+            Self::Mend(_) => "Mend",
             Self::SettingsClosed => "SettingsClosed",
             Self::ToggleAutostart => "ToggleAutostart",
             Self::SetHotkey(..) => "SetHotkey",
             Self::DefaultHotkeys => "DefaultHotkeys",
+            Self::ListMics => "ListMics",
             Self::SetMic(_) => "SetMic",
             Self::SetSounds(_) => "SetSounds",
             Self::ShowLastError => "ShowLastError",
             Self::NotAGame => "NotAGame",
             Self::MayBeAGame(_) => "MayBeAGame",
             Self::SetPlanner(_) => "SetPlanner",
+            Self::Remember(..) => "Remember",
+            Self::Forget(_) => "Forget",
             Self::SaveKey(..) => "SaveKey",
             Self::ForgetKey(_) => "ForgetKey",
             Self::Donate(_) => "Donate",
@@ -365,6 +435,7 @@ impl fmt::Debug for UiCommand {
             Self::Download(_) => "Download",
             Self::FinishSetup { .. } => "FinishSetup",
             Self::Stop => "Stop",
+            Self::Unfold => "Unfold",
             Self::StopTask(_) => "StopTask",
             Self::ReleaseFocus => "ReleaseFocus",
             Self::Dormant => "Dormant",
@@ -383,11 +454,43 @@ pub enum Effect {
     Send(UiCommand),
 }
 
+/// The microphones the user can pick from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mics {
+    /// What Windows uses, if it has one.
+    pub default: Option<String>,
+    pub names: Vec<String>,
+    /// The one in use, by its place in `names`; `None` follows Windows.
+    pub picked: Option<usize>,
+}
+
+impl Mics {
+    fn rows(&self) -> Vec<String> {
+        let default = match &self.default {
+            Some(name) => s(strings::MIC_MENU_DEFAULT, &[("name", name)]),
+            None => s(strings::SET_MIC_DEFAULT, &[]),
+        };
+        let names = self.names.iter().cloned();
+        std::iter::once(default)
+            .chain(names)
+            .take(MIC_ROWS as usize)
+            .collect()
+    }
+
+    fn on(&self) -> usize {
+        self.picked.map_or(0, |i| i + 1)
+    }
+}
+
 /// What the user drives directly; it stays on top of everything else.
 enum Open {
     None,
-    Listening { session: bool },
+    Listening {
+        session: bool,
+    },
     Typing(TextField),
+    /// The tasks under way, over the cards, or over the text box with what was typed in it.
+    Tasks(Option<TextField>),
 }
 
 /// A task under way.
@@ -439,6 +542,21 @@ struct Shown {
     full_seen: bool,
 }
 
+/// What each status means and what to do about it.
+fn why(status: &str) -> &'static str {
+    match status {
+        strings::STATUS_NO_MIC => strings::WHY_NO_MIC,
+        strings::STATUS_PLANNER_OFF => strings::WHY_PLANNER_OFF,
+        strings::STATUS_PLANNER_SIGNED_OUT => strings::WHY_PLANNER_SIGNED_OUT,
+        strings::STATUS_PLANNER_KEY => strings::WHY_PLANNER_KEY,
+        strings::STATUS_PLANNER_LIMIT => strings::WHY_PLANNER_LIMIT,
+        strings::STATUS_PLANNER_MISSING => strings::WHY_PLANNER_MISSING,
+        strings::STATUS_PLANNER_UNREACHABLE => strings::WHY_PLANNER_UNREACHABLE,
+        strings::STATUS_MEMORY_LIMIT => strings::WHY_MEMORY_LIMIT,
+        _ => strings::WHY_GPU_BUSY,
+    }
+}
+
 pub struct Island {
     open: Open,
     base: Base,
@@ -446,16 +564,25 @@ pub struct Island {
     note: Option<String>,
     /// The tasks that run while something else shows, the latest last.
     behind: Vec<Run>,
+    /// The tasks whose card is folded away.
+    folded: Vec<(TaskId, CardKind)>,
     /// What each waiting task waits for.
     waits: Vec<(TaskId, &'static str)>,
     /// A reply being typed on a focused card, and its first key's time.
     reply: Option<(TextField, Instant)>,
+    /// The list of microphones, open over the text box.
+    mics: Option<Mics>,
     /// The control Tab moved to.
     ring: Option<ring::Ring>,
     /// The ring in the last frame asked for.
     ring_shown: Option<ControlId>,
     /// And what it said the task waits for.
     wait_shown: Option<&'static str>,
+    /// What is off normal, and what the last frame said of it.
+    trouble: Option<&'static str>,
+    trouble_shown: Option<&'static str>,
+    /// How many tasks the last frame said run behind what shows.
+    tasks_shown: usize,
     /// For the `Error` that comes next.
     details: Option<Details>,
     focused: bool,
@@ -495,11 +622,16 @@ impl Island {
             cards: Vec::new(),
             note: None,
             behind: Vec::new(),
+            folded: Vec::new(),
             waits: Vec::new(),
             reply: None,
+            mics: None,
             ring: None,
             ring_shown: None,
             wait_shown: None,
+            trouble: None,
+            trouble_shown: None,
+            tasks_shown: 0,
             details: None,
             focused: false,
             click_focus: false,
@@ -527,22 +659,23 @@ impl Island {
         if !matches!(self.open, Open::None) || !self.cards.is_empty() {
             return None;
         }
+        let undo_ends = match &self.base {
+            Base::Done { undo_until, .. } => *undo_until,
+            _ => None,
+        };
+        self.hides_at().into_iter().chain(undo_ends).min()
+    }
+
+    /// When a finished card goes by itself.
+    fn hides_at(&self) -> Option<Instant> {
+        let held = if self.pointer {
+            HOVER_HOLD
+        } else {
+            Duration::ZERO
+        };
         match &self.base {
-            Base::Done {
-                undo_until,
-                since,
-                line,
-                ..
-            } => {
-                let hide = (!self.pointer).then_some(*since + done_hide(line));
-                match (hide, undo_until) {
-                    (Some(h), Some(u)) => Some(h.min(*u)),
-                    (h, u) => h.or(*u),
-                }
-            }
-            Base::Error { since, .. } => {
-                (!self.pointer && !self.focused).then_some(*since + ERROR_HIDE)
-            }
+            Base::Done { since, line, .. } => Some(*since + done_hide(line) + held),
+            Base::Error { since, .. } if !self.focused => Some(*since + ERROR_HIDE + held),
             _ => None,
         }
     }
@@ -550,16 +683,9 @@ impl Island {
     /// The time from `next_wake` came, or something else woke the UI thread.
     pub fn on_wake(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
-        if matches!(self.open, Open::None) && self.cards.is_empty() && !self.pointer {
-            match &self.base {
-                Base::Done { since, line, .. } if now >= *since + done_hide(line) => {
-                    self.base = Base::Hidden;
-                }
-                Base::Error { since, .. } if !self.focused && now >= *since + ERROR_HIDE => {
-                    self.base = Base::Hidden;
-                }
-                _ => {}
-            }
+        let on_top = matches!(self.open, Open::None) && self.cards.is_empty();
+        if on_top && self.hides_at().is_some_and(|at| now >= at) {
+            self.base = Base::Hidden;
         }
         if let Base::Done { undo_until, .. } = &mut self.base
             && undo_until.is_some_and(|u| now >= u)
@@ -586,6 +712,7 @@ impl Island {
             }
             UiEvent::OpenTextBox => self.open_text_box(&mut out),
             UiEvent::FocusIsland => {
+                self.close_tasks();
                 if !self.cards.is_empty() {
                     self.take_focus(&mut out);
                 } else if matches!(self.base, Base::Error { .. }) {
@@ -600,6 +727,9 @@ impl Island {
             UiEvent::Card(card) => {
                 let id = card.id;
                 self.note = None;
+                if matches!(self.open, Open::Tasks(None)) {
+                    self.close_tasks();
+                }
                 let shown = Shown {
                     card,
                     icon: None,
@@ -638,6 +768,7 @@ impl Island {
                 }
             }
             UiEvent::Note(line) => self.note = Some(line),
+            UiEvent::Trouble(key) => self.trouble = key,
             UiEvent::Waiting { task, why } => {
                 self.waits.retain(|(t, _)| *t != task);
                 self.waits.extend(why.map(|w| (task, w)));
@@ -655,6 +786,14 @@ impl Island {
                         slot: slot.unwrap_or_default(),
                         over: false,
                     }));
+                }
+            }
+            UiEvent::Folded(cards) => self.folded = cards,
+            // One for a text box that has closed came too late.
+            UiEvent::Mics(mics) => {
+                if matches!(self.open, Open::Typing(_)) {
+                    self.ring = self.ring_at(ControlId(MIC_BASE + mics.on() as u32));
+                    self.mics = Some(mics);
                 }
             }
             UiEvent::Ended(task) => {
@@ -721,6 +860,7 @@ impl Island {
                 let showing =
                     !self.withheld && (!self.cards.is_empty() || self.runs().next().is_some());
                 self.behind.clear();
+                self.folded.clear();
                 self.open = Open::None;
                 self.cards.clear();
                 self.reply = None;
@@ -771,7 +911,9 @@ impl Island {
             IslandInput::Control(id) => self.on_control(id, now, &mut out),
             IslandInput::ClickBody => self.on_click_body(&mut out),
             IslandInput::SetText(text) => {
-                if let Open::Typing(field) = &mut self.open {
+                if let Open::Typing(field) = &mut self.open
+                    && self.mics.is_none()
+                {
                     field.set(&text, now);
                 }
             }
@@ -805,6 +947,7 @@ impl Island {
                     if let Base::Error { since, .. } = &mut self.base {
                         *since = now;
                     }
+                    self.close_tasks();
                     if matches!(self.open, Open::Typing(_)) {
                         self.open = Open::None;
                         out.push(Effect::Send(UiCommand::TextBoxClosed { esc: false }));
@@ -831,6 +974,7 @@ impl Island {
                     self.take_focus(&mut out);
                 }
             }
+            IslandInput::Tray(TRAY_FOLDED) => out.push(Effect::Send(UiCommand::Unfold)),
             IslandInput::Tray(TRAY_ERROR) => out.push(Effect::Send(UiCommand::ShowLastError)),
             IslandInput::Tray(TRAY_NOT_GAME) => out.push(Effect::Send(UiCommand::NotAGame)),
             IslandInput::Tray(TRAY_QUIT) => out.push(Effect::Send(UiCommand::Quit)),
@@ -860,6 +1004,7 @@ impl Island {
 
     fn open_text_box(&mut self, out: &mut Vec<Effect>) {
         self.clear_finished();
+        self.close_tasks();
         if !matches!(self.open, Open::Typing(_)) {
             self.open = Open::Typing(TextField::default());
         }
@@ -943,8 +1088,27 @@ impl Island {
             }
             return;
         }
+        if self.mics.is_some() {
+            match key {
+                Key::Escape => self.close_mics(),
+                Key::Down | Key::Up if !ctrl && !alt => self.tab(key == Key::Up),
+                _ => {}
+            }
+            return;
+        }
+        if matches!(self.open, Open::Tasks(_)) {
+            if key == Key::Escape {
+                self.close_tasks();
+            }
+            return;
+        }
         if let Open::Typing(field) = &mut self.open {
             match key {
+                Key::Char('m') if alt && !ctrl => {
+                    if !repeat {
+                        out.push(Effect::Send(UiCommand::ListMics));
+                    }
+                }
                 Key::Enter if !ctrl && !alt && !repeat => self.send_line(now, out),
                 Key::Escape => {
                     self.open = Open::None;
@@ -1007,6 +1171,13 @@ impl Island {
     }
 
     fn on_char(&mut self, c: char, repeat: bool, now: Instant, out: &mut Vec<Effect>) {
+        if self.mics.is_some() {
+            let digit = c.to_digit(10).filter(|n| (1..=MIC_ROWS).contains(n));
+            if let Some(n) = digit.filter(|_| !repeat) {
+                self.on_control(ControlId(MIC_BASE + n - 1), now, out);
+            }
+            return;
+        }
         if let Open::Typing(field) = &mut self.open {
             field.insert(c, now);
             return;
@@ -1018,7 +1189,22 @@ impl Island {
             field.insert(c, now);
             return;
         }
-        if let Some(n) = c.to_digit(10).filter(|n| (1..=9).contains(n)) {
+        let digit = c.to_digit(10).filter(|n| (1..=9).contains(n));
+        // The number of "Chat about this", the row after the choices.
+        if let [only] = self.cards.as_slice()
+            && let n @ 1.. = choices(&only.card)
+            && digit == u32::try_from(n + 1).ok()
+        {
+            if self.armed(only, now) {
+                self.reply = Some((TextField::default(), now));
+            }
+            return;
+        }
+        // An answer in words may start with a number that is no option's.
+        let words =
+            |c: &Shown| matches!(&c.card.accepts, Reply::Words(n) if Some(u32::from(*n)) < digit);
+        let words = matches!(self.cards.as_slice(), [only] if words(only));
+        if let Some(n) = digit.filter(|_| !words) {
             self.number(n as u8, now, out);
         } else if !c.is_whitespace() {
             let mut field = TextField::default();
@@ -1041,6 +1227,7 @@ impl Island {
         }
         let open = self.cards.iter().find(|c| match &c.card.accepts {
             Reply::Number(r) => r.contains(&n),
+            Reply::Words(options) => (1..=*options).contains(&n),
             _ => false,
         });
         if let Some(c) = open
@@ -1058,8 +1245,42 @@ impl Island {
                     self.send_line(now, out);
                 }
             }
+            CONTROL_MICS => {
+                if matches!(self.open, Open::Typing(_)) && self.mics.is_none() {
+                    out.push(Effect::Send(UiCommand::ListMics));
+                    self.take_focus(out);
+                }
+            }
+            ControlId(n) if (MIC_BASE..MIC_BASE + MIC_ROWS).contains(&n) => {
+                let Some(mics) = &self.mics else {
+                    return;
+                };
+                let row = (n - MIC_BASE) as usize;
+                if row >= mics.rows().len() {
+                    return;
+                }
+                if row != mics.on() {
+                    let name = row.checked_sub(1).map(|i| mics.names[i].clone());
+                    out.push(Effect::Send(UiCommand::SetMic(name)));
+                }
+                self.close_mics();
+            }
+            CONTROL_TASKS => {
+                let typed = match std::mem::replace(&mut self.open, Open::None) {
+                    Open::Typing(field) => Some(field),
+                    Open::None if !self.cards.is_empty() => None,
+                    other => {
+                        self.open = other;
+                        return;
+                    }
+                };
+                self.open = Open::Tasks(typed);
+                self.ring = None;
+                self.take_focus(out);
+            }
             CONTROL_STOP => {
-                if matches!(self.base, Base::Progress(_)) {
+                let listed = matches!(self.open, Open::Tasks(_));
+                if listed || matches!(self.base, Base::Progress(_)) {
                     out.push(Effect::Send(UiCommand::Stop));
                 }
             }
@@ -1068,6 +1289,10 @@ impl Island {
                 if let Some(run) = run.filter(|r| !r.over) {
                     out.push(Effect::Send(UiCommand::StopTask(run.task)));
                 }
+            }
+            CONTROL_OPEN => out.push(Effect::Send(UiCommand::Unfold)),
+            CONTROL_TROUBLE => {
+                out.extend(self.trouble.map(|key| Effect::Send(UiCommand::Mend(key))));
             }
             CONTROL_UNDO => {
                 if let Base::Done {
@@ -1113,6 +1338,12 @@ impl Island {
                         full_text_shown: c.full_seen,
                     })),
                     OFFSET_CANCEL => out.push(Effect::Send(UiCommand::Dismiss { card, at: now })),
+                    // "Chat about this", the last one.
+                    option if (option - OFFSET_OPTIONS) as usize == choices(&c.card) => {
+                        self.reply
+                            .get_or_insert_with(|| (TextField::default(), now));
+                        out.push(Effect::TakeFocus);
+                    }
                     option => out.push(Effect::Send(UiCommand::Pick {
                         n: (option - OFFSET_OPTIONS + 1) as u8,
                         at: now,
@@ -1123,10 +1354,26 @@ impl Island {
         }
     }
 
+    /// Back to the text box and what was typed in it.
+    /// Back to what the list of tasks was opened over.
+    fn close_tasks(&mut self) {
+        if let Open::Tasks(typed) = &mut self.open {
+            self.open = typed.take().map_or(Open::None, Open::Typing);
+            self.ring = None;
+        }
+    }
+
+    fn close_mics(&mut self) {
+        self.mics = None;
+        self.ring = None;
+    }
+
     /// Only a click into a card, an error or the listening or Thinking island moves focus.
     fn on_click_body(&mut self, out: &mut Vec<Effect>) {
         self.ring = None;
-        if matches!(self.open, Open::Listening { .. }) {
+        if matches!(self.open, Open::Tasks(_)) {
+            self.close_tasks();
+        } else if matches!(self.open, Open::Listening { .. }) {
             self.open = Open::Typing(TextField::default());
             out.push(Effect::TakeFocus);
             out.push(Effect::Send(UiCommand::ListeningToTyping));
@@ -1135,6 +1382,10 @@ impl Island {
         } else if matches!(self.base, Base::Thinking { .. } | Base::Error { .. }) {
             self.click_focus = true;
             out.push(Effect::TakeFocus);
+        } else if matches!(self.base, Base::Done { .. }) {
+            self.base = Base::Hidden;
+        } else if self.shows_folded() {
+            out.push(Effect::Send(UiCommand::Unfold));
         }
     }
 
@@ -1225,7 +1476,7 @@ impl Island {
 
     /// Whether what shows keeps the keyboard.
     fn wants_focus(&self) -> bool {
-        matches!(self.open, Open::Typing(_))
+        matches!(self.open, Open::Typing(_) | Open::Tasks(_))
             || self.on_top_cards()
             || (self.click_focus && matches!(self.base, Base::Thinking { .. } | Base::Error { .. }))
     }
@@ -1233,11 +1484,37 @@ impl Island {
     /// Brings the screen and focus into line with the state. While the island has focus and a key is
     /// down, nothing moves: a key that repeats after focus left would land in the other app.
     fn settle(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if !matches!(self.open, Open::Typing(_)) {
+            self.mics = None;
+        }
         self.show_waiting(now);
-        if matches!(self.base, Base::Hidden)
-            && let Some(run) = self.behind.pop()
+        // One that works goes before one whose card is folded.
+        let works = |r: &Run| self.folded.iter().all(|(t, _)| *t != r.task);
+        let next = self.behind.iter().rposition(works);
+        match &mut self.base {
+            Base::Hidden if !self.behind.is_empty() => {
+                let run = self.behind.remove(next.unwrap_or(self.behind.len() - 1));
+                self.base = Base::Progress(run);
+            }
+            Base::Progress(run) if !works(run) => {
+                if let Some(i) = next {
+                    std::mem::swap(run, &mut self.behind[i]);
+                }
+            }
+            _ => {}
+        }
+        if self.runs().next().is_none() {
+            self.close_tasks();
+        }
+        // A line that comes or goes can move a card's buttons, so a click on its way may land on another.
+        let tasks = self.tasks_behind();
+        if (tasks > 0) != (self.tasks_shown > 0)
+            || self.trouble.is_some() != self.trouble_shown.is_some()
         {
-            self.base = Base::Progress(run);
+            for c in &mut self.cards {
+                c.shown_at = None;
+                c.framed = false;
+            }
         }
         let on_top = self.on_top_cards() && !self.withheld;
         // A card that goes back on top starts again: it may have changed nothing, but it was gone.
@@ -1255,6 +1532,10 @@ impl Island {
         }
         let view = self.view();
         let visible = view != View::Empty && !self.withheld;
+        if !visible {
+            // Windows doesn't say that the pointer left a window that went away under it.
+            self.pointer = false;
+        }
         let wants_focus = self.wants_focus();
         let ringed = self.ringed(&view).filter(|_| wants_focus);
         let waiting = self.waiting();
@@ -1275,10 +1556,14 @@ impl Island {
                 || needs_frame
                 || self.ring_shown != ringed
                 || self.wait_shown != waiting
+                || self.trouble_shown != self.trouble
+                || self.tasks_shown != tasks
             {
                 self.version += 1;
                 self.ring_shown = ringed;
                 self.wait_shown = waiting;
+                self.trouble_shown = self.trouble;
+                self.tasks_shown = tasks;
                 self.on_screen = Some(view.clone());
                 out.insert(0, Effect::Show(self.anchor, self.scene_of(view)));
             }
@@ -1301,8 +1586,29 @@ impl Island {
         }
     }
 
+    fn folded_for(&self, task: TaskId) -> Vec<CardKind> {
+        let of = self.folded.iter().filter(|(t, _)| *t == task);
+        of.map(|(_, kind)| *kind).collect()
+    }
+
+    /// Whether the line for the folded cards shows, with nothing else to show.
+    fn shows_folded(&self) -> bool {
+        matches!(self.open, Open::None)
+            && self.cards.is_empty()
+            && !self.folded.is_empty()
+            && match &self.base {
+                Base::Hidden => true,
+                Base::Progress(run) => !self.folded_for(run.task).is_empty(),
+                _ => false,
+            }
+    }
+
     /// Where a task stands in a few words: what it waits for, or the step it is on.
     fn stands(&self, run: &Run) -> String {
+        let folded = self.folded_for(run.task);
+        if !folded.is_empty() {
+            return cards_waiting(&folded);
+        }
         if let Some(why) = self.waits_for(run.task) {
             return s(why, &[]);
         }
@@ -1339,6 +1645,7 @@ impl Island {
         let status = match &view {
             View::Listening { session: true, .. } => word(strings::STATUS_SESSION),
             View::Listening { .. } => word(strings::STATUS_LISTENING),
+            View::Mics { .. } => word(strings::SET_MIC),
             View::Progress { .. } => word(strings::STATUS_WORKING),
             View::Done { undo: Some(_), .. } => word(strings::STATUS_UNDO),
             View::Cards {
@@ -1374,11 +1681,115 @@ impl Island {
             status,
             hint,
             focus: self.ringed(&view),
+            tasks: self.tasks_for(&view).map(|n| Control {
+                id: CONTROL_TASKS,
+                label: if n == 1 {
+                    s(strings::TASK_RUNNING, &[])
+                } else {
+                    s(strings::TASKS_RUNNING, &[("n", &n.to_string())])
+                },
+                primary: false,
+            }),
+            trouble: self.trouble_for(&view).map(|key| {
+                Box::new(Trouble {
+                    line: Control {
+                        id: CONTROL_TROUBLE,
+                        label: s(key, &[]),
+                        primary: false,
+                    },
+                    why: s(why(key), &[]),
+                })
+            }),
             view,
         }
     }
 
+    /// How many tasks run that no card on the island is about.
+    fn tasks_behind(&self) -> usize {
+        let asks = |r: &Run| self.cards.iter().any(|c| c.card.task == r.task);
+        self.runs().filter(|r| !r.over && !asks(r)).count()
+    }
+
+    fn tasks_for(&self, view: &View) -> Option<usize> {
+        let over = matches!(view, View::Cards { .. } | View::Typing { .. });
+        Some(self.tasks_behind()).filter(|n| over && *n > 0)
+    }
+
+    /// The list of microphones has no room to spare, and is there to mend one of them.
+    fn trouble_for(&self, view: &View) -> Option<&'static str> {
+        self.trouble
+            .filter(|_| !matches!(view, View::Empty | View::Mics { .. }))
+    }
+
+    /// A task with the others under way. `open`: the user asked for the list.
+    fn progress(&self, run: &Run, open: bool) -> View {
+        let stop = |id, key| Control {
+            id,
+            label: s(key, &[]),
+            primary: false,
+        };
+        let of = |run: &Run| ControlId(TASK_BASE + run.slot);
+        let others: Vec<TaskView> = self
+            .runs()
+            .skip(1)
+            .filter(|r| of(r).0 < CARD_BASE)
+            .map(|r| TaskView {
+                title: r.title.clone(),
+                note: self.stands(r),
+                stop: stop(of(r), strings::STOP_BUTTON),
+            })
+            .collect();
+        let stops = if others.is_empty() && open {
+            // Stopping all of it would take the card behind the list too.
+            vec![stop(of(run), strings::STOP_BUTTON)]
+        } else if others.is_empty() {
+            vec![stop(CONTROL_STOP, strings::STOP_BUTTON)]
+        } else {
+            vec![
+                stop(of(run), strings::STOP_THIS),
+                stop(CONTROL_STOP, strings::STOP_ALL),
+            ]
+        };
+        let steps = &run.steps;
+        let running = steps.iter().position(|(_, done)| !done);
+        View::Progress {
+            title: run.title.clone(),
+            steps: steps
+                .iter()
+                .enumerate()
+                .map(|(i, (line, done))| StepView {
+                    line: line.clone(),
+                    state: if *done {
+                        StepState::Done
+                    } else if Some(i) == running {
+                        StepState::Running
+                    } else {
+                        StepState::Todo
+                    },
+                })
+                .collect(),
+            others,
+            stops,
+            open,
+        }
+    }
+
     fn view(&self) -> View {
+        if let Some(mics) = &self.mics {
+            let rows = mics.rows();
+            let name = mics.picked.and_then(|i| mics.names.get(i));
+            let name = name.or(mics.default.as_ref()).unwrap_or(&rows[0]);
+            let control = |(i, label): (usize, &String)| Control {
+                id: ControlId(MIC_BASE + i as u32),
+                label: label.clone(),
+                primary: false,
+            };
+            return View::Mics {
+                title: s(strings::MIC_CHEVRON_NAME, &[("name", name)]),
+                rows: rows.iter().enumerate().map(control).collect(),
+                on: mics.on(),
+            };
+        }
         match &self.open {
             Open::Listening { session } => {
                 return View::Listening {
@@ -1396,7 +1807,17 @@ impl Island {
                         label: s(strings::SEND_GLYPH, &[]),
                         primary: true,
                     },
+                    mic: Control {
+                        id: CONTROL_MICS,
+                        label: s(strings::MIC_BUTTON, &[]),
+                        primary: false,
+                    },
                 };
+            }
+            Open::Tasks(_) => {
+                if let Some(run) = self.runs().next() {
+                    return self.progress(run, true);
+                }
             }
             Open::None => {}
         }
@@ -1414,62 +1835,33 @@ impl Island {
                     .enumerate()
                     .map(|(i, c)| card_view(i, c))
                     .collect(),
-                note: self.note.clone(),
+                note: self.note.clone().or_else(|| {
+                    let words = |c: &Shown| matches!(c.card.accepts, Reply::Words(_));
+                    let hint = match &self.reply {
+                        Some((f, _)) => f.text().is_empty(),
+                        None => self.cards.iter().any(words),
+                    };
+                    hint.then(|| s(strings::QUESTION_HINT, &[]))
+                }),
                 reply_line: self.reply.as_ref().map(|(f, _)| f.text().to_string()),
             };
+        }
+        if self.shows_folded() {
+            return View::Folded(Control {
+                id: CONTROL_OPEN,
+                label: {
+                    let kinds: Vec<CardKind> = self.folded.iter().map(|(_, k)| *k).collect();
+                    cards_waiting(&kinds)
+                },
+                primary: false,
+            });
         }
         match &self.base {
             Base::Hidden => View::Empty,
             Base::Thinking { transcript } => View::Thinking {
                 transcript: transcript.clone(),
             },
-            Base::Progress(run) => {
-                let stop = |id, key| Control {
-                    id,
-                    label: s(key, &[]),
-                    primary: false,
-                };
-                let of = |run: &Run| ControlId(TASK_BASE + run.slot);
-                let others: Vec<TaskView> = self
-                    .runs()
-                    .skip(1)
-                    .filter(|r| of(r).0 < CARD_BASE)
-                    .map(|r| TaskView {
-                        title: r.title.clone(),
-                        note: self.stands(r),
-                        stop: stop(of(r), strings::STOP_BUTTON),
-                    })
-                    .collect();
-                let stops = if others.is_empty() {
-                    vec![stop(CONTROL_STOP, strings::STOP_BUTTON)]
-                } else {
-                    vec![
-                        stop(of(run), strings::STOP_THIS),
-                        stop(CONTROL_STOP, strings::STOP_ALL),
-                    ]
-                };
-                let steps = &run.steps;
-                let running = steps.iter().position(|(_, done)| !done);
-                View::Progress {
-                    title: run.title.clone(),
-                    steps: steps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (line, done))| StepView {
-                            line: line.clone(),
-                            state: if *done {
-                                StepState::Done
-                            } else if Some(i) == running {
-                                StepState::Running
-                            } else {
-                                StepState::Todo
-                            },
-                        })
-                        .collect(),
-                    others,
-                    stops,
-                }
-            }
+            Base::Progress(run) => self.progress(run, false),
             Base::Done {
                 line, undo_until, ..
             } => View::Done {
@@ -1527,6 +1919,15 @@ fn status_of(kind: CardKind) -> &'static str {
     }
 }
 
+/// How many answers a card lists.
+fn choices(card: &Card) -> usize {
+    match &card.body {
+        CardBody::Options(list) => list.len(),
+        CardBody::Guesses(list) => list.len(),
+        CardBody::FullText(_) | CardBody::Preview(_) => 0,
+    }
+}
+
 fn reply_label(card: &Card) -> Option<String> {
     match &card.accepts {
         Reply::SendIt => Some(s(strings::CARD_SEND_BUTTON, &[])),
@@ -1535,7 +1936,7 @@ fn reply_label(card: &Card) -> Option<String> {
             _ if verb.is_empty() => s(strings::CARD_YES_BUTTON, &[]),
             _ => capitalised(verb),
         }),
-        Reply::Number(_) | Reply::Any => None,
+        Reply::Number(_) | Reply::Words(_) | Reply::Any => None,
     }
 }
 
@@ -1578,6 +1979,7 @@ fn card_view(index: usize, shown: &Shown) -> CardView {
     }
     CardView {
         number: card.number,
+        question: card.kind == CardKind::Question,
         icon: shown.icon.clone().unwrap_or_else(letter),
         title: card.title.0.clone(),
         body,

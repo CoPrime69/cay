@@ -53,6 +53,8 @@ pub enum End {
     Nothing,
     Text(String),
     Button(Control),
+    /// More than one, from left to right.
+    Buttons(Vec<Control>),
     /// On or off; the whole row presses it.
     Switch {
         id: ControlId,
@@ -73,11 +75,14 @@ pub enum Dot {
 }
 
 /// A box to type or paste into, with its button. What is typed never comes back until it is sent.
+/// The box stays the same one, and keeps what is typed, for as long as its button's id does.
 #[derive(Clone, Default, PartialEq)]
 pub struct Field {
     pub label: String,
     /// Show dots in place of what is typed.
     pub secret: bool,
+    /// What is in it when it appears.
+    pub text: String,
     /// Pressing it, or Enter in the box, sends the text.
     pub button: Control,
 }

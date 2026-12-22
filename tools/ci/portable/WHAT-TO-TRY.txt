@@ -22,6 +22,28 @@ HOTKEYS (change them in Settings)
 
 When Cay asks before doing something, say, type or click your answer.
 
+NEW IN THIS BUILD, please check
+  Speak right after Ctrl+Space     the first word used to get lost
+  the second zip in downloads      say "find" or "open" before it; the newest is the first
+  find the zip I downloaded on     say the date of a download you still have
+    second November
+  band karo, gaana chalao          and other Hinglish commands: is the spelling Cay shows right?
+  Click the tray icon, then Alt+M  picks the microphone. Switch to a headset and speak: does Cay
+                                   hear you through it?
+  A small line with an amber dot   shows when something is off, such as "no mic". Point at it with the
+                                   mouse: it says what to do. A click opens the page in Settings
+  Ask for something long           the answer should close by itself, also after you point at it
+With a planner on (Settings, Planner)
+  Leave something open, such as "message someone that I ate"
+                                   Cay asks on a numbered card: press a number, or type or say it
+  find Asha in WhatsApp            use a contact of yours; no send card for a search
+  text myself hello on WhatsApp    it waits for "send it" and goes once. Check that the card shows
+                                   the right contact and only your message before you send
+  Two tasks at once                while a card is open, a line under it counts the tasks running.
+                                   Click it to see and stop each; Esc goes back to the card
+  If your planner is a program you sign in to, sign out of it and ask for something
+                                   the line should say "planner signed out". Sign in again after
+
 TRY THESE, by voice or by typing
 
 Apps and windows
@@ -34,6 +56,7 @@ Files (use a folder you don't mind losing)
   make a folder called cay test
   open the cay test folder
   zip the cay test folder
+  find the latest pdf in downloads     or: the zip I downloaded on 2 November
   delete the cay test folder       shows the path and size, and waits for "yes"
   undo your last change
 
@@ -57,8 +80,10 @@ In any app
 Memory
   remember that I like window seats
   my thesis folder is documents/uni/final
+  when I say mummy I mean Mata Z on WhatsApp
   what do you know about me
   forget my thesis folder
+  or open Settings, Memory         add, change and delete what Cay knows
 
 Routines
   save the last three commands as my morning routine
@@ -100,3 +125,11 @@ TELL US
 If a step fails, its card has Show details. "Show the last error" in the tray brings it back.
 https://github.com/CoPrime69/cay/issues : what you typed or said, what you expected, what happened.
 Leave out anything private.
+
+DEBUG LOG
+Off by default. It writes what Cay heard, chose and did to a file, so a problem is easier to find.
+1. Open %LOCALAPPDATA%\Cay\settings.toml in Notepad and add this line at the very top:
+     debug_log = true
+2. Quit Cay from the tray icon and start it again. The log goes to %LOCALAPPDATA%\Cay\debug.
+It holds your own words, and can quote what was on your screen. It stays on this PC and Cay never
+sends it, so read it before you share it. Delete the line and restart Cay to turn it off.

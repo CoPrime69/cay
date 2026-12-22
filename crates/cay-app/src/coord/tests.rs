@@ -960,6 +960,55 @@ fn a_card_expires_as_not_done_on_its_timer() {
 }
 
 #[test]
+fn a_send_that_waits_long_folds_and_takes_no_answer_until_it_is_shown_again() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    let card = h.card();
+    h.now += SEND_FOLD;
+    assert!(h.c.next_wake().is_some_and(|w| w <= h.now));
+    h.timer();
+    let folded = |h: &H| {
+        let mut all = h.events.iter().rev();
+        all.find_map(|e| match e {
+            UiEvent::Folded(tasks) => Some(tasks.len()),
+            _ => None,
+        })
+    };
+    assert_eq!(folded(&h), Some(1));
+    assert!(!h.c.has_card(card.id));
+    h.reply("send it", h.now);
+    h.press(card.id, true);
+    h.ui(UiCommand::Unfold);
+    assert_eq!(folded(&h), Some(0));
+    assert_eq!(h.card().armed_at, card.armed_at);
+    // Said before it was back.
+    h.reply("send it", h.now);
+    assert!(h.c.has_card(card.id));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    h.now += ARM;
+    h.reply("send it", h.now);
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn stopping_everything_drops_a_folded_send() {
+    let p = send_probe();
+    let runs = p.runs.clone();
+    let mut h = start(vec![p]);
+    h.line("message Mom");
+    h.card();
+    h.now += SEND_FOLD;
+    h.timer();
+    h.ui(UiCommand::Stop);
+    h.ui(UiCommand::Unfold);
+    assert!(!h.events.iter().any(|e| matches!(e, UiEvent::Card(_))));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn yes_never_confirms_a_send_and_says_which_reply_it_needs() {
     let p = send_probe();
     let runs = p.runs.clone();
@@ -1499,6 +1548,39 @@ fn focus_returns_to_the_last_foreign_window() {
 }
 
 #[test]
+fn a_press_gets_the_planner_ready_for_the_question_that_comes() {
+    let (mut h, mind) = planning(&["here"]);
+    let now = h.now;
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    let limit = Instant::now() + WAIT;
+    while mind.readied.lock().unwrap().is_empty() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let readied = mind.readied.lock().unwrap().first().cloned();
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 0, "nothing is asked yet");
+    let examples = h.c.examples();
+    assert_eq!(readied, Some(cay_core::planner::opening_system(&examples)));
+    let minds = Arc::clone(&h.c.planner.as_ref().unwrap().minds);
+    let words = transcript("open the first video");
+    cay_core::planner::first_place(&*minds.planner, &words, &examples, &CancelToken::new());
+    assert_eq!(mind.systems.lock().unwrap().first().cloned(), readied);
+}
+
+#[test]
+fn a_press_finds_the_window_in_front_when_its_event_never_came() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_window(WindowEvent::FocusChanged(WindowId(5)), now);
+    h.f.windows.state().foreground = Some(WindowId(7));
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    assert_eq!(h.c.target, Some(WindowId(7)));
+    // The island itself is no window to work in.
+    h.f.windows.state().foreground = Some(WindowId(99));
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    assert_eq!(h.c.target, Some(WindowId(7)));
+}
+
+#[test]
 fn the_island_opens_on_the_monitor_of_the_last_foreign_window() {
     let mut h = start(vec![]);
     let now = h.now;
@@ -1769,6 +1851,42 @@ fn a_saved_key_turns_nothing_on_and_removing_it_turns_cloud_speech_off() {
 }
 
 #[test]
+fn the_microphone_list_ticks_the_one_a_command_would_use() {
+    let mut h = start(Vec::new());
+    let device = |name: &str, output, loopback, default| cay_platform::AudioDevice {
+        id: cay_platform::DeviceId(name.into()),
+        name: name.into(),
+        output,
+        loopback,
+        default_for: cay_platform::Roles {
+            console: default,
+            ..Default::default()
+        },
+    };
+    h.f.audio.state().devices = vec![
+        device("Speakers", true, false, true),
+        device("Stereo Mix", false, true, false),
+        device("Array", false, false, true),
+        device("Headset (Buds)", false, false, false),
+    ];
+    let listed = |h: &mut H| {
+        h.ui(UiCommand::ListMics);
+        let last = h.events.iter().rev().find_map(|e| match e {
+            UiEvent::Mics(m) => Some(m.clone()),
+            _ => None,
+        });
+        last.unwrap()
+    };
+    let mics = listed(&mut h);
+    assert_eq!(mics.default.as_deref(), Some("Array"));
+    assert_eq!((mics.names.len(), mics.picked), (2, None));
+    h.ui(UiCommand::SetMic(Some("Headset (Buds)".into())));
+    assert_eq!(listed(&mut h).picked, Some(1));
+    h.ui(UiCommand::SetMic(Some("Gone".into())));
+    assert_eq!(listed(&mut h).picked, None);
+}
+
+#[test]
 fn a_choice_is_kept_for_the_next_start() {
     let data = std::env::temp_dir().join(format!("cay-kept-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
@@ -1802,14 +1920,21 @@ struct Scripted {
     says: Arc<Mutex<VecDeque<&'static str>>>,
     asked: Arc<AtomicUsize>,
     cancelled: Arc<AtomicUsize>,
+    systems: Arc<Mutex<Vec<String>>>,
+    readied: Arc<Mutex<Vec<String>>>,
 }
 
 impl cay_core::planner::Mind for Scripted {
+    fn ready(&self, system: &str) {
+        self.readied.lock().unwrap().push(system.into());
+    }
+
     fn ask(
         &self,
-        _: &cay_core::planner::Ask,
+        ask: &cay_core::planner::Ask,
         cancel: &CancelToken,
     ) -> std::result::Result<String, UserText> {
+        self.systems.lock().unwrap().push(ask.system.into());
         self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(say) = self.says.lock().unwrap().pop_front() {
             return Ok(say.into());
@@ -1839,6 +1964,7 @@ fn planning_with(skills: Vec<Probe>, says: &[&'static str]) -> (H, Scripted) {
         minds: Arc::new(crate::planner::Minds {
             planner: Box::new(mind.clone()),
             checker: Box::new(mind.clone()),
+            trouble: Default::default(),
         }),
     });
     let mut a11y = h.f.a11y.state();
@@ -1885,6 +2011,131 @@ fn only_the_users_own_words_reach_the_planner() {
         assert!(h.events.drain(..).any(|e| is_error(&e, "Models aren't")));
     }
     assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
+}
+
+const WHICH: &str = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
+
+#[test]
+fn a_planners_question_waits_and_takes_a_number_or_any_words() {
+    for reply in [
+        None,
+        Some("the tall one from college"),
+        Some("no"),
+        Some("done"),
+        Some("2"),
+    ] {
+        let (mut h, mind) = planning(&["here", WHICH, "done \"Found him\"", "yes"]);
+        h.line("find rahul for me please");
+        let card = h.card();
+        assert_eq!(card.title.0, "Which Rahul?");
+        assert_eq!(card.expires, None);
+        assert!(h.events.iter().all(|e| !matches!(e, UiEvent::Error { .. })));
+        assert!(h.c.has_card(card.id));
+        h.now += Duration::from_secs(5);
+        let at = h.now;
+        match reply {
+            Some(text) => h.reply(text, at),
+            None => h.ui(UiCommand::Pick { n: 2, at }),
+        }
+        assert!(!h.c.has_card(card.id), "{reply:?}");
+        h.until("done", |e| done_line(e) == Some("Found him"));
+        assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
+    }
+}
+
+#[test]
+fn a_question_folds_after_a_while_and_is_answered_once_it_is_back() {
+    let (mut h, _) = planning(&["here", WHICH, "done \"Found him\"", "yes"]);
+    h.line("find rahul for me please");
+    let card = h.card();
+    h.now += Duration::from_secs(60 * 60);
+    h.timer();
+    assert!(!h.c.has_card(card.id));
+    let folded = [(card.task, CardKind::Question)];
+    let says = |e: &UiEvent| matches!(e, UiEvent::Folded(f) if *f == folded);
+    assert!(h.events.iter().any(says), "{:?}", h.events);
+    // Another question comes meanwhile, so the folded one waits for it.
+    let mut other = card.clone();
+    other.id = CardId(9_999);
+    other.task = TaskId(9_999);
+    let now = h.now;
+    h.c.show_card(other.clone(), now);
+    h.ui(UiCommand::Unfold);
+    assert!(h.c.has_card(other.id) && !h.c.has_card(card.id));
+    h.now += ARM;
+    let at = h.now;
+    h.ui(UiCommand::Dismiss { card: other.id, at });
+    assert!(h.c.has_card(card.id));
+    h.now += ARM;
+    h.reply("the second one", h.now);
+    h.until("done", |e| done_line(e) == Some("Found him"));
+}
+
+#[test]
+fn stop_or_cancel_ends_a_planners_question_and_its_task() {
+    for word in ["stop", "cancel", ""] {
+        let (mut h, _) = planning(&["here", WHICH]);
+        h.line("find rahul for me please");
+        let card = h.card();
+        h.now += Duration::from_secs(5);
+        let at = h.now;
+        if word.is_empty() {
+            h.ui(UiCommand::Dismiss { card: card.id, at });
+        } else {
+            h.reply(word, at);
+        }
+        h.until("end", |e| done_line(e).is_some());
+        assert_eq!(done_line(&h.events), Some("not done"), "{word}");
+        assert!(h.c.tasks.is_empty());
+    }
+}
+
+#[test]
+fn words_from_before_a_question_showed_do_not_answer_it() {
+    let (mut h, _) = planning(&["here", WHICH]);
+    h.line("find rahul for me please");
+    let card = h.card();
+    h.reply("rahul verma", card.armed_at);
+    assert!(h.c.has_card(card.id));
+}
+
+#[test]
+fn a_second_question_waits_for_the_first() {
+    let (mut h, _) = planning(&["here", WHICH]);
+    h.line("find rahul for me please");
+    let first = h.card();
+    let mut second = first.clone();
+    second.id = CardId(9_999);
+    second.task = TaskId(9_999);
+    let now = h.now;
+    h.c.show_card(second.clone(), now);
+    assert!(!h.c.has_card(second.id));
+    h.now += Duration::from_secs(5);
+    let at = h.now;
+    h.ui(UiCommand::Pick { n: 1, at });
+    assert!(h.c.has_card(second.id) && !h.c.has_card(first.id));
+    // Said while the first one showed, so it is for neither.
+    h.reply("rahul verma", at);
+    assert!(h.c.has_card(second.id));
+}
+
+#[test]
+fn a_planner_that_cannot_go_on_is_not_said_to_have_timed_out() {
+    let (mut h, _) = planning(&["here", "ask \"There is no Rahul here.\""]);
+    h.line("find rahul for me please");
+    h.until("end", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    assert!(
+        h.events
+            .iter()
+            .any(|e| is_error(e, "There is no Rahul here."))
+    );
+    let details = h.events.iter().find_map(|e| match e {
+        UiEvent::Details(d) => Some(d.code.clone()),
+        _ => None,
+    });
+    assert_eq!(details.as_deref(), Some("stopped"));
 }
 
 #[test]
@@ -2423,4 +2674,71 @@ fn what_a_model_worked_out_over_a_game_waits_with_one_cue() {
     h.until("done", |e| done_line(e).is_some());
     assert_eq!(withheld(&h.events), [true]);
     assert_eq!(h.cues(), 1);
+}
+
+fn troubles(h: &H) -> Vec<Option<&'static str>> {
+    let of = |e: &UiEvent| match e {
+        UiEvent::Trouble(key) => Some(*key),
+        _ => None,
+    };
+    h.events.iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_missing_microphone_stays_on_the_island_until_one_hears() {
+    let mut h = start(vec![]);
+    h.hearing();
+    h.down(h.main);
+    let utt = h.c.capture.as_ref().unwrap().0.utt;
+    let silent = |audio| capture::Captured {
+        utt,
+        audio,
+        as_paused: false,
+    };
+    h.c.on_captured(silent(None), h.now);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_NO_MIC)]);
+    h.c.troubles.no_mic = false;
+    h.c.tell(UiEvent::Hide);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_NO_MIC), None]);
+}
+
+#[test]
+fn slower_models_show_until_they_load_in_full() {
+    use cay_core::model::{Lifecycle, Line, Tier};
+    let mut h = start(vec![]);
+    let say = |h: &mut H, m| {
+        h.c.on_models(m, h.now);
+        h.c.tell(UiEvent::Hide);
+    };
+    let at = |tier| FromModels::State(Lifecycle::Active { tier });
+    say(&mut h, FromModels::Show(Line::SlowerMode));
+    say(&mut h, at(Tier::Cpu));
+    say(&mut h, at(Tier::Gpu1));
+    say(&mut h, FromModels::Show(Line::MemoryLimit));
+    say(&mut h, FromModels::State(Lifecycle::Dormant));
+    h.collect();
+    let want = [
+        Some(strings::STATUS_GPU_BUSY),
+        None,
+        Some(strings::STATUS_MEMORY_LIMIT),
+    ];
+    assert_eq!(troubles(&h), want);
+}
+
+#[test]
+fn a_request_nobody_could_plan_says_the_planner_is_off() {
+    let mut h = start(vec![]);
+    let (ask, _asks) = routed_line(&mut h);
+    let result = Routed::NoSkill;
+    h.c.on_models(FromModels::Routed { id: ask.id, result }, h.now);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_PLANNER_OFF)]);
+    let (mut h, _mind) = planning(&["done \"Found it\"", "yes"]);
+    let minds = h.c.planner.as_ref().unwrap().minds.clone();
+    minds.trouble.set(Some(strings::STATUS_PLANNER_SIGNED_OUT));
+    h.c.tell(UiEvent::Hide);
+    h.collect();
+    assert_eq!(troubles(&h), [Some(strings::STATUS_PLANNER_SIGNED_OUT)]);
 }

@@ -18,6 +18,8 @@ pub(super) struct Failed {
 pub(super) fn details(t: &Running, why: FailWhy, registry: &SkillRegistry) -> Details {
     let code = match (why, &t.failed) {
         (FailWhy::StepFailed, Some(f)) => f.code.clone(),
+        // A planner that can't go on says why, and no step of its failed.
+        (FailWhy::StepFailed, None) if t.why.is_some() => "stopped".into(),
         // A task past its limit fails with no word from its worker.
         (FailWhy::StepFailed | FailWhy::StepTimedOut, _) => "timed out".into(),
         (FailWhy::MayHaveRun, _) => "may have run".into(),

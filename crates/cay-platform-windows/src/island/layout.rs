@@ -5,7 +5,7 @@ mod error;
 mod ring;
 
 use cay_platform::{
-    CardView, Control, ControlId, Icon, Scene, StepState, StepView, TaskView, View,
+    CardView, Control, ControlId, Icon, Scene, StepState, StepView, TaskView, Trouble, View,
 };
 
 use super::companion::Mood;
@@ -44,6 +44,13 @@ const OPTION_H: f32 = 36.0;
 const KEY: f32 = 20.0;
 const HINT_GAP: f32 = 12.0;
 const SEND: f32 = 28.0;
+/// The line that says what is off normal, and how far it reaches into the space under the rest.
+pub const TROUBLE_H: f32 = 22.0;
+const TROUBLE_UP: f32 = 4.0;
+/// The least room for the words that say what it means.
+const WHY_W: f32 = 280.0;
+const WHY_LEFT: f32 = 16.0;
+const WHY_PAD: f32 = 26.0;
 
 const HEARD_LEFT: f32 = 76.0;
 const HEARD_TOP: f32 = 22.0;
@@ -146,13 +153,26 @@ pub enum Kind {
         label: String,
         primary: bool,
     },
+    /// How Cay is doing: a dot and a few words.
+    Status {
+        id: ControlId,
+        label: String,
+        dot: Ink,
+        /// How wide the dot and the words are. They stand in the middle of the first line, and what they
+        /// mean may go under them.
+        w: f32,
+    },
     /// The round button with an arrow.
     Send(ControlId),
+    /// The round button with a microphone.
+    Mic(ControlId),
     /// A numbered option: a row that is itself a control.
     Option {
         id: ControlId,
         n: usize,
         label: String,
+        /// The one in use, with a tick for its number.
+        on: bool,
     },
     /// A card's number, in a circle.
     Number(u8),
@@ -249,7 +269,11 @@ impl Layout {
 
 fn hit(item: &Item, x: f32, y: f32) -> Option<ControlId> {
     match item.kind {
-        Kind::Button { id, .. } | Kind::Option { id, .. } | Kind::Send(id)
+        Kind::Button { id, .. }
+        | Kind::Option { id, .. }
+        | Kind::Send(id)
+        | Kind::Mic(id)
+        | Kind::Status { id, .. }
             if item.at.holds(x, y) =>
         {
             Some(id)
@@ -338,8 +362,7 @@ impl Column<'_> {
             self.push(x, TITLE_LINE, TITLE_LINE, Kind::Number(n));
             x += TITLE_LINE + BUTTON_GAP;
         }
-        // A question is not about an app, so it has no tile.
-        if card.options.is_empty() {
+        if !card.question && card.options.is_empty() {
             self.y = top + (TITLE_LINE - TILE) / 2.0;
             self.push(x, TILE, TILE, Kind::Icon(card.icon.clone()));
             x += TILE + BUTTON_GAP;
@@ -364,7 +387,7 @@ impl Column<'_> {
         self.y += h + 2.0 * top + GAP;
     }
 
-    fn options(&mut self, options: &[Control]) {
+    fn options(&mut self, options: &[Control], on: Option<usize>) {
         for (i, o) in options.iter().enumerate() {
             let w = INNER - KEY - 3.0 * GAP;
             let h = (self.m.height(&o.label, Style::Body, w) + 16.0).max(OPTION_H);
@@ -376,6 +399,7 @@ impl Column<'_> {
                     id: o.id,
                     n: i + 1,
                     label: o.label.clone(),
+                    on: on == Some(i),
                 },
             );
             self.y += h + 4.0;
@@ -466,7 +490,92 @@ struct Parts {
 }
 
 /// `hover`: the pointer is on the island, which opens a running task into its steps.
-pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
+/// `hover`: the pointer is over the island, and `hot` is the control under it.
+pub fn layout(scene: &Scene, hover: bool, hot: Option<ControlId>, m: &mut dyn Measure) -> Layout {
+    let mut l = view(scene, hover, m);
+    if l.width == 0.0 {
+        return l;
+    }
+    if let Some(tasks) = &scene.tasks {
+        l = with_line(l, tasks, Ink::Accent, m);
+    }
+    match &scene.trouble {
+        Some(t) => {
+            let on = |id: Option<ControlId>| id == Some(t.line.id);
+            with_trouble(l, t, on(hot) || on(scene.focus), m)
+        }
+        _ => l,
+    }
+}
+
+/// The same layout with a dot and a few words on a line of their own at the bottom. The body gives up the
+/// room where there is none left to grow.
+fn with_line(mut l: Layout, c: &Control, dot: Ink, m: &mut dyn Measure) -> Layout {
+    // The dot and the room beside the words.
+    let w = m.width(&c.label, Style::Small).ceil() + 32.0;
+    l.width = l.width.max(w + 2.0 * INSET_RIGHT);
+    let add = TROUBLE_H + TROUBLE_UP;
+    let over = (l.height + add - HEIGHT_MAX).clamp(0.0, l.body_view);
+    l.body_view -= over;
+    for i in &mut l.footer {
+        i.at.y -= over;
+    }
+    l.height += add - over;
+    l.footer.push(Item {
+        at: Rc {
+            x: (l.width - w) / 2.0,
+            y: l.height - TROUBLE_H - 2.0 * TROUBLE_UP,
+            w,
+            h: TROUBLE_H,
+        },
+        kind: Kind::Status {
+            id: c.id,
+            label: c.label.clone(),
+            dot,
+            w,
+        },
+    });
+    l
+}
+
+/// With what is off normal. `open`: what it means goes under it, where the island can grow for that:
+/// nothing above it moves, or a button would slip under a pointer on its way to another.
+fn with_trouble(l: Layout, t: &Trouble, open: bool, m: &mut dyn Measure) -> Layout {
+    let mut l = with_line(l, &t.line, Ink::Ask, m);
+    if !open {
+        return l;
+    }
+    // A small pill gets wider for it; what stands in its middle stays there.
+    let wide = l.width.max(WHY_W + 2.0 * WHY_PAD);
+    let tall = m.height(&t.why, Style::Small, wide - 2.0 * WHY_PAD);
+    // With room for the ring inside the island's round corners.
+    let add = tall + 2.0 * TROUBLE_UP;
+    if l.height + add > HEIGHT_MAX {
+        return l;
+    }
+    let by = (wide - l.width) / 2.0;
+    for i in l.header.iter_mut().chain(&mut l.body).chain(&mut l.footer) {
+        i.at.x += by;
+    }
+    if let Some(line) = l.footer.last_mut() {
+        line.at.x = WHY_LEFT;
+        line.at.w = wide - 2.0 * WHY_LEFT;
+        line.at.h += tall + TROUBLE_UP;
+        let at = Rc {
+            x: WHY_PAD,
+            y: line.at.y + TROUBLE_H,
+            w: wide - 2.0 * WHY_PAD,
+            h: tall,
+        };
+        l.footer
+            .push(text(at, &t.why, Style::Small, Ink::Meta, false));
+    }
+    l.width = wide;
+    l.height += add;
+    l
+}
+
+fn view(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
     match &scene.view {
         View::Empty => Layout::default(),
         View::Listening {
@@ -478,7 +587,15 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             caret,
             placeholder,
             send,
-        } => typing(text, *caret, placeholder, send, m),
+            mic,
+        } => typing(text, *caret, placeholder, [mic.id, send.id], m),
+        View::Mics { rows, on, .. } => {
+            let p = Parts {
+                body: column(m, |c| c.options(rows, Some(*on))),
+                ..Parts::default()
+            };
+            card(&scene.status, Ink::Meta, Mood::Type, p)
+        }
         View::Thinking { transcript } if transcript.is_empty() => Layout {
             width: 168.0,
             height: ROW,
@@ -500,7 +617,8 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             let l = card(&scene.status, Ink::Ask, Mood::Need, p);
             Layout { blinks: true, ..l }
         }
-        View::Progress { steps, .. } if !hover && !steps.is_empty() => {
+        View::Folded(open) => pill(220.0, CARD_W, &open.label, "", Mood::Need, m),
+        View::Progress { steps, open, .. } if !hover && !open && !steps.is_empty() => {
             let now = steps
                 .iter()
                 .find(|s| s.state == StepState::Running)
@@ -513,6 +631,7 @@ pub fn layout(scene: &Scene, hover: bool, m: &mut dyn Measure) -> Layout {
             steps,
             others,
             stops,
+            ..
         } => {
             let p = Parts {
                 header: column(m, |c| c.text(title, Style::Title, Ink::Text)),
@@ -635,11 +754,20 @@ fn typing(
     typed: &str,
     caret: usize,
     placeholder: &str,
-    send: &Control,
+    [mic, send]: [ControlId; 2],
     m: &mut dyn Measure,
 ) -> Layout {
-    let width = 340.0;
-    let inset = INSET_RIGHT + SEND + 6.0;
+    let width = 372.0;
+    let inset = INSET_RIGHT + 2.0 * SEND + BUTTON_GAP + 6.0;
+    let round = |from_right: f32, kind| Item {
+        at: Rc {
+            x: width - INSET_RIGHT - SEND - from_right,
+            y: (ROW - SEND) / 2.0,
+            w: SEND,
+            h: SEND,
+        },
+        kind,
+    };
     let w = width - PAD - inset - BOX - BUTTON_GAP;
     let (x, y, h) = m.caret(typed, caret, Style::Body, w);
     let content = m.height(typed, Style::Body, w).max(LINE);
@@ -671,15 +799,10 @@ fn typing(
                 kind: Kind::Caret,
             },
         ],
-        footer: vec![Item {
-            at: Rc {
-                x: width - INSET_RIGHT - SEND,
-                y: (ROW - SEND) / 2.0,
-                w: SEND,
-                h: SEND,
-            },
-            kind: Kind::Send(send.id),
-        }],
+        footer: vec![
+            round(SEND + BUTTON_GAP, Kind::Mic(mic)),
+            round(0.0, Kind::Send(send)),
+        ],
         body_top: margin,
         body_view: view,
         body_content: content,
@@ -777,7 +900,7 @@ fn cards_parts(
                 if !only.body.is_empty() {
                     c.panel(&only.body);
                 }
-                c.options(&only.options);
+                c.options(&only.options, None);
             }),
             footer: column(m, |c| {
                 c.footer_lines(note, reply);
@@ -798,7 +921,7 @@ fn cards_parts(
                 if !card.body.is_empty() {
                     c.panel(&card.body);
                 }
-                c.options(&card.options);
+                c.options(&card.options, None);
                 c.buttons(&card.buttons.iter().collect::<Vec<_>>());
             }
         }),
@@ -899,9 +1022,80 @@ mod tests {
             status: "Check this first".into(),
             hint: "step 1 of 2".into(),
             focus: None,
+            tasks: None,
+            trouble: None,
             view,
         };
-        layout(&scene, hover, &mut Fixed)
+        layout(&scene, hover, None, &mut Fixed)
+    }
+
+    #[test]
+    fn running_tasks_have_a_line_above_what_is_off_normal() {
+        let long = cards(vec![send_card(&"word ".repeat(400))]);
+        for view in [cards(vec![send_card("hi")]), long] {
+            let scene = Scene {
+                tasks: Some(button(0x2_0001, "2 tasks running", false)),
+                trouble: Some(Box::new(Trouble {
+                    line: button(0x2_0000, "no mic", false),
+                    why: String::new(),
+                })),
+                view,
+                ..Scene::default()
+            };
+            let l = layout(&scene, false, None, &mut Fixed);
+            let [.., tasks, trouble] = &l.footer[..] else {
+                panic!("{:?}", l.footer);
+            };
+            assert!(tasks.at.y + tasks.at.h <= trouble.at.y);
+            assert!(l.body_top + l.body_view <= tasks.at.y);
+            assert!(l.height <= HEIGHT_MAX);
+            let (x, y) = (tasks.at.x + 1.0, tasks.at.y + 1.0);
+            assert_eq!(l.hit(x, y, 0.0), Some(ControlId(0x2_0001)));
+        }
+    }
+
+    #[test]
+    fn what_is_off_normal_has_its_own_line_under_whatever_shows() {
+        let open = |view: View, hot| {
+            let scene = Scene {
+                trouble: Some(Box::new(Trouble {
+                    line: button(0x2_0000, "memory limit: slower mode", false),
+                    why: "I use smaller models for now, so I am slower than usual.".into(),
+                })),
+                view,
+                ..Scene::default()
+            };
+            layout(&scene, true, hot, &mut Fixed)
+        };
+        let with = |view: View| open(view, None);
+        let think = View::Thinking {
+            transcript: String::new(),
+        };
+        let long = cards(vec![send_card(&"word ".repeat(400))]);
+        for view in [think, cards(vec![send_card("hi")]), long] {
+            let (plain, l) = (of(view.clone()), with(view.clone()));
+            assert!(l.height <= HEIGHT_MAX);
+            let line = l.footer.last().unwrap().at;
+            assert!(line.x >= 0.0 && line.x + line.w <= l.width);
+            assert!(line.y + line.h <= l.height);
+            assert!(l.body_top + l.body_view <= line.y);
+            let others = &l.footer[..l.footer.len() - 1];
+            assert!(others.iter().all(|i| i.at.y + i.at.h <= line.y));
+            // Nothing of the text is lost: it scrolls.
+            assert_eq!(l.body_content, plain.body_content);
+            let id = Some(ControlId(0x2_0000));
+            assert_eq!(l.hit(line.x + 1.0, line.y + 1.0, 0.0), id);
+            // What it means goes under it, or nowhere: no button moves up or down, and the pointer
+            // stays on the line.
+            let o = open(view, id);
+            assert!(o.height <= HEIGHT_MAX);
+            assert_eq!(o.height > l.height, l.height < 300.0);
+            let down = |l: &Layout| l.footer.iter().map(|i| i.at.y).collect::<Vec<_>>();
+            assert!(down(&o).starts_with(&down(&l)));
+            let by = (o.width - l.width) / 2.0;
+            assert_eq!(o.hit(line.x + by + 1.0, line.y + 1.0, 0.0), id);
+        }
+        assert_eq!(with(View::Empty), Layout::default());
     }
 
     pub(super) fn button(id: u32, label: &str, primary: bool) -> Control {
@@ -936,6 +1130,7 @@ mod tests {
             caret: text.len(),
             placeholder: "Type".into(),
             send: button(1, "Send", true),
+            mic: button(6, "Mic", false),
         }
     }
 
@@ -1048,6 +1243,7 @@ mod tests {
             state,
         };
         View::Progress {
+            open: false,
             title: "Zip the project".into(),
             steps: vec![
                 step("Find it", StepState::Done),
@@ -1115,7 +1311,14 @@ mod tests {
                 transcript: "a".repeat(500),
             },
             cards(vec![send_card(&"a".repeat(500))]),
+            View::Folded(button(8, &"a".repeat(500), false)),
+            View::Mics {
+                title: "t".into(),
+                rows: vec![button(7, &"a".repeat(100), false); 9],
+                on: 0,
+            },
             View::Progress {
+                open: false,
                 title: "t".into(),
                 steps: vec![StepView {
                     line: "a".repeat(500),

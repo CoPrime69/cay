@@ -36,8 +36,7 @@ with the screen's resolution.
 | `island_height_max` | The height the island grows to with its content | 360 px |
 | `mic_glyph` | Hit target of the mic glyph | 28 × 28 px (est.) |
 | `mic_chevron` | Hit target of the chevron | 16 × 28 px (est.) |
-| `mic_menu_width` | Mic menu width | 280 px (est.) |
-| `mic_menu_rows` | Rows before the mic menu scrolls | 8 (est.) |
+| `mic_menu_rows` | Rows in the mic menu | 9, one for each digit |
 | `unknown_strip` | Height of the screenshot strip on an unknown-effect card | 160 px (est.) |
 | `chip_height` | Chip row height | 28 px (est.) |
 | `chip_width` | Task chip width, by label | 96–160 px (est.) |
@@ -63,10 +62,11 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
 | `device_release` | Hidden this long on battery, the device is released | 10 min (est.) |
 | `hint_delay` | Thinking shows its stage hint after | 400 ms (est.) |
 | `arm_delay` | A new or edited card counts replies only after | 300 ms (est.) |
-| `question_park` | An unanswered question parks after | 20 s (est.) |
-| `send_fold` | A send card folds to a chip after | 10 min (est.) |
+| `question_park` | An unanswered question parks after (not here yet: a question folds after `send_fold`, as a send card does) | 20 s (est.) |
+| `send_fold` | A send card or a question folds to a chip after | 10 min (est.) |
 | `yes_expiry` | A "yes" card expires after | 10 min (est.) |
-| `done_hide` | Done hides after, with no pointer over it | 3 s (est.) |
+| `done_hide` | Done hides after, with no pointer over it; a long line stays 60 ms a character instead | 3 s (est.) |
+| `hover_hold` | A pointer over Done or Error keeps it this much longer, and no longer than that | 30 s (est.) |
 | `undo_window` | Undo stays available for | 30 s (est.) |
 | `error_hide` | Error hides after, with no pointer over it | 8 s (est.) |
 | `chip_done_fade` | A done chip fades after | 10 s (est.) |
@@ -135,7 +135,8 @@ limits grow with the text scale. The island's widths and `island_height_max` do 
   focus first; hidden on any key or click outside the island.
 - **Pointer and outline.** What Cay points out gets a Lagoon outline between two thin navy lines, with
   round corners. Cay's own pointer, a Lagoon arrow with a navy edge, glides there from the island, or from
-  the user's pointer while the island is hidden. It glides to a click's target too. Both are pictures in
+  the user's pointer while the island is hidden. It sets out for a click's target as soon as that is
+  chosen, so it is there when the click comes, and leaves soon after. Both are pictures in
   click-through windows of their own: the click never waits for them, and with reduced motion the arrow
   appears in place.
 
@@ -152,7 +153,7 @@ Eight visible states and a hidden one. "Idle" means Hidden: nothing is on screen
 | Question | A low margin, a missing argument, a vague request, or an unseen-app task stopping for direction | Card: the transcript dimmed at the top, the question in one line, 2–4 numbered options ending in "Chat about this", the recommended one marked with a filled dot | A number by voice or key; a click; Esc; "Chat about this" opens the [chat sub-state](#chat-sub-state) | A choice: Thinking. Esc: Hidden, task cancelled. `question_park`: Hidden, task parked, its chip reads "needs you" |
 | Confirm | A step whose class needs a gate, or a plan that needs a preview | Card: title with app icon, account and recipient; the full text or the preview lines; one button carrying the reply the card needs and a secondary "Cancel"; a number when two or more wait | The card's reply by voice, click or key while focused; "no"; Esc; edits by voice or by clicking into the text | Reply: Progress. Cancel: Done, with "Not sent. The draft is kept." on a send and "not done" otherwise. A send card never times out and folds to a chip after `send_fold`. A "yes" card expires after `yes_expiry` |
 | Progress | A step runs | One line with the running step and "step 2 of 4"; with the pointer on it, a card: one line per step, a tick as each verifies, a spinner on the current one, what it waits for named ("waiting: you're typing") in place of the step count, a stop button | The stop hotkey; the card's or chip's stop | Last verify: Done. A failure: Error. A gate: Confirm. A stop: Done with "Stopped" |
-| Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; Esc; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
+| Done | The last step verified; a cancel; a stop | Card: a tick, one line, an Undo button where the class allows, an undo receipt line | Undo; a click on the card closes it, as Esc does with the cursor in it; any new command | `done_hide` with no pointer over it: Hidden; the chip row stays if other tasks run. Undo: Progress ("undoing") |
 | Error | A step failed, a precondition failed, a platform refusal | Card: one plain sentence, at most one action, "Show details" expanding to the error code and the step | The action; Esc; a new command | `error_hide` with no pointer over it: Hidden; the chip stays "failed" until dismissed |
 
 ```mermaid
@@ -203,9 +204,9 @@ stateDiagram-v2
 | Confirm | `yes_expiry` | "Yes" card | The task ends with "not done" | Done |
 | Progress | Every step verified | | Tick; Undo if the class allows; "done" cue | Done |
 | Progress | A step failed | | One sentence, optional action, "Show details" | Error |
-| Done | `done_hide` with no pointer; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
+| Done | `done_hide` with no pointer, `hover_hold` more with one; a click; a new command | | Hide; chips stay if other tasks run; return focus | Hidden |
 | Done | Undo | Within `undo_window` | Undo as a step | Progress |
-| Error | `error_hide` with no pointer and no focus | | Hide; chip stays "failed" | Hidden |
+| Error | `error_hide` with no pointer and no focus, `hover_hold` more with a pointer | | Hide; chip stays "failed" | Hidden |
 | Any | A fullscreen game comes to the front | | Withhold the window; tray dot; cards queue; "needs you" cue once | Same state, withheld |
 | Any | Emergency stop hotkey | | Every task stops; "stop" cue | Hidden, or Done with "Stopped" if a card was showing |
 
@@ -248,7 +249,9 @@ without it, and the capture ends by itself, the hotkey or the emergency stop. Se
 A question is always a numbered list with the recommended option marked and "Chat about this" last.
 Picking a number answers it. "Chat about this" opens a text field under the question, keeping the
 question as context: what you then type or say is routed as a clarification of that question, not
-as a new command. The router gets the original transcript, the question and your reply in one
+as a new command. A planner's question, asked in the middle of a goal, works now: the line under it says "Type or say
+your answer", any words answer it, and the goal goes on (docs/architecture.md, "Planner"). It has "Chat about this" only
+when it has choices, waits for as long as it takes, and a second question waits until the first is answered. For the others, the router gets the original transcript, the question and your reply in one
 prompt, and returns either a resolved line for the same skill or another question. At most two
 rounds; the third ends with "I'll leave this one with you" and the task is cancelled, with nothing
 done. This is the only place Cay accepts free text about a pending task. A question from an
@@ -256,29 +259,23 @@ unseen-app task shows the steps taken as dimmed lines above it.
 
 ### Mic menu
 
-A sub-state of Typing and of Listening in a session. The chevron opens a menu below the island,
-`mic_menu_width` wide and scrolling past `mic_menu_rows` rows:
+A sub-state of Typing. The round microphone button in the text box, or Alt+M, opens the list in the
+island's place, and what was typed is there again when it closes.
 
-1. **Windows default · {name}** and **Windows communications device · {name}**. These follow
-   Windows' role defaults as they change, so plugging in a headset moves them.
-2. A divider, then every present physical capture device by its Windows name. A tick marks the
-   active entry, whichever row it is.
-3. **Loopback inputs** ("Stereo Mix", "What U Hear", "Wave Out Mix", virtual audio cables), found by
-   the endpoint's form factor and a name list, are hidden because they would turn media or game
-   audio into commands. A last row, "Show all inputs", reveals them, each labelled "records PC
-   audio". Picking one shows a one-line warning on the row and needs a second click.
-4. A divider, then the **Hold to talk** toggle, on by default. On: press and hold the mic glyph to
-   talk and release to send, like holding the hotkey. Off: a click on the glyph starts a voice
-   session and a second click ends it. The hotkey keeps all three of its gestures either way.
+1. **Windows default · {name}** follows Windows' default as it changes, so plugging in a headset
+   moves it.
+2. Then every present microphone by its Windows name, up to `mic_menu_rows` rows in all; Settings,
+   Voice, Microphone lists the rest. The one in use has a tick in place of its number.
 
-The list is built from the capture devices the audio thread already tracks, so opening it does no
-device I/O on the UI thread and takes under `mic_menu_open`. The choice is the same setting as
-Settings, Voice, Microphone, and applies at once: the capture stream reopens on the new device in
-`mic_reopen`, the transcript so far is kept, echo cancellation is re-queried, a session keeps
-running, and the island shows "Using {name}" for `mic_using_line`. If the chosen device disappears,
-Cay falls back to the Windows default and says "{name} disconnected. Using {default}." Esc or a
-click outside closes the menu with no change. The menu takes keyboard focus like Typing does and
-returns it on close.
+A click, its number, or ↑, ↓ and Enter picks one, and it is used from the next command on. It is the
+same setting as in Settings. A chosen device that isn't connected falls back to the Windows default,
+which then has the tick. Esc closes the list with no change. Inputs that record what the PC plays
+("Stereo Mix", "What U Hear", "Wave Out Mix", virtual audio cables) are left out, because they would
+turn media or game audio into commands.
+
+Not here yet: the list while the island listens; the Windows communications device; "Show all inputs",
+which shows the inputs left out, each labelled "records PC audio", with a warning and a second click
+to pick one; and the **Hold to talk** toggle.
 
 ### First frame
 
@@ -349,7 +346,10 @@ confirm carries ("delete 2"); a click, a key or a push-to-talk "yes" still works
 
 **Built so far:** no chip row yet. With more than one task under way, the running line ends in "+1 more", and the
 card it opens into lists the others, each with where it stands and its own "Stop"; "Stop this" and "Stop all" are
-under them. A task that still runs comes back when the answer, error or new command that took its place goes.
+under them. While a card or the text box is open, a line under it counts the tasks no card there is about, such as
+"2 tasks running". A click on it, or Tab and Space, opens the list in its place; Esc or a click on the list goes back,
+with what was typed still there. No key in the list answers the card, and a card that comes back arms again. A send card or a question folded by `send_fold` is one line, "1 message waiting" or "1 question waiting", while no other task runs; a click
+on it or on the same words in the tray opens it again. A task that still runs comes back when the answer, error or new command that took its place goes.
 
 - **Task chips.** With more than one task, one chip per task, up to `chips_max`, each `chip_width`
   wide and `chip_height` tall, with a stop glyph and its state: running (spinner); waiting for
@@ -366,6 +366,15 @@ under them. A task that still runs comes back when the answer, error or new comm
   makes routed commands wait; "game mode"; "no mic" when capture failed; "Chrome not connected" when a browser task needs a
   profile with no bridge; "update ready" after a staged update (clicking it restarts Cay to update).
   Hovering explains in one sentence; clicking any other status opens the relevant setting.
+
+  **Built so far:** it is a line with an amber dot at the bottom of whatever shows, and never opens the island by
+  itself. One status shows at a time, in this order: "no mic", until Cay hears through one again; the planner's,
+  until it answers or you pick another; then the slower modes, until the models load in full. The planner's are
+  "planner off", after a request no command fits, and why its last question had no answer, such as
+  "planner signed out". While the pointer or the keyboard is on it, a sentence under it says what it means and what
+  to do. The island only grows downwards for that: a card at its full height shows no sentence, so no button moves.
+  A click, or Tab and Space, opens Settings on the page that can mend it. Not yet: "Chrome not connected", which waits
+  for the extension; "game mode", as the island shows nothing over a game; "update ready".
 - **Pending chip.** "{n} waiting on you": overdue items, a goal waiting on you, a memory to confirm.
   It shows only when you open Cay and is never a toast.
 
@@ -433,10 +442,10 @@ game is in front.
 | Focused | F6 | Cycles between the card and the chip row |
 | Focused | Ctrl+, | Opens settings |
 | Focused | Ctrl+L | Opens "What Cay knows" |
-| Mic menu | Alt+M, or Tab to the chevron and Space, Enter or ↓ | Opens it |
+| Mic menu | Alt+M, or Tab to its button and Space | Opens it |
 | Mic menu | ↑ ↓ | Move |
-| Mic menu | Enter, Space | Pick a device or flip Hold to talk |
-| Mic menu | Esc | Closes it and returns focus |
+| Mic menu | Enter, Space, 1–9 | Pick a device |
+| Mic menu | Esc | Closes it and returns to the text box |
 
 ## Accessibility
 
@@ -447,10 +456,8 @@ game is in front.
   with `Invoke`, and the text field is `Edit` with `Value`. Every state change raises
   `UIA_LiveRegionChangedEventId` once, so Narrator says "Cay: WhatsApp to Mom, send it?" without
   reading the whole card.
-- **Mic menu.** The chevron is a `Button` with `ExpandCollapse`, named "Choose microphone, current:
-  {name}". The menu is a `Menu` of `MenuItem`s with `SelectionItem`; a loopback row is named "{name},
-  records PC audio"; the toggle is a `Button` with `Toggle`, named "Hold to talk". A change raises one
-  live-region event, "Microphone: {name}".
+- **Mic menu.** Its button is a `Button` named "Choose microphone". Opening it raises one live-region
+  event, "Choose microphone, current: {name}", and its rows are `ListItem`s.
 - **Names.** Every control has a name that reads as a sentence; icons are decorative and have none.
   Each overlay badge exposes a `Text` element with its id and target ("a, Send button").
 - **Voice-only use.** Every card can be answered by voice and every question by number. The stop is
@@ -614,6 +621,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | --- | --- |
 | `listening` | (no text; the waveform) |
 | `type_placeholder` | Type a command… |
+| `mic_button` | Choose microphone |
 | `mic_chevron_name` | Choose microphone, current: {name} |
 | `mic_menu_default` | Windows default · {name} |
 | `mic_menu_comms` | Windows communications device · {name} |
@@ -639,6 +647,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `card_cancel` | Cancel |
 | `card_numbered_header` | {n} waiting · say the number |
 | `question_chat` | Chat about this |
+| `question_hint` | Type or say your answer |
 | `done_sent` | Sent to {recipient} |
 | `done_generic` | Done |
 | `undo_button` | Undo |
@@ -682,6 +691,21 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `error_rdp_display` | Display changes aren't available over Remote Desktop. |
 | `status_low_disk` | low disk ({free} free) |
 | `status_no_mic` | no mic |
+| `status_planner_off` | planner off |
+| `status_planner_signed_out` | planner signed out |
+| `status_planner_key` | planner key not working |
+| `status_planner_limit` | planner at its limit |
+| `status_planner_missing` | planner not found |
+| `status_planner_unreachable` | can't reach the planner |
+| `why_no_mic` | I couldn't open your microphone. Plug it in or pick another one. Typing still works. |
+| `why_planner_off` | No command fits what you asked, and nobody plans for me. You can pick who plans in Settings. |
+| `why_planner_signed_out` | The program that plans for me refused your sign-in. Sign in to it again, then ask me again. |
+| `why_planner_key` | The key for who plans is missing or was refused. Save it again in Settings. |
+| `why_planner_limit` | Who plans for me is busy, or your limit or credit there is used up. Simple commands still work. |
+| `why_planner_missing` | I can't find the program or the model you picked to plan. Pick another one in Settings. |
+| `why_planner_unreachable` | I got no answer from who plans for me. Check your internet connection. Simple commands still work. |
+| `why_gpu_busy` | Other apps are using the graphics card's memory, so I'm slower for now. Closing one of them helps. |
+| `why_memory_limit` | I reached the most memory I let myself use, so I'm slower for now. |
 | `status_download_paused` | download paused |
 | `mic_disconnected` | Microphone disconnected |
 | `aec_unavailable` | Echo cancellation isn't available on this mic; sessions may hear your speakers. |
@@ -735,6 +759,8 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `stop_this` | Stop this |
 | `stop_all` | Stop all |
 | `more_tasks` | +{n} more |
+| `task_running` | 1 task running |
+| `tasks_running` | {n} tasks running |
 | `send_glyph` | Send |
 | `card_needs` | This card needs "{reply}". |
 | `no_card` | no card {n} |
@@ -744,6 +770,11 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `waiting_typing` | waiting: you're typing |
 | `waiting_game` | waiting: game |
 | `waiting_task` | waiting for another task |
+| `message_waiting` | 1 message waiting |
+| `messages_waiting` | {n} messages waiting |
+| `question_waiting` | 1 question waiting |
+| `questions_waiting` | {n} questions waiting |
+| `things_waiting` | {n} things waiting for you |
 | `tray_not_game` | {app} isn't a game |
 | `set_not_games` | Not games |
 | `set_not_games_detail` | Cay stays on screen while this has the whole screen. |
@@ -796,6 +827,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `age_day` | a day ago |
 | `age_days` | {n} days ago |
 | `set_change` | Change |
+| `set_edit` | Edit |
 | `set_defaults` | Use the defaults |
 | `set_remove` | Remove |
 | `set_save` | Save |

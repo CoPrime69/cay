@@ -59,9 +59,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATEAPP, WM_APP, WM_CHAR,
     WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP,
     WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_POWERBROADCAST, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_POWERBROADCAST, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -199,6 +199,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             repeat,
             at: input_time(),
         },
+        // Alt+M is the island's; Windows would beep for a window with no menu.
+        WM_SYSCHAR if matches!(wp.0 as u8, b'm' | b'M') => return LRESULT(0),
         WM_LBUTTONUP => Raw::Click {
             x: low,
             y: high,
@@ -692,8 +694,9 @@ impl UiLoop {
             Raw::Moved { x, y } => {
                 let hot = self.hit(x, y);
                 if hot != self.hot {
-                    self.hot = hot;
+                    let last = std::mem::replace(&mut self.hot, hot);
                     self.animating = true;
+                    self.open_why(last, h);
                 }
                 if !self.tracking_mouse {
                     self.tracking_mouse = true;
@@ -711,9 +714,10 @@ impl UiLoop {
             }
             Raw::Left => {
                 self.tracking_mouse = false;
-                self.hot = None;
+                let last = self.hot.take();
                 self.animating |= self.visible;
                 h.on_input(IslandInput::Pointer(false), now);
+                self.open_why(last, h);
                 self.open_steps(h);
             }
             Raw::Focus(focused) => {
@@ -892,6 +896,15 @@ impl UiLoop {
         }
     }
 
+    /// What is off normal is a few words until the pointer is on them.
+    fn open_why(&mut self, last: Option<ControlId>, h: &mut dyn IslandHandler) {
+        let trouble = self.scene.as_ref().and_then(|s| s.trouble.as_ref());
+        let on = trouble.map(|t| t.line.id);
+        if on.is_some() && last != self.hot && (last == on || self.hot == on) {
+            self.draw(h, false, false);
+        }
+    }
+
     /// Lays out the current scene and starts towards it. `fresh`: it is another view, so it starts at
     /// its top and fades in where the old one fades out. `reassert` also puts the island back on top.
     fn draw(&mut self, h: &mut dyn IslandHandler, fresh: bool, reassert: bool) {
@@ -904,7 +917,7 @@ impl UiLoop {
         let Some(text) = self.text.as_mut() else {
             return;
         };
-        let next = layout::layout(scene, self.tracking_mouse, text);
+        let next = layout::layout(scene, self.tracking_mouse, self.hot, text);
         // The first words said bring a header with them.
         let fresh = fresh || next.header.is_empty() != self.layout.header.is_empty();
         let last = std::mem::replace(&mut self.layout, next);
@@ -1084,6 +1097,8 @@ impl UiLoop {
         self.stop_frames();
         self.old = None;
         self.visible = false;
+        // No `Left` comes for a window that is hidden, and the next pointer over it counts as new.
+        self.tracking_mouse = false;
         // SAFETY: the window belongs to this thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -1276,6 +1291,7 @@ fn held_keys() -> Vec<Key> {
 /// The keys the island reacts to.
 fn key_of(vk: u16) -> Option<Key> {
     const CTRL_Z: u16 = b'Z' as u16;
+    const ALT_M: u16 = b'M' as u16;
     Some(match vk {
         v if v == VK_RETURN.0 => Key::Enter,
         v if v == VK_ESCAPE.0 => Key::Escape,
@@ -1292,6 +1308,7 @@ fn key_of(vk: u16) -> Option<Key> {
         v if v == VK_PRIOR.0 => Key::PageUp,
         v if v == VK_NEXT.0 => Key::PageDown,
         CTRL_Z => Key::Char('z'),
+        ALT_M => Key::Char('m'),
         v if v == VK_OEM_COMMA.0 => Key::Char(','),
         0x30..=0x39 => Key::Char(char::from(vk as u8)),
         v if (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&v) => {

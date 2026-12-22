@@ -85,7 +85,7 @@ pub use secrets::WinSecrets;
 #[cfg(all(windows, feature = "full"))]
 pub use settings::WinSettings;
 #[cfg(all(windows, feature = "full"))]
-pub use shell::WinShell;
+pub use shell::{WinShell, local_time};
 #[cfg(all(windows, feature = "full"))]
 pub use unbuilt::build_platform;
 #[cfg(all(windows, feature = "full"))]

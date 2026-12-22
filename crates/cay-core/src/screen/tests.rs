@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cay_platform::{Element, Integrity, Mods};
+use cay_platform::{Element, Integrity, Mods, Point};
 use cay_skill_api::args::ArgProvenance as P;
 use cay_skill_api::card::{Fingerprint, Reply};
 use cay_skill_api::ids::{ElemId, ListVersion, ShortId, TabId};
@@ -518,7 +518,10 @@ fn navigation_runs_without_a_card_and_is_read_back() {
     assert_eq!(s.with(|a| a.invoked.clone()), [K_EXTRA]);
     let calls = f.overlay.log.calls();
     let points = calls.iter().filter(|c| c.starts_with("point(")).count();
-    assert_eq!(points, 1, "the user sees what was pressed: {calls:?}");
+    assert_eq!(
+        points, 2,
+        "once as it is chosen, once as it is pressed: {calls:?}"
+    );
     assert_eq!(r.verified, ["Yes"]);
     assert_eq!(r.state, Some(TaskState::Done));
     assert_eq!(s.with(|a| a.released), 1, "the reader closes at the end");
@@ -714,6 +717,25 @@ fn typing_then_enter_works_with_a_yes_for_the_box_and_send_it_for_the_send() {
         assert_eq!(a.messages, [SENT]);
         assert!(!a.unheld_press);
     });
+}
+
+#[test]
+fn a_message_goes_to_a_chat_once_in_a_task() {
+    let mut setup = Setup::new(App::default());
+    setup.on_card = Box::new(|_, _| CardAnswer::Confirmed);
+    let steps = [
+        ("type", "Type a message"),
+        ("enter", ""),
+        ("type", "Type a message"),
+        ("enter", ""),
+    ];
+    let mut c = ByName(VecDeque::from(steps), 0);
+    let (r, s, _) = run_loop(&goal(), setup, &mut c);
+    s.with(|a| {
+        assert_eq!(a.messages, [SENT]);
+        assert!(a.compose.is_empty(), "it was not typed again");
+    });
+    assert!(r.asked[0].contains("already pressed send"), "{r:?}");
 }
 
 #[test]
@@ -1057,15 +1079,50 @@ fn the_cursor_leaving_the_box_before_enter_gets_no_press() {
 }
 
 #[test]
-fn a_box_that_moved_before_the_click_is_not_clicked() {
+fn a_box_that_moved_before_the_click_is_clicked_where_it_is_now() {
     let mut setup = Setup::new(App::default()).saying(CardAnswer::Confirmed);
     setup.on_input_grant = Some(Box::new(|stage| {
         stage.with(|a| a.compose_rect = (260, 300, 500, 40));
     }));
     let (r, s, _) = run_plan(&send_plan(), setup);
-    s.with(|a| assert!(a.clicks.is_empty(), "the old point is another control now"));
-    nothing_went_out(&s);
-    assert!(r.failed[0].contains("moved"), "{:?}", r.failed);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    s.with(|a| {
+        assert_eq!(a.clicks, [Point { x: 510, y: 320 }]);
+        assert_eq!(a.messages, [SENT]);
+    });
+}
+
+#[test]
+fn something_that_never_stops_moving_is_not_clicked() {
+    let app = App {
+        extra: vec![link(K_EXTRA, "Settings", (20, 100, 100, 30))],
+        drifts: true,
+        ..App::default()
+    };
+    let mut c = ByName(VecDeque::from([("click", "Settings")]), 0);
+    let (r, s, _) = run_loop(&goal(), Setup::new(app), &mut c);
+    assert!(s.with(|a| a.clicks.is_empty()));
+    assert!(r.asked[0].contains("moved"), "{:?}", r.asked);
+}
+
+#[test]
+fn a_click_goes_to_a_part_of_the_target_that_nothing_in_the_window_covers() {
+    let over = |x, y, w, h| cay_platform::Rect { x, y, w, h };
+    let run = |covered| {
+        let app = App {
+            extra: vec![link(K_EXTRA, "Settings", (20, 100, 100, 40))],
+            covered,
+            ..App::default()
+        };
+        let mut c = ByName(VecDeque::from([("click", "Settings")]), 0);
+        run_loop(&goal(), Setup::new(app), &mut c)
+    };
+    // A bar over the upper part, the middle with it.
+    let (_, s, _) = run(vec![over(0, 90, 900, 35)]);
+    s.with(|a| assert_eq!(a.clicks, [Point { x: 70, y: 130 }]));
+    let (r, s, _) = run(vec![over(0, 90, 900, 90)]);
+    assert!(s.with(|a| a.clicks.is_empty()));
+    assert!(r.asked[0].contains("covers"), "{:?}", r.asked);
 }
 
 #[test]
@@ -1081,6 +1138,25 @@ fn a_window_on_top_at_the_point_takes_no_click() {
     });
     nothing_went_out(&s);
     assert!(r.failed[0].contains("in front"), "{:?}", r.failed);
+}
+
+#[test]
+fn the_island_over_the_middle_of_a_box_does_not_stop_the_click() {
+    let mut setup = Setup::new(App::default()).saying(CardAnswer::Confirmed);
+    let (x, y, w, h) = App::default().compose_rect;
+    let island = cay_platform::Rect {
+        x: x + w / 4,
+        y: 0,
+        w: w / 2,
+        h: y + h,
+    };
+    setup.on_top = Some((island, OTHER_WINDOW));
+    let (r, s, _) = run_plan(&send_plan(), setup);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    s.with(|a| {
+        assert_eq!(a.clicks.len(), 1);
+        assert_eq!(a.messages, [SENT]);
+    });
 }
 
 #[test]
@@ -1526,4 +1602,24 @@ fn a_tab_is_the_windows_only_when_the_title_is_the_tabs_own() {
     assert!(!shows_tab("Inbox - Google Chrome", "In"));
     assert!(!shows_tab("Inbox - Google Chrome", "Google"));
     assert!(!shows_tab("Inbox", ""));
+}
+
+#[test]
+fn a_box_reported_twice_counts_once_and_keeps_the_cursor() {
+    let mut outer = element(1, "textbox", "", (10, 10, 200, 20));
+    outer.value = Some("Asha".into());
+    let mut inner = outer.clone();
+    inner.key = 2;
+    inner.focused = true;
+    let mut raw = vec![outer, inner, element(3, "link", "Asha", (10, 10, 200, 20))];
+    super::one_each(&mut raw);
+    assert_eq!(raw.iter().map(|e| e.key).collect::<Vec<_>>(), [2, 3]);
+    // One that says something else is another box, and one that says nothing is not.
+    let mut other = raw[0].clone();
+    other.value = Some("Ravi".into());
+    let mut silent = raw[0].clone();
+    silent.value = None;
+    raw.extend([other, silent]);
+    super::one_each(&mut raw);
+    assert_eq!(raw.len(), 3);
 }

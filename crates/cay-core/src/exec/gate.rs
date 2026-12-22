@@ -212,7 +212,9 @@ pub fn on_reply(answer: Answer, cards: &[Card], now: Instant) -> ReplyEffect {
                     ReplyEffect::Confirm(p.card)
                 }
                 Reply::Yes { .. } => ReplyEffect::Confirm(p.card),
-                Reply::SendIt | Reply::Number(_) | Reply::Any => ReplyEffect::Ignore,
+                Reply::SendIt | Reply::Number(_) | Reply::Words(_) | Reply::Any => {
+                    ReplyEffect::Ignore
+                }
             },
             _ => ReplyEffect::Ignore,
         },
@@ -240,10 +242,7 @@ fn said(reply: Heard, in_session: bool, pending: &[&Card]) -> ReplyEffect {
     };
     if let Some(n) = number {
         if let Heard::Number(_) = reply {
-            let open: Vec<_> = pending
-                .iter()
-                .filter(|c| matches!(&c.accepts, Reply::Number(r) if r.contains(&n)))
-                .collect();
+            let open: Vec<_> = pending.iter().filter(|c| has_option(c, n)).collect();
             if let [only] = open[..] {
                 return ReplyEffect::Pick(only.id, n);
             }
@@ -253,7 +252,7 @@ fn said(reply: Heard, in_session: bool, pending: &[&Card]) -> ReplyEffect {
         };
         return match (accepts(c, reply, in_session), &c.accepts) {
             (false, _) => ReplyEffect::NeedsReply(c.id),
-            (true, Reply::Number(_)) => ReplyEffect::Pick(c.id, n),
+            (true, Reply::Number(_) | Reply::Words(_)) => ReplyEffect::Pick(c.id, n),
             (true, _) => ReplyEffect::Confirm(c.id),
         };
     }
@@ -276,9 +275,18 @@ fn accepts(c: &Card, reply: Heard, in_session: bool) -> bool {
         (_, Heard::No) => true,
         (Reply::SendIt, Heard::Send(_)) => true,
         (Reply::Yes { .. }, Heard::Yes(_) | Heard::Number(_)) => !in_session,
+        (Reply::Words(_), Heard::Yes(_)) => !in_session,
         (Reply::Yes { verb, .. }, Heard::Verb(v, _)) => *verb == verb_phrase(v),
-        (Reply::Number(r), Heard::Number(n)) => r.contains(&n),
+        (_, Heard::Number(n)) => has_option(c, n),
         _ => false,
+    }
+}
+
+fn has_option(c: &Card, n: u8) -> bool {
+    match &c.accepts {
+        Reply::Number(r) => r.contains(&n),
+        Reply::Words(options) => (1..=*options).contains(&n),
+        Reply::SendIt | Reply::Yes { .. } | Reply::Any => false,
     }
 }
 

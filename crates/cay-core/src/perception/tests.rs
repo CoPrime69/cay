@@ -145,6 +145,76 @@ fn a_chat_reads_its_header_from_the_top_of_the_box_column() {
     assert_eq!(c.compose.name, "Type a message");
 }
 
+/// WhatsApp for Windows, as measured: the page reaches under the window's buttons, and a short name starts
+/// left of the box.
+fn app_chat(who: &str) -> Vec<Element> {
+    let box_name = format!("Type a message to {who} 😍");
+    vec![
+        el("titlebar", "", 0, -5, 1707, 5),
+        el("pane", "", 0, 0, 1707, 32),
+        el("pane", "", 1569, 0, 138, 32),
+        el("document", "WhatsApp", 0, 0, 1707, 912),
+        el("button", "Minimize", 1569, 0, 46, 32),
+        el("button", "Restore", 1615, 0, 46, 32),
+        el("textbox", "", 146, 125, 263, 23),
+        el("button", "Profile details", 488, 41, 965, 71),
+        el("button", "Video call", 1461, 55, 45, 45),
+        el("text", who, 566, 65, 55, 22),
+        el("text", "late again", 700, 300, 200, 22),
+        el("textbox", &box_name, 602, 858, 1037, 25),
+    ]
+}
+
+#[test]
+fn the_windows_own_buttons_are_never_who_a_chat_is_with() {
+    let c = read_chat(&app_chat("Asha"), None).unwrap();
+    assert_eq!(c.header.name, "Asha");
+    assert!(c.box_says_who);
+    assert!(read_chat(&app_chat("Asha"), Some("asha")).unwrap().matched);
+    // With a box that names nobody, the name on the header is still found.
+    let mut raw = app_chat("Asha");
+    raw.last_mut().unwrap().name = "Type a message".into();
+    let c = read_chat(&raw, None).unwrap();
+    assert_eq!(c.header.name, "Asha");
+    assert!(!c.box_says_who);
+}
+
+#[test]
+fn a_planner_is_not_offered_the_windows_own_buttons() {
+    let mut raw = app_chat("Asha");
+    // An app may put things of its own in that strip.
+    raw.push(el("button", "New tab", 1570, 0, 20, 20));
+    raw[2].rect = Rect {
+        x: 1400,
+        y: 0,
+        w: 307,
+        h: 32,
+    };
+    let r = ScreenRead::from_uia_wide(WindowId(1), PageText::new("t"), raw);
+    let names: Vec<&str> = r.list.iter().map(|e| e.name.as_str()).collect();
+    assert!(!names.contains(&"Minimize") && !names.contains(&"Restore"));
+    assert!(names.contains(&"New tab") && names.contains(&"Video call"));
+}
+
+#[test]
+fn a_row_is_found_again_by_what_it_is_and_not_by_where_it_was() {
+    let row = |same, y| Element {
+        same,
+        ..el("button", "Play", 10, y, 80, 20)
+    };
+    let was = read(vec![row(1, 100), row(2, 130), row(3, 160)]);
+    let second = |r: &ScreenRead| r.list.iter().find(|e| e.same == 2).cloned().unwrap();
+    let wanted = second(&was);
+    // One came in on top, so each now stands where another did.
+    let now = read(vec![row(9, 100), row(1, 130), row(2, 160), row(3, 190)]);
+    assert_eq!(now.same_as(&wanted), Some(&second(&now)));
+    // Drawn anew, it can only be told by its place, and among several only by the very same one.
+    let place = |r: &ScreenRead| r.same_as(&wanted).and_then(|e| e.rect).map(|r| r.y);
+    assert_eq!(place(&read(vec![row(7, 100), row(8, 130)])), Some(130));
+    assert_eq!(place(&read(vec![row(7, 115), row(8, 145)])), None);
+    assert_eq!(place(&read(vec![row(7, 400)])), Some(400));
+}
+
 #[test]
 fn a_message_saying_the_name_does_not_make_it_the_header() {
     let mut raw = browser_chat();
@@ -236,6 +306,20 @@ fn field(name: &str, y: i32, focused: bool) -> Element {
 }
 
 #[test]
+fn a_planners_list_leaves_out_what_has_no_name() {
+    let raw = vec![
+        el("link", "", 0, 0, 100, 30),
+        el("link", "First video", 0, 40, 100, 30),
+        el("textbox", "", 0, 80, 100, 30),
+    ];
+    let title = PageText::new("Videos");
+    let r = ScreenRead::from_uia_wide(WindowId(1), title, raw);
+    let roles: Vec<&str> = r.list.iter().map(|e| e.role.as_str()).collect();
+    assert_eq!(roles, ["link", "textbox"]);
+    assert_eq!(r.list[0].name.as_str(), "First video");
+}
+
+#[test]
 fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
     let hint = |name: &str| {
         let r = read(vec![el("textbox", name, 0, 0, 100, 30)]);
@@ -245,6 +329,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
         "Search",
         "Search or start new chat",
         "search mail",
+        "Find a book",
         "khoj",
         "यहां खोजें",
     ] {
@@ -253,6 +338,7 @@ fn only_a_name_that_starts_with_the_word_makes_a_search_box() {
     for name in [
         "Message #research-team",
         "Message Search",
+        "Message Find my keys",
         "Reply to Khoj",
         "Researchers",
         "Type a message",

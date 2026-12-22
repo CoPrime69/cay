@@ -1,14 +1,14 @@
 # Voice donation privacy policy
 
-Status: draft. Nothing is sent yet, and nothing will be until this is published and Cay asks you to agree.
+Last changed: 17 December 2026. Cay doesn't send recordings yet, and won't until it has asked you to agree.
 
 Voice donation is optional and off until you turn it on. Cay works the same without it. It is open only to
 people aged 18 or older who are in India.
 
 ## Who is responsible
 
-Cay's maintainer, [CoPrime69](https://github.com/CoPrime69) on GitHub. A contact address for private requests
-will be added here before this is published.
+Cay's maintainer, [CoPrime69](https://github.com/CoPrime69) on GitHub. For questions and private
+requests, write to [prakhars2558@gmail.com](mailto:prakhars2558@gmail.com).
 
 ## What is collected
 

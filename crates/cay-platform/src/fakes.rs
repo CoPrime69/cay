@@ -309,6 +309,8 @@ pub struct WindowsState {
     pub list: Vec<WindowInfo>,
     /// What sits over every point, when it is not the foreground window.
     pub over_all: Option<WindowId>,
+    /// A window on top, such as the island, and where it is.
+    pub on_top: Option<(Rect, WindowId)>,
     /// What `process` gives.
     pub processes: HashMap<WindowId, ProcInfo>,
     pub monitors: Vec<Monitor>,
@@ -338,8 +340,12 @@ impl Windows for FakeWindows {
         Ok(self.state().full.contains(&w))
     }
 
-    fn window_at(&self, _: Point) -> Option<WindowId> {
+    fn window_at(&self, p: Point) -> Option<WindowId> {
         let s = self.state();
+        let within = |r: &Rect| (r.x..r.x + r.w).contains(&p.x) && (r.y..r.y + r.h).contains(&p.y);
+        if let Some((_, top)) = s.on_top.filter(|(r, _)| within(r)) {
+            return Some(top);
+        }
         s.over_all.or(s.foreground)
     }
 

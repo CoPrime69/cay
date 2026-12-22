@@ -70,6 +70,8 @@ pub enum Reply {
         verb_hi: String,
     },
     Number(RangeInclusive<u8>),
+    /// A planner's question: any words of the user's, or the number of one of this many options.
+    Words(u8),
     Any,
 }
 

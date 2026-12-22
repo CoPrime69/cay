@@ -44,7 +44,7 @@ pub struct Romaniser {
     source: HashMap<String, i64>,
     target: Vec<String>,
     language: i64,
-    overrides: HashMap<&'static str, &'static str>,
+    overrides: HashMap<String, &'static str>,
     /// Only in memory, like the words themselves.
     written: RefCell<HashMap<String, String>>,
 }
@@ -114,7 +114,7 @@ impl Romaniser {
 
     /// One Devanagari word: the table, then the model.
     pub fn word(&self, word: &str) -> Result<String, XlitError> {
-        if let Some(latin) = self.overrides.get(word) {
+        if let Some(latin) = self.overrides.get(&clean_word(word).collect::<String>()) {
             return Ok((*latin).to_owned());
         }
         let mut written = self.written.borrow_mut();
@@ -279,11 +279,13 @@ fn row(ids: &[i64]) -> Result<Tensor, XlitError> {
     Tensor::from_shape(&[1, ids.len()], ids).map_err(|_| XlitError::Run)
 }
 
-fn overrides() -> HashMap<&'static str, &'static str> {
+/// Keyed as [`clean_word`] writes a word, since a nukta letter can be one character or two.
+fn overrides() -> HashMap<String, &'static str> {
     OVERRIDES
         .lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| l.split_once('\t'))
+        .map(|(word, latin)| (clean_word(word).collect(), latin))
         .collect()
 }
 
@@ -330,6 +332,16 @@ mod tests {
         assert_eq!(t.get("है"), Some(&"hai"));
         assert!(t.keys().all(|k| !k.starts_with('#')));
         assert!(t.len() > 200);
+    }
+
+    #[test]
+    fn a_table_word_is_found_however_its_nukta_is_written() {
+        let t = overrides();
+        for word in ["थो\u{095c}ा", "थो\u{0921}\u{093c}ा"] {
+            let key: String = clean_word(word).collect();
+            assert_eq!(t.get(&key), Some(&"thoda"));
+        }
+        assert_eq!(t.get("बैंड"), Some(&"band"));
     }
 
     #[test]

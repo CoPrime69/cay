@@ -24,8 +24,10 @@ pub const NAME_CHARS: usize = 40;
 const SHOWN_NAME_CHARS: usize = 80;
 /// A chat's header sits in a band this high at the top of the compose box's column, in pixels.
 const HEADER_BAND: i32 = 64;
+/// The tallest a window's own strip of buttons is, in pixels (est.): 32 at 100 %, twice that at 200 %.
+const CAPTION_HEIGHT: i32 = 64;
 /// A box whose name starts with one of these is a search box: Enter there is navigation.
-const SEARCH_FIRST_WORDS: &[&str] = &["search", "khoj", "khojo", "खोज", "खोजें"];
+const SEARCH_FIRST_WORDS: &[&str] = &["search", "find", "khoj", "khojo", "खोज", "खोजें"];
 /// Hindi puts the verb last.
 const SEARCH_LAST_WORDS: &[&str] = &["खोज", "खोजें"];
 /// Whole names of search boxes that start with another word.
@@ -91,6 +93,8 @@ pub struct ListElem {
     pub rect: Option<Rect>,
     /// Where it sits in [`ScreenRead::raw`], from the accessibility tree.
     pub raw: Option<usize>,
+    /// See [`Element::same`].
+    pub same: u64,
 }
 
 /// One read of the screen.
@@ -132,10 +136,22 @@ impl ScreenRead {
         ScreenRead::listed(window, title, raw, rank, cut)
     }
 
-    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`].
+    /// The same with a longer list, in the window's own order, for [`ScreenRead::render_wide`]. A thing
+    /// with no name is left out, unless it is a box: a planner can't tell what it does, nor could a card.
+    /// So are the window's own buttons, which no goal is about and Cay has commands for.
     pub fn from_uia_wide(window: WindowId, title: PageText, raw: Vec<Element>) -> ScreenRead {
-        let in_order = |e: &ListElem| e.raw.unwrap_or_default();
-        ScreenRead::listed(window, title, raw, in_order, cut_wide)
+        let caption = caption_buttons(&raw);
+        let rank = |e: &ListElem| match e.raw {
+            Some(i) if !caption.contains(&i) => i,
+            _ => usize::MAX,
+        };
+        let mut read = ScreenRead::listed(window, title, raw, rank, |mut elems| {
+            elems.retain(|e| e.hints.compose || e.hints.search || e.hints.password || named(e));
+            cut_wide(elems)
+        });
+        // They came last, so nothing's number moves.
+        read.list.retain(|e| rank(e) != usize::MAX);
+        read
     }
 
     fn listed(
@@ -167,6 +183,7 @@ impl ScreenRead {
             hints: hints(&e.role, &e.name, e.focused, e.password),
             rect: Some(e.rect),
             raw: Some(i),
+            same: e.same,
         });
         let mut elems: Vec<ListElem> = elems.collect();
         elems.sort_by_key(|e| rank(e));
@@ -200,6 +217,7 @@ impl ScreenRead {
                 disabled: false,
                 rect: None,
                 raw: None,
+                same: 0,
             })
             .collect();
         ScreenRead {
@@ -220,15 +238,23 @@ impl ScreenRead {
         self.raw.get(e.raw?)
     }
 
-    /// The same thing in a newer read: same role and name, nearest the box it had.
+    /// The same thing in a newer read: same role and name, and the very element if its app tells them
+    /// apart. An app may have drawn it anew, so else the one nearest the box it had; but of several alike,
+    /// only one still in that box, since a row that came in above moves each into the place of another.
     pub fn same_as(&self, e: &ListElem) -> Option<&ListElem> {
-        self.list
-            .iter()
-            .filter(|x| x.role == e.role && x.name == e.name)
-            .min_by_key(|x| match (x.rect, e.rect) {
-                (Some(a), Some(b)) => distance(a, b),
-                _ => 0,
-            })
+        let alike = self.list.iter();
+        let alike = alike.filter(|x| x.role == e.role && x.name == e.name);
+        if e.same != 0
+            && let Some(it) = alike.clone().find(|x| x.same == e.same)
+        {
+            return Some(it);
+        }
+        let near = alike.clone().min_by_key(|x| match (x.rect, e.rect) {
+            (Some(a), Some(b)) => distance(a, b),
+            _ => 0,
+        });
+        let unsure = e.same != 0 && alike.count() > 1;
+        near.filter(|x| !unsure || x.rect == e.rect)
     }
 
     /// Whether a password field is on screen, which UIA gives as the nearest thing to "in this form".
@@ -406,6 +432,10 @@ fn interactive(role: &str) -> bool {
     )
 }
 
+fn named(e: &ListElem) -> bool {
+    !clean(e.name.as_str()).trim().is_empty()
+}
+
 fn hints(role: &str, name: &str, focused: bool, password: bool) -> Hints {
     let boxy = matches!(role, "textbox" | "combobox" | "searchbox");
     let search = role == "searchbox" || (boxy && names_search(name));
@@ -506,6 +536,9 @@ pub struct ChatRead {
     pub header: Element,
     /// The header is the one the user named.
     pub matched: bool,
+    /// The box's own name ends with the header's, as "Type a message to Asha" does: a send from it
+    /// carries what it holds and nothing else.
+    pub box_says_who: bool,
     pub compose_text: String,
 }
 
@@ -536,7 +569,8 @@ fn writable_box(e: &Element, area: Option<Rect>) -> bool {
 /// other chats beside it and the messages below the band do not count. With `wanted`, the element in
 /// that band that names them is taken if nothing named sits over it, so a button beside the name does
 /// not hide it and a status line under someone else's name does not pass for it; nothing below the band
-/// can be picked, whatever it says.
+/// can be picked, whatever it says. The window's own buttons are not in it, though a page may reach under
+/// them, and a short name on a wide header button is, though the box starts further right.
 pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
     let area = content_rect(raw);
     let boxes = raw.iter().filter(|e| writable_box(e, area));
@@ -547,6 +581,7 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
             .unwrap_or(f),
         None => boxes.max_by_key(|e| e.rect.y)?,
     };
+    let caption = caption_strips(raw);
     let above: Vec<&Element> = raw
         .iter()
         .filter(|e| {
@@ -555,27 +590,75 @@ pub fn read_chat(raw: &[Element], wanted: Option<&str>) -> Option<ChatRead> {
                 && within(area, e.rect)
                 && has_box(e.rect)
                 && e.rect.y + e.rect.h <= compose.rect.y
-                && in_column(e.rect, compose.rect)
+                && !caption.iter().any(|c| within(Some(*c), e.rect))
         })
         .collect();
-    let top = above.iter().map(|e| e.rect.y).min()?;
+    let over_box = |e: &Element| in_column(e.rect, compose.rect);
+    let top = above.iter().filter(|e| over_box(e)).map(|e| e.rect.y);
+    let top = top.min()?;
+    let in_band = |e: &Element| e.rect.y < top + HEADER_BAND;
+    let on_header = |e: &Element| {
+        above.iter().any(|b| {
+            matches!(b.role.as_str(), "button" | "link")
+                && over_box(b)
+                && in_band(b)
+                && within(Some(b.rect), e.rect)
+        })
+    };
     let band: Vec<&&Element> = above
         .iter()
-        .filter(|e| e.rect.y < top + HEADER_BAND)
+        .filter(|e| in_band(e) && (over_box(e) || on_header(e)))
         .collect();
     let named = wanted.and_then(|w| {
         band.iter()
             .find(|e| names(&e.name, w) && !band.iter().any(|o| sits_over(o, e)))
     });
+    let box_words = name_words(&compose.name);
+    let said_by_box = band
+        .iter()
+        .filter(|e| e.role != "image")
+        .map(|e| (name_words(&e.name), e))
+        .filter(|(w, _)| !w.is_empty() && w.len() < box_words.len() && box_words.ends_with(w))
+        .max_by_key(|(w, _)| w.len())
+        .map(|(_, e)| e);
     let header = named
+        .or(said_by_box)
         .or_else(|| band.iter().find(|e| e.role == "text"))
         .or_else(|| band.first())?;
     Some(ChatRead {
         compose: compose.clone(),
         header: (**header).clone(),
         matched: named.is_some(),
+        box_says_who: said_by_box.is_some_and(|e| e.name == header.name),
         compose_text: text_in(raw, compose),
     })
+}
+
+/// Where the window's own buttons are: what is as low as a title bar and starts in it or right under it.
+fn caption_strips(raw: &[Element]) -> Vec<Rect> {
+    let Some(bar) = raw.iter().find(|e| e.role == "titlebar") else {
+        return Vec::new();
+    };
+    let bar = bar.rect;
+    raw.iter()
+        .filter(|e| e.role == "pane" && has_box(e.rect) && e.rect.h <= CAPTION_HEIGHT)
+        .map(|e| e.rect)
+        .filter(|r| r.y >= bar.y && r.y <= bar.y + bar.h)
+        .chain([bar])
+        .collect()
+}
+
+/// Minimise, maximise and close, as places in `raw`: up to three buttons at the right end of a strip.
+fn caption_buttons(raw: &[Element]) -> Vec<usize> {
+    let strips = caption_strips(raw);
+    let own = |e: &Element| {
+        strips.iter().any(|s| {
+            e.role == "button"
+                && within(Some(*s), e.rect)
+                && e.rect.x + e.rect.w / 2 > s.x + s.w - 3 * e.rect.w
+        })
+    };
+    (0..raw.len()).filter(|i| own(&raw[*i])).collect()
 }
 
 /// Named text directly above `e`: a line of its own, not a button beside it or an avatar.

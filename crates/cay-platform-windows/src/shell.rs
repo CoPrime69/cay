@@ -187,3 +187,12 @@ impl Shell for WinShell {
         crate::app_icon::read(of, size)
     }
 }
+/// The local date and time, as `2026-12-17 14:31:02.123`.
+pub fn local_time() -> String {
+    // SAFETY: only reads the clock.
+    let t = unsafe { GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    )
+}

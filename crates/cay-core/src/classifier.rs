@@ -170,14 +170,33 @@ const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
 const CARTS: &[&str] = &["to cart", "to basket", "to bag", "to trolley"];
 /// Words on a button that may also place the order, which the cart's own button has no use for.
 const ORDERS: &[&str] = &["order", "click", "tap"];
+/// A row or a link this many words long, or more, names what it opens, such as a video or a chat with
+/// its last message, and not what a click does.
+const CONTENT_WORDS: usize = 5;
+const CONTENT_ROLES: &[&str] = &["link", "listitem", "row", "cell", "gridcell", "dataitem"];
 /// Where Enter can land in a search box.
 const TEXT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "edit"];
+/// Words that make the "book" after them a thing to read, unless "now" follows: "Find a book". Any other
+/// "book" buys a ticket or a room.
+const BEFORE_A_BOOK: &[&str] = &["a", "an", "the", "this", "that", "another", "any", "every"];
+/// Words that do the same for a "book" that comes first: "Book title".
+const AFTER_A_BOOK: &[&str] = &["title", "name", "author", "cover", "search"];
 /// A word stuck to the end of a verb, as in "buynow" and "deleteall".
 const GLUED: &[&str] = &["now", "all", "message", "msg"];
 
 /// Whether a role is plain navigation, which a form's fields say nothing about.
 pub(crate) fn is_navigation_role(role: &str) -> bool {
     NAVIGATION_ROLES.contains(&role)
+}
+
+fn is_a_book_to_read(words: &[String], at: usize) -> bool {
+    let is = |i: Option<usize>, table: &[&str]| {
+        i.and_then(|i| words.get(i))
+            .is_some_and(|w| table.contains(&w.as_str()))
+    };
+    words[at] == "book"
+        && (is(at.checked_sub(1), BEFORE_A_BOOK) && !is(Some(at + 1), &["now"])
+            || at == 0 && is(Some(1), AFTER_A_BOOK))
 }
 
 /// The class of acting on `el`. A form with a password or one-time-code field is never touched. Only
@@ -192,7 +211,14 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         .and_then(|f| f.enter_lands_in)
         .filter(|b| matches!(b, EnterBox::Entered | EnterBox::Drafted))
         .filter(|_| TEXT_ROLES.contains(&role.as_str()));
-    let verb = if holds(FORBIDDEN) {
+    // A label that holds nothing but the book to read has no purchase in it; one that says "pay" too does.
+    let bought: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !is_a_book_to_read(&words, *i))
+        .map(|(_, w)| w.clone())
+        .collect();
+    let verb = if FORBIDDEN.iter().any(|f| holds_phrase(&bought, f)) {
         Some(ActionClass::Forbidden)
     // "Reply to Asha" says what a box is for, and nothing leaves it before an Enter or a button.
     } else if holds(SENDS) && entered.is_none() {
@@ -240,6 +266,70 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         Some(_) => ActionClass::Navigate,
     };
     raise(verb.unwrap_or(by_role), by_form)
+}
+
+/// The part of a name that can say what a press does. A long one on a row or a link is a title, or a chat
+/// with its last message: only its start can, though "pay" and the like count anywhere.
+pub fn press_name<'a>(role: &str, name: &'a str) -> std::borrow::Cow<'a, str> {
+    let words = words_of(name);
+    let title =
+        words.len() >= CONTENT_WORDS && CONTENT_ROLES.contains(&role.to_lowercase().as_str());
+    if !title || FORBIDDEN.iter().any(|f| holds_phrase(&words, f)) {
+        return name.into();
+    }
+    let mut start = name.split_whitespace();
+    let first = start.next().unwrap_or_default();
+    match start.next() {
+        Some(second) if second.eq_ignore_ascii_case("do") => format!("{first} {second}").into(),
+        _ => first.into(),
+    }
+}
+
+/// The class of a step of a goal the user gave: [`classify`]'s, but what is [`routine`] runs.
+pub fn classify_in_goal(el: &Element, form: Option<&FormInfo>) -> ActionClass {
+    match classify(el, form) {
+        ActionClass::Unknown if routine(el, form) => ActionClass::Navigate,
+        class => class,
+    }
+}
+
+/// Whether a step of a goal the user gave may go on without a "yes", though [`classify`] can't place it:
+/// text put in a box, and a press that names no verb it would commit to. What sends, deletes, posts or
+/// pays has a class of its own and never gets here.
+fn routine(el: &Element, form: Option<&FormInfo>) -> bool {
+    if form.is_some_and(|f| f.submits || f.secret_field) {
+        return false;
+    }
+    let lands = form.and_then(|f| f.enter_lands_in);
+    if matches!(lands, Some(EnterBox::Entered | EnterBox::Drafted)) {
+        return true;
+    }
+    if lands.is_some() {
+        return false;
+    }
+    let words = words_of(&el.name);
+    let role = el.role.to_lowercase();
+    let content = CONTENT_ROLES.contains(&role.as_str());
+    let commits = COMMITS.iter().any(|v| holds_phrase(&words, v));
+    // A title can be in any script; what a button does has to be readable.
+    let legible = if content {
+        el.name.split_whitespace().all(one_script)
+    } else {
+        el.name.chars().all(plain)
+    };
+    !words.is_empty() && legible && !commits
+}
+
+/// Whether a word hides nothing: no characters without a width, and no letters that pass for Latin ones
+/// beside real ones.
+fn one_script(word: &str) -> bool {
+    let latin = word.chars().any(|c| c.is_ascii_alphabetic());
+    word.chars().all(|c| {
+        let unseen = c.is_control()
+            || matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        let alike = matches!(c, '\u{370}'..='\u{52f}');
+        !unseen && !(latin && alike)
+    })
 }
 
 /// A character that can hide no word from the tables: ASCII, a space, or a label's usual punctuation.
@@ -369,6 +459,35 @@ mod tests {
             ("Follow", C::Public),
         ] {
             assert_eq!(button(name), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_book_to_read_is_no_purchase_and_booking_one_thing_or_another_is() {
+        let entered = FormInfo {
+            enter_lands_in: Some(EnterBox::Entered),
+            ..PLAIN
+        };
+        for name in ["Find a book", "Search for the book", "Book title"] {
+            let input = classify(&el("textbox", name), Some(&entered));
+            assert_eq!(input, C::Navigate, "{name}");
+            assert_eq!(seen("link", name), C::Navigate, "{name}");
+            assert_eq!(button(name), C::Unknown, "{name}");
+        }
+        for name in [
+            "Book",
+            "Book now",
+            "Book this room",
+            "Book a table",
+            "Search and book",
+            "The book now offer",
+            "Confirm booking",
+            "Your booking",
+            "Buy this book",
+            "Reserve the book",
+            "Pay for a book",
+        ] {
+            assert_eq!(button(name), C::Forbidden, "{name}");
         }
     }
 
@@ -618,6 +737,65 @@ mod tests {
         }
         assert_eq!(button("Remove from cart"), C::Destructive);
         assert_eq!(classify(&el("checkbox", "Add to cart"), None), C::Unknown);
+    }
+
+    #[test]
+    fn a_goals_plain_presses_and_typing_are_routine() {
+        let press = |role: &str, name: &str| routine(&el(role, name), Some(&PLAIN));
+        for (role, name) in [
+            ("button", "Collaboration channels"),
+            ("button", "Next"),
+            ("listitem", "Asha"),
+            ("link", "तिहाड़ जेल | Stand-up Comedy"),
+            ("checkbox", "Show completed tasks"),
+        ] {
+            assert!(press(role, name), "{name}");
+        }
+        for (role, name) in [
+            ("button", "OK"),
+            ("button", "Submit"),
+            ("button", "Accept all"),
+            ("button", "दिखाएं"),
+            ("button", ""),
+            ("link", "Cоntinue"),
+            ("link", "Show\u{200b}more"),
+            ("checkbox", "I agree to the terms of this site"),
+        ] {
+            assert!(!press(role, name), "{name}");
+        }
+        for (lands, ok) in [
+            (EnterBox::Drafted, true),
+            (EnterBox::Entered, true),
+            (EnterBox::Compose, false),
+        ] {
+            let f = FormInfo {
+                enter_lands_in: Some(lands),
+                ..PLAIN
+            };
+            assert_eq!(routine(&el("textbox", ""), Some(&f)), ok);
+            let submits = FormInfo { submits: true, ..f };
+            assert!(!routine(&el("textbox", ""), Some(&submits)));
+        }
+    }
+
+    #[test]
+    fn only_the_start_of_a_long_title_can_be_what_a_press_does() {
+        let class = |role: &str, name: &str| {
+            let name = press_name(role, name);
+            classify(&el(role, &name), Some(&PLAIN))
+        };
+        let row = |name: &str| class("listitem", name);
+        assert_eq!(class("link", "Why I had to delete my channel"), C::Navigate);
+        assert_eq!(row("Asha ok please send the file"), C::Unknown);
+        assert!(routine(&el("listitem", "Asha"), Some(&PLAIN)));
+        assert_eq!(row("Delete this chat and all of it"), C::Destructive);
+        assert_eq!(row("Hata do yeh chat abhi ke abhi"), C::Destructive);
+        assert_eq!(row("The last step is to pay now"), C::Forbidden);
+        assert_eq!(row("Please send the file"), C::ExternalSend);
+        assert_eq!(
+            class("button", "Yes, please delete all of it"),
+            C::Destructive
+        );
     }
 
     #[test]

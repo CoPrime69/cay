@@ -32,6 +32,7 @@ const KINDS: &[&str] = &[
     "email",
     "folder",
     "instagram_thread",
+    "name",
     "notion_page",
     "steam_account",
     "whatsapp_chat",

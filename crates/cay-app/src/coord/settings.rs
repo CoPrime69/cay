@@ -3,12 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use cay_core::speech::Spoken;
-use cay_platform::{Chord, HotkeyId, Secret, wipe};
+use cay_platform::{AudioDevice, Chord, HotkeyId, MicSource, Secret, wipe};
+use cay_skill_api::trail;
 
 use super::Coord;
+use super::capture::pick_mic;
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord_text};
 use crate::install::{Build, Installed, Layout, Manifest, builds_for};
-use crate::island::{Switches, UiEvent, setup_menu, tray_menu};
+use crate::island::{Mics, Switches, UiEvent, setup_menu, tray_menu};
 use crate::keys::{self, Provider};
 use crate::planner::{Choice, Picked};
 use crate::prefs::{self, Sounds};
@@ -23,6 +25,7 @@ impl Coord {
             english: self.spoken == Spoken::English,
             cloud: self.cloud,
             timings: self.timings.is_some(),
+            debug_log: trail::on(),
             sounds: self.sounds,
         }
     }
@@ -41,13 +44,19 @@ impl Coord {
                 self.switches(),
                 self.last_error.is_some(),
                 self.front.last.as_ref().map(|(name, _)| name.as_str()),
+                &self.folded.iter().map(|c| c.kind).collect::<Vec<_>>(),
             )
         });
     }
 
-    pub(super) fn open_settings(&mut self) {
+    /// `mend`: the status whose page it opens on.
+    pub(super) fn open_settings(&mut self, mend: Option<&'static str>) {
         self.settings_open = true;
-        self.tell(UiEvent::OpenSettings(Box::new(self.state(None))));
+        let state = State {
+            mend,
+            ..self.state(None)
+        };
+        self.tell(UiEvent::OpenSettings(Box::new(state)));
     }
 
     pub(super) fn show_settings(&self, trouble: Option<String>) {
@@ -59,6 +68,7 @@ impl Coord {
     fn state(&self, trouble: Option<String>) -> State {
         let mics = self.platform.audio.devices().unwrap_or_default();
         State {
+            mend: None,
             switches: self.switches(),
             autostart: self.platform.settings.autostarts().ok(),
             hotkey: self.works(self.main_id, self.hotkey),
@@ -79,6 +89,7 @@ impl Coord {
             setup: self.setup(),
             donation: self.donation(),
             not_games: self.front.not.clone(),
+            memories: self.memory.rows(),
             trouble,
         }
     }
@@ -119,6 +130,27 @@ impl Coord {
         let settings = &self.platform.settings;
         let done = settings.autostarts().and_then(|on| settings.autostart(!on));
         self.show_settings(done.err().map(|_| s(strings::SET_AUTOSTART_FAILED, &[])));
+    }
+
+    pub(super) fn list_mics(&self) {
+        let devices = self.platform.audio.devices().unwrap_or_default();
+        let name_of = |source| match source {
+            MicSource::Device(id) => devices.iter().find(|d| d.id == id),
+            _ => devices.iter().find(|d| !d.output && d.default_for.console),
+        };
+        let default = name_of(pick_mic(&devices, None)).map(|d| d.name.clone());
+        let mics = devices.iter().filter(|d| !d.output && !d.loopback);
+        // As the capture finds it: a choice that isn't connected falls back to Windows' own.
+        let wanted = self.mic.as_ref().map(|m| m.to_lowercase());
+        let picked = wanted.and_then(|w| {
+            let has = |d: &AudioDevice| d.name.to_lowercase().contains(&w);
+            mics.clone().position(has)
+        });
+        self.tell(UiEvent::Mics(Mics {
+            default,
+            names: mics.map(|d| d.name.clone()).collect(),
+            picked,
+        }));
     }
 
     pub(super) fn set_mic(&mut self, name: Option<String>) {

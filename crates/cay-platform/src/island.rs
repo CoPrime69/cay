@@ -21,7 +21,20 @@ pub struct Scene {
     /// The control the keyboard is on, once Tab moved there; it has a ring. `None` with a text field
     /// means the keyboard is in the field.
     pub focus: Option<ControlId>,
+    /// How many tasks run, under a card or the text box. A click on it lists them.
+    pub tasks: Option<Control>,
+    /// What is off normal, under whatever shows.
+    pub trouble: Option<Box<Trouble>>,
     pub view: View,
+}
+
+/// Something off normal, such as "no mic".
+#[derive(Clone, PartialEq)]
+pub struct Trouble {
+    /// A click on it opens the page of Settings that can mend it.
+    pub line: Control,
+    /// What it means and what to do, shown while the pointer or the keyboard is on the line.
+    pub why: String,
 }
 
 /// What the island shows.
@@ -39,6 +52,16 @@ pub enum View {
         caret: usize,
         placeholder: String,
         send: Control,
+        /// Opens the list of microphones.
+        mic: Control,
+    },
+    /// The microphones to pick from, over the text box.
+    Mics {
+        /// Says which is in use, for a screen reader.
+        title: String,
+        rows: Vec<Control>,
+        /// The row in use.
+        on: usize,
     },
     Thinking {
         transcript: String,
@@ -52,6 +75,8 @@ pub enum View {
         /// What the user has typed as a reply so far.
         reply_line: Option<String>,
     },
+    /// Cards that waited long, as one line to open them again.
+    Folded(Control),
     Progress {
         title: String,
         steps: Vec<StepView>,
@@ -59,6 +84,8 @@ pub enum View {
         others: Vec<TaskView>,
         /// Stops this task, or all of them.
         stops: Vec<Control>,
+        /// The user asked for all of it, so it isn't one line until the pointer is on it.
+        open: bool,
     },
     Done {
         line: String,
@@ -95,12 +122,14 @@ impl View {
     pub fn controls(&self) -> Vec<ControlId> {
         match self {
             View::Empty | View::Listening { .. } | View::Thinking { .. } => Vec::new(),
-            View::Typing { send, .. } => vec![send.id],
+            View::Typing { send, mic, .. } => vec![mic.id, send.id],
+            View::Mics { rows, .. } => rows.iter().map(|c| c.id).collect(),
             View::Cards { cards, .. } => cards
                 .iter()
                 .flat_map(|c| c.options.iter().chain(&c.buttons))
                 .map(|c| c.id)
                 .collect(),
+            View::Folded(open) => vec![open.id],
             View::Progress { others, stops, .. } => {
                 let others = others.iter().map(|t| &t.stop);
                 others.chain(stops).map(|c| c.id).collect()
@@ -116,6 +145,8 @@ impl View {
 pub struct CardView {
     /// Its number when two or more wait.
     pub number: Option<u8>,
+    /// A question is not about an app, so its icon isn't drawn.
+    pub question: bool,
     pub icon: Icon,
     pub title: String,
     /// The full text or the preview lines.
@@ -190,8 +221,10 @@ impl fmt::Debug for View {
             View::Empty => "Empty",
             View::Listening { .. } => "Listening",
             View::Typing { .. } => "Typing",
+            View::Mics { .. } => "Mics",
             View::Thinking { .. } => "Thinking",
             View::Cards { .. } => "Cards",
+            View::Folded(_) => "Folded",
             View::Progress { .. } => "Progress",
             View::Done { .. } => "Done",
             View::Error { .. } => "Error",

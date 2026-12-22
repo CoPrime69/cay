@@ -36,11 +36,12 @@ const OPENS: Duration = Duration::from_secs(5 * 60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Some apps hand over to another process of theirs: gone means gone for this long (est.).
 const GONE_FOR: Duration = Duration::from_secs(8);
-/// How long a question waits for an answer.
-const ASKS_FOR: Duration = Duration::from_secs(120);
 /// How old the list of game folders may be when a window comes to the front.
 const FOLDERS_KEPT: Duration = Duration::from_secs(10 * 60);
 const APP_LAUNCH: &str = "app.launch";
+const WEB_SEARCH: &str = "web.search";
+/// The most words in an app's name said alone (est.).
+const MAX_APP_WORDS: usize = 5;
 
 /// What the helper threads report.
 pub(super) enum Signal {
@@ -50,6 +51,12 @@ pub(super) enum Signal {
         seen: bool,
     },
     GameEnded(u32),
+    /// What a planner would open first for a goal still being said. It holds the user's words.
+    First {
+        utt: u64,
+        what: String,
+        account: Option<String>,
+    },
     /// An app's icon has been looked for.
     Icon(super::icons::About, Option<Icon>),
 }
@@ -158,6 +165,10 @@ impl Chains {
 
     pub(super) fn is_asking(&self) -> bool {
         self.asking.is_some()
+    }
+
+    pub(super) fn signal_sender(&self) -> Sender<Signal> {
+        self.tx.clone()
     }
 
     pub(super) fn find(&self, name: &str, p: &Platform) -> Vec<Found> {
@@ -313,6 +324,26 @@ impl Coord {
     /// The plan of a line that names an app or game of this PC, which no rule can tell from its words.
     pub(super) fn named_plan(&self, text: &str) -> Option<Plan> {
         self.game_plan(text).or_else(|| self.close_plan(text))
+    }
+
+    /// The plan of a line that is an app's name and nothing else: "Google Chrome" is the app and no search
+    /// for "Chrome". A verb lost as the microphone opened leaves such a line too.
+    pub(super) fn bare_app(&self, text: &str, found: &L0Result) -> Option<Plan> {
+        let free = match found {
+            L0Result::Miss => true,
+            L0Result::Plan(p) => matches!(&p.lines[..], [l] if *l.skill.0 == *WEB_SEARCH),
+            _ => false,
+        };
+        let words = text.split_whitespace().count();
+        if !free || words > MAX_APP_WORDS {
+            return None;
+        }
+        let name = text.trim().trim_matches(['.', ',', '!', '?', '"']);
+        let hits = self.chains.apps.find(name, &self.platform).ok()?;
+        let whole = |f: &Found| names::whole(f.name(), name);
+        (!hits.is_empty() && hits.iter().all(whole))
+            .then(|| launch_plan(transcript(text), name.to_owned(), 0, words))
+            .flatten()
     }
 
     /// Whether the rules missed a line, or took all of it for the name of one app that isn't there:
@@ -699,6 +730,11 @@ impl Coord {
     fn ask(&mut self, title: String, options: Vec<ChoiceOption>, then: Then, now: Instant) {
         if let Some(old) = self.chains.asking.take() {
             self.cards.retain(|c| c.id != old.card);
+            self.later.retain(|c| c.id != old.card);
+            if self.folded.iter().any(|c| c.id == old.card) {
+                self.folded.retain(|c| c.id != old.card);
+                self.say_folded();
+            }
             self.tell(UiEvent::CardGone(old.card));
             self.not_answered(old.then, now);
         }
@@ -714,7 +750,7 @@ impl Coord {
             number: None,
             armed_at: now,
             target_fingerprint: Fingerprint::None,
-            expires: Some(now + ASKS_FOR),
+            expires: None,
         };
         self.chains.asking = Some(Asking {
             card: id,
@@ -810,6 +846,9 @@ impl Coord {
                 let left = self.chains.all.remove(i).left;
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 self.say(s(strings::CHAIN_NOT_SEEN, &[("lines", &lines.join("; "))]));
+            }
+            Signal::First { utt, what, account } => {
+                self.on_first(utt, &what, account.as_deref(), now);
             }
             Signal::Icon(about, icon) => self.icon_read(about, icon),
             Signal::GameEnded(pid) => self.game_over(pid, now),

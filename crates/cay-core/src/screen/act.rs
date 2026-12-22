@@ -1,6 +1,7 @@
 //! Real input for a step: `input` only for the moment of each press, a held modifier waited out and
 //! the target checked again, and text put in by typing or by paste.
 
+use std::cell::Cell;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -9,13 +10,17 @@ use cay_skill_api::notes::Entry;
 use cay_skill_api::skill::{Ctx, InputTurns, SkillError};
 
 use super::deny::denied;
-use super::said;
+use super::{said, same_name};
 use crate::exec::step::LOOK_FRESH;
 use crate::perception::same_text;
 
 const POLL: Duration = Duration::from_millis(25);
 /// How long a box has to take focus after a click.
 const FOCUS_WAIT: Duration = Duration::from_millis(400);
+/// How long something that moves has to come to rest (est.).
+const REST_WAIT: Duration = Duration::from_millis(800);
+/// How many points of an element are tried for one that a press reaches it at.
+const HIT_TRIES: usize = 6;
 /// How long an app has to take text in, which a paste does in its own time.
 const TEXT_WAIT: Duration = Duration::from_millis(1000);
 /// How long another app may hold the clipboard before the user is told it did not come back.
@@ -94,31 +99,71 @@ pub(super) fn press(
     }
 }
 
-pub(super) fn centre(e: &Element) -> Point {
-    Point {
-        x: e.rect.x + e.rect.w / 2,
-        y: e.rect.y + e.rect.h / 2,
-    }
-}
-
-/// Sends Cay's own pointer to the element, for the user to follow. The press doesn't wait for it or
-/// depend on it.
+/// Sends Cay's own pointer to the element where it is now, for the user to follow. The press doesn't wait
+/// for it or depend on it.
 pub(super) fn point_at(ctx: &Ctx, e: &Element) {
+    let now = ctx.platform.a11y.refresh(e);
+    let e = now.as_ref().unwrap_or(e);
     if e.rect.w > 0 && e.rect.h > 0 {
-        let _ = ctx.platform.overlay.point(centre(e));
+        let _ = ctx.platform.overlay.point(e.rect.centre());
     }
 }
 
-/// A real click at the element's centre, as long as that is still where it is: the same point can be
-/// another control by now, and the classifier never saw that one. A click goes to whatever is at the
-/// point, not to the window in front, so a window on top of the target there stops it too.
-pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
-    let at = centre(e);
+/// A point of the element that a press would reach, its centre if that will do. Cay's own island sits at the
+/// top of the screen, over the middle of many a site's search box, and a bar that stays put covers what
+/// scrolls under it. `Denied` when another window is over all of it.
+fn bare(ctx: &Ctx, e: &Element) -> Result<Point, SkillError> {
+    let part = |from: i32, size: i32, eighths: i32| from + size * eighths / 8;
+    let points = [4, 6, 2].into_iter().flat_map(|y| {
+        [4, 1, 7, 2, 6].into_iter().map(move |x| Point {
+            x: part(e.rect.x, e.rect.w, x),
+            y: part(e.rect.y, e.rect.h, y),
+        })
+    });
+    let mut free = points.filter(|p| ctx.platform.windows.window_at(*p) == ctx.target);
+    let mut free = free.by_ref().peekable();
+    if free.peek().is_none() {
+        return Err(input_error(PlatformError::Denied));
+    }
+    // Each miss costs a few calls to the app.
+    let mut free = free.take(HIT_TRIES);
+    free.find(|p| !matches!(ctx.platform.a11y.reaches(e, *p), Ok(false)))
+        .ok_or_else(|| {
+            said("Something on the page covers that. Scroll it clear, or go another way.")
+        })
+}
+
+/// The element as it is, once it holds still: a menu slides in and a page shifts as it loads. The classifier
+/// saw this element and no other, so it is followed, never the place it had.
+fn at_rest(ctx: &Ctx, e: &Element) -> Result<Element, SkillError> {
     let moved = || said("That moved, so I didn't click it.");
-    point_at(ctx, e);
+    let until = Instant::now() + REST_WAIT;
+    let mut was = e.rect;
+    loop {
+        let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
+        if !same_name(&now, e) || !now.enabled {
+            return Err(moved());
+        }
+        if now.rect == was {
+            return Ok(now);
+        }
+        if Instant::now() >= until {
+            return Err(moved());
+        }
+        was = now.rect;
+        sleep(POLL);
+    }
+}
+
+/// A real click on the element, where it is now. A click goes to whatever is at the point, not to the window
+/// in front, so the point has to be one where that is the element.
+pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
+    let at = Cell::new(None);
     press(
         ctx,
         &mut || {
+            let at: Point = at.get().ok_or(PlatformError::Denied)?;
+            // Another window can have come over it since.
             if ctx.platform.windows.window_at(at) != ctx.target {
                 return Err(PlatformError::Denied);
             }
@@ -126,9 +171,9 @@ pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillErr
         },
         &mut || {
             check()?;
-            let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
-            if now.rect != e.rect || now.name != e.name || !now.enabled {
-                return Err(moved());
+            let point = bare(ctx, &at_rest(ctx, e)?)?;
+            if at.replace(Some(point)) != Some(point) {
+                let _ = ctx.platform.overlay.point(point);
             }
             Ok(())
         },
@@ -141,6 +186,52 @@ pub(super) fn entry_for(text: &str, note: Option<Entry>) -> Entry {
         return Entry::Paste;
     }
     note.unwrap_or(Entry::Type)
+}
+
+/// Selects what a search box holds, so the next words replace it.
+pub(super) fn select_all(ctx: &Ctx, target: &Element, check: Check) -> Result<(), SkillError> {
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: false,
+    };
+    put_cursor(ctx, target, &mut *check)?;
+    press(
+        ctx,
+        &mut || ctx.platform.input.key(ctx.locks, Key::Char('a'), CTRL),
+        &mut || {
+            check()?;
+            if has_cursor(ctx, target) {
+                Ok(())
+            } else {
+                Err(said("The cursor left the box, so I stopped."))
+            }
+        },
+    )
+}
+
+fn has_cursor(ctx: &Ctx, target: &Element) -> bool {
+    let now = ctx.platform.a11y.refresh(target);
+    now.is_ok_and(|e| e.focused && !e.password)
+}
+
+fn put_cursor(ctx: &Ctx, target: &Element, check: Check) -> Result<(), SkillError> {
+    if has_cursor(ctx, target) {
+        return Ok(());
+    }
+    click(ctx, target, check)?;
+    turns(ctx)?.give_back();
+    let until = Instant::now() + FOCUS_WAIT;
+    while !has_cursor(ctx, target) {
+        if Instant::now() >= until {
+            return Err(said(
+                "I couldn't put the cursor in the box, so nothing was typed.",
+            ));
+        }
+        sleep(POLL);
+    }
+    Ok(())
 }
 
 /// Puts the cursor in the box, if it isn't there, and the text in it, then holds nothing. `check` guards
@@ -160,24 +251,10 @@ pub(super) fn put_text(
             "That text could delete or change things in a terminal, so I won't type it there.",
         ));
     }
-    let a11y = &ctx.platform.a11y;
-    let has_cursor = || a11y.refresh(target).is_ok_and(|e| e.focused && !e.password);
-    if !has_cursor() {
-        click(ctx, target, &mut *check)?;
-        turns.give_back();
-        let until = Instant::now() + FOCUS_WAIT;
-        while !has_cursor() {
-            if Instant::now() >= until {
-                return Err(said(
-                    "I couldn't put the cursor in the box, so nothing was typed.",
-                ));
-            }
-            sleep(POLL);
-        }
-    }
+    put_cursor(ctx, target, &mut *check)?;
     let mut guarded = || {
         check()?;
-        if has_cursor() {
+        if has_cursor(ctx, target) {
             Ok(())
         } else {
             Err(said("The cursor left the box, so I stopped."))

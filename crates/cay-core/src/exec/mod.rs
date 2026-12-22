@@ -11,7 +11,7 @@ use cay_skill_api::ids::{AliasId, SkillId, TaskId};
 use cay_skill_api::manifest::{Manifest, ManifestSet, SideEffect};
 use cay_skill_api::plan::{Plan, PlanSource};
 use cay_skill_api::skill::Preview;
-use cay_skill_api::text::{Transcript, WordSpan};
+use cay_skill_api::text::{Transcript, UserText, WordSpan};
 
 use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::Origin;
@@ -91,6 +91,7 @@ pub struct TaskProvenance {
     skills: BTreeSet<SkillId>,
     local_outputs: BTreeSet<usize>,
     origin: Origin,
+    goal: bool,
 }
 
 /// Whether the user's own words ask for full screen.
@@ -130,14 +131,15 @@ impl TaskProvenance {
             skills,
             local_outputs: BTreeSet::new(),
             origin,
+            goal: false,
         }
     }
 
-    /// For a goal a planner works out step by step: it may use the window in front and open apps and
-    /// pages, and nothing else, whatever a page says. A player's own button is one more only if the user's
+    /// For a goal a planner works out step by step: it may use the window in front, go back a page and
+    /// open apps and pages, and nothing else, whatever a page says. A player's own button is one more only if the user's
     /// words ask for full screen.
     pub fn for_goal(plan: &Plan) -> TaskProvenance {
-        let mut skills = vec!["t16.step", LAUNCH, BROWSE];
+        let mut skills = vec!["t16.step", LAUNCH, BROWSE, screen::KEYS];
         if asks_full_screen(&plan.transcript) {
             skills.push(screen::MEDIA);
         }
@@ -147,7 +149,23 @@ impl TaskProvenance {
             skills: skills.into_iter().map(|s| SkillId(s.into())).collect(),
             local_outputs: BTreeSet::new(),
             origin: Origin::Command,
+            goal: true,
         }
+    }
+
+    /// What the user answered to a question of this task: from then on their words like the rest.
+    fn answered(&mut self, text: &UserText) {
+        self.transcript.add(text);
+    }
+
+    /// Whether the user's own words hold every word of `name`.
+    fn said(&self, name: &str) -> bool {
+        let word = |w: &str| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        };
+        let said = |n: &str| self.transcript.words.iter().any(|w| word(&w.w) == word(n));
+        name.split_whitespace().all(said)
     }
 
     /// Adds an alias row the plan's own composites name, such as `alias:me`.
@@ -166,6 +184,11 @@ impl TaskProvenance {
 
     fn holds_skill(&self, skill: &SkillId) -> bool {
         self.skills.contains(skill)
+    }
+
+    /// A goal the user gave in their own words, which a planner works out step by step.
+    fn is_goal(&self) -> bool {
+        self.goal
     }
 
     fn is_trigger(&self) -> bool {

@@ -13,6 +13,51 @@ pub fn same(a: &str, b: &str) -> bool {
     words(a) == words(b)
 }
 
+/// Whether `name` has every word asked for as a whole word, and one of them says which app it is.
+pub fn whole(name: &str, asked: &str) -> bool {
+    let (name, asked) = (words(name), words(asked));
+    asked.iter().all(|a| name.contains(a)) && asked.iter().any(|a| a.chars().count() >= 4)
+}
+
+/// The shortest name a misheard one is matched to: shorter ones are too close to each other (est.).
+const MIN_NEAR: usize = 6;
+/// The most letters of another word left before a name, as in "pannotepad" for "open Notepad" (est.).
+const MAX_BEFORE: usize = 5;
+
+/// Whether `asked` is likely `name`, or a word of it, misheard: a letter or two off, or with the end of
+/// the word before it run into it.
+pub fn near(name: &str, asked: &str) -> bool {
+    let asked: Vec<char> = words(asked).concat().chars().collect();
+    let name = words(name);
+    let sounds = |n: &str| {
+        let n: Vec<char> = n.chars().collect();
+        if n.len() < MIN_NEAR || asked.len() > n.len() + MAX_BEFORE {
+            return false;
+        }
+        let off = |said: &[char], most| distance(said, &n) <= most;
+        off(&asked, if n.len() < 8 { 1 } else { 2 })
+            || (asked.len() > n.len() && off(&asked[asked.len() - n.len()..], 0))
+            || (asked.len() >= n.len() && off(&asked[asked.len() - n.len() + 1..], 1))
+    };
+    sounds(&name.concat()) || name.iter().any(|w| sounds(w))
+}
+
+/// How many letters to change, add or drop to turn one into the other.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let here = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(corner + usize::from(x != y));
+            corner = std::mem::replace(&mut row[j + 1], here);
+        }
+    }
+    row[b.len()]
+}
+
 fn digit(roman: &str) -> Option<&'static str> {
     const ROMAN: [&str; 9] = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
     const DIGITS: [&str; 9] = ["2", "3", "4", "5", "6", "7", "8", "9", "10"];
@@ -107,6 +152,42 @@ mod tests {
             ("Microsoft Word", "word pad", false),
         ] {
             assert_eq!(holds(name, asked), found, "{name} / {asked}");
+        }
+    }
+
+    #[test]
+    fn a_misheard_name_is_near_and_another_name_is_not() {
+        for (name, asked, yes) in [
+            ("Notepad", "pannotepad", true),
+            ("Notepad", "note pad", true),
+            ("Notepad", "nodepad", true),
+            ("Google Chrome", "pincrome", true),
+            ("Google Chrome", "panchrom", true),
+            ("Google Chrome", "Pinch chrome", true),
+            ("WhatsApp", "what's up", true),
+            ("Microsoft Word", "password", false),
+            ("Notepad", "pin", false),
+            ("WhatsApp", "pin", false),
+            ("Google Chrome", "google maps", false),
+            ("Discord", "discount", false),
+            ("Settings", "greetings", false),
+            ("Spotify", "shopify", false),
+            ("Steam", "stream", false),
+        ] {
+            assert_eq!(near(name, asked), yes, "{name} / {asked}");
+        }
+    }
+
+    #[test]
+    fn a_bare_name_needs_whole_words_and_one_that_is_long_enough() {
+        for (name, asked, yes) in [
+            ("Google Chrome", "google chrome", true),
+            ("Google Chrome", "Chrome", true),
+            ("Visual Studio Code", "vs code", false),
+            ("Snap Office", "so", false),
+            ("On Screen Keyboard", "on", false),
+        ] {
+            assert_eq!(whole(name, asked), yes, "{name} / {asked}");
         }
     }
 

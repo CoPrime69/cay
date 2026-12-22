@@ -1,19 +1,26 @@
-//! Starting on a command while the user is still saying it. Only what opens something starts early, an app that
-//! is installed or a page at an address, and only once the user has gone on to the next command ("open Chrome
-//! and go ..."). Everything else waits for the last word, and so does anything that could ask a question. What
-//! has begun is a line of joined commands that stays open until the command's own words come; if those begin
-//! differently, they are taken as if nothing had begun, and what was opened stays open. Nothing here leaves
-//! the PC.
+//! Starting on a command while the user is still saying it. Only what opens something starts early: an app
+//! that is installed, or a page at an address. Either the user has gone on to the next command ("open Chrome
+//! and go ..."), or a planner names what a longer goal needs open first. Everything else waits for the last
+//! word, and so does anything that could ask a question. What has begun is a line of joined commands that
+//! stays open until the command's own words come; if those begin differently, they are taken as if nothing
+//! had begun, and what was opened stays open.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::Instant;
 
+use cay_core::planner::{first_place, opening_system};
+use cay_skill_api::skill::CancelToken;
 use cay_skills::apps::Found;
 
-use super::Coord;
-use super::chains::own_plan;
+use super::chains::{Signal, own_plan};
+use super::{Coord, transcript};
 use crate::chains::{first_parts, parse, same_words};
 use crate::routines::parse as routine_said;
+
+/// How many settled words a planner is asked about, the first time.
+const ENOUGH: usize = 4;
 
 /// What one press has begun. It holds the user's words, so it has no `Debug`.
 pub(super) struct Begun {
@@ -22,6 +29,16 @@ pub(super) struct Begun {
     chain: Option<u32>,
     /// The commands already taken, which the final words must begin with.
     parts: Vec<String>,
+    /// The words a planner was asked about, which they must begin with too.
+    asked: Option<String>,
+    /// Ends the planner's question when the press does.
+    cancel: CancelToken,
+}
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl Coord {
@@ -40,6 +57,8 @@ impl Coord {
                 utt,
                 chain: None,
                 parts: Vec::new(),
+                asked: None,
+                cancel: CancelToken::new(),
             });
         }
         let words: Vec<&str> = text.split_whitespace().take(settled).collect();
@@ -69,6 +88,7 @@ impl Coord {
                 b.parts.push(part.clone());
             }
         }
+        self.ask_what_first(words);
     }
 
     /// Whether a line only opens something, with nothing to ask.
@@ -84,6 +104,57 @@ impl Coord {
             }),
             "browser.open" => l.args.text("address").is_some() && l.args.text("query").is_none(),
             _ => false,
+        }
+    }
+
+    /// A command may be coming: a planner that takes time to start does it meanwhile. It is told nothing
+    /// yet.
+    pub(super) fn ready_planner(&self) {
+        let Some(picked) = &self.planner else { return };
+        let minds = Arc::clone(&picked.minds);
+        let system = opening_system(&self.examples());
+        let _ = thread::Builder::new()
+            .name("plan-ready".into())
+            .spawn(move || minds.planner.ready(&system));
+    }
+
+    /// Asks the planner what the goal needs open first, once for each press.
+    fn ask_what_first(&mut self, words: String) {
+        // Words that are a command Cay knows are no business of the planner's yet.
+        let known = || own_plan(&words).or_else(|| self.rule_plan(&words));
+        if self.planner.is_none() || known().is_some() {
+            return;
+        }
+        let Some(picked) = &self.planner else { return };
+        let Some(begun) = &mut self.begun else { return };
+        let enough = words.split_whitespace().count() >= ENOUGH;
+        if begun.asked.is_some() || !enough || !begun.parts.is_empty() {
+            return;
+        }
+        begun.asked = Some(words.clone());
+        let (minds, cancel, utt) = (Arc::clone(&picked.minds), begun.cancel.clone(), begun.utt);
+        let tx = self.chains.signal_sender();
+        let examples = self.examples();
+        let _ = thread::Builder::new()
+            .name("plan-ahead".into())
+            .spawn(move || {
+                let place = first_place(&*minds.planner, &transcript(&words), &examples, &cancel);
+                if let Some((what, account)) = place {
+                    let _ = tx.send(Signal::First { utt, what, account });
+                }
+            });
+    }
+
+    /// The planner's answer. One that comes after the command's own words is left to the goal itself.
+    pub(super) fn on_first(&mut self, utt: u64, what: &str, account: Option<&str>, now: Instant) {
+        let fits = |b: &Begun| b.utt == utt && b.chain.is_none();
+        if !self.begun.as_ref().is_some_and(fits) || !self.cards.is_empty() {
+            return;
+        }
+        // A profile may need a question, so it waits.
+        let line = format!("open {what}");
+        if account.is_none() && self.opens_for_sure(&line) {
+            self.begin(line, now);
         }
     }
 
@@ -112,7 +183,12 @@ impl Coord {
                 .parts
                 .iter()
                 .zip(&first)
-                .all(|(a, b)| same_words(a, b));
+                .all(|(a, b)| same_words(a, b))
+            && begun.asked.as_ref().is_none_or(|a| {
+                let n = a.split_whitespace().count();
+                let start: Vec<&str> = text.split_whitespace().take(n).collect();
+                so_far > 0 || same_words(a, &start.join(" "))
+            });
         if !begins || routine_said(text).is_some() {
             self.chains.close(id);
             return false;

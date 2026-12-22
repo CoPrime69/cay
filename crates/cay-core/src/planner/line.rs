@@ -27,9 +27,12 @@ pub(super) enum Line {
     FullScreen {
         on: bool,
     },
+    /// The browser's page before this one.
+    Back,
     Here,
     Wait,
-    Ask(String),
+    /// A question, and answers to pick from.
+    Ask(String, Vec<String>),
     Done(String),
 }
 
@@ -85,6 +88,17 @@ fn quoted_whole(s: &str) -> Option<(String, &str)> {
     Some((out, &s[end + 1..]))
 }
 
+/// Every quoted text in `s`, one after the other. Quotes inside one may be unescaped, as above.
+fn quotes(s: &str) -> Vec<String> {
+    let parts = s.trim().replace("\", \"", "\" \"");
+    let parts = parts.split("\" \"").map(|p| p.trim_matches('"'));
+    let text = parts.filter_map(|p| {
+        let (text, _) = quoted_whole(&format!("\"{p}\""))?;
+        Some(text.trim().to_owned())
+    });
+    text.filter(|t| !t.is_empty()).collect()
+}
+
 /// The number `s` starts with, and what follows it.
 fn number(s: &str) -> Option<(u8, &str)> {
     let s = s.trim_start_matches('#');
@@ -104,7 +118,14 @@ fn line(s: &str) -> Option<Line> {
     // A word alone is a command only with nothing after it: "Wait for the page" is not one.
     let alone = |l: Line| rest.is_empty().then_some(l);
     match word.to_lowercase().as_str() {
-        "click" => Some(Line::Click(number(rest)?.0)),
+        "click" => {
+            // The thing's role and name may follow, but "click 0 is not needed" is no click.
+            let (n, after) = number(rest)?;
+            let (role, name) = after.split_once('"').unwrap_or((after, ""));
+            let named = name.ends_with('"') && role.split_whitespace().count() < 2;
+            let bare = after.trim_matches(['.', ' ']).is_empty();
+            (named || bare).then_some(Line::Click(n))
+        }
         "type" => {
             let (n, after) = number(rest)?;
             let (text, after) = quoted_whole(after)?;
@@ -115,6 +136,7 @@ fn line(s: &str) -> Option<Line> {
             })
         }
         "enter" => alone(Line::Enter),
+        "back" => alone(Line::Back),
         "here" => alone(Line::Here),
         "keep" => alone(Line::Keep),
         "wait" => alone(Line::Wait),
@@ -139,7 +161,10 @@ fn line(s: &str) -> Option<Line> {
         }
         "search" => Some(Line::Search(text()?)),
         "do" => Some(Line::Do(text()?)),
-        "ask" => Some(Line::Ask(text()?)),
+        "ask" => {
+            let mut parts = quotes(rest);
+            (!parts.is_empty()).then(|| Line::Ask(parts.remove(0), parts))
+        }
         "done" => Some(Line::Done(text()?)),
         _ => None,
     }
@@ -158,6 +183,7 @@ mod tests {
         for (said, want) in [
             ("click 12", Line::Click(12)),
             ("Click #130 \"Next\"", Line::Click(130)),
+            ("click 4 link \"Next\"", Line::Click(4)),
             ("`enter`", Line::Enter),
             (
                 "type 3 \"a \\\"b\\\" c\"",
@@ -184,14 +210,22 @@ mod tests {
                 open("a.org", Some("college")),
             ),
             ("search \"red kettle\"", Line::Search("red kettle".into())),
+            ("back", Line::Back),
             ("here", Line::Here),
             ("wait", Line::Wait),
-            ("ask \"Which one?\"", Line::Ask("Which one?".into())),
+            ("ask \"Which one?\"", Line::Ask("Which one?".into(), vec![])),
+            (
+                "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul \\\"RV\\\" Verma\"",
+                Line::Ask(
+                    "Which Rahul?".into(),
+                    vec!["Rahul Sharma".into(), "Rahul \"RV\" Verma".into()],
+                ),
+            ),
             ("done \"It is 4.\"", Line::Done("It is 4.".into())),
             // Quotes inside that nobody escaped.
             (
                 "ask \"No \"green kettle\" here.\"",
-                Line::Ask("No \"green kettle\" here.".into()),
+                Line::Ask("No \"green kettle\" here.".into(), vec![]),
             ),
             (
                 "type 3 \"say \"hi\" to\" kept",
@@ -208,12 +242,15 @@ mod tests {
             "I will click the button",
             "wait for the page",
             "click next",
+            "click 0 is not needed; go back",
+            "click 0 is not \"Next\"",
             "click 900",
             "type 3 hello",
             "open \"\"",
             "done",
             "done \"",
             "scroll sideways",
+            "back to the list",
             "",
         ] {
             assert!(lines(not).is_empty(), "{not}");

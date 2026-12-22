@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hit nothing yet</title>
+<style>
+  body { margin: 0; font: 15px sans-serif; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px; }
+  section { border: 1px solid #ccc; padding: 6px; height: 190px; overflow: hidden; position: relative; }
+  #feed { height: 400px; }
+  .row { display: flex; gap: 12px; height: 30px; }
+  #covered { overflow: auto; }
+  #covered .bar { position: sticky; top: 0; height: 40px; background: #dde; z-index: 1; }
+  #covered [role=tab] { height: 60px; background: #eee; margin-bottom: 4px; }
+  [role=option] { display: flex; height: 40px; background: #efe; margin-bottom: 4px; }
+  [role=option] button { margin: 4px auto; width: 40%; }
+  #wrap { width: 190px; }
+  #menu [role=menuitemradio] { height: 28px; background: #fee; }
+  #menu.open div { animation: in 500ms linear; }
+  @keyframes in { from { transform: translateX(160px); } to { transform: none; } }
+</style>
+</head>
+<body>
+<main>
+  <section id="feed" aria-label="Feed"><div><div id="rows"></div></div></section>
+  <section id="covered" aria-label="Covered">
+    <div class="bar"><button data-id="bar">Close bar</button></div>
+    <div role="tablist">
+      <div role="tab" tabindex="0" data-id="tab one">Tab one</div>
+      <div role="tab" tabindex="0" data-id="tab two">Tab two</div>
+      <div role="tab" tabindex="0" data-id="tab three">Tab three</div>
+      <div role="tab" tabindex="0" data-id="tab four">Tab four</div>
+    </div>
+  </section>
+  <section aria-label="Songs"><div role="listbox" aria-label="Songs">
+    <div role="option" tabindex="0" aria-label="Song one" data-id="song one"><button data-id="more one">More about one</button></div>
+    <div role="option" tabindex="0" aria-label="Song two" data-id="song two"><button data-id="more two">More about two</button></div>
+  </div></section>
+  <section aria-label="Text"><div id="wrap">Some words first, then
+    <span role="tab" tabindex="0" data-id="wrapped">a control that wraps</span> <button data-id="after">and one after</button></div>
+    <p><label><input type="checkbox" data-id="agree">Remember this</label></p>
+    <button data-id="slide" id="slide">Slide out</button>
+    <div id="menu" role="menu" hidden>
+      <div role="menuitemradio" tabindex="0" data-id="large">Large</div>
+      <div role="menuitemradio" tabindex="0" data-id="small">Small</div>
+    </div>
+  </section>
+</main>
+<script>
+// Says in the title what a click reached: the nearest thing with an id.
+document.addEventListener('click', (e) => {
+  const on = e.target.closest('[data-id]');
+  document.title = 'hit ' + (on ? on.dataset.id : 'nothing');
+  if (on && on.id === 'slide') {
+    const menu = document.getElementById('menu');
+    menu.hidden = false;
+    menu.className = 'open';
+  }
+});
+// A feed that gets a new row on top every second, as a chat list or a home page does.
+const rows = document.getElementById('rows');
+let n = 0;
+function add() {
+  n += 1;
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<div><div><a href="#${n}" data-id="item ${n}">Item ${n}</a></div></div><button data-id="play ${n}">Play</button>`;
+  rows.prepend(row);
+  while (rows.children.length > 11) rows.lastChild.remove();
+}
+for (let i = 0; i < 9; i++) add();
+if (!location.search.includes('still')) setInterval(add, 1000);
+document.getElementById('covered').scrollTop = 74;
+</script>
+</body>
+</html>

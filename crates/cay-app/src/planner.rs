@@ -1,13 +1,15 @@
 //! The models that can plan for `cay_core::planner`: a company's, on the user's own key; any server that
 //! speaks the same chat format; or a command-line program the user is signed in to. Off unless the user
 //! picks one, and then the goal and what the window shows go there (docs/architecture.md, "Planner").
-//! What is asked and answered is never written to a file or a log.
+//! What is asked and answered is never written to a file, except the answers in the debug log, which is off
+//! unless the user turns it on.
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
@@ -25,6 +27,8 @@ use crate::strings::{self, s};
 const CONNECT: Duration = Duration::from_secs(5); // (est.)
 /// One question, with the answer.
 const LIMIT: Duration = Duration::from_secs(60); // (est.)
+/// How long one started ahead waits for a question.
+const KEPT: Duration = Duration::from_secs(60); // (est.)
 /// Before the one other try, when a server is busy.
 const RETRY: Duration = Duration::from_secs(1); // (est.)
 const MAX_REPLY: u64 = 1024 * 1024;
@@ -119,37 +123,70 @@ impl Picked {
 pub struct Minds {
     pub planner: Box<dyn Mind>,
     pub checker: Box<dyn Mind>,
+    pub trouble: Trouble,
+}
+
+/// Why the last question had no answer, by the string of its status line; `None` once one has.
+#[derive(Clone, Default)]
+pub struct Trouble(Arc<Mutex<Option<&'static str>>>);
+
+impl Trouble {
+    pub fn get(&self) -> Option<&'static str> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, key: Option<&'static str>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = key;
+    }
+
+    /// `program`: a command-line program, with a sign-in of its own in place of a key.
+    fn after(&self, got: &Result<String, Refused>, program: bool) {
+        self.set(match got {
+            Ok(_) | Err(Refused::Declined) => None,
+            Err(Refused::NoKey) if program => Some(strings::STATUS_PLANNER_MISSING),
+            Err(Refused::Key) if program => Some(strings::STATUS_PLANNER_SIGNED_OUT),
+            Err(Refused::NoKey | Refused::Key) => Some(strings::STATUS_PLANNER_KEY),
+            Err(Refused::Credit | Refused::Busy) => Some(strings::STATUS_PLANNER_LIMIT),
+            Err(Refused::Model) => Some(strings::STATUS_PLANNER_MISSING),
+            Err(Refused::Unreachable) => Some(strings::STATUS_PLANNER_UNREACHABLE),
+        });
+    }
 }
 
 impl Minds {
     pub fn new(choice: &Choice, platform: &Arc<Platform>) -> Minds {
+        let trouble = Trouble::default();
+        let chat = |provider, base: &str, model: &str| Chat {
+            trouble: trouble.clone(),
+            ..Chat::new(provider, base, model, platform)
+        };
         let mind = |c: &Choice| -> Box<dyn Mind> {
             match c {
                 Choice::Company(provider, model) => {
-                    Box::new(Chat::new(Some(*provider), base(*provider), model, platform))
+                    Box::new(chat(Some(*provider), base(*provider), model))
                 }
-                Choice::Server { base, model } => Box::new(Chat::new(None, base, model, platform)),
+                Choice::Server { base, model } => Box::new(chat(None, base, model)),
                 Choice::Program { model, folder } => Box::new(Program {
                     exe: program(),
                     model: model.clone(),
                     folder: folder.clone(),
+                    spares: Arc::default(),
+                    trouble: trouble.clone(),
                 }),
             }
         };
-        // A yes or no about one screen: the small model of the same maker does it sooner.
+        // A yes or no about one screen: the small model of the same maker does it sooner. Through the
+        // command-line program it does not: about 1.5 s against 0.8 s, so the planner's own does it.
         let quick = match choice {
             Choice::Company(Provider::Anthropic, _) => {
                 Choice::Company(Provider::Anthropic, "claude-haiku-5-5".into())
             }
-            Choice::Program { folder, .. } => Choice::Program {
-                model: "haiku".into(),
-                folder: folder.clone(),
-            },
             same => same.clone(),
         };
         Minds {
             planner: mind(choice),
             checker: mind(&quick),
+            trouble,
         }
     }
 }
@@ -183,6 +220,7 @@ struct Chat {
     base: String,
     model: String,
     platform: Arc<Platform>,
+    trouble: Trouble,
 }
 
 impl Chat {
@@ -208,6 +246,7 @@ impl Chat {
             base: base.to_owned(),
             model: model.to_owned(),
             platform: platform.clone(),
+            trouble: Trouble::default(),
         }
     }
 
@@ -298,6 +337,9 @@ impl Mind for Chat {
             sleep(RETRY);
             got = self.send(body.as_bytes());
         }
+        if !cancel.is_cancelled() {
+            self.trouble.after(&got, false);
+        }
         got.map_err(|why| self.say(why))
     }
 }
@@ -360,12 +402,15 @@ fn said(why: Refused, who: &str, model: &str) -> UserText {
     UserText(s(key, &[("who", who)]))
 }
 
-/// The command-line program the user is signed in to, run once for each question with no tools, no
+/// The command-line program the user is signed in to, a new one for each question, with no tools, no
 /// settings and no saved session, so all it can do is answer.
 struct Program {
     exe: Option<PathBuf>,
     model: String,
     folder: Option<PathBuf>,
+    /// Started ahead of the questions that come next.
+    spares: Arc<Mutex<Vec<Session>>>,
+    trouble: Trouble,
 }
 
 /// The program itself, not the script beside it: a script can't take a line break in an argument.
@@ -387,7 +432,13 @@ impl Program {
         c.args(["-p", "--model", &self.model, "--effort", "low"])
             .args(["--tools", "", "--strict-mcp-config"])
             .args(["--setting-sources", "", "--disable-slash-commands"])
-            .args(["--no-session-persistence", "--output-format", "json"])
+            .args(["--no-session-persistence", "--verbose"])
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ])
             .args(["--system-prompt", system])
             // The sign-in is what the user picked, not a key some other program left here.
             .env_remove("ANTHROPIC_API_KEY")
@@ -414,67 +465,134 @@ impl Program {
         c
     }
 
-    fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
+    fn start(&self, system: &str) -> Result<Session, Refused> {
         let exe = self.exe.as_deref().ok_or(Refused::NoKey)?;
         let mut child = self
-            .command(exe, ask.system)
+            .command(exe, system)
             .spawn()
             .map_err(|_| Refused::NoKey)?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        // Each on its own thread, so neither pipe can fill up and hold the other.
-        let question = ask.user.to_owned();
-        let asking = spawn(move || stdin.map(|mut i| i.write_all(question.as_bytes())));
-        let reading = spawn(move || {
-            let mut out = Vec::new();
-            let _ = stdout.map(|o| o.take(MAX_REPLY).read_to_end(&mut out));
-            out
-        });
-        let ended = wait(&mut child, cancel);
-        let _ = asking.join();
-        let out = reading.join().unwrap_or_default();
-        if !ended {
-            return Err(Refused::Unreachable);
-        }
-        let answer: Value = serde_json::from_slice(&out).map_err(|_| Refused::Unreachable)?;
-        let text = answer["result"].as_str().unwrap_or_default();
-        if answer["stop_reason"] == "refusal" {
-            return Err(Refused::Declined);
-        }
-        if answer["is_error"] != false {
-            return Err(match answer["api_error_status"].as_u64() {
-                Some(429 | 529) => Refused::Busy,
-                Some(404) => Refused::Model,
-                Some(500..) => Refused::Unreachable,
-                Some(_) => Refused::Key,
-                None if text.contains("limit") && !text.contains("login") => Refused::Busy,
-                None => Refused::Key,
+        let stdin = child.stdin.take();
+        let (said, lines) = channel();
+        if let Some(out) = child.stdout.take() {
+            spawn(move || {
+                let mut out = BufReader::new(out.take(MAX_REPLY));
+                let mut line = Vec::new();
+                while matches!(out.read_until(b'\n', &mut line), Ok(1..)) {
+                    let event = serde_json::from_slice::<Value>(&line).ok();
+                    line.clear();
+                    let result = event.filter(|e| e["type"] == "result");
+                    if result.is_some_and(|r| said.send(r).is_err()) {
+                        break;
+                    }
+                }
             });
         }
-        Ok(text.to_owned())
+        Ok(Session {
+            system: system.to_owned(),
+            since: Instant::now(),
+            child,
+            stdin,
+            lines,
+        })
+    }
+
+    fn spares(&self) -> MutexGuard<'_, Vec<Session>> {
+        self.spares.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spare(&self, system: &str) -> Option<Session> {
+        let mut spares = self.spares();
+        let i = spares.iter().position(|s| s.system == system)?;
+        Some(spares.remove(i))
+    }
+
+    fn run(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, Refused> {
+        let spare = self.spare(ask.system);
+        if ask.again {
+            // Now and not after the answer, so it has started by the next question.
+            self.ready(ask.system);
+        }
+        // One that waited may have ended by itself; then a new one is asked.
+        if let Some(Ok(answer)) = spare.map(|s| s.ask(ask, cancel)) {
+            return read(&answer);
+        }
+        if cancel.is_cancelled() {
+            return Err(Refused::Unreachable);
+        }
+        read(&self.start(ask.system)?.ask(ask, cancel)?)
     }
 }
 
-/// Waits for the child to end. One that takes too long, or whose task was stopped, is ended here.
-fn wait(child: &mut Child, cancel: &CancelToken) -> bool {
-    let until = Instant::now() + LIMIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) if !cancel.is_cancelled() && Instant::now() < until => {
-                sleep(Duration::from_millis(20));
+/// The program, started and waiting for its one question. Starting takes it longer than answering.
+struct Session {
+    system: String,
+    since: Instant,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Value>,
+}
+
+impl Session {
+    /// One that takes too long, or whose task was stopped, is ended.
+    fn ask(mut self, ask: &Ask, cancel: &CancelToken) -> Result<Value, Refused> {
+        let message = json!({"role": "user", "content": ask.user});
+        let question = format!("{}\n", json!({"type": "user", "message": message}));
+        let mut stdin = self.stdin.take().ok_or(Refused::Unreachable)?;
+        // On its own thread, so a full pipe can't hold up a stop. It stays open until the answer.
+        let (done, open) = channel::<()>();
+        spawn(move || {
+            let _ = stdin.write_all(question.as_bytes());
+            let _ = stdin.flush();
+            let _ = open.recv();
+        });
+        let until = Instant::now() + LIMIT;
+        let answer = loop {
+            match self.lines.recv_timeout(Duration::from_millis(20)) {
+                Ok(v) => break Ok(v),
+                Err(RecvTimeoutError::Timeout)
+                    if !cancel.is_cancelled() && Instant::now() < until => {}
+                Err(_) => break Err(Refused::Unreachable),
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
+        };
+        drop(done);
+        answer
     }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The text of the program's last event.
+fn read(answer: &Value) -> Result<String, Refused> {
+    let text = answer["result"].as_str().unwrap_or_default();
+    if answer["stop_reason"] == "refusal" {
+        return Err(Refused::Declined);
+    }
+    if answer["is_error"] != false {
+        return Err(match answer["api_error_status"].as_u64() {
+            Some(429 | 529) => Refused::Busy,
+            Some(404) => Refused::Model,
+            Some(500..) => Refused::Unreachable,
+            Some(_) => Refused::Key,
+            None if text.contains("limit") && !text.contains("login") => Refused::Busy,
+            None => Refused::Key,
+        });
+    }
+    Ok(text.to_owned())
 }
 
 impl Mind for Program {
     fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
-        self.run(ask, cancel).map_err(|why| match why {
+        let got = self.run(ask, cancel);
+        // One that was stopped says nothing about the next.
+        if !cancel.is_cancelled() {
+            self.trouble.after(&got, true);
+        }
+        got.map_err(|why| match why {
             Refused::NoKey => UserText(s(strings::PLANNER_NO_PROGRAM, &[])),
             why => {
                 let who = s(strings::PLANNER_COMPANY_COMMAND, &[]);
@@ -482,11 +600,33 @@ impl Mind for Program {
             }
         })
     }
+
+    fn ready(&self, system: &str) {
+        let mut spares = self.spares();
+        if spares.iter().any(|s| s.system == system) {
+            return;
+        }
+        let Ok(new) = self.start(system) else { return };
+        spares.push(new);
+        drop(spares);
+        // Each holds about 140 MB, and a press may come to nothing.
+        let spares = Arc::downgrade(&self.spares);
+        spawn(move || {
+            sleep(KEPT);
+            if let Some(spares) = spares.upgrade() {
+                let mut spares = spares.lock().unwrap_or_else(PoisonError::into_inner);
+                spares.retain(|s| s.since.elapsed() < KEPT);
+            }
+        });
+    }
+
+    fn rest(&self) {
+        self.spares().clear();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     use cay_platform::fakes;
@@ -497,6 +637,7 @@ mod tests {
         system: "plan",
         user: "the goal",
         max_tokens: 10,
+        again: false,
     };
 
     #[test]
@@ -655,13 +796,43 @@ mod tests {
     }
 
     #[test]
+    fn what_the_program_says_is_wrong_is_told_apart() {
+        let said = |v: Value| read(&v);
+        let fine = json!({"result": "click 1", "is_error": false, "stop_reason": "end_turn"});
+        assert_eq!(said(fine), Ok("click 1".into()));
+        let status = |n: u16| json!({"is_error": true, "api_error_status": n});
+        assert_eq!(said(status(529)), Err(Refused::Busy));
+        assert_eq!(said(status(404)), Err(Refused::Model));
+        assert_eq!(said(status(401)), Err(Refused::Key));
+        let limit = json!({"is_error": true, "result": "You've hit your limit"});
+        assert_eq!(said(limit), Err(Refused::Busy));
+        let refusal = json!({"is_error": false, "stop_reason": "refusal"});
+        assert_eq!(said(refusal), Err(Refused::Declined));
+    }
+
+    #[test]
+    fn the_status_line_names_the_trouble_until_an_answer_comes() {
+        let t = Trouble::default();
+        t.after(&Err(Refused::Key), true);
+        assert_eq!(t.get(), Some(strings::STATUS_PLANNER_SIGNED_OUT));
+        t.after(&Err(Refused::Key), false);
+        assert_eq!(t.get(), Some(strings::STATUS_PLANNER_KEY));
+        t.after(&Ok("wait".into()), true);
+        assert_eq!(t.get(), None);
+    }
+
+    #[test]
     fn a_missing_program_says_so() {
         let p = Program {
             exe: None,
             model: "m".into(),
             folder: None,
+            spares: Arc::default(),
+            trouble: Trouble::default(),
         };
+        p.ready("plan");
         let why = p.ask(&ASK, &CancelToken::new()).unwrap_err().0;
         assert_eq!(why, s(strings::PLANNER_NO_PROGRAM, &[]));
+        assert_eq!(p.trouble.get(), Some(strings::STATUS_PLANNER_MISSING));
     }
 }
