@@ -875,6 +875,10 @@ mod tests {
         let devices = audio.devices().unwrap();
         let (mic, _) = audio.open_mic(false, pick_mic(&devices, None)).unwrap();
         let level = audio.output_level().unwrap();
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(20));
+            assert!(level() < AUDIBLE, "something is playing");
+        }
         let mut ear = Endpoint {
             session: true,
             ..Endpoint::press()
