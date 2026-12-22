@@ -15,12 +15,16 @@ use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::island::{Switches, UiCommand, UiEvent};
 use cay_app::memory::Store;
-use cay_app::planner::{Choice, Picked};
+use cay_app::planner::{Choice, Minds, Picked};
 use cay_app::skills::builtin_with;
+use cay_core::planner::{Ask, Mind};
 use cay_core::screen::Screens;
 use cay_platform::fakes::{FakeCrypto, FakeSecrets};
-use cay_platform::{DisplayMode, RadioState, Rect};
+use cay_platform::{DisplayMode, Platform, RadioState, Rect};
 use cay_skill_api::card::{Card, CardBody};
+use cay_skill_api::memory::{Learn, MemoryView};
+use cay_skill_api::skill::CancelToken;
+use cay_skill_api::text::UserText;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::Deserialize;
 
@@ -133,6 +137,12 @@ impl Drop for App {
     }
 }
 
+/// What Cay remembers, empty at first.
+fn store() -> Arc<Store> {
+    let (crypto, secrets) = (FakeCrypto::default(), FakeSecrets::default());
+    Arc::new(Store::open(None, None, Arc::new(crypto), Arc::new(secrets)).0)
+}
+
 fn words_of(card: &Card) -> String {
     let body = match &card.body {
         CardBody::FullText(t) => t.0.clone(),
@@ -154,18 +164,76 @@ fn has(text: &str, parts: &str) -> bool {
     parts.split('|').any(|p| text.contains(&p.to_lowercase()))
 }
 
+/// Makes the planner of a run.
+type Who<'a> = &'a (dyn Fn(&Arc<Platform>) -> Picked + Sync);
+
+/// A mind that counts what it is asked, and with `CAY_SHOW` prints each answer. The PC is a made-up one,
+/// so it shows nobody's words.
+struct Counted {
+    mind: Arc<Minds>,
+    checks: bool,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Counted {
+    fn mind(&self) -> &dyn Mind {
+        if self.checks {
+            &*self.mind.checker
+        } else {
+            &*self.mind.planner
+        }
+    }
+
+    /// A planner whose questions add to `asked`.
+    fn over(picked: Picked, asked: &Arc<AtomicUsize>) -> Picked {
+        let one = |checks| {
+            Box::new(Counted {
+                mind: picked.minds.clone(),
+                checks,
+                asked: asked.clone(),
+            })
+        };
+        Picked {
+            minds: Arc::new(Minds {
+                planner: one(false),
+                checker: one(true),
+                trouble: picked.minds.trouble.clone(),
+            }),
+            choice: picked.choice,
+        }
+    }
+}
+
+impl Mind for Counted {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let began = Instant::now();
+        let said = self.mind().ask(ask, cancel);
+        if std::env::var("CAY_SHOW").is_ok() {
+            let secs = began.elapsed().as_secs_f32();
+            let what = if self.checks { "check" } else { "plan" };
+            let answer = said.as_deref().unwrap_or("no answer").replace('\n', " / ");
+            println!("        {secs:4.1} s  {what}: {answer}");
+        }
+        said
+    }
+
+    fn ready(&self, system: &str) {
+        self.mind().ready(system);
+    }
+
+    fn rest(&self) {
+        self.mind().rest();
+    }
+}
+
 impl App {
-    fn start(task: &Task, setting: &Setting, who: Option<&Choice>) -> App {
+    fn start(task: &Task, setting: &Setting, who: Option<Who>, memory: Option<Arc<Store>>) -> App {
         let (w, platform) = World::new(&fresh(), setting);
         for name in &task.open {
             w.open_app(name);
         }
-        let (memory, _) = Store::open(
-            Some(&w.root.join("data")),
-            None,
-            Arc::new(FakeCrypto::default()),
-            Arc::new(FakeSecrets::default()),
-        );
+        let memory = memory.unwrap_or_else(store);
         let platform = Arc::new(platform);
         let screens = Screens::new(Vec::new(), None);
         let (registry, rules, aliases) = builtin_with(&screens);
@@ -175,13 +243,13 @@ impl App {
             not_games: Vec::new(),
             switches: Switches::default(),
             data: None,
-            planner: who.map(|c| Picked::new(c.clone(), &platform)),
+            planner: who.map(|who| who(&platform)),
             screens,
             platform,
             registry: Arc::new(registry),
             rules,
             aliases,
-            memory: Arc::new(memory),
+            memory,
             ui: UiLink {
                 events: ui_tx,
                 wake: Box::new(|| {}),
@@ -437,8 +505,13 @@ impl App {
 }
 
 /// Runs one task. An error says what went wrong.
-fn run(task: &Task, setting: &Setting, who: Option<&Choice>) -> Result<(), String> {
-    let mut a = App::start(task, setting, who);
+fn run(
+    task: &Task,
+    setting: &Setting,
+    who: Option<Who>,
+    memory: Option<Arc<Store>>,
+) -> Result<(), String> {
+    let mut a = App::start(task, setting, who, memory);
     let by_hand = who.map_or(&task.by_hand[..], |_| &[]);
     let limit = who.map_or(SOON, |_| PLANNED);
     for text in by_hand {
@@ -476,27 +549,47 @@ fn load<T: for<'a> Deserialize<'a>>(name: &str) -> T {
     toml::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// Runs every task whose name holds `CAY_TASK`, or all of them, a few at a time.
+/// Runs every task whose name holds `CAY_TASK`, or all of them, a few at a time. With `CAY_TWICE`, each is
+/// done again on a PC that is as it was, by a Cay that remembers the first time.
 fn report(who: Option<&Choice>) -> (usize, Vec<String>) {
     let setting: Setting = load("world.toml");
     let mut tasks = load::<Suite>("tasks.toml").task;
     if let Ok(only) = std::env::var("CAY_TASK") {
         tasks.retain(|t| has(&t.name, &only));
     }
+    let twice = std::env::var("CAY_TWICE").is_ok();
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(Vec::new());
     let work = || {
         while let Some(t) = tasks.get(next.fetch_add(1, Ordering::SeqCst)) {
-            let began = Instant::now();
-            let end = catch_unwind(AssertUnwindSafe(|| run(t, &setting, who)));
-            let end = end.unwrap_or_else(|_| Err("it panicked".into()));
-            let secs = began.elapsed().as_secs_f32();
-            match end {
-                Ok(()) => println!("pass  {secs:5.1} s  {}", t.name),
-                Err(why) => {
-                    println!("FAIL  {secs:5.1} s  {}: {why}", t.name);
-                    failed.lock().unwrap().push(format!("{}: {why}", t.name));
+            let memory = twice.then(store);
+            for time in if twice {
+                &[" ", " again: "][..]
+            } else {
+                &[" "]
+            } {
+                let began = Instant::now();
+                let memory = memory.clone();
+                let asked = Arc::new(AtomicUsize::new(0));
+                let make = |p: &Arc<Platform>| {
+                    let choice = who.expect("a planner").clone();
+                    Counted::over(Picked::new(choice, p), &asked)
+                };
+                let make = who.map(|_| &make as Who);
+                let end = catch_unwind(AssertUnwindSafe(|| run(t, &setting, make, memory)));
+                let end = end.unwrap_or_else(|_| Err("it panicked".into()));
+                let secs = began.elapsed().as_secs_f32();
+                let n = asked.load(Ordering::SeqCst);
+                match end {
+                    Ok(()) => println!("pass  {secs:5.1} s {n:2} asked {time}{}", t.name),
+                    Err(why) => {
+                        println!("FAIL  {secs:5.1} s {time}{}: {why}", t.name);
+                        failed.lock().unwrap().push(format!("{}: {why}", t.name));
+                    }
                 }
+            }
+            for row in memory.iter().flat_map(|m| m.rows()) {
+                println!("      learned: {}", row.what.shown());
             }
         }
     };
@@ -515,6 +608,95 @@ fn every_task_ends_as_it_should() {
     let (ran, failed) = report(None);
     assert!(ran > 0, "no task has that name");
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A mind that knows one shop: it looks a thing up and says the price once it sees it.
+struct Shopper;
+
+impl Mind for Shopper {
+    fn ask(&self, ask: &Ask, _: &CancelToken) -> Result<String, UserText> {
+        let box_at = |name: &str| {
+            let line = ask.user.lines().find(|l| l.contains(name));
+            line.and_then(|l| l.split(' ').next()).unwrap_or("0")
+        };
+        Ok(if ask.system.starts_with("You check") {
+            "yes".into()
+        } else if ask.system.starts_with("You help") {
+            "open \"kettleshop.example\"".into()
+        } else if ask.user.contains("31.50") {
+            "done \"It is 31.50\"".into()
+        } else {
+            format!(
+                "type {} \"red kettle\"\nenter",
+                box_at("\"Search products\"")
+            )
+        })
+    }
+}
+
+/// Runs the shop's price task over these minds, and says how many questions they got.
+fn shop_with(mind: impl Fn() -> Box<dyn Mind> + Sync, memory: Arc<Store>) -> usize {
+    let setting: Setting = load("world.toml");
+    let tasks = load::<Suite>("tasks.toml").task;
+    let task = tasks.iter().find(|t| t.name.starts_with("the price of"));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let make = |_: &Arc<Platform>| {
+        let minds = Minds {
+            planner: mind(),
+            checker: mind(),
+            trouble: Default::default(),
+        };
+        let picked = Picked {
+            choice: Choice::read("cli:sonnet").unwrap(),
+            minds: Arc::new(minds),
+        };
+        Counted::over(picked, &asked)
+    };
+    run(task.unwrap(), &setting, Some(&make), Some(memory)).unwrap();
+    asked.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_goal_done_again_goes_the_way_that_worked() {
+    let memory = store();
+    let first = shop_with(|| Box::new(Shopper), memory.clone());
+    let ways = || {
+        let rows = memory.rows().into_iter();
+        rows.filter(|r| matches!(r.what, Learn::Way(_))).count()
+    };
+    assert_eq!(ways(), 1);
+    // Where to go and what to look for are known the second time; only the answer has to be read.
+    let again = shop_with(|| Box::new(Shopper), memory.clone());
+    assert!(again + 2 <= first, "{again} of {first}");
+    assert_eq!(ways(), 1);
+}
+
+/// A mind that looks a thing up, goes back, and keeps what it was shown.
+struct Returner(Arc<Mutex<Vec<String>>>);
+
+impl Mind for Returner {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        if !ask.system.starts_with("You operate") {
+            return Shopper.ask(ask, cancel);
+        }
+        let mut seen = self.0.lock().unwrap();
+        // What the window shows, without the steps told before it.
+        let shows = ask.user.contains("Red kettle, 1.7 litres\"");
+        seen.push(shows.to_string());
+        Ok(match seen.len() {
+            1 => "type 0 \"red kettle\"\nenter".into(),
+            2 => "back".into(),
+            _ => "done \"It is 31.50\"".into(),
+        })
+    }
+}
+
+#[test]
+fn going_back_shows_the_page_before() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    shop_with(|| Box::new(Returner(seen.clone())), store());
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen[1..], ["true", "false"], "{seen:?}");
 }
 
 /// The sentences themselves, with the planner `CAY_PLANNER` names, as `--planner` takes it. Everything in

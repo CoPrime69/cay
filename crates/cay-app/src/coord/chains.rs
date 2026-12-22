@@ -15,6 +15,7 @@ use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args, PICKED};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId};
 use cay_skill_api::manifest::SideEffect;
+use cay_skill_api::memory::Way;
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{Choice, ChoiceOption, RadioKind};
 use cay_skill_api::text::{Transcript, UserText};
@@ -73,6 +74,8 @@ struct Chain {
     alone: bool,
     /// A planner wrote its steps.
     planned: bool,
+    /// The goal its steps are for, kept as a way to reach it once they have all worked.
+    way: Option<Way>,
     /// The user is still saying it, so more may come.
     open: bool,
     /// It has run all it has and waits for more.
@@ -421,6 +424,7 @@ impl Coord {
                 seen: None,
                 alone: false,
                 planned: false,
+                way: None,
                 open: false,
                 idle: false,
                 before: Vec::new(),
@@ -466,6 +470,7 @@ impl Coord {
                 seen: None,
                 alone: false,
                 planned: false,
+                way: None,
                 open: true,
                 idle: true,
                 before: Vec::new(),
@@ -532,7 +537,13 @@ impl Coord {
     }
 
     /// Runs what a planner made of a goal: in the goal's place, when it was a step of a line.
-    pub(super) fn run_planned(&mut self, commands: Vec<String>, by: By, now: Instant) {
+    pub(super) fn run_planned(
+        &mut self,
+        commands: Vec<String>,
+        by: By,
+        way: Option<Way>,
+        now: Instant,
+    ) {
         let steps: Vec<Step> = commands.iter().map(|c| one(c)).collect();
         let id = match by {
             By::Chain { id, .. } => id,
@@ -555,6 +566,7 @@ impl Coord {
                 seen: None,
                 alone: false,
                 planned: true,
+                way,
                 open: false,
                 idle: false,
                 before: Vec::new(),
@@ -580,7 +592,10 @@ impl Coord {
             }
             c.idle = true;
             if !c.open {
-                self.chains.all.remove(i);
+                let way = self.chains.all.remove(i).way;
+                if let Some(way) = way.filter(|_| !preview) {
+                    self.commands_ended(way, false, now);
+                }
             }
             return;
         };
@@ -673,7 +688,10 @@ impl Coord {
             return self.next_in_chain(id, now);
         }
         if let Some(i) = self.chains.all.iter().position(|c| c.id == id) {
-            let left = self.chains.all.remove(i).left;
+            let Chain { left, way, .. } = self.chains.all.remove(i);
+            if let (Some(way), Stand::Failed(_)) = (way, how) {
+                self.commands_ended(way, true, now);
+            }
             if !left.is_empty() {
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 self.say_dropped(&lines);

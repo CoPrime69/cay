@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use cay_core::exec::TaskProvenance;
 use cay_core::exec::step::{Executor, TaskEvent, TaskRun, WorkerCmd};
-use cay_core::planner::Planner;
+use cay_core::planner::{Earlier, Planner};
 use cay_core::sched::SchedCmd;
 use cay_core::screen::Screens;
 use cay_core::skills::SkillRegistry;
 use cay_platform::{Platform, WindowId};
 use cay_skill_api::ids::{SkillId, TaskId};
 use cay_skill_api::lock::HeldLocks;
+use cay_skill_api::memory::Way;
 use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, SkillError, UndoRecord};
 use cay_skill_api::text::UserText;
@@ -33,13 +34,19 @@ pub(super) struct Known {
     pub before: Vec<String>,
     /// The user's names in the goal, and what each means.
     pub names: Vec<(String, String)>,
+    /// What the user asked just before, when this leans on it.
+    pub earlier: Option<Earlier>,
+    /// The command this one puts right.
+    pub fixes: Option<String>,
+    /// A way that worked before, and whether for the same words.
+    pub way: Option<(Way, bool)>,
 }
 
 #[derive(Clone)]
 pub(super) enum Job {
     Plan(Plan),
     /// What the user asked for, which a planner works out step by step.
-    Goal(Plan, Arc<Minds>, Known),
+    Goal(Plan, Arc<Minds>, Box<Known>),
     /// Steps to undo, from the last.
     Undo(Vec<Undo>),
 }
@@ -111,7 +118,9 @@ fn run(s: Spawn) {
                 let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel)
                     .handing(&known.examples)
                     .after(&known.before)
-                    .knowing(&known.names);
+                    .knowing(&known.names)
+                    .since(known.earlier.clone())
+                    .going(known.way.clone());
                 return exec.run_goal(&run, &s.screens, &mut planner);
             }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());

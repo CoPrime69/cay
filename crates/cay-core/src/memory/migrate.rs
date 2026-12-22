@@ -135,6 +135,11 @@ CREATE TABLE memory_audit (
   source TEXT NOT NULL,                -- you | cay | import
   goal INTEGER);                       -- no content, ever; uses are counted in memories.uses, not audited
 ",
+    // 4: ways that worked before (ADR-0029).
+    "
+CREATE TABLE ways (id INTEGER PRIMARY KEY, record_enc BLOB NOT NULL,   -- JSON: the goal's words and how it was reached
+                   used INTEGER NOT NULL);
+",
 ];
 
 /// The schema version this build writes.

@@ -190,6 +190,9 @@ themselves, name a planner as `--planner` takes it:
 CAY_PLANNER=anthropic:<model> cargo test -p cay-app --test tasks -- --ignored --nocapture
 ```
 
+Each line says how long the task took and how many questions it asked. With `CAY_TWICE` set, each task is done again on a
+PC as it was, by a Cay that remembers the first time, and the run prints what was learned. `CAY_SHOW` prints each answer.
+
 Everything it sends is made up. A model does not answer the same way twice, so give the number of runs with
 any pass rate. The tasks are samples: nothing in Cay may name one, so add new ones often.
 

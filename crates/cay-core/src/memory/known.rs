@@ -507,7 +507,7 @@ impl Memory {
              DELETE FROM memory_audit; DELETE FROM entities; DELETE FROM goals;
              DELETE FROM facts; DELETE FROM aliases; DELETE FROM places; DELETE FROM triggers;
              DELETE FROM episodes; DELETE FROM latency_log; DELETE FROM undo_log;
-             DELETE FROM tasks;",
+             DELETE FROM tasks; DELETE FROM ways;",
         )?;
         tx.execute("DELETE FROM update_state WHERE k = ?1", [FORGETTING])?;
         tx.commit()?;

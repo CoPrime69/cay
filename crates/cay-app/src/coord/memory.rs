@@ -106,6 +106,9 @@ impl Coord {
     /// Keeps what the user wrote in Settings, in the place of `instead` if they changed that one. It runs
     /// as "remember that ..." does, so the island says what was kept or why not.
     pub(super) fn remember(&mut self, text: &str, instead: Option<MemoryId>, now: Instant) {
+        if let Some(id @ MemoryId::Way(_)) = &instead {
+            return self.change_way(id, text);
+        }
         let Some(plan) = told::save(&transcript(text)) else {
             return;
         };

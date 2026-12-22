@@ -16,6 +16,7 @@ pub const NAME: &str = "name";
 pub enum MemoryId {
     Name(i64),
     Note([u8; 16]),
+    Way(i64),
 }
 
 /// Something to keep. Its `Debug` hides every word.
@@ -32,6 +33,77 @@ pub enum Learn {
     },
     /// Anything else worth keeping, as said.
     Note(String),
+    /// How something the user asked for was done.
+    Way(Way),
+}
+
+/// How a goal was reached, to go that way again (ADR-0029). It holds the user's own words and a fixed list
+/// of words for controls, never what a page or a model wrote.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Way {
+    /// What the user asked for, as said.
+    pub goal: String,
+    /// What they said besides, to put it right or to answer a question.
+    pub also: Vec<String>,
+    /// The commands it comes down to, when Cay does it without a window.
+    pub commands: Vec<String>,
+    /// Else the steps, from the first.
+    pub steps: Vec<Went>,
+    /// The steps reach the goal; if not, they are only its start.
+    pub whole: bool,
+}
+
+/// One step of a [`Way`]. Things are found again by role and name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Went {
+    /// An app or an address, and the browser profile it was opened in.
+    Open {
+        what: String,
+        account: Option<String>,
+    },
+    /// A web search.
+    Search(String),
+    /// Text in a search box, and Enter after it.
+    Type {
+        role: String,
+        name: String,
+        text: String,
+        enter: bool,
+    },
+    Click {
+        role: String,
+        name: String,
+    },
+    /// Kept the window's text for later.
+    Keep,
+    FullScreen(bool),
+}
+
+impl fmt::Display for Went {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Went::Open {
+                what,
+                account: Some(who),
+            } => write!(f, "open {what} as {who}"),
+            Went::Open { what, .. } => write!(f, "open {what}"),
+            Went::Search(words) => write!(f, "search the web for \"{words}\""),
+            Went::Type { name, text, .. } => write!(f, "type \"{text}\" in {name}"),
+            Went::Click { name, .. } => write!(f, "click {name}"),
+            Went::Keep => write!(f, "read it"),
+            Went::FullScreen(true) => write!(f, "go full screen"),
+            Went::FullScreen(false) => write!(f, "leave full screen"),
+        }
+    }
+}
+
+// The user's words.
+impl fmt::Debug for Way {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Way")
+            .field("steps", &self.steps.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for Learn {
@@ -39,6 +111,7 @@ impl fmt::Debug for Learn {
         f.write_str(match self {
             Learn::Name { .. } => "Name(..)",
             Learn::Note(_) => "Note(..)",
+            Learn::Way(_) => "Way(..)",
         })
     }
 }
@@ -61,6 +134,21 @@ impl Learn {
                 format!("your {spoken} {kind} is{not} {target}")
             }
             Learn::Note(text) => text.clone(),
+            Learn::Way(way) => {
+                let steps = way.steps.iter().map(ToString::to_string);
+                let mut steps: Vec<String> = way.commands.iter().cloned().chain(steps).collect();
+                if !way.whole && !steps.is_empty() {
+                    steps.push("then work it out".into());
+                }
+                let mut out = format!("\"{}\"", way.goal);
+                if !way.also.is_empty() {
+                    out.push_str(&format!(" (you said: {})", way.also.join("; ")));
+                }
+                if !steps.is_empty() {
+                    out.push_str(&format!(": {}", steps.join(", ")));
+                }
+                out
+            }
         }
     }
 
@@ -85,6 +173,7 @@ impl Learn {
                 Some(format!("my {spoken} {kind} is {target}"))
             }
             Learn::Note(text) => Some(text.clone()),
+            Learn::Way(way) => Some(way.also.join("; ")),
         }
     }
 }

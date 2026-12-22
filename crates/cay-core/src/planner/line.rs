@@ -21,6 +21,8 @@ pub(super) enum Line {
         account: Option<String>,
     },
     Search(String),
+    /// Look this up in the place just opened.
+    Find(String),
     /// A command Cay's own rules or another goal take.
     Do(String),
     /// Fill the screen with the player in the window, or leave that.
@@ -72,14 +74,30 @@ fn unescape(c: char, out: &mut String) {
     }
 }
 
-/// Whether an answer still being written holds the whole command that is read of it. After a "type" the
-/// next line counts too, as it may be the "enter".
-pub(super) fn a_command(reply: &str) -> bool {
-    let written = reply.rfind('\n').map_or("", |end| &reply[..end]);
-    match lines(written).as_slice() {
-        [] | [Line::Type { .. }] => false,
-        [..] => true,
-    }
+/// How each line that may come after another begins.
+const NEXT: [&str; 6] = ["click", "type", "enter", "fullscreen", "open", "done"];
+
+/// Whether an answer still being written holds all the steps that are read of it. More may follow a press
+/// or typed text; after any other command, or once the model goes on to explain, nothing does.
+pub(super) fn all_steps(reply: &str) -> bool {
+    let (written, begun) = reply.rsplit_once('\n').unwrap_or(("", reply));
+    let more = |l: &Line| {
+        matches!(
+            l,
+            Line::Click(_) | Line::Type { .. } | Line::Enter | Line::FullScreen { .. } | Line::Keep
+        )
+    };
+    let read = lines(written);
+    let Some(last) = read.last() else {
+        return false;
+    };
+    let explains = written
+        .rsplit('\n')
+        .next()
+        .is_some_and(|l| line(l).is_none());
+    let begun = begun.trim_start().trim_matches('`').to_lowercase();
+    let word = begun.split_once(char::is_whitespace).map(|(w, _)| w);
+    !more(last) || explains || word.is_some_and(|w| !NEXT.contains(&w))
 }
 
 /// Whether an answer still being written holds a whole yes, or a no with a sentence that says why. Some
@@ -189,6 +207,7 @@ fn line(s: &str) -> Option<Line> {
             // Anything else says the text went on, and a part of it must not pass for all of it.
             (kept || after.is_empty()).then_some(Line::Type { at: n, text, kept })
         }
+        "find" => text().map(Line::Find),
         "enter" => alone(Line::Enter),
         "back" => alone(Line::Back),
         "here" => alone(Line::Here),
@@ -236,13 +255,19 @@ mod tests {
     fn an_answer_still_being_written_is_enough_once_its_command_is_whole() {
         for (reply, want) in [
             ("click 1", false),
-            ("click 12\n", true),
+            ("click 12\n", false),
+            ("click 12\ndone \"It", false),
+            ("click 12\ndone \"It is on.\"\n", true),
+            ("click 12\n\n", true),
+            ("click 12\nThis opens", true),
+            ("back\n", true),
+            ("keep\nopen \"a.test\"\n", true),
             ("I'll look.\n", false),
             ("type 3 \"hi\"\n", false),
-            ("type 3 \"hi\"\nenter\n", true),
+            ("type 3 \"hi\"\nenter\n", false),
             ("done \"It is \nstill", false),
         ] {
-            assert_eq!(a_command(reply), want, "{reply}");
+            assert_eq!(all_steps(reply), want, "{reply}");
         }
         for (reply, want) in [
             ("Yes", false),
@@ -327,6 +352,7 @@ mod tests {
             ("search \"red kettle\"", Line::Search("red kettle".into())),
             ("back", Line::Back),
             ("here", Line::Here),
+            ("find \"red cups\"", Line::Find("red cups".into())),
             ("wait", Line::Wait),
             ("ask \"Which one?\"", Line::Ask("Which one?".into(), vec![])),
             (

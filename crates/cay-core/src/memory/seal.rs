@@ -32,6 +32,7 @@ pub enum Table {
     OutcomeNotes,
     Agenda,
     UndoLog,
+    Ways,
 }
 
 /// A sealed column.
@@ -58,6 +59,7 @@ impl Table {
             Table::OutcomeNotes => "outcome_notes",
             Table::Agenda => "agenda",
             Table::UndoLog => "undo_log",
+            Table::Ways => "ways",
         }
     }
 }

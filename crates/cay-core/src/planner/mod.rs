@@ -11,6 +11,7 @@ use std::time::Instant;
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{ElemId, ShortId, SkillId};
+use cay_skill_api::memory::{Way, Went};
 use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{CancelToken, Element};
 use cay_skill_api::text::{Transcript, UserText, WordSpan};
@@ -20,12 +21,15 @@ use crate::classifier::{classify, press_name};
 use crate::exec::asks_full_screen;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
 use crate::sched::LOOP_STEP_LIMIT;
+use crate::screen::quick::BROWSERS;
 
 mod line;
 #[cfg(test)]
 mod tests;
+pub mod way;
 
-use line::{Line, a_command, a_verdict, lines, words};
+use line::{Line, a_verdict, all_steps, lines, words};
+use way::{find, has_state, is_plain_name, is_quiet, same_goal, thing};
 
 /// A language model that answers one question. It may be a service on the internet, so everything in an
 /// [`Ask`] may leave this PC.
@@ -64,6 +68,10 @@ const MAX_KEPT: usize = 12_000;
 /// The windows it still knows the text of after leaving them, and how much of each.
 const MAX_LEFT: usize = 6;
 const LEFT_CHARS: usize = 3_000;
+/// How many steps one answer may hold after its first.
+const MAX_AHEAD: usize = 4;
+/// How often a known way waits for its next thing to show, in seconds.
+const WAITS: u32 = 2;
 /// Why a second "send" is refused.
 const SENT: &str = "The message box is empty: what you typed there has been sent. If that was the goal, write done.";
 pub(crate) const LAUNCH: &str = "app.launch";
@@ -73,6 +81,7 @@ const OPENING: &str = r#"You help operate a Windows PC. You get the user's goal.
 Reply with lines only, no other words:
 open "name"             an app by its name, or a website by its address, such as open "github.com"
 open "address" as "who"  the same in a browser profile, only when the goal names a profile or an account
+find "words"            right after an open line: looks the words up in the search box there. Only when the goal is something found by its name in a big collection, such as a video, a song or a product
 search "words"          a web search, when you don't know the address
 here                    when the goal is about the window the user has open now, as in "this page", "this project" or "here"
 At most 6 lines. Write names exactly as the goal has them.
@@ -83,18 +92,21 @@ const COMMANDS: &str = r#"
 Some goals are things Cay does itself, without using a window: files and folders, sound, displays, Wi-Fi, Bluetooth, window layout, timers. When any part of the goal is one of those, reply only with lines like these, in order, one for each part:
 do "set volume to 30"
 do "open youtube and play some jazz"
-Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have.
+Write each as a short English command and keep names as the user said them. A part that needs an app or a website goes in a do line of its own, in full. A command may end with "in 10 minutes", "at 18:30", "when it closes" or "when <app> opens" if the goal says so. Never add a part the goal does not have. When every part needs an app or a website, use open, find, search and here lines, not do.
 Cay finds a file by its name, or by its kind, folder, day and order: do "find the latest pdf in downloads", do "open the zip I downloaded on 2 November". A spoken goal can have a misheard word, as "number" for "November"; write what was clearly meant.
 Cay's own commands look like: "#;
 
+/// Said with what the user asked before, when the goal may lean on it.
+const EARLIER: &str = "The new goal may put that right or go on from it: then keep to what still holds and change what the user says is wrong. If it is about something else, leave that out.";
+
 /// Said with the goal when part of it is done.
-const BEGUN: &str = "Part of the goal is done already. Give only what is still needed, never the same thing again; if that is nothing more to open, reply here.";
+const BEGUN: &str = "Part of the goal is done already. Give only what is still needed, never the same thing again; if that is nothing more to open, reply here, or with a find line when something is to be looked up there.";
 
 /// Said with the goal while the user is still speaking.
 const SPEAKING: &str = "The user is still speaking, and these are only the first words. Reply with one open line, and no other kind: the one app or website that any way of ending them needs open first, or here if that isn't certain yet.";
 
 const STEPS: &str = r#"You operate a Windows PC for the user, one step at a time. You get the goal, the steps done so far, and what the window in front shows now: a numbered list of things to use, then its text.
-Reply with one command line only, no other words:
+Reply with the next command line, no other words:
 click 12                click thing 12
 type 12 "text"          type into box 12; a second line "enter" presses Enter after it
 keep                    remember this window's whole text, to use in another window
@@ -107,6 +119,7 @@ fullscreen on           only when the goal asks for full screen: make the video 
 wait                    the window is still loading
 ask "question?" "choice" "choice"   only the user can do it, or a wrong guess would do harm, such as who to send to; give up to four choices you see, if any, the likeliest first
 done "summary"          the goal is met, and the window or the steps show it; if it asked for information, the summary holds the answer, from the window; one short sentence
+Add the lines after it too, up to 4, when they are certain already: more boxes and buttons of this same list, fullscreen on for the video a click opens, and done when this is the last step the goal needs. The window is checked before done counts, so do not wait to see it. Leave out what depends on something you have not read yet, such as an answer. A line is dropped if its thing is not there any more.
 Rules:
 - Decide small things yourself. When the goal leaves a choice open, such as "a video" or "some music", take the first sensible one; never ask which.
 - The goal may have been misheard or misspelt. When the window shows a close match, such as "Aakash Gupta" for "aakash roopta", take it and name it in the summary. Ask only when two are equally likely.
@@ -146,13 +159,23 @@ pub fn first_place(
     let user = format!("Goal: {}\n{SPEAKING}", masked(&p.said()));
     // The whole goal is asked about next, the same way.
     let system = opening_system(examples);
-    let reply = p.ask(mind, &system, &user, true, a_command).ok()?;
+    let reply = p.ask(mind, &system, &user, true, all_steps).ok()?;
     match lines(&reply).into_iter().next()? {
         Line::Open { what, account } if web::is_address(&what) || p.user_named(&what) => {
             Some((what, account))
         }
         _ => None,
     }
+}
+
+fn is_browser(app: &str) -> bool {
+    let browser = |w: &String| w == "edge" || BROWSERS.contains(&w.as_str());
+    words(app).iter().any(browser)
+}
+
+fn text_of(goal: &Transcript) -> String {
+    let words: Vec<&str> = goal.words.iter().map(|w| w.w.as_str()).collect();
+    words.join(" ")
 }
 
 /// Cut for the island, on one line.
@@ -199,12 +222,58 @@ fn masked(s: &str) -> String {
     out
 }
 
+/// What the user asked just before a goal, which may be about it.
+#[derive(Clone, Default)]
+pub struct Earlier {
+    pub said: String,
+    /// The steps taken for it.
+    pub did: Vec<String>,
+    /// What the user was told at its end.
+    pub end: String,
+}
+
+/// A step known before the screen it is for is read.
+#[derive(Clone)]
+enum Next {
+    Step(Went),
+    /// Look this up in the one search box there is.
+    Find(String),
+    Done(String),
+}
+
+/// What a goal did so far that could be done again.
+#[derive(Default)]
+struct Kept {
+    went: Vec<Went>,
+    /// The last step, until the next look shows that it did something.
+    new: Vec<Went>,
+    /// A step came that is not kept, so nothing after it is.
+    cut: bool,
+    /// The user's answers to its questions.
+    also: Vec<String>,
+    /// The check doubted it, so a wrong turn may be among the steps.
+    doubted: bool,
+    finished: bool,
+}
+
+impl Kept {
+    fn step(&mut self, step: Option<Went>) {
+        match step {
+            _ if self.cut => {}
+            Some(s) => self.new.push(s),
+            None => self.cut = true,
+        }
+    }
+}
+
 /// Picks each step of one goal with a model, and has another check "done".
 pub struct Planner<'a> {
     planner: &'a dyn Mind,
     checker: &'a dyn Mind,
     /// The user's words, with their answers to its questions.
     goal: Transcript,
+    /// The goal alone, as said.
+    asked: String,
     cancel: CancelToken,
     /// What was named before any screen was shown.
     places: Vec<Line>,
@@ -232,6 +301,25 @@ pub struct Planner<'a> {
     doubted: bool,
     /// It plans a goal, so what waits for its questions can go when it does.
     begun: bool,
+    /// What the user asked just before.
+    earlier: Option<Earlier>,
+    /// A way that worked before, and whether it was for these very words.
+    way: Option<(Way, bool)>,
+    /// The steps that come next with no question.
+    ahead: VecDeque<Next>,
+    /// They are of a way that worked, not of the model's last answer.
+    by_way: bool,
+    /// How often the next of them was waited for.
+    waits: u32,
+    /// The way reached the goal and all of it was taken again, so its end needs no second check.
+    trusted: bool,
+    /// The first step came from a way, and nothing has shown yet that it worked.
+    first_by_way: bool,
+    /// That one failed, so the model says what to open after all.
+    reopen: bool,
+    /// A "done" written ahead was wrong, so no more of them.
+    no_early_done: bool,
+    kept_way: Kept,
 }
 
 impl<'a> Planner<'a> {
@@ -245,6 +333,7 @@ impl<'a> Planner<'a> {
             planner,
             checker,
             goal: goal.clone(),
+            asked: text_of(goal),
             cancel,
             places: Vec::new(),
             before: Vec::new(),
@@ -259,7 +348,31 @@ impl<'a> Planner<'a> {
             kept: String::new(),
             feedback: None,
             doubted: false,
+            earlier: None,
+            way: None,
+            ahead: VecDeque::new(),
+            by_way: false,
+            waits: 0,
+            trusted: false,
+            first_by_way: false,
+            reopen: false,
+            no_early_done: false,
+            kept_way: Kept::default(),
         }
+    }
+
+    /// Tells it what the user asked just before, for a goal that leans on it.
+    #[must_use]
+    pub fn since(mut self, earlier: Option<Earlier>) -> Planner<'a> {
+        self.earlier = earlier;
+        self
+    }
+
+    /// Gives it a way that worked before, as [`way::fit`] made it for this goal.
+    #[must_use]
+    pub fn going(mut self, way: Option<(Way, bool)>) -> Planner<'a> {
+        self.way = way;
+        self
     }
 
     /// Lets it answer a goal with plain commands like these, as [`Choice::Hand`].
@@ -283,9 +396,32 @@ impl<'a> Planner<'a> {
         self
     }
 
-    /// Both, for a question to the model.
-    fn told(&self) -> String {
+    /// All of that, for a question to the model. `screens`: it has been shown a screen already, so what
+    /// earlier ones said may be among it.
+    fn told(&self, screens: bool) -> String {
         let mut out = String::new();
+        if let Some(e) = &self.earlier {
+            out.push_str(&format!("Just before, the user asked: {}\n", e.said));
+            let opened = |d: &&String| d.starts_with("Opened ") || d.starts_with("Could not open ");
+            let did = e.did.iter().filter(|d| screens || opened(d));
+            let did: Vec<&str> = did.map(String::as_str).collect();
+            if !did.is_empty() {
+                out.push_str(&format!("For that, Cay did: {}\n", did.join("; ")));
+            }
+            if screens && !e.end.is_empty() {
+                out.push_str(&format!("It ended with: {}\n", e.end));
+            }
+            out.push_str(EARLIER);
+            out.push('\n');
+        }
+        if let Some((way, true)) = &self.way
+            && !way.also.is_empty()
+        {
+            let also = way.also.join("\"; \"");
+            out.push_str(&format!(
+                "When the user asked this same thing before, they added: \"{also}\". It still holds.\n"
+            ));
+        }
         for (name, means) in &self.names {
             out.push_str(&format!("In the goal, \"{name}\" means {means}.\n"));
         }
@@ -324,8 +460,16 @@ impl<'a> Planner<'a> {
     }
 
     fn said(&self) -> String {
-        let words: Vec<&str> = self.goal.words.iter().map(|w| w.w.as_str()).collect();
-        words.join(" ")
+        text_of(&self.goal)
+    }
+
+    /// Every word the user said for this goal, now or the last time they asked it.
+    fn user_words(&self) -> Vec<String> {
+        let mut out = words(&self.said());
+        if let Some((way, _)) = &self.way {
+            out.extend(way.also.iter().flat_map(|a| words(a)));
+        }
+        out
     }
 
     fn span(&self, from: usize, to: usize) -> Option<WordSpan> {
@@ -415,7 +559,7 @@ impl<'a> Planner<'a> {
 
     fn context(&self, seen: &Seen) -> String {
         let mut out = format!("Goal: {}\n", seen.goal);
-        out.push_str(&self.told());
+        out.push_str(&self.told(true));
         out.push_str(if seen.did.is_empty() {
             "Steps done: none\n"
         } else {
@@ -481,7 +625,7 @@ impl<'a> Planner<'a> {
             out.push_str(&format!("Note: {note}\n"));
         }
         out.push_str(&format!(
-            "Step {} of {LOOP_STEP_LIMIT}. Reply with one command line.",
+            "Step {} of {LOOP_STEP_LIMIT}. Reply with the next command line.",
             seen.did.len() + 1
         ));
         out
@@ -490,7 +634,7 @@ impl<'a> Planner<'a> {
     /// Why a "done" does not stand. A checker that can't answer does not hold up a finished task, and
     /// only the first "done" is checked.
     fn doubt(&mut self, seen: &Seen, summary: &str) -> Option<String> {
-        if std::mem::replace(&mut self.doubted, true) {
+        if self.trusted || std::mem::replace(&mut self.doubted, true) {
             return None;
         }
         let user = format!("{}Summary: {}\n", self.context(seen), masked(summary));
@@ -498,6 +642,7 @@ impl<'a> Planner<'a> {
             .ask(self.checker, CHECK, &user, false, a_verdict)
             .ok()?;
         let no = words(&reply).first().is_some_and(|w| w == "no");
+        self.kept_way.doubted |= no;
         no.then(|| format!("A check says the goal is not met yet: {}", short(&reply).0))
     }
 
@@ -516,8 +661,7 @@ impl<'a> Planner<'a> {
     }
 
     /// `Err` is what to tell the model about an answer that can't be used.
-    fn take(&mut self, seen: &Seen, reply: &str) -> Result<Choice, String> {
-        let answer = lines(reply);
+    fn take(&mut self, seen: &Seen, answer: &[Line]) -> Result<Choice, String> {
         let Some(first) = answer.first() else {
             return Err(
                 "Your answer was not one of the commands. Write one as plain text, such as done \"summary\".".into(),
@@ -618,10 +762,9 @@ impl<'a> Planner<'a> {
                 if seen.text.trim().is_empty() {
                     return Err("This window has no text to keep.".into());
                 }
-                if !self.kept.contains(&seen.text) {
-                    self.kept.push_str(seen.text.trim());
-                    self.kept.push('\n');
-                    self.kept = self.kept.chars().take(MAX_KEPT).collect();
+                self.keep(seen);
+                if answer.len() > 1 {
+                    return self.take(seen, &answer[1..]);
                 }
                 return Err("Kept. Now take the next step.".into());
             }
@@ -679,15 +822,16 @@ impl<'a> Planner<'a> {
                 {
                     who.clone_from(&self.account);
                 }
-                let open = place.and_then(|p| self.open(&p)).ok_or(
+                let (open, place) = place.and_then(|p| Some((self.open(&p)?, p))).ok_or(
                     "You may only open what the goal or \"You may open\" names. \
                          Use the window, or ask.",
                 )?;
                 self.sent = None;
+                self.keep_open(&place);
                 open
             }
-            // Only before a screen is shown: what a page says never becomes a command.
-            Line::Do(_) => return Err("Use the window, or ask.".into()),
+            // Both only before a screen is shown: what a page says never becomes a command.
+            Line::Do(_) | Line::Find(_) => return Err("Use the window, or ask.".into()),
             // With nothing to answer, it only says why it can't go on.
             Line::Ask(q, options) if options.is_empty() && !q.contains('?') => {
                 Choice::Ask(short(q))
@@ -701,6 +845,442 @@ impl<'a> Planner<'a> {
                 None => Choice::Finished(short(summary)),
             },
         })
+    }
+
+    fn keep(&mut self, seen: &Seen) {
+        if !self.kept.contains(&seen.text) {
+            self.kept.push_str(seen.text.trim());
+            self.kept.push('\n');
+            self.kept = self.kept.chars().take(MAX_KEPT).collect();
+        }
+        self.kept_way.step(Some(Went::Keep));
+    }
+
+    /// Notes what was opened, by the user's own name for the account.
+    fn keep_open(&mut self, place: &Line) {
+        let said = words(&self.asked);
+        let step = match place {
+            Line::Search(words) => Some(Went::Search(words.clone())),
+            Line::Open {
+                what,
+                account: None,
+            } => Some(Went::Open {
+                what: what.clone(),
+                account: None,
+            }),
+            Line::Open {
+                what,
+                account: Some(who),
+            } => {
+                let named = self.names.iter().find(|(name, means)| {
+                    who.eq_ignore_ascii_case(means) || who.eq_ignore_ascii_case(name)
+                });
+                let who = named.map(|(name, _)| name).or_else(|| {
+                    let in_goal = words(who).iter().all(|w| said.contains(w));
+                    in_goal.then_some(who)
+                });
+                who.map(|who| Went::Open {
+                    what: what.clone(),
+                    account: Some(who.clone()),
+                })
+            }
+            _ => None,
+        };
+        self.kept_way.step(step);
+    }
+
+    /// Notes a step taken in a window, if it is one to take again: a search the user worded, or a press
+    /// that needs no "yes" on something they named.
+    fn keep_step(&mut self, seen: &Seen, answer: &[Line]) {
+        if self.kept_way.cut {
+            return;
+        }
+        let at = |n: u8| seen.list.lines().filter_map(thing).find(|t| t.0 == n);
+        let said = self.user_words();
+        let step = match answer.iter().find(|l| **l != Line::Keep) {
+            Some(Line::Click(n)) => at(*n)
+                .filter(|(_, role, name, rest)| {
+                    is_plain_name(name, &said) && is_quiet(role, name) && !has_state(rest)
+                })
+                .map(|(_, role, name, _)| Went::Click {
+                    role: role.into(),
+                    name: name.into(),
+                }),
+            Some(Line::Type {
+                at: n,
+                text,
+                kept: false,
+            }) => at(*n)
+                .filter(|(.., rest)| {
+                    rest.contains(" @search") && words(text).iter().all(|w| said.contains(w))
+                })
+                .map(|(_, role, name, _)| Went::Type {
+                    role: role.into(),
+                    name: name.into(),
+                    text: text.clone(),
+                    enter: matches!(self.next, Some(Action::Enter)),
+                }),
+            Some(Line::Enter) => {
+                let last = self.kept_way.went.last_mut();
+                if let Some(Went::Type { enter, .. }) = last
+                    && !*enter
+                {
+                    *enter = true;
+                    return;
+                }
+                None
+            }
+            Some(Line::FullScreen { on }) => Some(Went::FullScreen(*on)),
+            // A wrong turn, taken back.
+            Some(Line::Back) if matches!(self.kept_way.went.last(), Some(Went::Click { .. })) => {
+                self.kept_way.went.pop();
+                return;
+            }
+            Some(
+                Line::Wait
+                | Line::Here
+                | Line::Open { .. }
+                | Line::Search(_)
+                | Line::Ask(..)
+                | Line::Done(_)
+                | Line::Do(_),
+            ) => return,
+            _ => None,
+        };
+        self.kept_way.step(step);
+    }
+
+    /// The steps an answer holds after its first, for things on this list. They end before anything that
+    /// would ask or send.
+    fn look_ahead(&mut self, seen: &Seen, answer: &[Line]) {
+        let mut rest = answer.iter().skip_while(|l| **l == Line::Keep);
+        let first = rest.next();
+        if !matches!(
+            first,
+            Some(Line::Click(_) | Line::Type { .. } | Line::Enter | Line::FullScreen { .. })
+        ) {
+            return;
+        }
+        let mut rest = rest.peekable();
+        if matches!(first, Some(Line::Type { .. })) {
+            rest.next_if_eq(&&Line::Enter);
+        }
+        let at = |n: u8| seen.list.lines().filter_map(thing).find(|t| t.0 == n);
+        while let Some(l) = rest.next()
+            && self.ahead.len() < MAX_AHEAD
+        {
+            let next = match l {
+                Line::Click(n) => at(*n)
+                    .filter(|(_, role, name, _)| is_quiet(role, name))
+                    .map(|(_, role, name, _)| {
+                        Next::Step(Went::Click {
+                            role: role.into(),
+                            name: name.into(),
+                        })
+                    }),
+                Line::Type {
+                    at: n,
+                    text,
+                    kept: false,
+                } => at(*n).map(|(_, role, name, on)| {
+                    let enter = rest.next_if_eq(&&Line::Enter).is_some();
+                    Next::Step(Went::Type {
+                        role: role.into(),
+                        name: name.into(),
+                        text: text.clone(),
+                        enter: enter && on.contains(" @search"),
+                    })
+                }),
+                Line::FullScreen { on } => Some(Next::Step(Went::FullScreen(*on))),
+                Line::Done(summary) if !self.no_early_done => Some(Next::Done(summary.clone())),
+                _ => None,
+            };
+            let Some(next) = next else { break };
+            let last = matches!(next, Next::Done(_));
+            self.ahead.push_back(next);
+            if last {
+                break;
+            }
+        }
+    }
+
+    fn drop_ahead(&mut self) {
+        self.ahead.clear();
+        self.by_way = false;
+        self.trusted = false;
+        self.waits = 0;
+    }
+
+    /// The next step that is known already, if the screen still has what it is for. `None`: ask the model.
+    fn go_ahead(&mut self, seen: &Seen) -> Option<Choice> {
+        while let Some(next) = self.ahead.front().cloned() {
+            let step = match next {
+                Next::Step(step) => step,
+                Next::Find(text) => {
+                    let mut boxes = seen.list.lines().filter_map(thing);
+                    let mut boxes = boxes.by_ref().filter(|t| t.3.contains(" @search"));
+                    let (Some((at, ..)), None) = (boxes.next(), boxes.next()) else {
+                        // The page may still be loading.
+                        if seen.list.is_empty() && self.waits == 0 {
+                            self.waits = 1;
+                            return Some(Choice::Act(Action::Wait));
+                        }
+                        break;
+                    };
+                    let kept = false;
+                    let answer = [Line::Type { at, text, kept }, Line::Enter];
+                    let Ok(choice) = self.take(seen, &answer) else {
+                        break;
+                    };
+                    self.ahead.pop_front();
+                    self.waits = 0;
+                    self.keep_step(seen, &answer);
+                    return Some(choice);
+                }
+                Next::Done(summary) => {
+                    self.ahead.clear();
+                    let doubted = self.kept_way.doubted;
+                    let Some(why) = self.doubt(seen, &summary) else {
+                        return Some(Choice::Finished(short(&summary)));
+                    };
+                    // It was a guess about a screen nobody had seen, so the real one is still checked.
+                    self.doubted = false;
+                    self.kept_way.doubted = doubted;
+                    self.no_early_done = true;
+                    self.feedback = Some(why);
+                    return None;
+                }
+            };
+            let answer = match &step {
+                Went::Keep => {
+                    self.keep(seen);
+                    self.ahead.pop_front();
+                    continue;
+                }
+                Went::Open { what, account } => vec![Line::Open {
+                    what: what.clone(),
+                    account: account.clone(),
+                }],
+                Went::Search(words) => vec![Line::Search(words.clone())],
+                Went::FullScreen(on) => vec![Line::FullScreen { on: *on }],
+                Went::Click { role, name } | Went::Type { role, name, .. } => {
+                    let Some((n, rest)) = find(&seen.list, role, name) else {
+                        // The page may still be loading.
+                        if self.by_way && self.waits < WAITS {
+                            self.waits += 1;
+                            return Some(Choice::Act(Action::Wait));
+                        }
+                        break;
+                    };
+                    match &step {
+                        Went::Type { text, enter, .. } => {
+                            let typed = Line::Type {
+                                at: n,
+                                text: text.clone(),
+                                kept: false,
+                            };
+                            if self.by_way && !rest.contains(" @search") {
+                                break;
+                            }
+                            let enter = enter.then_some(Line::Enter);
+                            [typed].into_iter().chain(enter).collect()
+                        }
+                        _ if !is_quiet(role, name) => break,
+                        _ if self.by_way
+                            && (has_state(rest) || !is_plain_name(name, &self.user_words())) =>
+                        {
+                            break;
+                        }
+                        _ => vec![Line::Click(n)],
+                    }
+                }
+            };
+            let Ok(choice) = self.take(seen, &answer) else {
+                break;
+            };
+            trail::note("planner.ahead", || "a step it knew".into());
+            self.ahead.pop_front();
+            self.waits = 0;
+            if self.by_way && self.ahead.is_empty() {
+                self.trusted = matches!(&self.way, Some((way, true)) if way.whole);
+            }
+            self.keep_step(seen, &answer);
+            return Some(choice);
+        }
+        self.drop_unless_done();
+        None
+    }
+
+    /// With steps left that can't be taken, the model goes on from here.
+    fn drop_unless_done(&mut self) {
+        if !self.ahead.is_empty() {
+            self.drop_ahead();
+        }
+        self.by_way = false;
+    }
+
+    /// Sets out on a way that worked before. `None`: there is none, or part of the goal is done already in
+    /// a way it does not begin with.
+    fn set_out(&mut self) -> Option<Option<Choice>> {
+        let (way, _) = self.way.as_ref()?;
+        let mut steps = way.steps.clone();
+        for step in &mut steps {
+            if let Went::Open {
+                account: Some(who), ..
+            } = step
+                && let Some((_, means)) = self.names.iter().find(|(n, _)| n == who)
+            {
+                who.clone_from(means);
+            }
+        }
+        let place = |s: &Went| match s {
+            Went::Open { what, account } => Some(Line::Open {
+                what: what.clone(),
+                account: account.clone(),
+            }),
+            Went::Search(words) => Some(Line::Search(words.clone())),
+            _ => None,
+        };
+        let first = place(steps.first()?)?;
+        let begun = self.before.iter().any(|b| match &first {
+            Line::Open {
+                what,
+                account: None,
+            } => {
+                let site = words(what.trim_start_matches("www."));
+                site.first().is_some_and(|s| words(b).contains(s))
+            }
+            _ => false,
+        });
+        if !begun && !self.before.is_empty() {
+            return None;
+        }
+        self.places = steps.iter().filter_map(place).collect();
+        self.note_account();
+        let choice = if begun {
+            None
+        } else {
+            Some(self.open(&first)?)
+        };
+        self.ahead = steps.into_iter().skip(1).map(Next::Step).collect();
+        self.by_way = true;
+        self.first_by_way = !begun;
+        self.trusted = self.ahead.is_empty() && matches!(&self.way, Some((way, true)) if way.whole);
+        if !begun {
+            self.keep_open(&first);
+        }
+        Some(choice)
+    }
+
+    /// The one browser profile its places name.
+    fn note_account(&mut self) {
+        let mut accounts = self.places.iter().filter_map(|p| match p {
+            Line::Open { account, .. } => account.clone(),
+            _ => None,
+        });
+        self.account = accounts.next();
+        if accounts.any(|a| Some(&a) != self.account.as_ref()) {
+            self.account = None;
+        }
+    }
+
+    /// Asks the model what has to be open. `handing`: it may answer with commands instead.
+    fn ask_opening(&mut self, handing: bool) -> Option<Choice> {
+        let mut goal = format!("Goal: {}\n{}", masked(&self.said()), self.told(false));
+        if !self.before.is_empty() {
+            goal.push_str(BEGUN);
+        }
+        let examples = if handing { &self.commands[..] } else { &[] };
+        let system = opening_system(examples);
+        self.planner.ready(STEPS);
+        let reply = match self.ask(self.planner, &system, goal.trim_end(), false, |_| false) {
+            Ok(r) => r,
+            Err(why) => return Some(Choice::Ask(why)),
+        };
+        let answer = lines(&reply);
+        // Only the first place may have something looked up in it: the rest are gone to later.
+        let mut rest = &answer[..];
+        // A browser and then a site is one place.
+        if let [
+            Line::Open {
+                what: browser,
+                account: None,
+            },
+            Line::Open { what, account },
+            ..,
+        ] = rest
+            && is_browser(browser)
+            && web::is_address(what)
+        {
+            self.ahead.push_back(Next::Step(Went::Open {
+                what: what.clone(),
+                account: account.clone(),
+            }));
+            rest = &rest[1..];
+        }
+        let find = match rest {
+            [Line::Find(text), ..] => Some(text),
+            [Line::Here | Line::Open { .. }, Line::Find(text), ..] => Some(text),
+            _ => None,
+        };
+        if let Some(text) = find.filter(|t| !t.contains('@') || self.user_named(t)) {
+            self.ahead.push_back(Next::Find(text.clone()));
+        }
+        if matches!(answer.first(), Some(Line::Here | Line::Find(_))) {
+            return None;
+        }
+        if !examples.is_empty() {
+            // Some programs tell the model whose account it is.
+            let own = |c: &String| !c.contains('@') || self.user_named(c);
+            let commands = answer.iter().filter_map(|l| match l {
+                Line::Do(c) => Some(c.clone()),
+                _ => None,
+            });
+            let commands: Vec<String> = commands.filter(own).take(MAX_PLACES).collect();
+            // The goal itself is no command: Cay's own rules did not know it.
+            if let [only] = &commands[..]
+                && same_goal(only, &self.asked)
+            {
+                return self.ask_opening(false);
+            }
+            if !commands.is_empty() {
+                self.ahead.clear();
+                return Some(Choice::Hand(commands.into_iter().map(UserText).collect()));
+            }
+        }
+        self.places = answer
+            .into_iter()
+            .filter(|l| match l {
+                // Some programs tell the model whose account it is.
+                Line::Search(words) => !words.contains('@') || self.user_named(words),
+                Line::Open { .. } => true,
+                _ => false,
+            })
+            .take(MAX_PLACES)
+            .collect();
+        self.note_account();
+        let first = self.places.first()?.clone();
+        let open = self.open(&first)?;
+        self.keep_open(&first);
+        Some(open)
+    }
+
+    fn chose(&mut self, choice: &Choice) {
+        if !matches!(choice, Choice::Act(Action::Type(..) | Action::Wait)) {
+            self.typed = None;
+        }
+        self.feedback = None;
+        self.kept_way.finished = matches!(choice, Choice::Finished(_));
+    }
+
+    /// The step before did something, or it is not worth taking again.
+    fn settle(&mut self, seen: &Seen) {
+        let new = std::mem::take(&mut self.kept_way.new);
+        let opened = matches!(new.first(), Some(Went::Open { .. } | Went::Search(_)));
+        if opened || seen.unchanged == 0 {
+            self.kept_way.went.extend(new);
+        }
+        self.first_by_way = false;
     }
 }
 
@@ -720,61 +1300,62 @@ impl StepChooser for Planner<'_> {
 
     fn answered(&mut self, answer: &UserText) {
         self.goal.add(answer);
+        self.kept_way.also.push(answer.0.clone());
         self.next = None;
+        self.drop_ahead();
     }
 
     fn missed(&mut self) {
         self.next = None;
         self.typed = None;
+        self.kept_way.new.clear();
+        self.reopen |= self.first_by_way;
+        self.drop_ahead();
+    }
+
+    fn learned(&mut self) -> Option<Way> {
+        let kept = std::mem::take(&mut self.kept_way);
+        if !kept.finished || masked(&self.asked) != self.asked {
+            return None;
+        }
+        let mut also = match self.way.take() {
+            Some((way, true)) => way.also,
+            _ => Vec::new(),
+        };
+        also.extend(kept.also);
+        also.dedup();
+        let from_start = matches!(kept.went.first(), Some(Went::Open { .. } | Went::Search(_)));
+        let steps = if from_start && !kept.doubted {
+            kept.went
+        } else {
+            Vec::new()
+        };
+        (!steps.is_empty() || !also.is_empty()).then(|| Way {
+            goal: self.asked.clone(),
+            also,
+            commands: Vec::new(),
+            whole: !steps.is_empty() && !kept.cut,
+            steps,
+        })
     }
 
     fn opening(&mut self) -> Option<Choice> {
         self.begun = true;
-        let mut goal = format!("Goal: {}\n{}", masked(&self.said()), self.told());
-        if !self.before.is_empty() {
-            goal.push_str(BEGUN);
-        }
-        let system = opening_system(&self.commands);
-        self.planner.ready(STEPS);
-        let reply = match self.ask(self.planner, &system, goal.trim_end(), false, |_| false) {
-            Ok(r) => r,
-            Err(why) => return Some(Choice::Ask(why)),
-        };
-        let answer = lines(&reply);
-        if answer.first() == Some(&Line::Here) {
-            return None;
-        }
-        if !self.commands.is_empty() {
-            // Some programs tell the model whose account it is.
-            let own = |c: &String| !c.contains('@') || self.user_named(c);
-            let commands = answer.iter().filter_map(|l| match l {
-                Line::Do(c) => Some(c.clone()),
-                _ => None,
-            });
-            let commands: Vec<String> = commands.filter(own).take(MAX_PLACES).collect();
-            if !commands.is_empty() {
-                return Some(Choice::Hand(commands.into_iter().map(UserText).collect()));
+        match &self.before[..] {
+            [] => {}
+            [one] if one.to_lowercase().starts_with("open ") => {
+                self.kept_way.went.push(Went::Open {
+                    what: one["open ".len()..].trim().to_owned(),
+                    account: None,
+                });
             }
+            _ => self.kept_way.cut = true,
         }
-        self.places = answer
-            .into_iter()
-            .filter(|l| match l {
-                // Some programs tell the model whose account it is.
-                Line::Search(words) => !words.contains('@') || self.user_named(words),
-                Line::Open { .. } => true,
-                _ => false,
-            })
-            .take(MAX_PLACES)
-            .collect();
-        let mut accounts = self.places.iter().filter_map(|p| match p {
-            Line::Open { account, .. } => account.clone(),
-            _ => None,
-        });
-        self.account = accounts.next();
-        if accounts.any(|a| Some(&a) != self.account.as_ref()) {
-            self.account = None;
+        if let Some(first) = self.set_out() {
+            self.planner.ready(STEPS);
+            return first;
         }
-        self.open(self.places.first()?)
+        self.ask_opening(true)
     }
 
     fn choose(&mut self, seen: &Seen) -> Choice {
@@ -782,25 +1363,41 @@ impl StepChooser for Planner<'_> {
             self.sends();
             return Choice::Act(next);
         }
+        self.settle(seen);
         self.look(seen);
         self.begun = true;
-        if !self.doubted {
+        if !self.doubted && !self.trusted {
             self.checker.ready(CHECK);
+        }
+        if std::mem::take(&mut self.reopen)
+            && let Some(first) = self.ask_opening(false)
+        {
+            return first;
+        }
+        if seen.unchanged > 0 {
+            self.drop_ahead();
+        }
+        if let Some(choice) = self.go_ahead(seen) {
+            self.chose(&choice);
+            return choice;
         }
         // A second and a third try, told what was wrong with the one before.
         let mut tries = 0;
         while tries < 3 {
             let kept = self.kept.len();
-            let reply = match self.ask(self.planner, STEPS, &self.prompt(seen), true, a_command) {
+            let reply = match self.ask(self.planner, STEPS, &self.prompt(seen), true, all_steps) {
                 Ok(r) => r,
                 Err(why) => return Choice::Ask(why),
             };
-            match self.take(seen, &reply) {
+            let answer = lines(&reply);
+            match self.take(seen, &answer) {
                 Ok(choice) => {
-                    if !matches!(choice, Choice::Act(Action::Type(..) | Action::Wait)) {
-                        self.typed = None;
+                    self.chose(&choice);
+                    if !matches!(choice, Choice::Act(Action::Wait) | Choice::Finished(_)) {
+                        self.trusted = false;
                     }
-                    self.feedback = None;
+                    self.keep_step(seen, &answer);
+                    self.look_ahead(seen, &answer);
                     if matches!(choice, Choice::Question { .. }) {
                         // The user may take an hour to answer.
                         self.planner.rest();
