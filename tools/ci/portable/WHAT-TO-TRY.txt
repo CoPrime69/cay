@@ -34,6 +34,9 @@ NEW IN THIS BUILD, please check
                                    mouse: it says what to do. A click opens the page in Settings
   Ask for something long           the answer should close by itself, also after you point at it
 With a planner on (Settings, Planner)
+  open YouTube and play a jazz video
+                                   and other goals with clicks: does Cay's arrow go to the right thing,
+                                   and does the click land there? Lists that move are the hard ones
   Leave something open, such as "message someone that I ate"
                                    Cay asks on a numbered card: press a number, or type or say it
   find Asha in WhatsApp            use a contact of yours; no send card for a search

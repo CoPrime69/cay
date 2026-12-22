@@ -67,6 +67,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.
 - Click, double click or right click where the pointer is. "Where is the Export button" outlines it and clicks nothing.
 - Cay's own pointer glides to what it is about to click or is pointing out. It never takes a click.
+- Cay asks its planner about a page only once it has loaded, and moves on as soon as the answer says enough, so a goal takes
+  fewer and shorter steps.
 - A click goes to the thing that was picked, even when the page moved meanwhile: a list that gained a row, a menu still
   sliding in, or a bar over part of a button.
 - "Undo" right after Cay did something takes that back. Otherwise it is the app's own undo.

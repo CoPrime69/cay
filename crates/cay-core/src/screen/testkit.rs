@@ -6,7 +6,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cay_platform::fakes::{FakeClipboard, Fakes};
+use cay_platform::fakes::{FakeClipboard, FakeWindows, Fakes};
 use cay_platform::{
     A11y, AppInstance, Button, Element, HeldLocks, Input, Integrity, Key, Lock, Mods, Platform,
     PlatformError, Point, Rect, Result, WindowId, WindowInfo,
@@ -119,6 +119,9 @@ pub struct App {
     /// Set when an `Input` call found the scheduler not holding `input` for the task.
     pub unheld_press: bool,
     pub clipboard: Option<FakeClipboard>,
+    pub windows: Option<FakeWindows>,
+    /// What a page still loading shows next, one more with each read.
+    pub coming: Vec<Element>,
     /// All the text of the page, for an app that gives it.
     pub page_text: Option<String>,
     /// Ctrl+F turns the box into a find bar with the cursor in it.
@@ -176,6 +179,8 @@ impl Default for App {
             released: 0,
             unheld_press: false,
             clipboard: None,
+            windows: None,
+            coming: Vec::new(),
             page_text: None,
             find_opens: false,
             selected: false,
@@ -312,6 +317,9 @@ impl A11y for Stage {
             return Ok(vec![element(90, "button", "Close", (0, 0, 10, 10))]);
         }
         let mut all = a.elements();
+        if let Some(next) = a.coming.pop() {
+            a.extra.push(next);
+        }
         if a.rekeys {
             a.read_gen += 1;
             for e in &mut all {
@@ -583,7 +591,10 @@ fn platform(stage: &Stage, foreground: WindowId, title: &str) -> (Platform, Fake
     p.input = Box::new(stage.clone());
     f.windows.state().foreground = Some(foreground);
     f.windows.state().titles.insert(WINDOW, title.into());
-    stage.with(|a| a.clipboard = Some(f.clipboard.clone()));
+    stage.with(|a| {
+        a.clipboard = Some(f.clipboard.clone());
+        a.windows = Some(f.windows.clone());
+    });
     (p, f)
 }
 

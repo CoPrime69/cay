@@ -38,9 +38,67 @@ pub(super) enum Line {
     Done(String),
 }
 
-/// The answer's command lines. Words around them are skipped, as small models add some.
+/// The answer's command lines. Words around them are skipped, as small models add some, but a "type" or a
+/// "click" that can't be read ends them: an "enter" after it would send what the box held before.
 pub(super) fn lines(reply: &str) -> Vec<Line> {
-    reply.lines().filter_map(line).collect()
+    let mut out = Vec::new();
+    for text in reply.lines() {
+        match line(text) {
+            Some(l) => out.push(l),
+            None if acts_on_a_thing(text) => break,
+            None => {}
+        }
+    }
+    out
+}
+
+fn acts_on_a_thing(s: &str) -> bool {
+    let s = s.trim().trim_matches('`').trim().to_lowercase();
+    let after = s.strip_prefix("type ").or_else(|| s.strip_prefix("click "));
+    after.is_some_and(|a| {
+        a.trim_start()
+            .trim_start_matches('#')
+            .starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// What the character after a backslash stands for, put at the end of `out`. Only a quote and another
+/// backslash need one, so any other is a real one, and in a path "\n" is the start of a name.
+fn unescape(c: char, out: &mut String) {
+    let word = out.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let in_path = word.contains(":\\") || word.ends_with(':') || word.starts_with('\\');
+    match c {
+        '"' | '\\' => out.push(c),
+        'n' if !in_path => out.push('\n'),
+        c => out.extend(['\\', c]),
+    }
+}
+
+/// Whether an answer still being written holds the whole command that is read of it. After a "type" the
+/// next line counts too, as it may be the "enter".
+pub(super) fn a_command(reply: &str) -> bool {
+    let written = reply.rfind('\n').map_or("", |end| &reply[..end]);
+    match lines(written).as_slice() {
+        [] | [Line::Type { .. }] => false,
+        [..] => true,
+    }
+}
+
+/// Whether an answer still being written holds a whole yes, or a no with a sentence that says why. Some
+/// models go on for a paragraph after either.
+pub(super) fn a_verdict(reply: &str) -> bool {
+    let reply = reply.trim_start().to_lowercase();
+    let after = |word| {
+        let after = reply.strip_prefix(word)?;
+        after
+            .starts_with(|c: char| !c.is_alphanumeric())
+            .then_some(after)
+    };
+    let sentence = |s: &str| {
+        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        s.contains(". ") || s.contains('\n')
+    };
+    after("yes").is_some() || after("no").is_some_and(sentence)
 }
 
 pub(super) fn words(s: &str) -> Vec<String> {
@@ -59,10 +117,7 @@ fn quoted(s: &str) -> Option<(String, &str)> {
     while let Some((i, c)) = chars.next() {
         match c {
             '"' => return Some((out, &s[i + 1..])),
-            '\\' => match chars.next()?.1 {
-                'n' => out.push('\n'),
-                c => out.push(c),
-            },
+            '\\' => unescape(chars.next()?.1, &mut out),
             c => out.push(c),
         }
     }
@@ -79,11 +134,11 @@ fn quoted_whole(s: &str) -> Option<(String, &str)> {
     let mut chars = inside.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some(c) => out.push(c),
-                None => {}
-            },
+            '\\' => {
+                if let Some(c) = chars.next() {
+                    unescape(c, &mut out);
+                }
+            }
             c => out.push(c),
         }
     }
@@ -131,11 +186,10 @@ fn line(s: &str) -> Option<Line> {
         "type" => {
             let (n, after) = number(rest)?;
             let (text, after) = quoted_whole(after)?;
-            Some(Line::Type {
-                at: n,
-                text,
-                kept: after.trim().eq_ignore_ascii_case("kept"),
-            })
+            let after = after.trim().trim_end_matches('.');
+            let kept = after.eq_ignore_ascii_case("kept");
+            // Anything else says the text went on, and a part of it must not pass for all of it.
+            (kept || after.is_empty()).then_some(Line::Type { at: n, text, kept })
         }
         "enter" => alone(Line::Enter),
         "back" => alone(Line::Back),
@@ -157,6 +211,10 @@ fn line(s: &str) -> Option<Line> {
             let (what, after) = quoted(rest).filter(|(t, _)| !t.trim().is_empty())?;
             let after = after.trim_start();
             let account = after.strip_prefix("as ").and_then(quoted);
+            // Never without the profile it began to name.
+            if after.starts_with("as") && account.is_none() {
+                return None;
+            }
             Some(Line::Open {
                 what,
                 account: account.map(|(a, _)| a).filter(|a| !a.trim().is_empty()),
@@ -176,6 +234,63 @@ fn line(s: &str) -> Option<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_still_being_written_is_enough_once_its_command_is_whole() {
+        for (reply, want) in [
+            ("click 1", false),
+            ("click 12\n", true),
+            ("I'll look.\n", false),
+            ("type 3 \"hi\"\n", false),
+            ("type 3 \"hi\"\nenter\n", true),
+            ("done \"It is \nstill", false),
+        ] {
+            assert_eq!(a_command(reply), want, "{reply}");
+        }
+        for (reply, want) in [
+            ("Yes", false),
+            ("yes, it", true),
+            ("yesterday ", false),
+            ("no. The page", false),
+            ("No. The page is empty. The", true),
+        ] {
+            assert_eq!(a_verdict(reply), want, "{reply}");
+        }
+    }
+
+    #[test]
+    fn nothing_after_a_command_that_cannot_be_read_runs() {
+        for reply in [
+            "type 3 hello\nenter",
+            "click 3 or 4\nenter",
+            // An answer cut off at its limit.
+            "click 1…",
+            "type 3 \"say \"hi\" to…",
+            "open \"github.com\" as \"coll…",
+        ] {
+            assert_eq!(lines(reply), [], "{reply}");
+        }
+        assert_eq!(
+            lines("Type the name first.\nclick 4"),
+            [Line::Click(4)],
+            "words are no command"
+        );
+    }
+
+    #[test]
+    fn a_path_keeps_its_backslashes() {
+        for (said, want) in [
+            (r#""C:\Temp\new.txt""#, r"C:\Temp\new.txt"),
+            (r#""C:\\Temp\\new.txt""#, r"C:\Temp\new.txt"),
+            (r#""C:\new folder""#, r"C:\new folder"),
+            (r#""see D:\notes\nov.md""#, r"see D:\notes\nov.md"),
+            (r#""one\ntwo""#, "one\ntwo"),
+            (r#""a \"b\" c""#, "a \"b\" c"),
+        ] {
+            assert_eq!(quoted_whole(said).map(|t| t.0).as_deref(), Some(want));
+            assert_eq!(quoted(said).map(|t| t.0).as_deref(), Some(want), "{said}");
+        }
+    }
 
     #[test]
     fn every_command_reads_and_prose_does_not() {
