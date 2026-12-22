@@ -594,7 +594,7 @@ impl Coord {
             if !c.open {
                 let way = self.chains.all.remove(i).way;
                 if let Some(way) = way.filter(|_| !preview) {
-                    self.commands_ended(way, "", false, now);
+                    self.commands_ended(way, false, now);
                 }
             }
             return;
@@ -689,8 +689,8 @@ impl Coord {
         }
         if let Some(i) = self.chains.all.iter().position(|c| c.id == id) {
             let Chain { left, way, .. } = self.chains.all.remove(i);
-            if let (Some(way), Stand::Failed(why)) = (way, how) {
-                self.commands_ended(way, why, true, now);
+            if let (Some(way), Stand::Failed(_)) = (way, how) {
+                self.commands_ended(way, true, now);
             }
             if !left.is_empty() {
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();

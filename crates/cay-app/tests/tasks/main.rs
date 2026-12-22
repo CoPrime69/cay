@@ -233,7 +233,7 @@ impl App {
         for name in &task.open {
             w.open_app(name);
         }
-        let memory = memory.unwrap_or_else(|| store());
+        let memory = memory.unwrap_or_else(store);
         let platform = Arc::new(platform);
         let screens = Screens::new(Vec::new(), None);
         let (registry, rules, aliases) = builtin_with(&screens);

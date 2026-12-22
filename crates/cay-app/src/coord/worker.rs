@@ -46,7 +46,7 @@ pub(super) struct Known {
 pub(super) enum Job {
     Plan(Plan),
     /// What the user asked for, which a planner works out step by step.
-    Goal(Plan, Arc<Minds>, Known),
+    Goal(Plan, Arc<Minds>, Box<Known>),
     /// Steps to undo, from the last.
     Undo(Vec<Undo>),
 }

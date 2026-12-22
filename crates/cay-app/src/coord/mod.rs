@@ -1446,7 +1446,7 @@ impl Coord {
                 let way = way.clone();
                 return self.run_planned(way.commands.clone(), by, Some(way), now);
             }
-            let job = Job::Goal(goal(text), minds, known);
+            let job = Job::Goal(goal(text), minds, Box::new(known));
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));

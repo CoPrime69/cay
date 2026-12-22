@@ -169,7 +169,9 @@ impl Coord {
         })
     }
 
-    /// Keeps what the user's next command may lean on.
+    /// Keeps what the user's next command may lean on. A planner may be told of it, so a goal's steps and
+    /// end count, which a planner had anyway, and of a command Cay did itself only the user's words: never
+    /// what it found or said. Commands about what Cay remembers leave nothing.
     pub(super) fn note_last(&mut self, t: &Running, end: &str, failed: bool, now: Instant) {
         if failed && let Some(goal) = words_of(t.job.as_ref()) {
             self.way_failed(&goal);
@@ -177,34 +179,38 @@ impl Coord {
         let By::User(line) = &t.by else {
             return;
         };
-        let Some(said) = words_of(t.job.as_ref()).or_else(|| line.clone()) else {
-            return;
+        self.last = match &t.job {
+            Some(Job::Goal(_, _, known)) => words_of(t.job.as_ref()).map(|said| Last {
+                about: known.fixes.clone().unwrap_or_else(|| said.clone()),
+                said,
+                did: t.did.clone(),
+                end: end.to_owned(),
+                failed,
+                at: now,
+            }),
+            Some(Job::Plan(plan))
+                if plan.lines.iter().any(|l| l.skill.0.starts_with("memory.")) =>
+            {
+                None
+            }
+            _ => line.clone().map(|said| Last {
+                about: said.clone(),
+                said,
+                did: Vec::new(),
+                end: String::new(),
+                failed,
+                at: now,
+            }),
         };
-        let fixes = match &t.job {
-            Some(Job::Goal(_, _, known)) => known.fixes.clone(),
-            _ => None,
-        };
-        self.last = Some(Last {
-            about: fixes.unwrap_or_else(|| said.clone()),
-            said,
-            did: if t.did.is_empty() {
-                t.said.clone()
-            } else {
-                t.did.clone()
-            },
-            end: end.to_owned(),
-            failed,
-            at: now,
-        });
     }
 
     /// The commands of a goal have all run, or one of them failed.
-    pub(super) fn commands_ended(&mut self, way: Way, end: &str, failed: bool, now: Instant) {
+    pub(super) fn commands_ended(&mut self, way: Way, failed: bool, now: Instant) {
         self.last = Some(Last {
             said: way.also.first().unwrap_or(&way.goal).clone(),
             about: way.goal.clone(),
             did: way.commands.clone(),
-            end: end.to_owned(),
+            end: String::new(),
             failed,
             at: now,
         });

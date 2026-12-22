@@ -156,7 +156,7 @@ writer connection, held by the coordinator thread, in WAL mode with `synchronous
 - **Tables.** `facts`, `aliases`, `places`, `episodes`, `undo_log`, `tasks`, `triggers`,
   `latency_log`, `state_history` and `update_state`; for the personal layer (ADR-0021 to ADR-0023),
   `entities`, `memories`, `outcome_notes`, `goals`, `goal_steps`, `agenda`, `agenda_deps`, `grants`,
-  `memory_audit` and `aliases.entity_id`. `goal_steps` has no `uid`, so the associated data that seals its
+  `memory_audit` and `aliases.entity_id`; and `ways`, how goals went (ADR-0029). `goal_steps` has no `uid`, so the associated data that seals its
   `result_enc` binds to the goal's `uid` followed by `n` as 8 little-endian bytes. A column ending in `_enc` is a BLOB for
   values sealed by `Crypto::seal` (AES-256-GCM under a DPAPI-wrapped data key, ADR-0025; `memory::seal`); every other column holds ids,
   counts, times, lookup hashes or fixed names, so the file holds nothing readable without the
@@ -1378,6 +1378,18 @@ in Settings counts from the next command; a goal under way keeps its planner.
   is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
+- **Several steps at once.** An answer may add up to four lines that follow for certain, and the opening may add
+  `find "words"` after a place, for the one search box there. `Planner::go_ahead` takes them one at a time, each by role
+  and name on a new look at the screen and through the gate like any other. A step that changed nothing, a missing thing, an
+  answer from the user or a failure drops the rest. A `done` said ahead is always checked, and a "no" to it
+  doesn't count as the first.
+- **Ways that worked** (ADR-0029). `planner::way` turns a goal that ended well into a `Way`: its words and the steps that can
+  be taken again. `Coord::recall` finds one that `fit`s the new goal, the same words first, and `Planner::going` sets out on it; where
+  it doesn't fit, the planner is asked. Commands a goal came down to run at once the next time. `Coord::learn_goal` and
+  `commands_ended` keep a way, `way_failed` takes its steps away after a failure, an undo or a correction.
+- **What was asked just before.** For five minutes, `follows` tells if a goal leans on the last one ("no, the other one"),
+  and `Planner::since` then tells the planner of it: its words, and its steps and end if it was a goal. Of a command Cay did itself only the
+  words go, and of one about memory nothing. If `corrects` says it puts the last one right, it is kept with that goal's words as what the user added.
 - **Asking the user.** `ask "question?" "choice" "choice"` is `Choice::Question`, with up to four choices. The task gives up its
   locks and waits on a card that never expires; the wait doesn't count towards its time. The answer, a choice or any
   words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be

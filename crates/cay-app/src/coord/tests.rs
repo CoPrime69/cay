@@ -2136,6 +2136,24 @@ fn a_way_that_failed_or_was_undone_is_not_taken_again() {
     assert!(kept[0].commands.is_empty() && kept[0].also == ["the blue ones"]);
 }
 
+#[test]
+fn what_a_command_found_never_reaches_a_planner_with_the_next_one() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let (mut h, mind) = planning_with(vec![read], &["here", "ask \"I can't\""]);
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    let found = done_line(&h.events).unwrap().to_owned();
+    h.line("no, I meant the other one over there");
+    h.until("the question", |_| mind.asked.load(Ordering::SeqCst) == 2);
+    for asked in mind.users.lock().unwrap().iter() {
+        assert!(asked.contains("Just before, the user asked: read now"));
+        assert!(
+            !asked.contains(&found) && !asked.contains("It ended with"),
+            "{asked}"
+        );
+    }
+}
+
 /// The end, with word that the answer is remembered.
 fn found_him(ev: &[UiEvent]) -> bool {
     done_line(ev).is_some_and(|l| l.starts_with("Found him") && l.contains("remember that"))
@@ -2166,7 +2184,7 @@ fn a_planners_question_waits_and_takes_a_number_or_any_words() {
             None => h.ui(UiCommand::Pick { n: 2, at }),
         }
         assert!(!h.c.has_card(card.id), "{reply:?}");
-        h.until("done", |e| found_him(e));
+        h.until("done", found_him);
         assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
     }
 }
@@ -2196,7 +2214,7 @@ fn a_question_folds_after_a_while_and_is_answered_once_it_is_back() {
     assert!(h.c.has_card(card.id));
     h.now += ARM;
     h.reply("the second one", h.now);
-    h.until("done", |e| found_him(e));
+    h.until("done", found_him);
 }
 
 #[test]
