@@ -32,12 +32,14 @@ commands the planner turned it into.
   text without the text itself. At the first step that is anything else the way stops, and the planner goes on from there. No text of
   a page, no message, no summary and no word a model chose is kept.
 - **When.** After a goal that ended well: the check said yes and no step was unsure. Commands are kept only if
-  all of them worked and hold no number the goal doesn't, since "tomorrow" is another date tomorrow. A way that failed, was
+  all of them worked and hold no number, day or month the goal doesn't, since "tomorrow" is another date tomorrow. A way that failed, was
   undone or was corrected loses its steps.
 - **When it is used.** For the same words, or for the same words around another search or name, as another song on the
   same site. If the whole way fits and the words are the same, the planner's own end is not checked again.
 - **It gives no rights.** Each step goes through the same gate, cards and locks as a planned one. A send, a delete, a
   purchase and any other public or final act asks as before, and none of them is ever a step of a way.
+- **An answer such as "yes" or "the second one"** means nothing without its question. It is not kept and the way ends
+  before it, so the question is asked again.
 - **What the user added** goes to the planner with that same request, and with no other. For five minutes, what the user
   asked just before goes with a request that leans on it, such as "no, the blue one", with the steps and the end
   a planner had already seen. Of a command Cay did by itself only the user's words go, never what it found, and of a command

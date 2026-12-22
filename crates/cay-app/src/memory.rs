@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cay_core::know::retrieve::{MemIndex, RetrievalPath, RetrievalQuery, Retriever};
-use cay_core::know::secret::looks_secret;
+use cay_core::know::secret::{looks_secret, may_hold_code};
 use cay_core::know::writer::{MemoryWriter, Writer};
 use cay_core::know::{Candidate, MemKind, MemSource, Uid, WriteDecision};
 use cay_core::memory::{
@@ -271,6 +271,9 @@ impl MemoryView for Store {
                     let all: Vec<String> = all.chain([way.goal.clone()]).collect();
                     if all.iter().any(|t| looks_secret(t)) {
                         return Ok(Err(NotKept::Secret));
+                    }
+                    if all.iter().any(|t| may_hold_code(t)) {
+                        return Ok(Err(NotKept::Code));
                     }
                     Self::learn_way(way, mem, sealer).map(Ok)
                 }
@@ -538,6 +541,8 @@ mod tests {
         assert_eq!(goals(&s), ["play lofi beats on youtube"]);
         let secret = way("the song with password hunter2", &[]);
         assert_eq!(s.learn(&secret, false), Err(NotKept::Secret));
+        let code = way("the new song", &["482913"]);
+        assert_eq!(s.learn(&code, false), Err(NotKept::Code));
         s.set_learning(false).unwrap();
         assert_eq!(s.learn(&way("jazz", &[]), false), Err(NotKept::Off));
         let row = s.rows().pop().unwrap();

@@ -1248,7 +1248,7 @@ decides nothing here.
   any form with a password or one-time-code field are handed back; send, forward, post, publish,
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
-  that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block)
+  that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block, turn in, vote, voice call, restart now)
   and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
   only a link, tab, menu or scrollbar with a name the tables can read, Enter in a search box, and a click in a
   text box or the user's own words going in one, run without asking, and a verb still raises them. The last two

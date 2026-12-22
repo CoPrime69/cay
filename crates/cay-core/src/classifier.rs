@@ -86,6 +86,11 @@ const SENDS: &[&str] = &[
     "senden",
     "antworten",
     "invia",
+    "inviare",
+    "verzenden",
+    "versturen",
+    "skicka",
+    "wyslij",
     "kirim",
     "भेजें",
     "भेजो",
@@ -101,6 +106,19 @@ const DELETES: &[&str] = &[
     "wipe",
     "empty",
     "uninstall",
+    "to bin",
+    "to the bin",
+    "to recycle bin",
+    "to the recycle bin",
+    "unsend",
+    "purge",
+    "destroy",
+    "unfriend",
+    "factory reset",
+    "reset this pc",
+    "format disk",
+    "format drive",
+    "format volume",
     "hatao",
     "hata do",
     "hataiye",
@@ -114,6 +132,14 @@ const DELETES: &[&str] = &[
     "effacer",
     "entfernen",
     "elimina",
+    "cancella",
+    "excluir",
+    "apagar",
+    "verwijderen",
+    "radera",
+    "slett",
+    "slet",
+    "poista",
     "hapus",
     "मिटाएं",
     "मिटाओ",
@@ -161,13 +187,72 @@ const COMMITS: &[&str] = &[
     "unsubscribe",
     "revoke",
     "upload",
+    "turn in",
+    "hand in",
+    "unsubmit",
+    "vote",
+    "bid now",
+    "place bid",
+    "go live",
+    "make public",
+    "voice call",
+    "video call",
+    "audio call",
+    "start call",
+    "start a call",
+    "call now",
+    "add friend",
+    "connection request",
+    "friend request",
+    "merge pull request",
+    "and merge",
+    "overwrite",
+    "restart now",
+    "restart pc",
+    "restart computer",
+    "and restart",
+    "shut down",
+    "shutdown",
+    "power off",
+    "reset all",
+    "reset everything",
+    "reset settings",
+    "reset to",
+    "end task",
+    "end process",
+    "force stop",
+    "force quit",
+    "deactivate",
+    "close account",
+    "cancel subscription",
+    "cancel membership",
+    "cancel plan",
+    "cancel order",
+    "start trial",
+    "start free trial",
+    "renew",
+    "recharge",
+    "out of all",
+    "out everywhere",
+];
+/// Verbs that commit only when they are all a name says: "Reset" may lose settings and "Decline" answers a
+/// person, but "Reset zoom", "Reject all" cookies, "Merge cells" and "Restart video" are everyday steps.
+const COMMITS_ALONE: &[&str] = &[
+    "reset", "merge", "restart", "decline", "reject", "deny", "deploy", "call",
+];
+/// What "decline" answers when a person waits for it.
+const DECLINED: &[&str] = &[
+    "invite",
+    "invitation",
+    "call",
+    "meeting",
+    "request",
+    "offer",
+    "event",
 ];
 /// The ones of those that only touch what is the user's own and can be taken back: a goal they gave runs
 /// them. "Ok", "yes" and "continue" are not here, since they answer whatever the page asked.
 const REVERSIBLE: &[&str] = &["done", "apply", "save", "archive", "mute", "exit"];
-/// Roles of things that open what they show, so one with no name, such as a video's picture, is no
-/// command. A button or a menu's item with no name can be anything.
-const OPENS_ROLES: &[&str] = &["image", "img", "graphic", "group", "pane", "figure", "text"];
 /// Plain navigation: runs on any site, unless a verb above says otherwise. A menu's items and a tree's
 /// are not here: they run commands ("Archive", "Mute"), and a name need not say so.
 const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
@@ -205,6 +290,17 @@ fn is_a_book_to_read(words: &[String], at: usize) -> bool {
             || at == 0 && is(Some(1), AFTER_A_BOOK))
 }
 
+/// Whether the words commit to something that no other table names, but for these verbs.
+fn commits(words: &[String], but: &[&str]) -> bool {
+    let is = |table: &[&str], w: &String| table.contains(&w.as_str());
+    COMMITS
+        .iter()
+        .any(|v| !but.contains(v) && holds_phrase(words, v))
+        || matches!(words, [only] if is(COMMITS_ALONE, only))
+        || matches!(words, [first, rest @ ..] if is(&["decline", "reject"], first)
+            && rest.iter().any(|w| is(DECLINED, w)))
+}
+
 /// The class of acting on `el`. A form with a password or one-time-code field is never touched. Only
 /// plain navigation with a name the tables can read runs without asking, and whatever a site's labels
 /// say, anything else waits. A verb the tables do not hold, in a language they do not hold, on a link,
@@ -233,7 +329,7 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
         Some(ActionClass::Destructive)
     } else if holds(PUBLIC) {
         Some(ActionClass::Public)
-    } else if holds(COMMITS) {
+    } else if commits(&words, &[]) {
         Some(ActionClass::Unknown)
     } else {
         None
@@ -316,18 +412,13 @@ fn routine(el: &Element, form: Option<&FormInfo>) -> bool {
     let words = words_of(&el.name);
     let role = el.role.to_lowercase();
     let content = CONTENT_ROLES.contains(&role.as_str());
-    let mut commits = COMMITS.iter().filter(|v| !REVERSIBLE.contains(v));
-    let commits = commits.any(|v| holds_phrase(&words, v));
-    if el.name.trim().is_empty() {
-        return content || OPENS_ROLES.contains(&role.as_str());
-    }
     // A title can be in any script; what a button does has to be readable.
     let legible = if content {
         el.name.split_whitespace().all(one_script)
     } else {
         el.name.chars().all(plain)
     };
-    !words.is_empty() && legible && !commits
+    !words.is_empty() && legible && !commits(&words, REVERSIBLE)
 }
 
 /// Whether a word hides nothing: no characters without a width, and no letters that pass for Latin ones
@@ -375,7 +466,9 @@ fn words_of(name: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for word in strip_punctuation(&spaced.to_lowercase()).split_whitespace() {
         words.push(word.to_string());
-        if let Some(stem) = GLUED.iter().find_map(|g| word.strip_suffix(g)) {
+        // "call" and "now" are words of their own.
+        let stem = GLUED.iter().find_map(|g| word.strip_suffix(g));
+        if let Some(stem) = stem.filter(|s| s.len() > 1) {
             words.push(stem.to_string());
         }
     }
@@ -762,10 +855,6 @@ mod tests {
             ("button", "Save"),
             ("button", "Done"),
             ("menuitem", "Archive"),
-            // A picture or a row that says nothing opens what it shows.
-            ("link", ""),
-            ("image", ""),
-            ("listitem", " "),
         ] {
             assert!(press(role, name), "{name}");
         }
@@ -776,6 +865,10 @@ mod tests {
             ("button", "दिखाएं"),
             ("button", ""),
             ("menuitem", ""),
+            // An icon with no name may send or delete, and a card can say no more of it.
+            ("link", ""),
+            ("image", ""),
+            ("listitem", " "),
             ("button", "Save and submit"),
             ("button", "Continue"),
             ("link", "Cоntinue"),
@@ -796,6 +889,50 @@ mod tests {
             assert_eq!(routine(&el("textbox", ""), Some(&f)), ok);
             let submits = FormInfo { submits: true, ..f };
             assert!(!routine(&el("textbox", ""), Some(&submits)));
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_taken_back_or_reaches_a_person_waits_in_a_goal_too() {
+        let class = |role: &str, name: &str| classify_in_goal(&el(role, name), Some(&PLAIN));
+        for name in [
+            "Turn in",
+            "Hand in",
+            "Vote",
+            "Voice call",
+            "Call",
+            "Call now",
+            "Start video call",
+            "Decline",
+            "Decline invitation",
+            "Reset",
+            "Reset all settings",
+            "Merge",
+            "Merge pull request",
+            "Update and restart",
+            "Shut down",
+            "End task",
+            "Sign out of all devices",
+        ] {
+            assert_eq!(class("button", name), C::Unknown, "{name}");
+        }
+        for name in ["Move to bin", "Unsend", "Format disk", "Verwijderen"] {
+            assert_eq!(class("button", name), C::Destructive, "{name}");
+        }
+        for name in [
+            "Reject all",
+            "Decline all cookies",
+            "Reset zoom",
+            "Restart video",
+            "Merge cells",
+            "Format",
+            "Sign out",
+            "Connect",
+            "Recycle Bin",
+            "Calls",
+            "Votes",
+        ] {
+            assert_eq!(class("button", name), C::Navigate, "{name}");
         }
     }
 

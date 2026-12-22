@@ -40,7 +40,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Talk to Cay like a call. Press the shortcut once and it keeps listening, also while it works: give the next command, add to
   or correct the one it is on, say "stop", or pick an option by its name or number. It tells you results aloud in one short
   line. The island says "Mic on" all along; press again, or say "that's all", to end it. Both can be turned off in Settings, Voice.
-- Cay asks less. It opens rows and pictures that have no name, and saves, archives or closes things in a goal you gave. It
+- Cay asks less. It saves, archives or closes things in a goal you gave. It
   still asks before it sends, deletes, posts or agrees to anything.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
@@ -128,7 +128,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Memory is sealed on this PC, under keys kept apart from it in Windows Credential Manager. Cay refuses to remember passwords and codes.
 - Cloud speech, off by default: your spoken commands can go to OpenAI on your own key, with fewer mistakes. The PC's own
   speech takes over when OpenAI can't ([cloud speech](docs/cloud-speech.md)).
-- A "Send" button needs "send it". A like, a delete or a button Cay doesn't know waits for "yes". Pay, buy and log in are never pressed.
+- A "Send" button needs "send it". A like, a delete, a call, "Turn in", "Restart" or a button Cay doesn't know waits for "yes". Pay, buy and log in are never pressed.
   Adding to a shop's cart and putting your own words in a box need no answer, since nothing is bought or sent yet.
 - Cay won't type a command that could delete or change things, or turn the virus scanner off, into a terminal. That holds behind
   `start`, in a batch line, and when quotes or marks a terminal ignores split the command.

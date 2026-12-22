@@ -71,6 +71,8 @@ struct Step {
     close: Option<String>,
     /// The command must end with an error.
     refused: bool,
+    /// Or it may do what it can, if its end says this of the rest. `a|b` takes either.
+    or_ends: Option<String>,
     /// It may end either way, as what isn't there can be told or asked about.
     open_end: bool,
     then: Want,
@@ -530,7 +532,9 @@ fn run(
         }
         if let Some(text) = &step.say {
             let ended = a.says(text, step.refused, limit);
-            if !step.open_end || a.ended.is_empty() {
+            let told = |part: &String| matches!(a.ended.last(), Some(Ok(l)) if has(l, part));
+            let told = step.or_ends.as_ref().is_some_and(told);
+            if !told && (!step.open_end || a.ended.is_empty()) {
                 ended?;
             }
         }

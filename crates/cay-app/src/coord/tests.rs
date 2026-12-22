@@ -2069,6 +2069,11 @@ fn commands_that_fail_or_work_out_a_number_are_not_kept() {
     };
     assert!(!h.c.learn_way(way.clone()));
     way.goal = "wake me on 22 May".into();
+    assert!(h.c.learn_way(way.clone()));
+    way.goal = "keep tomorrow free for me".into();
+    way.commands = vec!["block my calendar on Wednesday".into()];
+    assert!(!h.c.learn_way(way.clone()));
+    way.goal = "keep wed free for me".into();
     assert!(h.c.learn_way(way));
 }
 
@@ -2187,7 +2192,12 @@ fn a_planners_question_waits_and_takes_a_number_or_any_words() {
             None => h.ui(UiCommand::Pick { n: 2, at }),
         }
         assert!(!h.c.has_card(card.id), "{reply:?}");
-        h.until("done", found_him);
+        h.until("done", |e| {
+            done_line(e).is_some_and(|l| l.starts_with("Found him"))
+        });
+        // A bare "no" says nothing without its question, so there is nothing to remember.
+        let bare = matches!(reply, Some("no" | "done"));
+        assert_eq!(found_him(&h.events), !bare, "{reply:?}");
         assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
     }
 }

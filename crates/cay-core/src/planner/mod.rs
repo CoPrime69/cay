@@ -20,6 +20,7 @@ use cay_skill_api::{trail, web};
 use crate::classifier::{classify, press_name};
 use crate::exec::asks_full_screen;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
+use crate::router::l0::reply::lookup;
 use crate::sched::LOOP_STEP_LIMIT;
 use crate::screen::quick::BROWSERS;
 
@@ -1364,7 +1365,14 @@ impl StepChooser for Planner<'_> {
 
     fn answered(&mut self, answer: &UserText) {
         self.goal.add(answer);
-        self.kept_way.also.push(answer.0.clone());
+        // "Yes" or "the second one" means nothing without its question, so the next time it is asked again.
+        let said = words(&answer.0);
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        if lookup(&said).is_some() {
+            self.kept_way.step(None);
+        } else {
+            self.kept_way.also.push(answer.0.clone());
+        }
         self.next = None;
         self.typed = None;
         // The goal is another now, so what made it done before says nothing.

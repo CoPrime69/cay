@@ -126,6 +126,7 @@ name = "one unknown name stops both"
 [[task.steps]]
 say = "open quill and zorbflex"
 refused = true
+or_ends = "no app called zorbflex|zorbflex isn't|n't find zorbflex|no zorbflex"
 
 [[task]]
 name = "mirror, extend, one screen"
