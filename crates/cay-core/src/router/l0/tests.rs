@@ -1112,7 +1112,7 @@ fn any_context() -> impl Strategy<Value = Context> {
 
 proptest! {
     #[test]
-    fn a_reply_with_anything_added_is_never_an_answer(
+    fn a_reply_with_anything_added_is_never_another_answer(
         key in proptest::sample::select(vocabulary_keys()),
         before in proptest::collection::vec(proptest::sample::select(FILLER), 0..3),
         after in proptest::collection::vec(proptest::sample::select(FILLER), 0..3),
@@ -1121,7 +1121,8 @@ proptest! {
         prop_assume!(!before.is_empty() || !after.is_empty());
         let text = [before.join(" "), key.to_string(), after.join(" ")].join(" ");
         let r = route_with(&text, aliases(), ctx);
-        prop_assert!(!is_answer(&r), "{:?}: {:?}", text, r);
+        // "the second" says no more than "second".
+        prop_assert!(!is_answer(&r) || r == route_with(key, aliases(), ctx), "{:?}: {:?}", text, r);
     }
 
     #[test]
