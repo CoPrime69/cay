@@ -51,6 +51,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   Only opening an app or an address starts early. Anything else waits until you finish.
 - While Cay listens, 12 bars beside its face move with your voice, and soft sounds say it is listening, heard you, finished, needs
   you or stopped. Settings can keep only the last two, or mute them all.
+- What Cay does at a set time, such as folding a message or going on with a chain, no longer waits while the island moves.
 - Cay works out a command while you pause, so it acts about 0.6 s sooner on the test laptop. Nothing happens until you have
   finished ([benchmarks](docs/benchmarks.md)).
 - Speech works without a graphics card, or while something else is using it, only slower.
