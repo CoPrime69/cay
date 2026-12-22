@@ -502,6 +502,8 @@ pub struct Ran {
     pub failed: Vec<String>,
     pub changed: Vec<String>,
     pub asked: Vec<String>,
+    /// What the goal taught.
+    pub way: Option<cay_skill_api::memory::Way>,
     pub did: Vec<String>,
     /// What a goal said at its end.
     pub told: Vec<String>,
@@ -738,6 +740,10 @@ pub fn drive(
                 Ok(TaskEvent::Told { line, .. }) => ran.told.push(line.0),
                 Ok(TaskEvent::Commands { commands, .. }) => {
                     ran.told.extend(commands.into_iter().map(|c| c.0));
+                }
+                Ok(TaskEvent::Went { did, way, .. }) => {
+                    ran.did = did.into_iter().map(|d| d.0).collect();
+                    ran.way = way.map(|w| *w);
                 }
                 Ok(TaskEvent::Doing { .. } | TaskEvent::Undo { .. } | TaskEvent::Timed { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {

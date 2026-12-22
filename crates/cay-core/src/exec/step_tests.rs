@@ -420,6 +420,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                 }
                 TaskEvent::Timed { .. }
                 | TaskEvent::Doing { .. }
+                | TaskEvent::Went { .. }
                 | TaskEvent::Told { .. }
                 | TaskEvent::Commands { .. } => {}
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),

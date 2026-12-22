@@ -363,7 +363,7 @@ fn a_goal_in_one_profile_stays_in_it() {
         ids: Vec::new(),
         text: String::new(),
     };
-    let Ok(Choice::Act(Action::Open(line, _))) = p.take(&seen, "open \"b.example\"") else {
+    let Ok(Choice::Act(Action::Open(line, _))) = p.take(&seen, &lines("open \"b.example\"")) else {
         panic!("it should open");
     };
     assert_eq!(line.args.text("account"), Some("college"));
@@ -386,14 +386,14 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
     let typing = "type 3 \"Do this:\" kept";
     assert!(
-        p.take(&seen("Build a rover"), typing).is_err(),
+        p.take(&seen("Build a rover"), &lines(typing)).is_err(),
         "nothing is kept yet"
     );
     assert!(
-        p.take(&seen("Build a rover"), "keep").is_err(),
+        p.take(&seen("Build a rover"), &lines("keep")).is_err(),
         "it is no step"
     );
-    let Ok(Choice::Act(Action::Type(_, arg))) = p.take(&seen("Chat"), typing) else {
+    let Ok(Choice::Act(Action::Type(_, arg))) = p.take(&seen("Chat"), &lines(typing)) else {
         panic!("it should type");
     };
     let ArgValue::Text(text) = arg.value() else {
@@ -402,27 +402,35 @@ fn what_one_window_says_can_be_typed_in_another_and_only_once() {
     assert_eq!(text, "Do this:\n\nBuild a rover");
     // What a page said is never taken for the user's own words.
     assert_eq!(*arg.prov(), ArgProvenance::Page);
-    let again = p.take(&seen("Chat"), typing).unwrap_err();
+    let again = p.take(&seen("Chat"), &lines(typing)).unwrap_err();
     assert!(again.contains("in the box already"), "{again}");
     // Other words before it would put what was kept there twice.
-    let reworded = p.take(&seen("Chat"), "type 3 \"Please do:\" kept");
+    let reworded = p.take(&seen("Chat"), &lines("type 3 \"Please do:\" kept"));
     assert!(reworded.unwrap_err().contains("in the box already"));
     let told = p.prompt(&seen("Chat"));
     assert!(told.contains("all 22 characters"), "{told}");
     let mut sent = seen("Chat");
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
-    assert!(p.take(&sent, "enter").unwrap_err().contains("is empty"));
     assert!(
-        p.take(&sent, "click 3")
+        p.take(&sent, &lines("enter"))
+            .unwrap_err()
+            .contains("is empty")
+    );
+    assert!(
+        p.take(&sent, &lines("click 3"))
             .unwrap_err()
             .contains("without clicking")
     );
     sent.ids.push(ElemId(ShortId(4)));
     sent.list = "3 textbox \"Ask\" @compose\n4 button \"Send prompt\"".into();
-    assert!(p.take(&sent, "click 4").unwrap_err().contains("is empty"));
+    assert!(
+        p.take(&sent, &lines("click 4"))
+            .unwrap_err()
+            .contains("is empty")
+    );
     sent.list = "3 textbox \"Ask\" @focused @compose".into();
     sent.list.push_str(" = \"Do this\"");
-    assert!(p.take(&sent, "enter").is_ok());
+    assert!(p.take(&sent, &lines("enter")).is_ok());
 }
 
 #[test]
@@ -446,38 +454,40 @@ fn a_message_that_went_is_not_typed_again() {
     let mind = Scripted::default();
     for send in ["click 4", "enter"] {
         let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
-        assert!(p.take(&empty, "type 3 \"hi\"").is_ok());
+        assert!(p.take(&empty, &lines("type 3 \"hi\"")).is_ok());
         // A space more or less is the same text.
         assert!(
-            p.take(&full, "type 3 \"hi \"")
+            p.take(&full, &lines("type 3 \"hi \""))
                 .unwrap_err()
                 .contains("already")
         );
-        assert!(p.take(&full, send).is_ok());
+        assert!(p.take(&full, &lines(send)).is_ok());
         for again in ["type 3 \"hi\"", "type 3 \" Hi\"\nenter"] {
-            let why = p.take(&empty, again).unwrap_err();
+            let why = p.take(&empty, &lines(again)).unwrap_err();
             assert!(why.contains("has been sent"), "{send}, {again}: {why}");
         }
         // It did not go: the box still holds it.
         assert!(
-            p.take(&full, "type 3 \"hi\"")
+            p.take(&full, &lines("type 3 \"hi\""))
                 .unwrap_err()
                 .contains("already")
         );
-        assert!(p.take(&empty, "type 3 \"and bye\"").is_ok());
-        assert!(p.take(&full, send).is_ok());
+        assert!(p.take(&empty, &lines("type 3 \"and bye\"")).is_ok());
+        assert!(p.take(&full, &lines(send)).is_ok());
         // Another chat may get the same words.
-        assert!(p.take(&empty, "click 5").is_ok());
-        assert!(p.take(&empty, "type 3 \"and bye\"").is_ok());
+        assert!(p.take(&empty, &lines("click 5")).is_ok());
+        assert!(p.take(&empty, &lines("type 3 \"and bye\"")).is_ok());
     }
     // What was kept went with the first message, so other words before it do not make a new one.
     let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
-    assert!(p.take(&empty, "keep").is_err());
-    assert!(p.take(&empty, "type 3 \"Do this:\" kept").is_ok());
-    assert!(p.take(&full, "click 4").is_ok());
+    assert!(p.take(&empty, &lines("keep")).is_err());
+    assert!(p.take(&empty, &lines("type 3 \"Do this:\" kept")).is_ok());
+    assert!(p.take(&full, &lines("click 4")).is_ok());
     assert!(p.context(&empty).contains("has been sent"));
     assert!(!p.context(&full).contains("has been sent"));
-    let why = p.take(&empty, "type 3 \"Please do:\" kept").unwrap_err();
+    let why = p
+        .take(&empty, &lines("type 3 \"Please do:\" kept"))
+        .unwrap_err();
     assert!(why.contains("has been sent"), "{why}");
 }
 
@@ -905,4 +915,318 @@ fn one_that_only_says_why_it_stopped_asks_nothing() {
     let r = run_answering("find rahul", &["ok"], &planner);
     assert_eq!(r.asked, ["There is no Rahul here."]);
     assert_eq!(planner.asked().len(), 2);
+}
+
+/// The same as `run`, with a planner `make` has told more.
+fn run_as<'a>(
+    plan: &'a Plan,
+    app: App,
+    planner: &'a Scripted,
+    checker: &'a Scripted,
+    make: impl FnOnce(Planner<'a>) -> Planner<'a>,
+) -> (Ran, Stage, Fakes) {
+    drive(plan, Setup::new(app), TaskKind::Loop, |e, r, _, s| {
+        let mut p = make(Planner::new(
+            planner,
+            checker,
+            &plan.transcript,
+            r.cancel.clone(),
+        ));
+        e.run_goal(r, s, &mut p);
+    })
+}
+
+fn opens(what: &str) -> Went {
+    Went::Open {
+        what: what.into(),
+        account: None,
+    }
+}
+
+fn clicks(name: &str) -> Went {
+    Went::Click {
+        role: "link".into(),
+        name: name.into(),
+    }
+}
+
+fn known(goal: &str, steps: Vec<Went>) -> Way {
+    Way {
+        goal: goal.into(),
+        steps,
+        whole: true,
+        ..Way::default()
+    }
+}
+
+const BILL: &str = "open example.test and tell me the bill";
+
+#[test]
+fn a_goal_that_was_met_says_how_and_the_next_time_asks_only_for_the_answer() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run(BILL, links(&["Bills"]), &look, &look);
+    let click = format!("click {}", number(&look.asked()[1], "Bills"));
+    let planner = Scripted::new(&["open \"example.test\"", &click, "done \"It is 42 rupees.\""]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, ..) = run(BILL, links(&["Bills"]), &planner, &checker);
+    let way = r.way.clone().expect("a way");
+    assert!(
+        way == known(BILL, vec![opens("example.test"), clicks("Bills")]),
+        "{r:?}"
+    );
+
+    let plan = goal(BILL);
+    let planner = Scripted::new(&["done \"It is 42 rupees.\""]);
+    let checker = Scripted::default();
+    let (r, s, f) = run_as(&plan, links(&["Bills"]), &planner, &checker, |p| {
+        p.going(way::fit(&way, BILL))
+    });
+    assert_eq!(r.told, ["It is 42 rupees."], "{r:?}");
+    assert_eq!(r.did, ["Opened example.test", "Clicked Bills"]);
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    assert_eq!(opened(&f).len(), 1);
+    assert_eq!(planner.asked().len(), 1);
+    assert!(checker.asked().is_empty(), "it was checked the first time");
+    assert!(r.way == Some(way), "it is learned again");
+}
+
+#[test]
+fn a_way_whose_next_thing_is_gone_leaves_the_rest_to_the_planner() {
+    let plan = goal(BILL);
+    let old = known(BILL, vec![opens("example.test"), clicks("Bill")]);
+    let planner = Scripted::new(&["done \"It is 42 rupees.\""]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s, _) = run_as(&plan, links(&["Invoices"]), &planner, &checker, |p| {
+        p.going(Some((old, true)))
+    });
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    s.with(|a| assert!(a.invoked.is_empty()));
+    assert!(planner.asked()[0].contains("Invoices"));
+    assert_eq!(
+        checker.asked().len(),
+        1,
+        "this end was never checked before"
+    );
+    assert!(r.way.unwrap().steps == [opens("example.test")]);
+}
+
+#[test]
+fn a_way_that_no_longer_opens_is_planned_again() {
+    let plan = goal("check my college code");
+    let old = known(
+        "check my college code",
+        vec![Went::Open {
+            what: "github.com".into(),
+            account: Some("college".into()),
+        }],
+    );
+    let planner = Scripted::new(&["open \"github.com\"", "done \"ok\""]);
+    let (r, _, f) = run_as(&plan, links(&["A"]), &planner, &planner, |p| {
+        p.going(Some((old, true)))
+    });
+    assert_eq!(opened(&f).len(), 1, "{r:?}");
+    assert!(
+        !planner.asked()[0].contains("Window:"),
+        "asked without a screen"
+    );
+}
+
+#[test]
+fn a_way_never_sends_nor_picks_what_the_user_did_not_name() {
+    for (name, role) in [("Send", "button"), ("Dinner on Friday?", "link")] {
+        let plan = goal("open example.test and reply to it");
+        let old = known(
+            "open example.test and reply to it",
+            vec![
+                opens("example.test"),
+                Went::Click {
+                    role: role.into(),
+                    name: name.into(),
+                },
+            ],
+        );
+        let planner = Scripted::new(&["ask \"stuck\""]);
+        let app = links(&["Dinner on Friday?"]);
+        let (r, s, _) = run_as(&plan, app, &planner, &planner, |p| {
+            p.going(Some((old, true)))
+        });
+        assert_eq!(r.asked, ["stuck"], "{name}: {r:?}");
+        s.with(|a| assert!(a.invoked.is_empty(), "{name}"));
+    }
+    // Neither is learned.
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run(BILL, links(&["Dinner on Friday?"]), &look, &look);
+    let click = format!("click {}", number(&look.asked()[1], "Dinner on Friday?"));
+    let planner = Scripted::new(&["open \"example.test\"", &click, "done \"ok\""]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, ..) = run(BILL, links(&["Dinner on Friday?"]), &planner, &checker);
+    let way = r.way.unwrap();
+    assert!(way.steps == [opens("example.test")] && !way.whole);
+}
+
+#[test]
+fn a_search_is_learned_without_what_a_model_added() {
+    let app = || App {
+        compose_name: "Search".into(),
+        ..App::default()
+    };
+    let text = "open example.test and look for blue shoes";
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run(text, app(), &look, &look);
+    let n = number(&look.asked()[1], "Search");
+    for (typed, learned) in [
+        ("blue shoes", true),
+        ("blue shoes for my secret trip", false),
+    ] {
+        let step = format!("type {n} \"{typed}\"\nenter");
+        let planner = Scripted::new(&["open \"example.test\"", &step, "done \"ok\""]);
+        let checker = Scripted::new(&["yes"]);
+        let (r, ..) = run(text, app(), &planner, &checker);
+        let way = r.way.clone().unwrap();
+        let search = way
+            .steps
+            .get(1)
+            .is_some_and(|s| matches!(s, Went::Type { text, enter: true, .. } if text == typed));
+        assert_eq!((search, way.whole), (learned, learned), "{typed}: {r:?}");
+        if learned {
+            // The next search is for something else.
+            let text = "open example.test and look for red cups";
+            let plan = goal(text);
+            let planner = Scripted::new(&["done \"ok\""]);
+            let checker = Scripted::new(&["yes"]);
+            let (r, s, _) = run_as(&plan, app(), &planner, &checker, |p| {
+                p.going(way::fit(&way, text))
+            });
+            assert_eq!(r.told, ["ok"], "{r:?}");
+            s.with(|a| assert_eq!(a.messages, ["red cups"]));
+            assert_eq!((planner.asked().len(), checker.asked().len()), (1, 1));
+        }
+    }
+}
+
+#[test]
+fn what_began_while_the_user_spoke_is_not_opened_twice() {
+    let plan = goal(BILL);
+    let old = known(BILL, vec![opens("example.test"), clicks("Bills")]);
+    let planner = Scripted::new(&["done \"It is 42 rupees.\""]);
+    let (r, s, f) = run_as(&plan, links(&["Bills"]), &planner, &planner, |p| {
+        p.after(&["open example.test".into()])
+            .going(Some((old.clone(), true)))
+    });
+    assert_eq!(r.told, ["It is 42 rupees."], "{r:?}");
+    assert!(opened(&f).is_empty());
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    assert!(r.way == Some(old));
+}
+
+#[test]
+fn steps_an_answer_adds_run_with_no_question_between_them() {
+    let names = ["Bills", "Paid"];
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("show paid bills", links(&names), &look, &look);
+    let [a, b] = names.map(|n| number(&look.asked()[1], n));
+    let step = format!("click {a}\nclick {b}\ndone \"Here they are.\"");
+    let planner = Scripted::new(&["here", &step]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s, _) = run("show paid bills", links(&names), &planner, &checker);
+    assert_eq!(r.told, ["Here they are."], "{r:?}");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA, K_EXTRA + 1]));
+    assert_eq!(planner.asked().len(), 2);
+    assert!(checker.asked()[0].contains("2. Clicked Paid"));
+
+    // An end written too early sends it back to look, and the real one is still checked.
+    let planner = Scripted::new(&["here", &step, "done \"Now they are.\""]);
+    let checker = Scripted::new(&["no, still loading", "yes"]);
+    let (r, ..) = run("show paid bills", links(&names), &planner, &checker);
+    assert_eq!(r.told, ["Now they are."], "{r:?}");
+    assert!(planner.asked()[2].contains("still loading"));
+    assert_eq!(checker.asked().len(), 2);
+}
+
+#[test]
+fn steps_an_answer_adds_stop_before_a_send() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("show paid bills", links(&["Bills"]), &look, &look);
+    let [a, b] = ["Bills", "Send"].map(|n| number(&look.asked()[1], n));
+    let step = format!("click {a}\nclick {b}");
+    let planner = Scripted::new(&["here", &step, "ask \"stuck\""]);
+    let (r, s, _) = run("show paid bills", links(&["Bills"]), &planner, &planner);
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+}
+
+#[test]
+fn a_goal_handed_back_as_itself_is_asked_again_for_what_to_open() {
+    let text = "open example.test and play some music";
+    let plan = goal(text);
+    let again = format!("do \"{text}\"");
+    let planner = Scripted::new(&[&again, "open \"example.test\"", "ask \"stuck\""]);
+    let (r, _, f) = run_as(&plan, links(&["A"]), &planner, &planner, |p| {
+        p.handing(&["set volume to 30".into()])
+    });
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    assert_eq!(opened(&f).len(), 1);
+}
+
+#[test]
+fn what_was_asked_before_is_told_and_its_screens_only_after_the_opening() {
+    let plan = goal("no, the other one");
+    let earlier = Earlier {
+        said: "open my bill".into(),
+        did: vec!["Opened example.test".into(), "Clicked May bill".into()],
+        end: "Your May bill is open.".into(),
+    };
+    let planner = Scripted::new(&["here", "ask \"stuck\""]);
+    run_as(&plan, links(&["A"]), &planner, &planner, |p| {
+        p.since(Some(earlier))
+    });
+    let asked = planner.asked();
+    assert!(asked[0].contains("open my bill") && asked[0].contains("Opened example.test"));
+    assert!(!asked[0].contains("May"), "{}", asked[0]);
+    assert!(asked[1].contains("Clicked May bill; ") || asked[1].contains("Clicked May bill"));
+    assert!(asked[1].contains("Your May bill is open."));
+}
+
+#[test]
+fn an_answer_is_learned_with_the_goal_and_told_the_next_time() {
+    let ask = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
+    let planner = Scripted::new(&["here", ask, "done \"Found him.\""]);
+    let r = run_answering("find rahul", &["Rahul Verma"], &planner);
+    let way = r.way.unwrap();
+    assert!(way.also == ["Rahul Verma"] && way.steps.is_empty());
+
+    let plan = goal("find rahul");
+    let planner = Scripted::new(&["here", "ask \"stuck\""]);
+    run_as(&plan, links(&["A"]), &planner, &planner, |p| {
+        p.going(way::fit(&way, "find rahul"))
+    });
+    assert!(planner.asked().iter().all(|a| a.contains("Rahul Verma")));
+}
+
+#[test]
+fn what_to_find_is_typed_without_asking_when_there_is_one_place_for_it() {
+    let shop = || App {
+        compose_name: "Search".into(),
+        ..links(&["Bags"])
+    };
+    let goal = "find red cups on example.test";
+    let says = ["open \"example.test\"\nfind \"red cups\"", "ask \"stuck\""];
+    let planner = Scripted::new(&says);
+    let (r, s, _) = run(goal, shop(), &planner, &planner);
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert_eq!(a.messages, ["red cups"]));
+    assert_eq!(planner.asked().len(), 2);
+    // A browser named before the site is no place of its own.
+    let named = says[0].replacen("open", "open \"chrome\"\nopen", 1);
+    let planner = Scripted::new(&[&named, says[1]]);
+    let goal_named = format!("open chrome and {goal}");
+    let (r, s, _) = run(&goal_named, shop(), &planner, &planner);
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert_eq!(a.messages, ["red cups"]));
+    assert_eq!(planner.asked().len(), 2);
+    // With no such place, the planner is shown the window.
+    let planner = Scripted::new(&says);
+    let (r, s, _) = run(goal, links(&["Bags"]), &planner, &planner);
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert!(a.messages.is_empty()));
 }

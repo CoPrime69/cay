@@ -308,7 +308,7 @@ impl Skill for Keeper {
                         let same = |r: &MemoryRow| matches!(&r.what, Learn::Note(t) if about.is_some() && subject(t) == about && t != text);
                         ctx.memory.rows().into_iter().filter(same).collect()
                     }
-                    Learn::Name { .. } => Vec::new(),
+                    Learn::Name { .. } | Learn::Way(_) => Vec::new(),
                 };
                 let mut kept = ctx.memory.learn(&learn, true).map_err(why)?;
                 kept.replaced

@@ -8,7 +8,7 @@ use cay_platform::{
     Block, Chord, Control, ControlId, Dot, End, Field, Key, Mods, Page, PageInput, Row,
 };
 
-use cay_skill_api::memory::{MemoryId, MemoryRow};
+use cay_skill_api::memory::{Learn, MemoryId, MemoryRow};
 
 use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
 use crate::donate::{self, Clip, ClipId, Ticked, Wish};
@@ -847,7 +847,11 @@ impl Window {
             if open {
                 let save = ControlId(CHANGE_MEMORY + at);
                 let text = m.what.said().unwrap_or_default();
-                blocks.push(field(k::SET_MEMORY_INSTEAD, text, save));
+                let label = match m.what {
+                    Learn::Way(_) => k::SET_MEMORY_WAY,
+                    _ => k::SET_MEMORY_INSTEAD,
+                };
+                blocks.push(field(label, text, save));
             }
         }
         if all.len() > shown {

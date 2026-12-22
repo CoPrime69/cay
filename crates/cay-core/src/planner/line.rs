@@ -21,6 +21,8 @@ pub(super) enum Line {
         account: Option<String>,
     },
     Search(String),
+    /// Look this up in the place just opened.
+    Find(String),
     /// A command Cay's own rules or another goal take.
     Do(String),
     /// Fill the screen with the player in the window, or leave that.
@@ -135,6 +137,7 @@ fn line(s: &str) -> Option<Line> {
                 kept: after.trim().eq_ignore_ascii_case("kept"),
             })
         }
+        "find" => text().map(Line::Find),
         "enter" => alone(Line::Enter),
         "back" => alone(Line::Back),
         "here" => alone(Line::Here),
@@ -212,6 +215,7 @@ mod tests {
             ("search \"red kettle\"", Line::Search("red kettle".into())),
             ("back", Line::Back),
             ("here", Line::Here),
+            ("find \"red cups\"", Line::Find("red cups".into())),
             ("wait", Line::Wait),
             ("ask \"Which one?\"", Line::Ask("Which one?".into(), vec![])),
             (
