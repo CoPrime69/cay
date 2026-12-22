@@ -99,7 +99,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 
 #### Websites
 
-- Open an address or a web search, in the browser or profile you name.
+- Open an address or a web search, in the browser or profile you name. A name such as "notes.draft" is a file, not a site.
 - On any page, press something by its name, search with the site's own box, find words or copy the text.
 - Play, pause and full screen. Tabs, back, reload and zoom.
 

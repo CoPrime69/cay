@@ -482,6 +482,7 @@ pub const BROWSERS: &[&str] = &[
     "chromium",
     "librewolf",
     "waterfox",
+    "duckduckgo",
     "floorp",
     "thorium",
     "comet",
