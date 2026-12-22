@@ -102,6 +102,8 @@ pub enum Choice {
     Hand(Vec<UserText>),
     /// It can't go on, and says why.
     Ask(UserText),
+    /// The goal was overheard, and is not for Cay. Only ever an opening.
+    NotMine,
     /// Only the user can say. With answers to pick from, the likeliest first; their own words do too.
     Question {
         question: UserText,
@@ -182,8 +184,19 @@ impl Executor<'_> {
         let mut opening = chooser.opening();
         let end = loop {
             let run = &at(run, target);
-            if run.cancel.is_cancelled() {
+            // No lock is held here, so one taken back means nothing.
+            if run.cancel.is_cancelled() || self.taken_back().is_err() {
                 break End::Quiet;
+            }
+            for text in self.added.take() {
+                prov.answered(&text);
+                chooser.answered(&text);
+                did.push(UserText(format!(
+                    "The user just said: {}",
+                    clean_to(&text.0, NOTE_CHARS)
+                )));
+                // What the first place was picked for may have changed.
+                (opening, rounds, missed, still) = (None, 0, 0, 0);
             }
             match opening.take() {
                 Some(Choice::Act(Action::Open(line, name))) => {
@@ -224,6 +237,10 @@ impl Executor<'_> {
                     continue;
                 }
                 Some(Choice::Ask(why)) => break End::Asked(why),
+                Some(Choice::NotMine) => {
+                    self.send(TaskEvent::NotMine(run.id));
+                    break End::Done;
+                }
                 Some(Choice::Question { question, options }) => {
                     if rounds == ROUNDS {
                         break End::Asked(UserText("I'll leave this one with you.".into()));
@@ -297,8 +314,13 @@ impl Executor<'_> {
                 let ms = looked.elapsed().as_millis();
                 format!("{ms} ms: {things} things, {text} bytes of text, unchanged {still}")
             });
-            let action = match chooser.choose(&seen) {
-                Choice::Done | Choice::Hand(_) => break End::Done,
+            let choice = chooser.choose(&seen);
+            // What the user said meanwhile comes before what was chosen without it.
+            if wide && (self.taken_back().is_err() || !self.added.borrow().is_empty()) {
+                continue;
+            }
+            let action = match choice {
+                Choice::Done | Choice::Hand(_) | Choice::NotMine => break End::Done,
                 Choice::Finished(line) => {
                     self.send(TaskEvent::Told { task: run.id, line });
                     break End::Done;
@@ -362,6 +384,17 @@ impl Executor<'_> {
                     did.push(UserText(format!(
                         "{what}. {}",
                         clean_to(&why.0, NOTE_CHARS)
+                    )));
+                    screens.moved(run.id, wide);
+                    chooser.missed();
+                    continue;
+                }
+                Err(Stop::Changed) => {
+                    self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
+                    steps += 1;
+                    did.push(UserText(format!(
+                        "Did not do this, as the user had more to say: {}",
+                        doing(&action, &read)
                     )));
                     screens.moved(run.id, wide);
                     chooser.missed();
@@ -497,7 +530,7 @@ pub(crate) fn over_limit(steps: u32, active: Duration) -> bool {
 
 fn end_of(stop: Stop) -> End {
     match stop {
-        Stop::Quiet => End::Quiet,
+        Stop::Quiet | Stop::Changed => End::Quiet,
         Stop::Failed(why, _) => End::Asked(why),
     }
 }

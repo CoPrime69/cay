@@ -25,7 +25,7 @@ impl Coord {
         question(card) && self.cards.iter().any(|c| question(c) && c.id != card.id)
     }
 
-    fn planners(&self) -> Option<&Card> {
+    pub(super) fn planners(&self) -> Option<&Card> {
         let words = |c: &&Card| matches!(c.accepts, Reply::Words(_));
         self.cards.iter().find(words)
     }
@@ -51,7 +51,13 @@ impl Coord {
             Some(Heard::Number(n)) if self.option(id, n).is_some() => return false,
             // The number of "Chat about this": the answer itself comes next.
             Some(Heard::Number(n)) if n > 1 && self.option(id, n - 1).is_some() => return true,
-            Some(Heard::Send(_) | Heard::Yes(_) | Heard::Verb(..) | Heard::Number(_)) if !alone => {
+            Some(
+                Heard::Send(_)
+                | Heard::BareSend
+                | Heard::Yes(_)
+                | Heard::Verb(..)
+                | Heard::Number(_),
+            ) if !alone => {
                 return false;
             }
             _ => {}
@@ -64,7 +70,7 @@ impl Coord {
         true
     }
 
-    fn option(&self, id: CardId, n: u8) -> Option<String> {
+    pub(super) fn option(&self, id: CardId, n: u8) -> Option<String> {
         let card = self.cards.iter().find(|c| c.id == id)?;
         let CardBody::Options(options) = &card.body else {
             return None;

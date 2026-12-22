@@ -27,6 +27,8 @@ impl Coord {
             timings: self.timings.is_some(),
             debug_log: trail::on(),
             sounds: self.sounds,
+            one_command: self.one_command,
+            silent: self.silent,
         }
     }
 

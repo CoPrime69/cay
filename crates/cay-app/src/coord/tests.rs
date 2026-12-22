@@ -274,7 +274,10 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
-        switches: Default::default(),
+        switches: Switches {
+            one_command: true,
+            ..Default::default()
+        },
         data: None,
         platform: Arc::new(platform),
         registry: Arc::new(reg),
@@ -1917,6 +1920,7 @@ fn a_choice_is_kept_for_the_next_start() {
 /// A planner that answers from a script, and once that is over thinks until it is cancelled.
 #[derive(Clone, Default)]
 struct Scripted {
+    users: Arc<Mutex<Vec<String>>>,
     says: Arc<Mutex<VecDeque<&'static str>>>,
     asked: Arc<AtomicUsize>,
     cancelled: Arc<AtomicUsize>,
@@ -1935,6 +1939,7 @@ impl cay_core::planner::Mind for Scripted {
         cancel: &CancelToken,
     ) -> std::result::Result<String, UserText> {
         self.systems.lock().unwrap().push(ask.system.into());
+        self.users.lock().unwrap().push(ask.user.into());
         self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(say) = self.says.lock().unwrap().pop_front() {
             return Ok(say.into());
@@ -2603,6 +2608,7 @@ fn a_card_behind_a_game_cues_once_and_a_spoken_yes_never_answers_it() {
 
     let yes = |h: &mut H, utt: u64, at: Instant| {
         let press = Held {
+            session: false,
             utt,
             at,
             target: None,
@@ -2741,4 +2747,315 @@ fn a_request_nobody_could_plan_says_the_planner_is_off() {
     h.c.tell(UiEvent::Hide);
     h.collect();
     assert_eq!(troubles(&h), [Some(strings::STATUS_PLANNER_SIGNED_OUT)]);
+}
+
+// Voice sessions.
+
+/// In a session, with the models' end of the channel, which must stay open.
+fn in_session(h: &mut H) -> Receiver<ToModels> {
+    let (tx, models) = unbounded();
+    h.c.models = Some(Link {
+        tx,
+        rx: crossbeam_channel::never(),
+        thread: std::thread::spawn(|| {}),
+    });
+    h.ui(UiCommand::ToggleSessions);
+    h.down(h.main);
+    h.up(h.main);
+    assert!(h.c.machine.in_session());
+    models
+}
+
+impl H {
+    fn utt(&self) -> u64 {
+        self.c.capture.as_ref().unwrap().0.utt
+    }
+
+    fn mic(&mut self, m: FromMic) {
+        let now = self.now;
+        self.c.on_mic(m, now);
+        self.collect();
+    }
+
+    /// Says something in a session, half a second from now, and lets it be heard.
+    fn says(&mut self, text: &str) {
+        self.tick(Duration::from_millis(500));
+        let (utt, at) = (self.utt(), self.now);
+        self.mic(FromMic::Started { utt, at });
+        self.tick(Duration::from_secs(2));
+        self.mic(FromMic::Done(Captured {
+            utt,
+            audio: Some(vec![3000; 16_000]),
+            as_paused: false,
+        }));
+        self.decoded(utt, text);
+    }
+
+    fn decoded(&mut self, utt: u64, text: &str) {
+        let asked = self.c.hearing.iter().find(|(_, p)| p.utt == utt);
+        let id = *asked.expect("a decode").0;
+        let result = Decoded::Text(UserText(text.into()));
+        let now = self.now;
+        self.c.on_models(FromModels::Heard { id, result }, now);
+        self.collect();
+    }
+
+    /// What the island was told of each thing said, and whether it was for Cay.
+    fn heard(&self) -> Vec<(&str, bool)> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Heard { said, ignored } => Some((said.as_str(), !ignored)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Lets a planner's answer about whose words they are arrive.
+    fn judged(&mut self) {
+        let signal = self.c.chains.signals.recv_timeout(WAIT).expect("an answer");
+        let now = self.now;
+        self.c.on_signal(signal, now);
+        self.collect();
+    }
+
+    fn aloud(&self) -> Vec<String> {
+        let calls = self.f.audio.log.calls();
+        calls
+            .into_iter()
+            .filter(|c| c.starts_with("speak"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_session_takes_one_command_after_another_with_one_press() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let runs = read.runs.clone();
+    let mut h = start(vec![read]);
+    let _models = in_session(&mut h);
+    for n in 1..=3 {
+        h.says("read now");
+        h.until("done", |_| runs.load(Ordering::SeqCst) == n);
+        h.until("end", |e| {
+            e.iter()
+                .filter(|e| matches!(e, UiEvent::Done { .. }))
+                .count()
+                == n
+        });
+    }
+    assert!(h.c.machine.in_session());
+    assert_eq!(h.heard(), [("read now", true); 3]);
+    assert_eq!(h.aloud().len(), 3, "{:?}", h.aloud());
+    // Its end closes the microphone, and what was said by then still runs.
+    h.tick(Duration::from_secs(1));
+    h.down(h.main);
+    assert!(h.c.capture.is_none() && h.c.session.is_none());
+}
+
+#[test]
+fn a_session_opens_the_microphone_once_and_takes_no_esc() {
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    assert_eq!(h.esc_id(), None);
+    h.ui(UiCommand::TextBoxClosed { esc: true });
+    assert!(
+        h.c.machine.in_session(),
+        "a text box beside it changes nothing"
+    );
+    h.ui(UiCommand::EndSession);
+    assert!(!h.c.machine.in_session() && h.c.capture.is_none());
+    assert!(matches!(h.events.last(), Some(UiEvent::ListeningEnded)));
+}
+
+#[test]
+fn words_end_a_session_and_so_do_quiet_minutes_a_game_and_a_lost_microphone() {
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    h.says("that's all");
+    assert!(h.c.session.is_none() && h.c.capture.is_none());
+
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    let idle = h.c.next_wake().expect("it is timed");
+    h.now = idle;
+    let utt = h.utt();
+    h.mic(FromMic::Started { utt, at: idle });
+    h.timer();
+    assert!(h.c.machine.in_session(), "not in the middle of a sentence");
+    h.c.spoke_up();
+    h.now = h.c.next_wake().unwrap();
+    h.timer();
+    assert!(!h.c.machine.in_session());
+
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    let now = h.now;
+    h.c.machine_step(Input::GameFront(true), now);
+    assert!(h.c.session.is_none() && h.c.capture.is_none());
+
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    let utt = h.utt();
+    h.mic(FromMic::Lost { utt: utt + 7 });
+    assert!(h.c.machine.in_session(), "an older one's");
+    h.mic(FromMic::Lost { utt });
+    assert!(!h.c.machine.in_session());
+    assert!(h.events.iter().any(|e| is_error(e, "microphone")));
+}
+
+#[test]
+fn a_noise_in_a_session_says_nothing() {
+    let mut h = start(vec![]);
+    let _models = in_session(&mut h);
+    let before = h.events.len();
+    h.says("");
+    let utt = h.utt();
+    h.mic(FromMic::Done(Captured {
+        utt,
+        audio: Some(vec![0; 16_000]),
+        as_paused: false,
+    }));
+    assert_eq!(h.events.len(), before, "{:?}", &h.events[before..]);
+    assert!(h.c.machine.in_session());
+}
+
+#[test]
+fn a_send_needs_its_whole_phrase_in_a_session() {
+    let send = send_probe();
+    let runs = send.runs.clone();
+    let mut h = start(vec![send]);
+    let _models = in_session(&mut h);
+    h.says("message Mom");
+    h.card();
+    for no in ["yes", "send", "ok", "one", "haan"] {
+        h.says(no);
+        assert_eq!(h.c.cards.len(), 1, "{no}");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "{no}");
+    }
+    h.says("send it");
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn stop_ends_the_work_at_once_and_leaves_the_microphone_open() {
+    let mut read = Probe::new(READ, ActionClass::Navigate);
+    let gate = Arc::new(Mutex::new(()));
+    read.gate = Some(gate.clone());
+    let held = gate.lock().unwrap();
+    let mut h = start(vec![read]);
+    let _models = in_session(&mut h);
+    h.says("read now");
+    assert_eq!(h.c.tasks.len(), 1);
+    // At the pause, before it is sure that no more words come.
+    h.tick(Duration::from_secs(1));
+    let (utt, at) = (h.utt(), h.now);
+    h.mic(FromMic::Started { utt, at });
+    let samples = vec![3000; 16_000];
+    h.mic(FromMic::Paused { utt, samples });
+    let id = h.c.next_route - 1;
+    let now = h.now;
+    let result = Decoded::Text(UserText("Stop.".into()));
+    h.c.on_models(FromModels::Heard { id, result }, now);
+    h.collect();
+    assert!(h.c.tasks.is_empty(), "{:?}", h.events);
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Stopped)));
+    assert!(h.c.machine.in_session());
+    // The same words, once they are all in, do nothing more.
+    let told = h.events.len();
+    h.mic(FromMic::Done(Captured {
+        utt,
+        audio: Some(vec![3000; 16_000]),
+        as_paused: true,
+    }));
+    assert_eq!(h.events.len(), told, "{:?}", &h.events[told..]);
+    drop(held);
+}
+
+#[test]
+fn a_planners_question_takes_an_options_name_or_place() {
+    for (said, want) in [
+        ("the second one", "Rahul Verma"),
+        ("Sharma", "Rahul Sharma"),
+        ("dusra wala", "Rahul Verma"),
+        ("the one from college", "the one from college"),
+    ] {
+        let ask = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
+        let (mut h, mind) = planning(&["here", ask, "done \"Found\"", "yes"]);
+        let _models = in_session(&mut h);
+        h.says("find rahul for me please");
+        h.card();
+        h.says(said);
+        h.until("done", |e| done_line(e) == Some("Found"));
+        let users = mind.users.lock().unwrap().clone();
+        let answer = format!("Their answer: {want}");
+        assert!(users[2].contains(&answer), "{said}: {}", users[2]);
+    }
+}
+
+#[test]
+fn words_nobody_meant_for_cay_do_nothing() {
+    let (mut h, _) = planning(&["ignore"]);
+    let _models = in_session(&mut h);
+    h.says("and that is why the bridge fell down");
+    h.until("end", |e| e.iter().any(|e| matches!(e, UiEvent::Quiet(_))));
+    assert_eq!(done_line(&h.events), None);
+    assert_eq!(h.heard().last().unwrap().1, false);
+    // A stray answer never reaches a planner.
+    h.says("yes");
+    h.says("the second one");
+    assert!(h.c.tasks.is_empty());
+}
+
+#[test]
+fn more_about_a_goal_reaches_its_planner_and_the_rest_does_not() {
+    let (mut h, mind) = planning(&["here", "ask \"Which month?\""]);
+    let _models = in_session(&mut h);
+    h.says("how much is my bill");
+    h.card();
+    // Long after the question, so it may be anyone's.
+    h.tick(Duration::from_secs(60));
+    mind.says.lock().unwrap().push_back("ignore");
+    h.says("and that is why the bridge fell down");
+    h.judged();
+    assert_eq!(h.c.cards.len(), 1, "the question waits");
+    let more = ["same", "done \"It is 42\"", "yes"];
+    mind.says.lock().unwrap().extend(more);
+    h.says("the one from last October");
+    h.judged();
+    h.until("done", |e| done_line(e) == Some("It is 42"));
+    let users = mind.users.lock().unwrap().clone();
+    let last = &users[4];
+    assert!(last.contains("the one from last October"), "{last}");
+    assert!(!last.contains("bridge"), "{last}");
+}
+
+#[test]
+fn cays_own_voice_is_no_command() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let runs = read.runs.clone();
+    let mut h = start(vec![read]);
+    let _models = in_session(&mut h);
+    h.now = Instant::now();
+    h.c.say_aloud("You can read now, and I'll wait.");
+    h.says("read now");
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(h.c.tasks.is_empty());
+    let calls = h.f.audio.log.calls();
+    assert!(calls.iter().any(|c| c.starts_with("hush")), "{calls:?}");
+}
+
+#[test]
+fn nothing_is_said_aloud_outside_a_session_or_when_turned_off() {
+    let mut h = start(vec![Probe::new(READ, ActionClass::Navigate)]);
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(h.aloud().is_empty());
+    let _models = in_session(&mut h);
+    h.ui(UiCommand::ToggleAloud);
+    h.events.clear();
+    h.says("read now");
+    h.until("done", |e| done_line(e).is_some());
+    assert!(h.aloud().is_empty());
 }

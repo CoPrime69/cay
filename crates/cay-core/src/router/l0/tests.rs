@@ -864,10 +864,12 @@ fn the_reply_vocabulary_as_listed() {
     use Reply::*;
     let cases: &[(&str, Reply)] = &[
         ("send it", Send(None)),
-        ("send", Send(None)),
+        ("send", BareSend),
         ("bhej do", Send(None)),
-        ("bhejo", Send(None)),
-        ("bejo", Send(None)),
+        ("bhejo", BareSend),
+        ("bejo", BareSend),
+        ("yes, send it", Send(None)),
+        ("haan bhej do", Send(None)),
         ("send 1", Send(Some(1))),
         ("send 9", Send(Some(9))),
         ("send two", Send(Some(2))),
@@ -904,10 +906,13 @@ fn the_reply_vocabulary_as_listed() {
         ("ruko", No),
         ("stop", No),
         ("rehne do", No),
+        ("never mind", No),
+        ("stop it", No),
         ("cancel all", CancelAll),
         ("done", EndSession),
         ("bas", EndSession),
         ("that's all", EndSession),
+        ("stop listening", EndSession),
     ];
     for (text, want) in cases {
         let forms = [
@@ -925,9 +930,8 @@ fn the_reply_vocabulary_as_listed() {
 fn filler_phrases_are_not_replies() {
     for text in [
         "haan, aur Rahul ko bhi bhej",
-        "haan bhej do",
         "yes please",
-        "ok send it",
+        "ok send",
         "send it now please",
         "send it to Rahul",
         "no wait",

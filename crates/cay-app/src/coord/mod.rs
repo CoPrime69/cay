@@ -18,6 +18,7 @@ mod memory;
 pub mod models;
 mod questions;
 mod routines;
+mod session;
 mod settings;
 mod setup;
 mod small_talk;
@@ -25,7 +26,7 @@ mod so_far;
 mod trouble;
 mod worker;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -162,6 +163,8 @@ struct Pending {
     by: By,
     /// When, for the timing log. `None`: its time is in the log already.
     asked: Option<Instant>,
+    /// It came over an open microphone, so one that makes no sense may be nobody's.
+    overheard: bool,
 }
 
 /// When and over which window a press began. A reply begun before a card armed never counts, and the
@@ -171,6 +174,8 @@ struct Held {
     utt: u64,
     at: Instant,
     target: Option<WindowId>,
+    /// It was said in a voice session.
+    session: bool,
 }
 
 /// A task the scheduler knows about, with what its worker told us.
@@ -196,6 +201,10 @@ struct Running {
     said: Vec<String>,
     /// What a planner made of the goal, to run when it is done.
     commands: Vec<String>,
+    /// What it does now, in words.
+    doing: String,
+    /// Its words were not meant for Cay.
+    not_mine: bool,
     /// The line it is on.
     step: usize,
     /// The line to show if the task ends stopped: set when the user declined its card.
@@ -300,6 +309,16 @@ pub struct Coord {
     capture: Option<(Held, Capture)>,
     captured_tx: Sender<FromMic>,
     captured: Receiver<FromMic>,
+    /// The voice session, while the microphone stays open.
+    session: Option<session::Session>,
+    /// Settings: each press hears one command, and Cay says nothing aloud.
+    one_command: bool,
+    silent: bool,
+    aloud: RefCell<Option<session::Aloud>>,
+    /// Words heard while a goal runs, which a planner is asked about.
+    judged: HashMap<u64, session::Judged>,
+    /// The words being routed came over an open microphone.
+    overheard: bool,
     /// Work begun in a pause of the open capture, and a plan begun that way for the words it gave.
     early: Option<Early>,
     so_far: Option<SoFar>,
@@ -447,6 +466,12 @@ impl Coord {
             capture: None,
             captured_tx,
             captured,
+            session: None,
+            one_command: w.switches.one_command,
+            silent: w.switches.silent,
+            aloud: RefCell::new(None),
+            judged: HashMap::new(),
+            overheard: false,
             early: None,
             so_far: None,
             begun: None,
@@ -467,6 +492,8 @@ impl Coord {
             hearing: HashMap::new(),
             finals: HashMap::new(),
         };
+        c.machine
+            .step(Instant::now(), Input::Sessions(!c.one_command));
         if let Some(d) = &c.donations {
             let _ = d.tidy(SystemTime::now());
             d.send_soon(false);
@@ -582,6 +609,7 @@ impl Coord {
             self.outlines_until,
             self.chains.next_wake(),
             self.next_nudge(),
+            self.next_idle(),
         ]
         .into_iter()
         .flatten()
@@ -604,6 +632,7 @@ impl Coord {
         self.fold_cards(now);
         self.chain_timers(now);
         self.nudge_again(now);
+        self.end_if_idle(now);
         if self.input_waiting() {
             self.note_user_input(now);
         }
@@ -712,6 +741,9 @@ impl Coord {
                 self.last_island_input = Some(at);
                 self.answer(Answer::Dismissed(card), at, now);
             }
+            // The microphone is open beside it, and stays so.
+            UiCommand::TextBoxClosed { .. } if self.machine.in_session() => {}
+            UiCommand::EndSession => self.machine_step(Input::EndSession, now),
             UiCommand::TextBoxClosed { esc } => {
                 let input = if esc { Input::Esc } else { Input::FocusLost };
                 self.machine_step(input, now);
@@ -749,6 +781,17 @@ impl Coord {
                 };
                 self.show_switches();
                 self.keep_switch(prefs::ENGLISH_ONLY, self.spoken == Spoken::English);
+            }
+            UiCommand::ToggleSessions => {
+                self.one_command = !self.one_command;
+                self.machine_step(Input::Sessions(!self.one_command), now);
+                self.show_switches();
+                self.keep_switch(prefs::ONE_COMMAND, self.one_command);
+            }
+            UiCommand::ToggleAloud => {
+                self.silent = !self.silent;
+                self.show_switches();
+                self.keep_switch(prefs::SILENT, self.silent);
             }
             UiCommand::ToggleCloud => {
                 self.cloud = !self.cloud;
@@ -825,15 +868,28 @@ impl Coord {
     pub fn on_models(&mut self, m: FromModels, now: Instant) {
         match m {
             FromModels::Routed { id, result } => {
-                let Some(Pending { target, by, asked }) = self.routing.remove(&id) else {
+                let pending = self.routing.remove(&id);
+                let Some(Pending {
+                    target,
+                    by,
+                    asked,
+                    overheard,
+                }) = pending
+                else {
                     return self.routed_early(id, result, now);
                 };
                 if let (Some(file), Some(asked)) = (&self.timings, asked) {
                     let ok = matches!(result, Routed::Plan(_));
                     timings::log_route(file, now.saturating_duration_since(asked), ok);
                 }
-                self.troubles.unplanned = self.planner.is_none()
-                    && matches!(result, Routed::NoSkill | Routed::NotUnderstood);
+                let missed = matches!(result, Routed::NoSkill | Routed::NotUnderstood);
+                if missed && overheard {
+                    if let By::User(Some(text)) = &by {
+                        self.heard(&text.clone(), true, now);
+                    }
+                    return self.tell(UiEvent::Hide);
+                }
+                self.troubles.unplanned = self.planner.is_none() && missed;
                 let line = match result {
                     // Focus may have moved while it was routed; the command meant the window it began over.
                     Routed::Plan(plan) => return self.submit_for(plan, target, by, now),
@@ -861,6 +917,8 @@ impl Coord {
                         self.finals.insert(press.utt, (text.0, press));
                         None
                     }
+                    // A noise, such as a door.
+                    Decoded::Text(_) if press.session => None,
                     Decoded::Text(_) => Some(strings::HEARD_NOTHING),
                     Decoded::NotInstalled => Some(strings::SPEECH_NOT_INSTALLED),
                     Decoded::TooSlow => Some(strings::ERROR_TIMEOUT),
@@ -869,6 +927,9 @@ impl Coord {
                 };
                 if let Some(line) = line {
                     self.say(s(line, &[]));
+                }
+                if line == Some(strings::SPEECH_NOT_INSTALLED) {
+                    self.machine_step(Input::EndSession, now);
                 }
                 self.machine_step(Input::FinalTranscript(press.utt), now);
             }
@@ -930,7 +991,8 @@ impl Coord {
             None => Some(strings::MIC_UNAVAILABLE),
             Some(samples) if is_silent(&samples) => Some(strings::HEARD_NOTHING),
             Some(samples) => {
-                donated = Some(samples.clone());
+                // An open microphone hears people who agreed to nothing.
+                donated = (!press.session).then(|| samples.clone());
                 match early {
                     Some((id, text)) => {
                         self.hearing.insert(id, press);
@@ -943,7 +1005,9 @@ impl Coord {
             }
         };
         match line {
+            Some(strings::HEARD_NOTHING) if press.session => {}
             Some(line) => self.say(s(line, &[])),
+            None if press.session => {}
             None => self.cue(Cue::Heard),
         }
         // A new press may already be listening.
@@ -1019,7 +1083,8 @@ impl Coord {
     }
 
     fn show_hearing(&self) {
-        if self.cards.is_empty() {
+        // In a session most of what is heard comes to nothing, so nothing shows before the words.
+        if self.cards.is_empty() && self.session.is_none() {
             self.tell(UiEvent::Thinking {
                 transcript: String::new(),
             });
@@ -1139,8 +1204,9 @@ impl Coord {
                 }
             }
             TaskEvent::Doing { task, title } => {
-                if let Some(t) = self.tasks.get(&task) {
+                if let Some(t) = self.tasks.get_mut(&task) {
                     let title = titled(title.0, &t.by);
+                    t.doing.clone_from(&title);
                     let steps = vec![title.clone()];
                     self.tell(UiEvent::Progress { task, title, steps });
                 }
@@ -1155,6 +1221,12 @@ impl Coord {
             TaskEvent::Commands { task, commands } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.commands = commands.into_iter().map(|c| c.0).collect();
+                }
+            }
+            TaskEvent::Withdrawn(task) => self.card_withdrawn(task, now),
+            TaskEvent::NotMine(task) => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.not_mine = true;
                 }
             }
             TaskEvent::Asked { task, why, .. } => {
@@ -1177,6 +1249,9 @@ impl Coord {
             && let Some(aside) = self.aside.take()
         {
             *line = format!("{line} {}", s(aside, &[]));
+        }
+        if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &e {
+            self.say_aloud(line);
         }
         self.cue_waiting(matches!(
             e,
@@ -1210,14 +1285,22 @@ impl Coord {
         while let Some(input) = queue.pop_front() {
             for out in self.machine.step(now, input) {
                 match out {
-                    Output::StartCapture { utt, .. } => {
+                    Output::StartCapture { utt, session, .. } => {
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
                         self.ready_planner();
-                        self.start_capture(utt, now);
+                        self.start_capture(utt, session, now);
                         if self.capture.is_none() {
                             // Nothing can hear it, so nothing would end it: say why, with no island.
-                            queue.push_back(Input::EndOfSpeech);
+                            queue.push_back(if session {
+                                self.say_unheard();
+                                Input::EndSession
+                            } else {
+                                Input::EndOfSpeech
+                            });
+                        } else if session {
+                            self.session_began(now);
+                            self.tell(UiEvent::Listening { session: true });
                         } else if self.cards.is_empty() {
                             // Over a card no listening island shows: the card stays, with focus.
                             self.tell(UiEvent::Listening { session: false });
@@ -1228,6 +1311,7 @@ impl Coord {
                     }
                     Output::StopCapture => {
                         self.capture = None;
+                        self.session_over();
                         self.drop_early();
                         self.end_so_far();
                         self.drop_begun();
@@ -1238,7 +1322,14 @@ impl Coord {
                         self.tell(UiEvent::OpenTextBox);
                     }
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
+                    Output::Next(u) => {
+                        if let Some((press, _)) = &mut self.capture {
+                            self.awaiting_audio.insert(u.utt, *press);
+                            press.utt = u.utt + 1;
+                        }
+                    }
                     Output::Finalise(u) => {
+                        self.session_over();
                         if !self.finish_capture(u) {
                             self.tell(UiEvent::ListeningEnded);
                             queue.push_back(Input::FinalTranscript(u.utt));
@@ -1255,7 +1346,7 @@ impl Coord {
     }
 
     /// Opens the microphone for a press. Without a model path nothing could read it.
-    fn start_capture(&mut self, utt: u64, now: Instant) {
+    fn start_capture(&mut self, utt: u64, session: bool, now: Instant) {
         if self.models.is_none() {
             return;
         }
@@ -1263,6 +1354,7 @@ impl Coord {
             utt,
             at: now,
             target: self.target,
+            session,
         };
         // Or the command would be kept as the sentence being read.
         if self.reading.take().is_some() {
@@ -1272,6 +1364,7 @@ impl Coord {
             self.platform.clone(),
             self.mic.clone(),
             utt,
+            session,
             self.captured_tx.clone(),
         )
         .map(|capture| (press, capture));
@@ -1286,16 +1379,22 @@ impl Coord {
                 capture.finish();
                 true
             }
-            None if self.models.is_none() => {
-                self.say(s(strings::SPEECH_NOT_INSTALLED, &[]));
-                false
-            }
             None => {
-                self.troubles.no_mic = true;
-                self.say(s(strings::MIC_UNAVAILABLE, &[]));
+                self.say_unheard();
                 false
             }
         }
+    }
+
+    /// Nothing can hear the user: says why.
+    fn say_unheard(&mut self) {
+        let line = if self.models.is_none() {
+            strings::SPEECH_NOT_INSTALLED
+        } else {
+            self.troubles.no_mic = true;
+            strings::MIC_UNAVAILABLE
+        };
+        self.say(s(line, &[]));
     }
 
     /// An utterance's turn: its words enter the same way a typed line does. One with no words has said
@@ -1304,6 +1403,15 @@ impl Coord {
         let Some((text, press)) = self.finals.remove(&u.utt) else {
             return self.drop_ahead();
         };
+        if press.session {
+            trail::note("hear.session", || text.clone());
+            let focus = std::mem::replace(&mut self.target, press.target);
+            self.overheard = true;
+            self.route_in_session(&text, press, now);
+            self.overheard = false;
+            self.target = focus;
+            return self.drop_ahead();
+        }
         let to_cards = !self.cards.is_empty() && self.can_answer_cards(press.at);
         if !to_cards {
             self.tell(UiEvent::Thinking {
@@ -1322,7 +1430,9 @@ impl Coord {
 
     /// Esc is a hotkey only while the listening island shows, and is freed the moment it closes.
     fn sync_esc(&mut self) {
+        // A session goes on for long, and Esc is the other apps' key.
         let listening = self.main_id.is_some()
+            && !self.machine.in_session()
             && self.machine.phase() == Phase::Listening
             && self.cards.is_empty();
         if listening && self.esc_id.is_none() && !self.esc_refused {
@@ -1343,11 +1453,6 @@ impl Coord {
     /// Every worker is told first, since both calls after it can wait: `release_all` behind a
     /// worker's `SendInput`, the cue on the audio device.
     fn stop_all(&mut self, now: Instant) {
-        self.routines.stop();
-        let dropped = self.chains.stop();
-        self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
-        self.clear_outlines();
-        self.routing.clear();
         self.early = None;
         self.so_far = None;
         self.begun = None;
@@ -1357,9 +1462,25 @@ impl Coord {
             self.show_settings(None);
         }
         self.capture = None;
+        let session = self.session.is_some();
+        self.session_over();
         self.awaiting_audio.clear();
         self.hearing.clear();
         self.finals.clear();
+        self.stop_work(now);
+        if session {
+            self.tell(UiEvent::ListeningEnded);
+        }
+    }
+
+    /// Stops what Cay is doing, and leaves the microphone as it is.
+    fn stop_work(&mut self, now: Instant) {
+        self.routines.stop();
+        let dropped = self.chains.stop();
+        self.agent_tasks.end_all(&s(strings::STOPPED, &[]));
+        self.clear_outlines();
+        self.routing.clear();
+        self.judged.clear();
         self.to_models(ToModels::StopAll);
         self.stopping = true;
         self.sched_do(SchedCmd::StopAll, now);
@@ -1421,6 +1542,7 @@ impl Coord {
                 examples,
                 before,
                 names: self.names_in(text),
+                overheard: self.overheard && matches!(by, By::User(_)),
             };
             let job = Job::Goal(goal(text), picked.minds.clone(), known);
             return self.start_goal(job, target, by, now);
@@ -1444,7 +1566,13 @@ impl Coord {
         if link.tx.send(ToModels::Route(ask)).is_ok() {
             self.next_route += 1;
             let asked = Some(now);
-            self.routing.insert(id, Pending { target, by, asked });
+            let pending = Pending {
+                target,
+                by,
+                asked,
+                overheard: self.overheard,
+            };
+            self.routing.insert(id, pending);
         } else {
             self.ended(by, unavailable, now);
             self.say_models_unavailable();
@@ -1727,6 +1855,7 @@ impl Coord {
         self.sync_card_state(now);
         if new {
             self.needs_you(id, now);
+            self.say_aloud(&card.title.0);
         }
     }
 
@@ -1861,6 +1990,8 @@ impl Coord {
                 undo: Vec::new(),
                 said: Vec::new(),
                 commands: Vec::new(),
+                doing: String::new(),
+                not_mine: false,
                 step: 0,
                 declined: None,
                 would: Vec::new(),
@@ -2024,6 +2155,9 @@ impl Coord {
         if let Some(w) = &t.to_worker {
             let _ = w.send(WorkerCmd::Cancel);
         }
+        if !t.not_mine {
+            self.still_wanted(now);
+        }
         let idle = self.tasks.is_empty();
         if idle {
             self.platform.a11y.release();
@@ -2039,6 +2173,10 @@ impl Coord {
             self.say_folded();
         }
         match state {
+            TaskState::Done if t.not_mine => {
+                self.not_mine(task, &t.by, now);
+                self.ended(t.by, Stand::Done(String::new()), now);
+            }
             TaskState::Done => {
                 if !t.commands.is_empty() {
                     self.tell(UiEvent::Hide);

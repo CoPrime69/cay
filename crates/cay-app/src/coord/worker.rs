@@ -33,6 +33,8 @@ pub(super) struct Known {
     pub before: Vec<String>,
     /// The user's names in the goal, and what each means.
     pub names: Vec<(String, String)>,
+    /// It came over an open microphone, so it may be nobody's.
+    pub overheard: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +98,7 @@ fn run(s: Spawn) {
                 to_coord: s.to_coord.clone(),
                 from_coord: s.from_coord,
                 waited: Default::default(),
+                added: Default::default(),
                 preview: &s.preview,
             };
             let run = TaskRun {
@@ -111,7 +114,8 @@ fn run(s: Spawn) {
                 let mut planner = Planner::new(&*minds.planner, &*minds.checker, goal, cancel)
                     .handing(&known.examples)
                     .after(&known.before)
-                    .knowing(&known.names);
+                    .knowing(&known.names)
+                    .overheard(known.overheard);
                 return exec.run_goal(&run, &s.screens, &mut planner);
             }
             let mut prov = TaskProvenance::new(plan, s.registry.manifests());

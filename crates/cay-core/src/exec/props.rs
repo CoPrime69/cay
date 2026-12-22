@@ -118,6 +118,7 @@ fn heard() -> impl Strategy<Value = H> {
         n.prop_map(|k| H::Verb(CardVerb::Post, k)),
         (1u8..=3).prop_map(H::Number),
         Just(H::No),
+        Just(H::BareSend),
         Just(H::EndSession),
     ]
 }
@@ -142,7 +143,9 @@ fn answer() -> impl Strategy<Value = Answer> {
 /// The only answers the oracle lets send.
 fn is_send_it(a: &Answer) -> bool {
     match a {
-        Answer::Said { reply, .. } => matches!(reply, H::Send(_)),
+        Answer::Said { reply, in_session } => {
+            matches!(reply, H::Send(_)) || *reply == H::BareSend && !in_session
+        }
         Answer::Pressed(p) => !p.held_when_shown && p.full_text_shown && p.card_buttons_send,
         Answer::Dismissed(_) => false,
     }

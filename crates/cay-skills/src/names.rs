@@ -84,16 +84,25 @@ pub fn holds(name: &str, asked: &str) -> bool {
 
 const FILLER: &[&str] = &[
     "the", "a", "an", "my", "one", "ones", "account", "profile", "please", "on", "with", "use",
-    "using", "that", "this", "option", "number", "it", "is", "wala", "wale", "vala", "hai", "se",
-    "pe", "par", "karo", "kar", "do",
+    "using", "that", "this", "option", "number", "it", "is", "wala", "wale", "wali", "vala", "hai",
+    "se", "pe", "par", "karo", "kar", "do", "pick", "choose", "select", "take", "want", "i", "ill",
+    "ll", "lets", "yes", "haan", "chuno", "lo", "le",
 ];
 const NOT: &[&str] = &["not", "except", "nahi", "nahin", "mat", "isnt"];
 const ORDER: &[&[&str]] = &[
-    &["first", "1", "1st", "pehla", "pehle"],
-    &["second", "2", "2nd", "doosra", "dusra"],
-    &["third", "3", "3rd", "teesra", "tisra"],
-    &["fourth", "4", "4th"],
+    &["first", "1", "1st", "pehla", "pehle", "pehli", "ek"],
+    &[
+        "second", "2", "two", "2nd", "doosra", "dusra", "doosri", "dusri",
+    ],
+    &["third", "3", "three", "3rd", "teesra", "tisra", "teesri"],
+    &["fourth", "4", "four", "4th", "chautha", "chauthi"],
+    &["fifth", "5", "five", "5th", "paanchva", "panchva"],
+    &["sixth", "6", "six", "6th", "chhatha", "chhata"],
+    &["seventh", "7", "seven", "7th", "saatva"],
+    &["eighth", "8", "eight", "8th", "aathva"],
+    &["ninth", "9", "nine", "9th", "nauva"],
 ];
+const LAST: &[&str] = &["last", "aakhri", "akhri", "aakhiri"];
 
 /// Which option an answer means, each option being the names it goes by: "the work one", "second",
 /// "not the work one". `None` unless exactly one is left.
@@ -116,8 +125,8 @@ pub fn pick(answer: &str, options: &[Vec<String>]) -> Option<usize> {
                 words(n).contains(w) || (w.chars().count() >= 3 && whole.contains(w.as_str()))
             })
         });
-        let by_order =
-            matches!(said[..], [w] if ORDER.get(i).is_some_and(|o| o.contains(&w.as_str())));
+        let by_order = matches!(said[..], [w] if ORDER.get(i).is_some_and(|o| o.contains(&w.as_str()))
+            || i + 1 == options.len() && LAST.contains(&w.as_str()));
         (by_name, by_order)
     };
     let hits: Vec<(bool, bool)> = options
@@ -205,6 +214,13 @@ mod tests {
             ("second", Some(1)),
             ("the first one please", Some(0)),
             ("not the first one", Some(1)),
+            ("I'll take the second one", Some(1)),
+            ("dusri wali", Some(1)),
+            ("pehla wala karo", Some(0)),
+            ("option two", Some(1)),
+            ("the last one", Some(1)),
+            ("aakhri", Some(1)),
+            ("third", None),
             ("open notepad", None),
             ("the one", None),
             ("not that", None),

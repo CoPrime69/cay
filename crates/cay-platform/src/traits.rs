@@ -186,6 +186,14 @@ pub trait Audio: Send + Sync {
     fn play_cue(&self, cue: Cue);
     /// Plays a whole WAV file that Cay made, and returns when it ends.
     fn play_wav(&self, wav: &[u8]) -> Result<()>;
+    /// Reads how loud the PC's default output is, 0.0 to 1.0, on the thread that asked for it. `None`
+    /// when nothing can say.
+    fn output_level(&self) -> Option<Box<dyn Fn() -> f32>>;
+    /// Says a line aloud with the PC's own voice, in place of any line still being said. Never waits, and
+    /// a PC with no voice says nothing.
+    fn speak(&self, line: &str);
+    /// Stops the line being said.
+    fn hush(&self);
 }
 
 /// Display topology.

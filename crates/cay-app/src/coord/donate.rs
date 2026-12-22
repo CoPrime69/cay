@@ -88,6 +88,7 @@ impl Coord {
             self.platform.clone(),
             self.mic.clone(),
             utt,
+            false,
             self.captured_tx.clone(),
         )
         .map(|mic| Reading { utt, sentence, mic });

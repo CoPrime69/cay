@@ -1,5 +1,6 @@
 //! The hotkey state machine: what a press and the stop hotkey mean. One press starts listening and the
-//! next ends it; nothing is held. Pure and clock-injected: the caller passes the monotonic time with
+//! next ends it; nothing is held. In a voice session the microphone stays open after each command, until
+//! the next press or whatever else ends the session. Pure and clock-injected: the caller passes the monotonic time with
 //! every input and acts on the outputs; nothing here touches the OS. docs/architecture.md, "Hotkey",
 //! describes it.
 
@@ -21,7 +22,12 @@ pub enum Input {
     /// The emergency-stop hotkey went down.
     StopDown,
     /// The capture ended by itself: the speaker finished, nobody spoke, the cap or a lost microphone.
+    /// In a session only this utterance ended, and the capture goes on with the next one.
     EndOfSpeech,
+    /// Whether a press starts a session: the setting.
+    Sessions(bool),
+    /// The session is over: the user said so, nobody spoke for long, or the microphone was lost.
+    EndSession,
     /// The final transcript of the utterance with this id is ready. Utterances are routed in
     /// press order, so one whose final comes early waits for the earlier finals. Send one for
     /// every [`Output::Finalise`], even when nothing was said or the decode failed, or the
@@ -58,7 +64,8 @@ pub struct Utterance {
 pub enum Output {
     /// Start capturing the mic and show "listening", for the utterance `utt` (each press gets
     /// the next id); `warm` is false while a game is in front.
-    StartCapture { warm: bool, utt: u64 },
+    /// With `session` the capture goes on after each utterance.
+    StartCapture { warm: bool, utt: u64, session: bool },
     /// Stop capturing and drop the buffered audio.
     StopCapture,
     /// Open the island's text box with focus.
@@ -67,6 +74,8 @@ pub enum Output {
     FocusIsland,
     /// End of the utterance: stop capturing and decode its final transcript.
     Finalise(Utterance),
+    /// The same in a session: the capture goes on, and what it hears next is the next id's.
+    Next(Utterance),
     /// Route this utterance's final transcript.
     Route(Utterance),
     /// Route the text box's text.
@@ -111,6 +120,10 @@ pub struct HotkeyMachine {
     card: bool,
     question: bool,
     game: bool,
+    /// The setting.
+    sessions: bool,
+    /// The open capture is a session's.
+    session: bool,
 }
 
 impl HotkeyMachine {
@@ -121,6 +134,11 @@ impl HotkeyMachine {
             State::Typing => Phase::Typing,
             State::Finalising => Phase::Finalising,
         }
+    }
+
+    /// Whether a voice session is on: the microphone stays open between commands.
+    pub fn in_session(&self) -> bool {
+        self.session && matches!(self.state, State::Listening { .. })
     }
 
     /// Applies one input at `now` (monotonic, never earlier than the last call).
@@ -146,8 +164,24 @@ impl HotkeyMachine {
                     }
                 }
             }
+            (State::Listening { clarification }, Input::EndOfSpeech) if self.session => {
+                let u = Utterance {
+                    utt: self.utt,
+                    clarification,
+                };
+                self.decoding.push_back((u, false));
+                self.utt += 1;
+                self.state = State::Listening {
+                    clarification: self.question,
+                };
+                out.push(Output::Next(u));
+            }
             (State::Listening { clarification }, Input::EndOfSpeech) => {
                 self.finalise(clarification, &mut out);
+            }
+            (State::Listening { .. }, Input::EndSession) if self.session => {
+                self.state = self.rest();
+                out.push(Output::StopCapture);
             }
             (State::Listening { .. }, Input::Esc) => {
                 // The text box first: the island then goes straight from listening to typing.
@@ -177,8 +211,22 @@ impl HotkeyMachine {
                 }
             }
             (_, Input::CardPending(on)) => self.card = on,
-            (_, Input::QuestionOpen(on)) => self.question = on,
-            (_, Input::GameFront(on)) => self.game = on,
+            (state, Input::QuestionOpen(on)) => {
+                self.question = on;
+                // What is said next answers it. A press's own words were begun before it showed.
+                if self.session && matches!(state, State::Listening { .. }) {
+                    self.state = State::Listening { clarification: on };
+                }
+            }
+            (state, Input::GameFront(on)) => {
+                self.game = on;
+                // A game's own sound and its players' talk are not for Cay.
+                if on && self.session && matches!(state, State::Listening { .. }) {
+                    self.state = self.rest();
+                    out.push(Output::StopCapture);
+                }
+            }
+            (_, Input::Sessions(on)) => self.sessions = on,
             _ => {}
         }
         out
@@ -189,9 +237,11 @@ impl HotkeyMachine {
             clarification: self.question,
         };
         self.utt += 1;
+        self.session = self.sessions && !self.game;
         out.push(Output::StartCapture {
             warm: !self.game,
             utt: self.utt,
+            session: self.session,
         });
         // No listening island covers a card, so the keyboard can still answer it.
         if !self.game && (self.card || self.question) {

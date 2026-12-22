@@ -193,6 +193,9 @@ pub(super) fn nodes(scene: &Scene) -> Vec<Node> {
     if let Some(t) = scene.tasks.as_ref().filter(|_| !out.is_empty()) {
         out.push(button(t.id, &t.label, None));
     }
+    if let Some(t) = scene.live.as_ref().filter(|_| !out.is_empty()) {
+        out.push(button(t.id, &t.label, None));
+    }
     if let Some(t) = scene.trouble.as_ref().filter(|_| !out.is_empty()) {
         let name = format!("{}. {}", t.line.label, t.why);
         out.push(button(t.line.id, &name, None));

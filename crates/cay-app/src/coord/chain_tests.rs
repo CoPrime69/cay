@@ -420,6 +420,7 @@ impl H {
     /// The words press 1 ends with, as an utterance's turn takes them.
     fn ends(&mut self, text: &str) {
         let press = Held {
+            session: false,
             utt: 1,
             at: self.now,
             target: None,

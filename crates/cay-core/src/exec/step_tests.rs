@@ -312,6 +312,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
         to_coord,
         from_coord,
         waited: Default::default(),
+        added: Default::default(),
         preview: &preview,
     };
     let (after_grant, sent, mut short_grant) = (o.after_grant, o.sent.clone(), o.short_grant);
@@ -421,6 +422,8 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                 TaskEvent::Timed { .. }
                 | TaskEvent::Doing { .. }
                 | TaskEvent::Told { .. }
+                | TaskEvent::NotMine(_)
+                | TaskEvent::Withdrawn(_)
                 | TaskEvent::Commands { .. } => {}
                 TaskEvent::Undo { offer, .. } => log.push(format!("undo offer={offer}")),
                 TaskEvent::Failed { why, .. } => log.push(format!("failed: {}", why.0)),

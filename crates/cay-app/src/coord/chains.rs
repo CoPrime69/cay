@@ -57,6 +57,8 @@ pub(super) enum Signal {
         what: String,
         account: Option<String>,
     },
+    /// Whose words heard while a goal runs are, by the number they were asked about with.
+    Meant(u64, cay_core::planner::Meant),
     /// An app's icon has been looked for.
     Icon(super::icons::About, Option<Icon>),
 }
@@ -165,6 +167,11 @@ impl Chains {
 
     pub(super) fn is_asking(&self) -> bool {
         self.asking.is_some()
+    }
+
+    /// Whether something has yet to run.
+    pub(super) fn is_waiting(&self) -> bool {
+        !self.all.is_empty()
     }
 
     pub(super) fn signal_sender(&self) -> Sender<Signal> {
@@ -850,6 +857,7 @@ impl Coord {
             Signal::First { utt, what, account } => {
                 self.on_first(utt, &what, account.as_deref(), now);
             }
+            Signal::Meant(id, meant) => self.on_meant(id, meant, now),
             Signal::Icon(about, icon) => self.icon_read(about, icon),
             Signal::GameEnded(pid) => self.game_over(pid, now),
         }

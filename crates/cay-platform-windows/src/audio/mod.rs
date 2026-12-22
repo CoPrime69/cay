@@ -4,6 +4,7 @@ mod capture;
 mod cue;
 mod notify;
 mod policy;
+mod speak;
 
 use std::ptr;
 use std::sync::{Mutex, PoisonError};
@@ -14,7 +15,7 @@ use cay_platform::{
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, RPC_E_CHANGED_MODE};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, UnknownFormFactor, eCapture,
@@ -60,6 +61,7 @@ const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 #[derive(Default)]
 pub struct WinAudio {
     notify: Mutex<Option<notify::Notify>>,
+    voice: speak::Voice,
 }
 
 impl Audio for WinAudio {
@@ -90,6 +92,35 @@ impl Audio for WinAudio {
 
     fn play_cue(&self, cue: Cue) {
         cue::play(cue);
+    }
+
+    fn speak(&self, line: &str) {
+        self.voice.say(line);
+    }
+
+    fn hush(&self) {
+        self.voice.hush();
+    }
+
+    /// The meter is on whichever output was the default when it was asked for.
+    fn output_level(&self) -> Option<Box<dyn Fn() -> f32>> {
+        let com = Com::init().ok()?;
+        // SAFETY: COM is initialised on this thread; the results are owned interfaces.
+        let meter: IAudioMeterInformation = unsafe {
+            enumerator()
+                .ok()?
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .ok()?
+                .Activate(CLSCTX_INPROC_SERVER, None)
+                .ok()?
+        };
+        // In this order, so COM outlives the meter.
+        let held = (meter, com);
+        Some(Box::new(move || {
+            let (meter, _) = &held;
+            // SAFETY: the interface is alive, and the closure never leaves this thread.
+            unsafe { meter.GetPeakValue() }.unwrap_or(0.0)
+        }))
     }
 
     /// Playback and capture devices.

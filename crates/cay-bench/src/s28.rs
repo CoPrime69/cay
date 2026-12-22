@@ -626,6 +626,7 @@ pub(crate) fn run_with(
         to_coord,
         from_coord,
         waited: Default::default(),
+        added: Default::default(),
         preview: &preview,
     };
     let run = TaskRun {

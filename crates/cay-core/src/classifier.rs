@@ -162,6 +162,12 @@ const COMMITS: &[&str] = &[
     "revoke",
     "upload",
 ];
+/// The ones of those that only touch what is the user's own and can be taken back: a goal they gave runs
+/// them. "Ok", "yes" and "continue" are not here, since they answer whatever the page asked.
+const REVERSIBLE: &[&str] = &["done", "apply", "save", "archive", "mute", "exit"];
+/// Roles of things that open what they show, so one with no name, such as a video's picture, is no
+/// command. A button or a menu's item with no name can be anything.
+const OPENS_ROLES: &[&str] = &["image", "img", "graphic", "group", "pane", "figure", "text"];
 /// Plain navigation: runs on any site, unless a verb above says otherwise. A menu's items and a tree's
 /// are not here: they run commands ("Archive", "Mute"), and a name need not say so.
 const NAVIGATION_ROLES: &[&str] = &["link", "tab", "menu", "scrollbar"];
@@ -310,7 +316,11 @@ fn routine(el: &Element, form: Option<&FormInfo>) -> bool {
     let words = words_of(&el.name);
     let role = el.role.to_lowercase();
     let content = CONTENT_ROLES.contains(&role.as_str());
-    let commits = COMMITS.iter().any(|v| holds_phrase(&words, v));
+    let mut commits = COMMITS.iter().filter(|v| !REVERSIBLE.contains(v));
+    let commits = commits.any(|v| holds_phrase(&words, v));
+    if el.name.trim().is_empty() {
+        return content || OPENS_ROLES.contains(&role.as_str());
+    }
     // A title can be in any script; what a button does has to be readable.
     let legible = if content {
         el.name.split_whitespace().all(one_script)
@@ -748,6 +758,14 @@ mod tests {
             ("listitem", "Asha"),
             ("link", "तिहाड़ जेल | Stand-up Comedy"),
             ("checkbox", "Show completed tasks"),
+            // What only touches the user's own things, and can be taken back.
+            ("button", "Save"),
+            ("button", "Done"),
+            ("menuitem", "Archive"),
+            // A picture or a row that says nothing opens what it shows.
+            ("link", ""),
+            ("image", ""),
+            ("listitem", " "),
         ] {
             assert!(press(role, name), "{name}");
         }
@@ -757,6 +775,9 @@ mod tests {
             ("button", "Accept all"),
             ("button", "दिखाएं"),
             ("button", ""),
+            ("menuitem", ""),
+            ("button", "Save and submit"),
+            ("button", "Continue"),
             ("link", "Cоntinue"),
             ("link", "Show\u{200b}more"),
             ("checkbox", "I agree to the terms of this site"),

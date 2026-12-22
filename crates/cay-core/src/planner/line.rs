@@ -30,6 +30,8 @@ pub(super) enum Line {
     /// The browser's page before this one.
     Back,
     Here,
+    /// The words were not meant for this PC.
+    Ignore,
     Wait,
     /// A question, and answers to pick from.
     Ask(String, Vec<String>),
@@ -138,6 +140,7 @@ fn line(s: &str) -> Option<Line> {
         "enter" => alone(Line::Enter),
         "back" => alone(Line::Back),
         "here" => alone(Line::Here),
+        "ignore" => alone(Line::Ignore),
         "keep" => alone(Line::Keep),
         "wait" => alone(Line::Wait),
         "fullscreen" => match rest.to_lowercase().as_str() {
@@ -212,6 +215,7 @@ mod tests {
             ("search \"red kettle\"", Line::Search("red kettle".into())),
             ("back", Line::Back),
             ("here", Line::Here),
+            ("ignore", Line::Ignore),
             ("wait", Line::Wait),
             ("ask \"Which one?\"", Line::Ask("Which one?".into(), vec![])),
             (
@@ -251,6 +255,7 @@ mod tests {
             "done \"",
             "scroll sideways",
             "back to the list",
+            "ignore the noise",
             "",
         ] {
             assert!(lines(not).is_empty(), "{not}");

@@ -17,6 +17,10 @@ pub const STOP: &str = "stop";
 pub const MICROPHONE: &str = "microphone";
 pub const ENGLISH_ONLY: &str = "english_only";
 pub const CLOUD_SPEECH: &str = "cloud_speech";
+/// Each press hears one command, instead of beginning a voice session.
+pub const ONE_COMMAND: &str = "one_command";
+/// Say nothing aloud in a voice session.
+pub const SILENT: &str = "silent";
 pub const CODING_AGENTS: &str = "coding_agents";
 /// Who plans what no single command does, as `crate::planner::Choice` reads it.
 pub const PLANNER: &str = "planner";
@@ -77,6 +81,8 @@ pub fn apply(file: &Path, o: &mut Options) {
     o.planner = text(PLANNER).and_then(Choice::read).or(o.planner.take());
     o.switches.english = on(ENGLISH_ONLY).unwrap_or(o.switches.english);
     o.switches.cloud = on(CLOUD_SPEECH).unwrap_or(o.switches.cloud);
+    o.switches.one_command = on(ONE_COMMAND).unwrap_or(o.switches.one_command);
+    o.switches.silent = on(SILENT).unwrap_or(o.switches.silent);
     o.switches.agents = on(CODING_AGENTS).unwrap_or(o.switches.agents);
     o.switches.debug_log = on(DEBUG_LOG).unwrap_or(o.switches.debug_log);
     o.switches.sounds = text(SOUNDS)
