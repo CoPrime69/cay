@@ -3,6 +3,8 @@
 //! Text is normalised with `cay_core::router::normalise`, the rules router's own definition. Never
 //! shipped.
 
+#[cfg(windows)]
+pub mod clicks;
 pub mod dataset;
 pub mod eval;
 pub mod eval_router;

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cay_platform::{Element, Integrity, Mods};
+use cay_platform::{Element, Integrity, Mods, Point};
 use cay_skill_api::args::ArgProvenance as P;
 use cay_skill_api::card::{Fingerprint, Reply};
 use cay_skill_api::ids::{ElemId, ListVersion, ShortId, TabId};
@@ -518,7 +518,10 @@ fn navigation_runs_without_a_card_and_is_read_back() {
     assert_eq!(s.with(|a| a.invoked.clone()), [K_EXTRA]);
     let calls = f.overlay.log.calls();
     let points = calls.iter().filter(|c| c.starts_with("point(")).count();
-    assert_eq!(points, 1, "the user sees what was pressed: {calls:?}");
+    assert_eq!(
+        points, 2,
+        "once as it is chosen, once as it is pressed: {calls:?}"
+    );
     assert_eq!(r.verified, ["Yes"]);
     assert_eq!(r.state, Some(TaskState::Done));
     assert_eq!(s.with(|a| a.released), 1, "the reader closes at the end");
@@ -1076,15 +1079,50 @@ fn the_cursor_leaving_the_box_before_enter_gets_no_press() {
 }
 
 #[test]
-fn a_box_that_moved_before_the_click_is_not_clicked() {
+fn a_box_that_moved_before_the_click_is_clicked_where_it_is_now() {
     let mut setup = Setup::new(App::default()).saying(CardAnswer::Confirmed);
     setup.on_input_grant = Some(Box::new(|stage| {
         stage.with(|a| a.compose_rect = (260, 300, 500, 40));
     }));
     let (r, s, _) = run_plan(&send_plan(), setup);
-    s.with(|a| assert!(a.clicks.is_empty(), "the old point is another control now"));
-    nothing_went_out(&s);
-    assert!(r.failed[0].contains("moved"), "{:?}", r.failed);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    s.with(|a| {
+        assert_eq!(a.clicks, [Point { x: 510, y: 320 }]);
+        assert_eq!(a.messages, [SENT]);
+    });
+}
+
+#[test]
+fn something_that_never_stops_moving_is_not_clicked() {
+    let app = App {
+        extra: vec![link(K_EXTRA, "Settings", (20, 100, 100, 30))],
+        drifts: true,
+        ..App::default()
+    };
+    let mut c = ByName(VecDeque::from([("click", "Settings")]), 0);
+    let (r, s, _) = run_loop(&goal(), Setup::new(app), &mut c);
+    assert!(s.with(|a| a.clicks.is_empty()));
+    assert!(r.asked[0].contains("moved"), "{:?}", r.asked);
+}
+
+#[test]
+fn a_click_goes_to_a_part_of_the_target_that_nothing_in_the_window_covers() {
+    let over = |x, y, w, h| cay_platform::Rect { x, y, w, h };
+    let run = |covered| {
+        let app = App {
+            extra: vec![link(K_EXTRA, "Settings", (20, 100, 100, 40))],
+            covered,
+            ..App::default()
+        };
+        let mut c = ByName(VecDeque::from([("click", "Settings")]), 0);
+        run_loop(&goal(), Setup::new(app), &mut c)
+    };
+    // A bar over the upper part, the middle with it.
+    let (_, s, _) = run(vec![over(0, 90, 900, 35)]);
+    s.with(|a| assert_eq!(a.clicks, [Point { x: 70, y: 130 }]));
+    let (r, s, _) = run(vec![over(0, 90, 900, 90)]);
+    assert!(s.with(|a| a.clicks.is_empty()));
+    assert!(r.asked[0].contains("covers"), "{:?}", r.asked);
 }
 
 #[test]

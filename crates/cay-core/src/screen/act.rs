@@ -1,6 +1,7 @@
 //! Real input for a step: `input` only for the moment of each press, a held modifier waited out and
 //! the target checked again, and text put in by typing or by paste.
 
+use std::cell::Cell;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,10 @@ use crate::perception::same_text;
 const POLL: Duration = Duration::from_millis(25);
 /// How long a box has to take focus after a click.
 const FOCUS_WAIT: Duration = Duration::from_millis(400);
+/// How long something that moves has to come to rest (est.).
+const REST_WAIT: Duration = Duration::from_millis(800);
+/// How many points of an element are tried for one that a press reaches it at.
+const HIT_TRIES: usize = 6;
 /// How long an app has to take text in, which a paste does in its own time.
 const TEXT_WAIT: Duration = Duration::from_millis(1000);
 /// How long another app may hold the clipboard before the user is told it did not come back.
@@ -94,24 +99,20 @@ pub(super) fn press(
     }
 }
 
-pub(super) fn centre(e: &Element) -> Point {
-    Point {
-        x: e.rect.x + e.rect.w / 2,
-        y: e.rect.y + e.rect.h / 2,
-    }
-}
-
-/// Sends Cay's own pointer to the element, for the user to follow. The press doesn't wait for it or
-/// depend on it.
+/// Sends Cay's own pointer to the element where it is now, for the user to follow. The press doesn't wait
+/// for it or depend on it.
 pub(super) fn point_at(ctx: &Ctx, e: &Element) {
+    let now = ctx.platform.a11y.refresh(e);
+    let e = now.as_ref().unwrap_or(e);
     if e.rect.w > 0 && e.rect.h > 0 {
-        let _ = ctx.platform.overlay.point(centre(e));
+        let _ = ctx.platform.overlay.point(e.rect.centre());
     }
 }
 
-/// A point of the element that no other window covers, its centre if that is free. Cay's own island sits
-/// at the top of the screen, over the middle of many a site's search box.
-fn bare(ctx: &Ctx, e: &Element) -> Option<Point> {
+/// A point of the element that a press would reach, its centre if that will do. Cay's own island sits at the
+/// top of the screen, over the middle of many a site's search box, and a bar that stays put covers what
+/// scrolls under it. `Denied` when another window is over all of it.
+fn bare(ctx: &Ctx, e: &Element) -> Result<Point, SkillError> {
     let part = |from: i32, size: i32, eighths: i32| from + size * eighths / 8;
     let points = [4, 6, 2].into_iter().flat_map(|y| {
         [4, 1, 7, 2, 6].into_iter().map(move |x| Point {
@@ -119,27 +120,60 @@ fn bare(ctx: &Ctx, e: &Element) -> Option<Point> {
             y: part(e.rect.y, e.rect.h, y),
         })
     });
-    let mut points = points;
-    points.find(|p| ctx.platform.windows.window_at(*p) == ctx.target)
+    let mut free = points.filter(|p| ctx.platform.windows.window_at(*p) == ctx.target);
+    let mut free = free.by_ref().peekable();
+    if free.peek().is_none() {
+        return Err(input_error(PlatformError::Denied));
+    }
+    // Each miss costs a few calls to the app.
+    let mut free = free.take(HIT_TRIES);
+    free.find(|p| !matches!(ctx.platform.a11y.reaches(e, *p), Ok(false)))
+        .ok_or_else(|| {
+            said("Something on the page covers that. Scroll it clear, or go another way.")
+        })
 }
 
-/// A real click on the element, as long as that is still where it is: the same point can be another
-/// control by now, and the classifier never saw that one. A click goes to whatever is at the point, not
-/// to the window in front, so a window on top of all of the target stops it too.
-pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
+/// The element as it is, once it holds still: a menu slides in and a page shifts as it loads. The classifier
+/// saw this element and no other, so it is followed, never the place it had.
+fn at_rest(ctx: &Ctx, e: &Element) -> Result<Element, SkillError> {
     let moved = || said("That moved, so I didn't click it.");
-    point_at(ctx, e);
+    let until = Instant::now() + REST_WAIT;
+    let mut was = e.rect;
+    loop {
+        let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
+        if !same_name(&now, e) || !now.enabled {
+            return Err(moved());
+        }
+        if now.rect == was {
+            return Ok(now);
+        }
+        if Instant::now() >= until {
+            return Err(moved());
+        }
+        was = now.rect;
+        sleep(POLL);
+    }
+}
+
+/// A real click on the element, where it is now. A click goes to whatever is at the point, not to the window
+/// in front, so the point has to be one where that is the element.
+pub(super) fn click(ctx: &Ctx, e: &Element, check: Check) -> Result<(), SkillError> {
+    let at = Cell::new(None);
     press(
         ctx,
         &mut || {
-            let at = bare(ctx, e).ok_or(PlatformError::Denied)?;
+            let at: Point = at.get().ok_or(PlatformError::Denied)?;
+            // Another window can have come over it since.
+            if ctx.platform.windows.window_at(at) != ctx.target {
+                return Err(PlatformError::Denied);
+            }
             ctx.platform.input.click(ctx.locks, at, Button::Left)
         },
         &mut || {
             check()?;
-            let now = ctx.platform.a11y.refresh(e).map_err(|_| moved())?;
-            if now.rect != e.rect || !same_name(&now, e) || !now.enabled {
-                return Err(moved());
+            let point = bare(ctx, &at_rest(ctx, e)?)?;
+            if at.replace(Some(point)) != Some(point) {
+                let _ = ctx.platform.overlay.point(point);
             }
             Ok(())
         },
