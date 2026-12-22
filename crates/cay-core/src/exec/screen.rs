@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
+use cay_skill_api::memory::Way;
 use cay_skill_api::plan::PlanLine;
 use cay_skill_api::skill::{Ctx, SkillError};
 use cay_skill_api::text::UserText;
@@ -35,6 +36,9 @@ const STUCK_AFTER: u32 = 2;
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
 /// How long "wait" waits.
+/// How often, and how far apart, to look for the page before this one once "back" was pressed.
+const BACK_LOOKS: u32 = 10;
+const BACK_POLL: Duration = Duration::from_millis(100);
 const WAIT: Duration = Duration::from_secs(1);
 /// How much of a window's text a planner gets, in characters (est.).
 const MAX_TEXT: usize = 6000;
@@ -124,8 +128,16 @@ pub trait StepChooser {
     /// What the user said to its question.
     fn answered(&mut self, _answer: &UserText) {}
 
+    /// What the user said while it worked, which the goal has at its end from now on.
+    fn added(&mut self, _text: &UserText) {}
+
     /// The step it chose last did not happen.
     fn missed(&mut self) {}
+
+    /// Once its goal is met: how, to go that way again.
+    fn learned(&mut self) -> Option<Way> {
+        None
+    }
 
     /// Whether it can use a longer list, with numbers for ids, and the window's text.
     fn wide(&self) -> bool {
@@ -190,7 +202,7 @@ impl Executor<'_> {
             }
             for text in self.added.take() {
                 prov.answered(&text);
-                chooser.answered(&text);
+                chooser.added(&text);
                 did.push(UserText(format!(
                     "The user just said: {}",
                     clean_to(&text.0, NOTE_CHARS)
@@ -218,6 +230,7 @@ impl Executor<'_> {
                                 clean_to(&name.0, NOTE_CHARS),
                                 clean_to(&why.0, NOTE_CHARS)
                             )));
+                            chooser.missed();
                             continue;
                         }
                         Err(stop) => break end_of(stop),
@@ -417,11 +430,21 @@ impl Executor<'_> {
                 still = 0;
                 continue;
             }
-            still = if screens.changed(run.id) {
-                0
+            let changed = if matches!(action, Action::Back) {
+                // The key press read nothing back, so what was read before is a page that has gone.
+                let before = read.render_wide();
+                let mut looks = 0..BACK_LOOKS;
+                loop {
+                    match screens.reread(&ctx) {
+                        Ok(now) if now.render_wide() != before => break true,
+                        _ if looks.next().is_none() => break false,
+                        _ => sleep(BACK_POLL),
+                    }
+                }
             } else {
-                still + 1
+                screens.changed(run.id)
             };
+            still = if changed { 0 } else { still + 1 };
             // A planner is told that a step changed nothing, and gets to say that what it looked for is
             // not there.
             if still >= if wide { 2 * STUCK_AFTER } else { STUCK_AFTER } {
@@ -430,6 +453,13 @@ impl Executor<'_> {
         };
         let ctx = self.ctx(run, &none, Instant::now());
         screens.end(&ctx);
+        if wide && !self.previewing() {
+            self.send(TaskEvent::Went {
+                task: run.id,
+                did: did.clone(),
+                way: chooser.learned().map(Box::new),
+            });
+        }
         match end {
             End::Done => self.send(TaskEvent::Sched(SchedCmd::TaskDone { task: run.id })),
             End::Quiet => {}

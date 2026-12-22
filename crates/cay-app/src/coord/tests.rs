@@ -17,6 +17,7 @@ use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{AliasId, CardId, TaskId};
 use cay_skill_api::lock::Lock;
 use cay_skill_api::manifest::{Manifest, ManifestSet};
+use cay_skill_api::memory::Learn;
 use cay_skill_api::skill::{
     Ctx, MemoryView, Outcome, Precheck, Preview, PreviewLine, Skill, SkillError, TargetDesc,
     UndoRecord, Verified,
@@ -1920,11 +1921,11 @@ fn a_choice_is_kept_for_the_next_start() {
 /// A planner that answers from a script, and once that is over thinks until it is cancelled.
 #[derive(Clone, Default)]
 struct Scripted {
-    users: Arc<Mutex<Vec<String>>>,
     says: Arc<Mutex<VecDeque<&'static str>>>,
     asked: Arc<AtomicUsize>,
     cancelled: Arc<AtomicUsize>,
     systems: Arc<Mutex<Vec<String>>>,
+    users: Arc<Mutex<Vec<String>>>,
     readied: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1964,6 +1965,9 @@ fn planning_with(skills: Vec<Probe>, says: &[&'static str]) -> (H, Scripted) {
     let mind = Scripted::default();
     mind.says.lock().unwrap().extend(says);
     let mut h = start(skills);
+    let crypto = Arc::new(fakes::FakeCrypto::default());
+    let secrets = Arc::new(fakes::FakeSecrets::default());
+    h.c.memory = Arc::new(crate::memory::Store::open(None, None, crypto, secrets).0);
     h.c.planner = Some(crate::planner::Picked {
         choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
         minds: Arc::new(crate::planner::Minds {
@@ -2018,6 +2022,146 @@ fn only_the_users_own_words_reach_the_planner() {
     assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
 }
 
+/// The ways kept, as Settings shows them.
+fn ways(h: &H) -> Vec<Way> {
+    let rows = h.c.memory.rows().into_iter();
+    rows.filter_map(|r| match r.what {
+        Learn::Way(way) => Some(way),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn commands_a_goal_came_down_to_run_at_once_the_next_time() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let runs = read.runs.clone();
+    let (mut h, mind) = planning_with(vec![read], &["do \"read now\""]);
+    for (time, said) in ["have a look at this for me", "Have a look at this please"]
+        .into_iter()
+        .enumerate()
+    {
+        h.line(said);
+        h.until("the run", |_| runs.load(Ordering::SeqCst) > time);
+        h.until("the end", |e| done_line(e).is_some());
+        assert_eq!(mind.asked.load(Ordering::SeqCst), 1, "{said}");
+        h.events.clear();
+    }
+    let kept = ways(&h);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].commands, ["read now"]);
+}
+
+#[test]
+fn commands_that_fail_or_work_out_a_number_are_not_kept() {
+    let mut read = Probe::new(READ, ActionClass::Navigate);
+    read.fail = Some("it is broken");
+    let (mut h, _) = planning_with(vec![read], &["do \"read now\""]);
+    h.line("have a look at this for me");
+    h.until("the end", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    assert!(ways(&h).is_empty());
+    let mut way = Way {
+        goal: "wake me tomorrow".into(),
+        commands: vec!["set an alarm for 22 May".into()],
+        ..Way::default()
+    };
+    assert!(!h.c.learn_way(way.clone()));
+    way.goal = "wake me on 22 May".into();
+    assert!(h.c.learn_way(way));
+}
+
+#[test]
+fn a_correction_holds_the_next_time_and_can_be_changed_or_deleted() {
+    let says = [
+        "here",
+        "done \"Opened the first\"",
+        "yes",
+        "here",
+        "done \"Opened the second\"",
+        "yes",
+        "here",
+        "done \"Opened the second\"",
+        "yes",
+    ];
+    let (mut h, mind) = planning(&says);
+    h.line("open my rover notes for me please");
+    h.until("done", |e| done_line(e) == Some("Opened the first"));
+    assert!(ways(&h).is_empty(), "nothing opened, so there is no way");
+    h.line("no, I meant the second one");
+    h.until("done", |e| {
+        done_line(e).is_some_and(|l| l.starts_with("Opened the second"))
+    });
+    let line = done_line(&h.events).unwrap();
+    assert!(line.contains("remember that for next time"), "{line}");
+    let asked = mind.users.lock().unwrap().clone();
+    assert!(!asked[0].contains("Just before"));
+    assert!(asked[3].contains("Just before, the user asked: open my rover notes"));
+    let kept = ways(&h);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].goal, "open my rover notes for me please");
+    assert_eq!(kept[0].also, ["no, I meant the second one"]);
+
+    // Said again later, it knows.
+    h.now += Duration::from_secs(60 * 60);
+    h.events.clear();
+    h.line("open my rover notes");
+    h.until("done", |e| done_line(e).is_some());
+    let asked = mind.users.lock().unwrap().clone();
+    assert!(asked[6].contains("I meant the second one"), "{}", asked[6]);
+    assert!(!asked[6].contains("Just before"));
+
+    let id = h.c.memory.rows().pop().unwrap().id;
+    h.ui(UiCommand::Remember("always the third one".into(), Some(id)));
+    assert_eq!(ways(&h)[0].also, ["always the third one"]);
+    let id = h.c.memory.rows().pop().unwrap().id;
+    h.ui(UiCommand::Forget(id));
+    assert!(ways(&h).is_empty());
+}
+
+#[test]
+fn a_way_that_failed_or_was_undone_is_not_taken_again() {
+    let (mut h, _) = planning(&["ask \"It is gone\""]);
+    let way = |also: &[&str]| Way {
+        goal: "look at my notes for a while".into(),
+        also: also.iter().map(|a| (*a).into()).collect(),
+        commands: vec!["read now".into()],
+        ..Way::default()
+    };
+    assert!(h.c.learn_way(way(&[])));
+    h.c.way_failed("look at my notes for a while");
+    assert!(ways(&h).is_empty());
+    // What the user added still holds.
+    assert!(h.c.learn_way(way(&["the blue ones"])));
+    h.c.way_failed("look at my notes for a while");
+    let kept = ways(&h);
+    assert!(kept[0].commands.is_empty() && kept[0].also == ["the blue ones"]);
+}
+
+#[test]
+fn what_a_command_found_never_reaches_a_planner_with_the_next_one() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let (mut h, mind) = planning_with(vec![read], &["here", "ask \"I can't\""]);
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    let found = done_line(&h.events).unwrap().to_owned();
+    h.line("no, I meant the other one over there");
+    h.until("the question", |_| mind.asked.load(Ordering::SeqCst) == 2);
+    for asked in mind.users.lock().unwrap().iter() {
+        assert!(asked.contains("Just before, the user asked: read now"));
+        assert!(
+            !asked.contains(&found) && !asked.contains("It ended with"),
+            "{asked}"
+        );
+    }
+}
+
+/// The end, with word that the answer is remembered.
+fn found_him(ev: &[UiEvent]) -> bool {
+    done_line(ev).is_some_and(|l| l.starts_with("Found him") && l.contains("remember that"))
+}
+
 const WHICH: &str = "ask \"Which Rahul?\" \"Rahul Sharma\" \"Rahul Verma\"";
 
 #[test]
@@ -2043,7 +2187,7 @@ fn a_planners_question_waits_and_takes_a_number_or_any_words() {
             None => h.ui(UiCommand::Pick { n: 2, at }),
         }
         assert!(!h.c.has_card(card.id), "{reply:?}");
-        h.until("done", |e| done_line(e) == Some("Found him"));
+        h.until("done", found_him);
         assert_eq!(mind.asked.load(Ordering::SeqCst), 4, "{reply:?}");
     }
 }
@@ -2073,7 +2217,7 @@ fn a_question_folds_after_a_while_and_is_answered_once_it_is_back() {
     assert!(h.c.has_card(card.id));
     h.now += ARM;
     h.reply("the second one", h.now);
-    h.until("done", |e| done_line(e) == Some("Found him"));
+    h.until("done", found_him);
 }
 
 #[test]
@@ -2987,7 +3131,9 @@ fn a_planners_question_takes_an_options_name_or_place() {
         h.says("find rahul for me please");
         h.card();
         h.says(said);
-        h.until("done", |e| done_line(e) == Some("Found"));
+        h.until("done", |e| {
+            done_line(e).is_some_and(|l| l.starts_with("Found"))
+        });
         let users = mind.users.lock().unwrap().clone();
         let answer = format!("Their answer: {want}");
         assert!(users[2].contains(&answer), "{said}: {}", users[2]);
@@ -3024,7 +3170,9 @@ fn more_about_a_goal_reaches_its_planner_and_the_rest_does_not() {
     mind.says.lock().unwrap().extend(more);
     h.says("the one from last October");
     h.judged();
-    h.until("done", |e| done_line(e) == Some("It is 42"));
+    h.until("done", |e| {
+        done_line(e).is_some_and(|l| l.starts_with("It is 42"))
+    });
     let users = mind.users.lock().unwrap().clone();
     let last = &users[4];
     assert!(last.contains("the one from last October"), "{last}");

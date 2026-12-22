@@ -741,7 +741,8 @@ fn coordinate(
                 | TaskEvent::Would { .. }
                 | TaskEvent::Timed { .. }
                 | TaskEvent::NotMine(_)
-                | TaskEvent::Withdrawn(_),
+                | TaskEvent::Withdrawn(_)
+                | TaskEvent::Went { .. },
             ) => {}
             Err(RecvTimeoutError::Timeout) => {
                 step(&mut sched, SchedCmd::Tick, &mut ran, &mut wake);

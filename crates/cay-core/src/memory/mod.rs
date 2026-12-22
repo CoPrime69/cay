@@ -7,6 +7,7 @@ mod latency;
 mod migrate;
 pub mod seal;
 mod undo;
+mod ways;
 
 pub use episodes::EpisodeRow;
 pub use known::{
@@ -179,6 +180,7 @@ const SEALED_TABLES: &[&str] = &[
     "goal_steps",
     "agenda",
     "grants",
+    "ways",
 ];
 
 /// How many more times a key that reads as gone beside sealed rows is read, and the wait between.
@@ -451,6 +453,7 @@ mod tests {
         "triggers",
         "undo_log",
         "update_state",
+        "ways",
     ];
     const INDEXES: &[&str] = &[
         "agenda_status",
@@ -520,7 +523,7 @@ mod tests {
         let dir = TestDir::new();
         let (mem, _) = Memory::open(&dir.path().join("cay.db")).unwrap();
         assert_eq!(user_version(&mem.conn), migrate::LATEST);
-        assert_eq!(migrate::LATEST, 3);
+        assert_eq!(migrate::LATEST, 4);
     }
 
     #[test]
@@ -734,7 +737,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(enc, 23);
+        assert_eq!(enc, 24);
         text.sort();
         assert_eq!(text, TEXT_COLUMNS);
     }
@@ -786,7 +789,7 @@ mod tests {
 
         let (mem, opened) = Memory::open(&path).unwrap();
         assert_eq!(opened, Opened::File);
-        assert_eq!(user_version(&mem.conn), 3);
+        assert_eq!(user_version(&mem.conn), migrate::LATEST);
         assert_eq!(names(&mem.conn, "table"), TABLES);
         assert_eq!(names(&mem.conn, "index"), INDEXES);
         let row: (Vec<u8>, Vec<u8>, Option<i64>) = mem
@@ -840,7 +843,7 @@ mod tests {
 
         let (mem, opened) = Memory::open(&to).unwrap();
         assert_eq!(opened, Opened::File);
-        assert_eq!(user_version(&mem.conn), 3);
+        assert_eq!(user_version(&mem.conn), migrate::LATEST);
         let value: Vec<u8> = mem
             .conn
             .query_row(
@@ -1052,6 +1055,7 @@ mod tests {
         "memories",
         "memory_audit",
         "outcome_notes",
+        "ways",
     ];
 
     fn rows(mem: &Memory, table: &str) -> i64 {
@@ -1067,6 +1071,7 @@ mod tests {
                      VALUES (x'0b', x'01', x'00', 'read', 'goal', 1);
                  INSERT INTO memory_audit (ts, tbl, row_uid, op, source)
                      VALUES (1, 'memories', x'05', 'create', 'you');
+                 INSERT INTO ways (record_enc, used) VALUES (x'00', 1);
                  UPDATE memories SET supersedes = id;",
             )
             .unwrap();

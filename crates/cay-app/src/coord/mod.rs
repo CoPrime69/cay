@@ -24,6 +24,7 @@ mod setup;
 mod small_talk;
 mod so_far;
 mod trouble;
+mod ways;
 mod worker;
 
 use std::cell::{Cell, RefCell};
@@ -56,7 +57,7 @@ use cay_skill_api::args::{ArgValue, Args};
 use cay_skill_api::card::{Card, CardBody, CardKind, Fingerprint, Reply};
 use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
-use cay_skill_api::memory::MemoryId;
+use cay_skill_api::memory::{MemoryId, Way};
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
 use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
 use cay_skill_api::text::{Transcript, UserText, Word};
@@ -205,6 +206,9 @@ struct Running {
     doing: String,
     /// Its words were not meant for Cay.
     not_mine: bool,
+    /// The steps a goal took, and how to go that way again.
+    did: Vec<String>,
+    way: Option<Way>,
     /// The line it is on.
     step: usize,
     /// The line to show if the task ends stopped: set when the user declined its card.
@@ -277,6 +281,8 @@ pub struct Coord {
     last_step: Option<(Plan, Instant)>,
     /// The task that keeps a changed memory, and the one it takes the place of.
     changing: Option<(TaskId, MemoryId)>,
+    /// The user's last command, for one that is about it.
+    last: Option<ways::Last>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
@@ -446,6 +452,7 @@ impl Coord {
             undoable_at: None,
             last_step: None,
             changing: None,
+            last: None,
             keep: None,
             next_task: 1,
             cards: Vec::new(),
@@ -1229,6 +1236,12 @@ impl Coord {
                     t.not_mine = true;
                 }
             }
+            TaskEvent::Went { task, did, way } => {
+                if let Some(t) = self.tasks.get_mut(&task) {
+                    t.did = did.into_iter().map(|d| d.0).collect();
+                    t.way = way.map(|w| *w);
+                }
+            }
             TaskEvent::Asked { task, why, .. } => {
                 if let Some(t) = self.tasks.get_mut(&task) {
                     t.why = Some(why);
@@ -1529,6 +1542,7 @@ impl Coord {
     fn route_model(&mut self, text: &str, target: Option<WindowId>, by: By, now: Instant) {
         // Only for the user's own words, said now: nobody else's may start something open-ended.
         if let (Some(picked), By::User(_) | By::Chain { alone: false, .. }) = (&self.planner, &by) {
+            let minds = picked.minds.clone();
             // What a planner handed back and the rules can't read is planned, never handed back again.
             let examples = match by {
                 By::Chain { id, .. } if self.chains.planned(id) => Vec::new(),
@@ -1538,13 +1552,23 @@ impl Coord {
                 By::Chain { id, .. } => self.chains.before(id),
                 _ => Vec::new(),
             };
-            let known = Known {
+            let mut known = Known {
                 examples,
                 before,
                 names: self.names_in(text),
                 overheard: self.overheard && matches!(by, By::User(_)),
+                earlier: None,
+                fixes: None,
+                way: None,
             };
-            let job = Job::Goal(goal(text), picked.minds.clone(), known);
+            self.recall(text, &by, &mut known, now);
+            if let (Some((way, true)), By::User(_)) = (&known.way, &by)
+                && !way.commands.is_empty()
+            {
+                let way = way.clone();
+                return self.run_planned(way.commands.clone(), by, Some(way), now);
+            }
+            let job = Job::Goal(goal(text), minds, Box::new(known));
             return self.start_goal(job, target, by, now);
         }
         let unavailable = Stand::Failed(s(strings::ERROR_MODELS_UNAVAILABLE, &[]));
@@ -1995,6 +2019,8 @@ impl Coord {
                 commands: Vec::new(),
                 doing: String::new(),
                 not_mine: false,
+                did: Vec::new(),
+                way: None,
                 step: 0,
                 declined: None,
                 would: Vec::new(),
@@ -2029,6 +2055,7 @@ impl Coord {
     }
 
     fn run_undo(&mut self, steps: Vec<Undo>, now: Instant) {
+        self.last_undone();
         let new = self.new_task();
         self.tell(UiEvent::Progress {
             task: new,
@@ -2183,13 +2210,20 @@ impl Coord {
             TaskState::Done => {
                 if !t.commands.is_empty() {
                     self.tell(UiEvent::Hide);
-                    return self.run_planned(t.commands, t.by, now);
+                    let way = Coord::way_of(&t, &t.commands);
+                    return self.run_planned(t.commands, t.by, way, now);
                 }
                 let verified = t.would.is_empty() && t.unsure.is_none();
                 let mut undo = std::mem::take(&mut t.undo);
                 let by_user = matches!(t.by, By::User(_));
                 self.take_place(task, &mut undo);
                 let learned = self.learn_from(t.job.as_ref(), &undo, by_user);
+                // An end Cay is not sure of teaches nothing.
+                let learned = if verified && self.learn_goal(&mut t) {
+                    Some(s(strings::LEARNED_WAY, &[]))
+                } else {
+                    learned
+                };
                 let line = if t.would.is_empty() {
                     t.said.extend(t.unsure.take().map(|u| u.0));
                     if t.said.is_empty() {
@@ -2229,6 +2263,7 @@ impl Coord {
                 }
                 self.undoable = (!undo.is_empty()).then_some((task, undo));
                 self.undoable_at = Some(now);
+                self.note_last(&t, &line, false, now);
                 self.ended(t.by, Stand::Done(line), now);
             }
             TaskState::Failed { .. }
@@ -2267,10 +2302,12 @@ impl Coord {
                     self.tell(UiEvent::Details(details));
                     self.tell(UiEvent::Error { line: line.clone() });
                 }
+                self.note_last(&t, &line, true, now);
                 self.ended(t.by, Stand::Failed(line), now);
             }
             TaskState::Stopped if !self.stopping => {
                 let did = self.stopped_halfway(task, &mut t, now);
+                self.note_last(&t, &s(strings::NOT_DONE, &[]), true, now);
                 self.ended(t.by, Stand::Failed(s(strings::NOT_DONE, &[])), now);
                 if let Some(line) = t.declined.take() {
                     let line = did.map_or(line.clone(), |did| format!("{did}. {line}"));
@@ -2281,7 +2318,7 @@ impl Coord {
                     });
                 }
             }
-            _ => {}
+            _ => self.note_last(&t, &s(strings::NOT_DONE, &[]), true, now),
         }
         if idle {
             self.memory.rest();

@@ -14,6 +14,7 @@ use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{CardId, ProfileId, SkillId, TaskId, WindowId};
 use cay_skill_api::lock::{HeldLocks, Lock};
 use cay_skill_api::manifest::{ArgName, Manifest, SideEffect};
+use cay_skill_api::memory::Way;
 use cay_skill_api::plan::Plan;
 use cay_skill_api::skill::{
     CancelToken, Choice, Ctx, ExtensionApi, InputTurns, MemoryView, Precheck, Preview, PreviewLine,
@@ -110,6 +111,12 @@ pub enum TaskEvent {
     Withdrawn(TaskId),
     /// What was heard on an open microphone was not meant for Cay; the task ends with nothing done.
     NotMine(TaskId),
+    /// The steps a goal took, and, when it was met, how to go that way again.
+    Went {
+        task: TaskId,
+        did: Vec<UserText>,
+        way: Option<Box<Way>>,
+    },
     /// A screen task stopped to ask: why, and the steps it took so far. The answer is a new command.
     Asked {
         task: TaskId,

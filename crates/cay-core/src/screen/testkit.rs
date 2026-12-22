@@ -524,6 +524,8 @@ pub struct Ran {
     pub failed: Vec<String>,
     pub changed: Vec<String>,
     pub asked: Vec<String>,
+    /// What the goal taught.
+    pub way: Option<cay_skill_api::memory::Way>,
     pub did: Vec<String>,
     /// What a goal said at its end.
     pub told: Vec<String>,
@@ -781,6 +783,10 @@ pub fn drive(
                     | TaskEvent::Timed { .. }
                     | TaskEvent::Withdrawn(_),
                 ) => {}
+                Ok(TaskEvent::Went { did, way, .. }) => {
+                    ran.did = did.into_iter().map(|d| d.0).collect();
+                    ran.way = way.map(|w| *w);
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     let mut out = Vec::new();
                     sched

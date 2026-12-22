@@ -14,10 +14,11 @@ use cay_core::memory::{
     DbError, FactSource, Label, LearnMode, Learning, MEMORY_KEY_DENIED, MEMORY_KEY_MISSING, Memory,
     NewAlias, Reading, Sealer,
 };
+use cay_core::planner::way::fit;
 use cay_core::router::normalise::Lexicon;
 use cay_platform::{Crypto, PlatformError, Secrets};
 use cay_skill_api::ids::{AliasId, SkillId, TaskId};
-use cay_skill_api::memory::{Kept, Learn, MemoryId, MemoryRow, MemoryView, NotKept, PastStep};
+use cay_skill_api::memory::{Kept, Learn, MemoryId, MemoryRow, MemoryView, NotKept, PastStep, Way};
 use cay_skill_api::predicates::Predicates;
 use cay_skill_api::skill::UndoRecord;
 
@@ -148,6 +149,34 @@ impl Store {
         Ok(out)
     }
 
+    fn ways(mem: &Memory, sealer: &Sealer) -> Result<Vec<MemoryRow>, DbError> {
+        let row = |(id, way)| MemoryRow {
+            id: MemoryId::Way(id),
+            what: Learn::Way(way),
+        };
+        Ok(mem.ways(sealer)?.into_iter().map(row).collect())
+    }
+
+    /// The newest way to do something is the one that counts. One the user added to stays until they ask
+    /// for that very thing again.
+    fn learn_way(way: &Way, mem: &Memory, sealer: &Sealer) -> Result<Kept, DbError> {
+        let mut replaced = Self::ways(mem, sealer)?;
+        replaced.retain(|r| {
+            matches!(&r.what, Learn::Way(old) if fit(old, &way.goal)
+                .is_some_and(|(_, same)| same || old.also.is_empty()))
+        });
+        for r in &replaced {
+            if let MemoryId::Way(old) = r.id {
+                mem.way_delete(old)?;
+            }
+        }
+        let id = mem.way_add(sealer, way, now())?;
+        Ok(Kept {
+            id: MemoryId::Way(id),
+            replaced,
+        })
+    }
+
     fn learn_name(
         &self,
         kind: &str,
@@ -236,6 +265,15 @@ impl MemoryView for Store {
                     };
                     self.learn_name(kind, &name, mem, sealer).map(Ok)
                 }
+                Learn::Way(way) => {
+                    let steps = way.steps.iter().map(ToString::to_string);
+                    let all = way.also.iter().chain(&way.commands).cloned().chain(steps);
+                    let all: Vec<String> = all.chain([way.goal.clone()]).collect();
+                    if all.iter().any(|t| looks_secret(t)) {
+                        return Ok(Err(NotKept::Secret));
+                    }
+                    Self::learn_way(way, mem, sealer).map(Ok)
+                }
                 Learn::Note(text) => {
                     let note = Candidate {
                         kind: MemKind::Note,
@@ -285,6 +323,7 @@ impl MemoryView for Store {
         let all = self.with(|mem, sealer| {
             let mut all = Self::names(mem, sealer)?;
             all.extend(self.notes(mem, sealer));
+            all.extend(Self::ways(mem, sealer)?);
             Ok(all)
         });
         all.unwrap_or_default()
@@ -333,6 +372,7 @@ impl MemoryView for Store {
     fn forget(&self, id: &MemoryId) -> bool {
         let done = self.with(|mem, sealer| match id {
             MemoryId::Name(id) => mem.alias_delete(AliasId(*id)),
+            MemoryId::Way(id) => mem.way_delete(*id),
             MemoryId::Note(uid) => Ok(self.writer(mem, sealer).delete(Uid(*uid)).is_ok()),
         });
         done.unwrap_or(false)
@@ -397,6 +437,7 @@ mod tests {
     use std::path::PathBuf;
 
     use cay_platform::fakes;
+    use cay_skill_api::memory::Went;
 
     use super::*;
 
@@ -457,6 +498,50 @@ mod tests {
         assert_eq!(s.place("projects", None), None);
         s.forget_everything().unwrap();
         assert!(s.rows().is_empty());
+    }
+
+    #[test]
+    fn a_way_takes_the_place_of_the_one_it_betters() {
+        let crypto = Arc::new(fakes::FakeCrypto::default());
+        let secrets = Arc::new(fakes::FakeSecrets::default());
+        let (s, _) = Store::open(None, None, crypto, secrets);
+        let way = |song: &str, also: &[&str]| {
+            Learn::Way(Way {
+                goal: format!("play {song} on youtube"),
+                also: also.iter().map(|a| (*a).into()).collect(),
+                steps: vec![
+                    Went::Open {
+                        what: "youtube.com".into(),
+                        account: None,
+                    },
+                    Went::Search(song.into()),
+                ],
+                ..Way::default()
+            })
+        };
+        let goals = |s: &Store| -> Vec<String> {
+            let rows = s.rows().into_iter();
+            rows.filter_map(|r| match r.what {
+                Learn::Way(w) => Some(w.goal),
+                _ => None,
+            })
+            .collect()
+        };
+        s.learn(&way("jazz", &[]), false).unwrap();
+        s.learn(&way("lofi beats", &["the live one"]), false)
+            .unwrap();
+        assert_eq!(goals(&s), ["play lofi beats on youtube"]);
+        // What the user added holds for that song, not for the next.
+        s.learn(&way("rain sounds", &[]), false).unwrap();
+        assert_eq!(goals(&s).len(), 2);
+        s.learn(&way("lofi beats", &[]), false).unwrap();
+        assert_eq!(goals(&s), ["play lofi beats on youtube"]);
+        let secret = way("the song with password hunter2", &[]);
+        assert_eq!(s.learn(&secret, false), Err(NotKept::Secret));
+        s.set_learning(false).unwrap();
+        assert_eq!(s.learn(&way("jazz", &[]), false), Err(NotKept::Off));
+        let row = s.rows().pop().unwrap();
+        assert!(s.forget(&row.id) && s.rows().is_empty());
     }
 
     #[test]

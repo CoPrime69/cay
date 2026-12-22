@@ -421,6 +421,7 @@ fn drive_with(plan: &Plan, skills: Vec<Arc<dyn Skill>>, says: Vec<Say>, o: Opts)
                 }
                 TaskEvent::Timed { .. }
                 | TaskEvent::Doing { .. }
+                | TaskEvent::Went { .. }
                 | TaskEvent::Told { .. }
                 | TaskEvent::NotMine(_)
                 | TaskEvent::Withdrawn(_)
