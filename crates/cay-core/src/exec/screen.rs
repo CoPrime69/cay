@@ -212,7 +212,7 @@ impl Executor<'_> {
                     steps += 1;
                     rounds = 0;
                     still = 0;
-                    screens.moved(run.id, wide);
+                    screens.opened(run.id, wide);
                     let name = clean_to(&name.0, NOTE_CHARS);
                     did.push(UserText(if wide && on_the_web && !web::is_address(&name) {
                         format!(

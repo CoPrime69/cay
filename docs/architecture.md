@@ -1261,7 +1261,10 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   its active tab is the one this window shows, then the accessibility tree, then `VisionSeam`, which
   nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
   page tree until it is first queried, so a first read with no document looks once more after 150 ms. In
-  a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop.
+  a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop. For a
+  planner, whose question takes about a second, the first look at a page just opened waits until it has stopped growing, 1.5 s
+  (est.) at most. After a link or a search in a browser it first waits up to 0.6 s (est.) for the page to leave,
+  which the window's title tells, since the page it leaves is what shows first.
 - **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
   numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
   reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
@@ -1379,7 +1382,10 @@ in Settings counts from the next command; a goal under way keeps its planner.
   also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
   is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
-  around it are skipped. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
+  around it are skipped. A `type` or a `click` that can't be read ends the answer there, so no `enter` after it runs, and one
+  cut off at its limit is marked, so half a command never passes for a whole one. `Ask.enough` says when an answer still
+  being written holds all that is read of it: the first whole command, or a "yes". `Program` reads the answer as it is
+  written and stops there, since models go on to explain, and a check in real use took 2.6 to 6.2 s for that. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
 - **Asking the user.** `ask "question?" "choice" "choice"` is `Choice::Question`, with up to four choices. The task gives up its
   locks and waits on a card that never expires; the wait doesn't count towards its time. The answer, a choice or any
   words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be

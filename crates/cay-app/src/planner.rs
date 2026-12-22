@@ -367,7 +367,15 @@ fn answered(body: &Value) -> Result<String, Refused> {
             .unwrap_or_default()
             .to_owned(),
     };
-    Ok(text)
+    let cut =
+        body["stop_reason"] == "max_tokens" || body["choices"][0]["finish_reason"] == "length";
+    Ok(if cut { cut_off(&text) } else { text })
+}
+
+/// An answer that hit its limit, so that its last command can't pass for a whole one: "click 1" may be the
+/// start of "click 12".
+fn cut_off(text: &str) -> String {
+    format!("{text}…")
 }
 
 fn refused(status: u16, body: &Value) -> Refused {
@@ -433,6 +441,7 @@ impl Program {
             .args(["--tools", "", "--strict-mcp-config"])
             .args(["--setting-sources", "", "--disable-slash-commands"])
             .args(["--no-session-persistence", "--verbose"])
+            .arg("--include-partial-messages")
             .args([
                 "--input-format",
                 "stream-json",
@@ -480,8 +489,8 @@ impl Program {
                 while matches!(out.read_until(b'\n', &mut line), Ok(1..)) {
                     let event = serde_json::from_slice::<Value>(&line).ok();
                     line.clear();
-                    let result = event.filter(|e| e["type"] == "result");
-                    if result.is_some_and(|r| said.send(r).is_err()) {
+                    let told = event.and_then(Told::of);
+                    if told.is_some_and(|t| said.send(t).is_err()) {
                         break;
                     }
                 }
@@ -523,13 +532,39 @@ impl Program {
     }
 }
 
+/// What the program says while it answers.
+enum Told {
+    /// Some more of the answer.
+    More(String),
+    /// The model has written all of it. The program's own last event comes some time later.
+    Written,
+    /// That last event.
+    Last(Value),
+}
+
+impl Told {
+    fn of(mut event: Value) -> Option<Told> {
+        if event["type"] == "result" {
+            return Some(Told::Last(event));
+        }
+        let part = &mut event["event"];
+        if part["delta"]["stop_reason"] == "end_turn" {
+            return Some(Told::Written);
+        }
+        match part["delta"]["text"].take() {
+            Value::String(more) => Some(Told::More(more)),
+            _ => None,
+        }
+    }
+}
+
 /// The program, started and waiting for its one question. Starting takes it longer than answering.
 struct Session {
     system: String,
     since: Instant,
     child: Child,
     stdin: Option<ChildStdin>,
-    lines: Receiver<Value>,
+    lines: Receiver<Told>,
 }
 
 impl Session {
@@ -546,9 +581,19 @@ impl Session {
             let _ = open.recv();
         });
         let until = Instant::now() + LIMIT;
+        let mut so_far = String::new();
+        let whole = |text: &str| Ok(json!({"result": text, "is_error": false}));
         let answer = loop {
             match self.lines.recv_timeout(Duration::from_millis(20)) {
-                Ok(v) => break Ok(v),
+                Ok(Told::Last(v)) => break Ok(v),
+                Ok(Told::Written) if !so_far.is_empty() => break whole(&so_far),
+                Ok(Told::Written) => {}
+                Ok(Told::More(more)) => {
+                    so_far.push_str(&more);
+                    if (ask.enough)(&so_far) {
+                        break whole(&so_far);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout)
                     if !cancel.is_cancelled() && Instant::now() < until => {}
                 Err(_) => break Err(Refused::Unreachable),
@@ -582,7 +627,10 @@ fn read(answer: &Value) -> Result<String, Refused> {
             None => Refused::Key,
         });
     }
-    Ok(text.to_owned())
+    Ok(match answer["stop_reason"].as_str() {
+        Some("max_tokens") => cut_off(text),
+        _ => text.to_owned(),
+    })
 }
 
 impl Mind for Program {
@@ -638,6 +686,7 @@ mod tests {
         user: "the goal",
         max_tokens: 10,
         again: false,
+        enough: |_| false,
     };
 
     #[test]
@@ -791,6 +840,14 @@ mod tests {
         ] {
             assert_eq!(refused(status, body), want, "{status}");
         }
+        let content = json!([{"type": "text", "text": "click 1"}]);
+        let cut = json!({"stop_reason": "max_tokens", "content": content});
+        assert_eq!(answered(&cut), Ok("click 1…".into()));
+        let choice = json!({"finish_reason": "length", "message": {"content": "click 1"}});
+        assert_eq!(
+            answered(&json!({"choices": [choice]})),
+            Ok("click 1…".into())
+        );
         let declined = json!({"stop_reason": "refusal", "content": []});
         assert_eq!(answered(&declined), Err(Refused::Declined));
     }
@@ -808,6 +865,49 @@ mod tests {
         assert_eq!(said(limit), Err(Refused::Busy));
         let refusal = json!({"is_error": false, "stop_reason": "refusal"});
         assert_eq!(said(refusal), Err(Refused::Declined));
+    }
+
+    /// A program that has written `events` and is still at it.
+    fn telling(events: &[Value]) -> Session {
+        let mut c = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = c.spawn().unwrap();
+        let (said, lines) = channel();
+        for told in events.iter().cloned().filter_map(Told::of) {
+            said.send(told).unwrap();
+        }
+        std::mem::forget(said);
+        Session {
+            system: "plan".into(),
+            since: Instant::now(),
+            stdin: child.stdin.take(),
+            child,
+            lines,
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_the_rest_of_an_answer_that_says_enough() {
+        let more = |t: &str| json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": t}}});
+        let end =
+            |why: &str| json!({"type": "stream_event", "event": {"delta": {"stop_reason": why}}});
+        let thought = json!({"type": "stream_event", "event": {"delta": {"thinking": "no"}}});
+        let answer = |events: &[Value], enough| {
+            let ask = Ask { enough, ..ASK };
+            let got = telling(events).ask(&ask, &CancelToken::new())?;
+            read(&got)
+        };
+        let yes = |s: &str| s.starts_with("yes,");
+        let begun = [thought, more("yes"), more(", it"), more(" plays")];
+        assert_eq!(answer(&begun, yes), Ok("yes, it".into()));
+        let whole = [more("click"), more(" 1"), end("end_turn")];
+        assert_eq!(answer(&whole, |_| false), Ok("click 1".into()));
+        // Anything but a plain end is read from the program's own last word on it.
+        let last = json!({"type": "result", "is_error": false, "stop_reason": "refusal"});
+        let declined = [more("I"), end("refusal"), last];
+        assert_eq!(answer(&declined, |_| false), Err(Refused::Declined));
     }
 
     #[test]

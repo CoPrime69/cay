@@ -460,6 +460,14 @@ impl Skill for ScreenStep {
     /// with no box left to see, or no read at all, it says to check, since it may well have gone. Any
     /// other step only reports whether the screen changed: the loop's stuck rule reads that.
     fn verify(&self, _: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
+        // The title of the page it was on, for a step that leads to another.
+        let left = self.screens.with(ctx.task, |s| {
+            let t = s.target.as_ref().filter(|_| s.wide)?;
+            let link = t.act == Act::Click && t.element.as_ref().is_some_and(|e| e.role == "link");
+            let leaves = t.class == ActionClass::Navigate && (link || t.act == Act::Enter);
+            let was = s.current.as_ref().filter(|_| leaves)?;
+            Some(was.title.as_str().to_owned())
+        });
         let (before, sent, named) = self.screens.with(ctx.task, |s| {
             let before = s.current.as_ref().map(|r| r.version);
             let sent = s.target.as_ref().is_some_and(|t| {
@@ -490,6 +498,10 @@ impl Skill for ScreenStep {
             let in_box = chat.is_some_and(|c| !c.compose_text.trim().is_empty());
             let settled = if sent { !in_box } else { changed };
             if settled || last {
+                let read = match &left {
+                    Some(was) if changed => self.screens.arrived(ctx, was, read)?,
+                    _ => read,
+                };
                 self.screens.with(ctx.task, |s| {
                     s.current = Some(read);
                     s.fresh = true;
