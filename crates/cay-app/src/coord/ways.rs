@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use cay_core::know::secret::{looks_secret, may_hold_code};
 use cay_core::planner::Earlier;
 use cay_core::planner::way::{corrects, fit, follows, same_goal};
 use cay_skill_api::memory::{Learn, MemoryId, Way};
@@ -26,11 +27,38 @@ pub(super) struct Last {
     at: Instant,
 }
 
-/// Whether the commands say no number the user didn't: a day or a time worked out once is wrong later.
+const DAYS_AND_MONTHS: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// Whether the commands say no number, day or month the user didn't: one worked out once is wrong later.
 fn holds_later(way: &Way) -> bool {
     let numbers = |s: &str| -> Vec<String> {
         let all = s.split(|c: char| !c.is_numeric()).filter(|n| !n.is_empty());
-        all.map(str::to_owned).collect()
+        let s = s.to_lowercase();
+        let days = s.split(|c: char| !c.is_alphabetic()).filter_map(|w| {
+            let day = DAYS_AND_MONTHS.iter().find(|d| w == **d || w == &d[..3]);
+            day.map(|d| (*d).to_owned())
+        });
+        all.map(str::to_owned).chain(days).collect()
     };
     let said: Vec<String> = [&way.goal]
         .into_iter()
@@ -174,7 +202,8 @@ impl Coord {
 
     /// Keeps what the user's next command may lean on. A planner may be told of it, so a goal's steps and
     /// end count, which a planner had anyway, and of a command Cay did itself only the user's words: never
-    /// what it found or said. Commands about what Cay remembers leave nothing.
+    /// what it found or said. Commands about what Cay remembers leave nothing, nor do words that may hold a
+    /// password or a code.
     pub(super) fn note_last(&mut self, t: &Running, end: &str, failed: bool, now: Instant) {
         if failed && let Some(goal) = words_of(t.job.as_ref()) {
             self.way_failed(&goal);
@@ -196,14 +225,17 @@ impl Coord {
             {
                 None
             }
-            _ => line.clone().map(|said| Last {
-                about: said.clone(),
-                said,
-                did: Vec::new(),
-                end: String::new(),
-                failed,
-                at: now,
-            }),
+            _ => line
+                .clone()
+                .filter(|l| !looks_secret(l) && !may_hold_code(l))
+                .map(|said| Last {
+                    about: said.clone(),
+                    said,
+                    did: Vec::new(),
+                    end: String::new(),
+                    failed,
+                    at: now,
+                }),
         };
     }
 

@@ -103,6 +103,17 @@ pub fn looks_like_code(text: &str) -> bool {
     })
 }
 
+/// Whether text may hold a one-time code: a bare number of four to eight digits, or nothing but one word
+/// that looks like a code. A word with digits among others is mostly a name, such as a course or a file.
+pub fn may_hold_code(text: &str) -> bool {
+    let mut words = text.split_whitespace().filter(|w| !w.contains('@'));
+    let bare = |w: &str| looks_like_code(w) && !w.contains(char::is_alphabetic);
+    match (words.next(), words.next()) {
+        (Some(only), None) => looks_like_code(only),
+        _ => text.split_whitespace().any(bare),
+    }
+}
+
 fn has_secret_word(words: &[&str]) -> bool {
     words.iter().enumerate().any(|(i, w)| {
         // Hinglish puts a word between: "card ka pin".
@@ -245,6 +256,23 @@ mod tests {
             "the area code is 0141",
         ] {
             assert!(!looks_secret(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bare_number_may_be_a_code_but_a_name_with_digits_is_not() {
+        for text in ["482913", "it says 48-29-13", "a7f9k2"] {
+            assert!(may_hold_code(text), "{text}");
+        }
+        for text in [
+            "open the csl7360 notes",
+            "b23cm1056@example.com",
+            "the 2026 one",
+            "the last 3 days",
+            "Rahul Verma",
+            "",
+        ] {
+            assert!(!may_hold_code(text), "{text}");
         }
     }
 
