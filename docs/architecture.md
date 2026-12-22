@@ -1364,7 +1364,9 @@ closes gets a card.
 ### Text into a terminal
 
 `screen::deny` reads text about to be typed into a terminal or a code editor's one, and the step is refused, with
-no card to confirm, if it would delete, format, shut down or run something fetched. It is a list of known forms, so
+no card to confirm, if it would delete, format, shut down, turn Defender off or run something fetched. The text is read
+as written and again without what a shell drops (carets, backticks, quotes inside a word, characters nobody sees) and
+with cmd's `set` values filled in. It is a list of known forms, so
 it catches mistakes and not a determined author. `Console::write_input` has no check of its own: whoever
 calls it checks first.
 
