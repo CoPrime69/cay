@@ -139,6 +139,9 @@ The speech worker and both model servers after nine spoken commands on the test 
 | In RAM and theirs alone | 794 | 1,115 |
 | In RAM, with the model files Windows has mapped | 2,740 | 2,127 |
 
+Cay's voice came later and is not in these figures. In a session with it on, it adds about 590, and 690 at most
+([architecture.md](architecture.md), "Voice session").
+
 Both are under the cap. The last row is not: it counts pages of the model files, which Windows can drop when
 something else needs the memory, and reads again from the disk.
 

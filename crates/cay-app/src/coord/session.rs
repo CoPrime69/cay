@@ -21,6 +21,7 @@ use cay_skills::names;
 
 use super::chains::{Signal, own_plan};
 use super::models::ToModels;
+use super::voice::Mood;
 use super::worker::Job;
 use super::{By, Coord, Held, UiEvent, chain_said, routine_said, small_talk};
 use crate::strings::{self, s};
@@ -33,9 +34,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const ANSWER_SOON: Duration = Duration::from_secs(20);
 /// The most Cay says aloud of one line.
 const ALOUD_CHARS: usize = 160;
-/// How fast it speaks, in characters a second, and how long a room keeps the end of it (both est.).
-const CHARS_A_SECOND: usize = 12;
-const DIES_AWAY: Duration = Duration::from_secs(1);
 
 /// Words that stop the work itself, whatever card shows.
 const STOPS: &[&str] = &["stop", "stop it", "stop that", "ruko", "ruk jao"];
@@ -65,12 +63,6 @@ pub(super) struct Session {
     acted: Option<u64>,
 }
 
-/// The last line said aloud, and when the room is quiet again.
-pub(super) struct Aloud {
-    words: Vec<String>,
-    until: Instant,
-}
-
 fn words(text: &str) -> Vec<String> {
     let bare = |w: &str| {
         let w: String = w.chars().filter(|c| c.is_alphanumeric()).collect();
@@ -86,21 +78,22 @@ fn echoes(said: &[String], heard: &[String]) -> bool {
     !heard.is_empty() && same * 5 >= heard.len() * 3
 }
 
-/// What of a line to say: its first sentence.
+/// What of a line to say: its first sentence, and the second when both are short.
 fn aloud(line: &str) -> String {
     let line = line.trim();
-    let end = line
-        .char_indices()
-        .find(|(i, c)| {
-            let next = line[i + c.len_utf8()..].chars().next();
-            matches!(c, '.' | '!' | '?' | '।' | '\n') && next.is_none_or(char::is_whitespace)
-        })
-        .map_or(line.len(), |(i, c)| i + c.len_utf8());
-    let first = &line[..end];
-    if first.chars().count() <= ALOUD_CHARS {
-        return first.to_owned();
+    let ends = line.char_indices().filter_map(|(i, c)| {
+        let end = i + c.len_utf8();
+        let next = line[end..].chars().next();
+        let ends =
+            matches!(c, '.' | '!' | '?' | '।' | '\n') && next.is_none_or(char::is_whitespace);
+        ends.then_some(end)
+    });
+    let ends = ends.chain([line.len()]).take(2);
+    let fits = |end: &usize| line[..*end].chars().count() <= ALOUD_CHARS;
+    if let Some(end) = ends.filter(fits).last() {
+        return line[..end].to_owned();
     }
-    let cut: String = first.chars().take(ALOUD_CHARS).collect();
+    let cut: String = line.chars().take(ALOUD_CHARS).collect();
     cut.rsplit_once(' ')
         .map_or(cut.clone(), |(whole, _)| whole.to_owned())
 }
@@ -116,12 +109,16 @@ impl Coord {
             speaking: false,
             acted: None,
         });
+        if !self.silent {
+            self.voice.wake();
+        }
     }
 
     /// The microphone is closed, or about to be.
     pub(super) fn session_over(&mut self) {
         if self.session.take().is_some() {
-            self.hush();
+            self.voice.hush();
+            self.voice.rest();
         }
     }
 
@@ -134,7 +131,7 @@ impl Coord {
         if let Some(session) = &mut self.session {
             session.speaking = true;
         }
-        self.hush();
+        self.voice.hush();
         self.to_models(ToModels::Press);
         self.ready_planner();
     }
@@ -179,36 +176,20 @@ impl Coord {
     }
 
     /// Says a line aloud, in a session, unless the user is speaking or wants none said.
-    pub(super) fn say_aloud(&self, line: &str) {
+    pub(super) fn say_aloud(&self, line: &str, mood: Mood) {
         let quiet = self.silent || self.front.withheld;
         if quiet || self.session.as_ref().is_none_or(|s| s.speaking) {
             return;
         }
         let line = aloud(line);
-        let takes = Duration::from_secs((line.chars().count() / CHARS_A_SECOND) as u64);
-        *self.aloud.borrow_mut() = Some(Aloud {
-            words: words(&line),
-            until: Instant::now() + takes + DIES_AWAY,
-        });
-        self.platform.audio.speak(&line);
-    }
-
-    fn hush(&self) {
-        // Asking costs a message to another thread, so only when something may be playing.
-        let mut aloud = self.aloud.borrow_mut();
-        if let Some(a) = aloud.as_mut()
-            && a.until > Instant::now()
-        {
-            a.until = Instant::now() + DIES_AWAY;
-            self.platform.audio.hush();
-        }
+        *self.said.borrow_mut() = words(&line);
+        self.voice.say(&line, mood);
     }
 
     /// Whether words that began at `at` are Cay's own, come back through the microphone.
     fn own_voice(&self, text: &str, at: Instant) -> bool {
-        let aloud = self.aloud.borrow();
-        let aloud = aloud.as_ref().filter(|a| at < a.until);
-        aloud.is_some_and(|a| echoes(&a.words, &words(text)))
+        let heard = self.voice.quiet_at().is_some_and(|quiet| at < quiet);
+        heard && echoes(&self.said.borrow(), &words(text))
     }
 
     fn working(&self) -> bool {

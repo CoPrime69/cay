@@ -55,6 +55,7 @@ source.
 | 23 | ONNX Runtime (`onnxruntime.dll` from sherpa-onnx's package) | MIT | [LICENSE](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) (MIT) and [ThirdPartyNotices.txt](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt) | Yes | Ship both files | n/a | OK |
 | 24 | DirectML (`DirectML.dll`, only if the speech model must run on ONNX Runtime's GPU path) | Microsoft DirectML licence (proprietary) | [NuGet Microsoft.AI.DirectML 1.15.4 licence](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/license) | Allowed inside applications for Windows and Xbox | No stand-alone offering, no reverse engineering; proprietary, so outside SignPath's open-source rule | n/a | Problem 8 |
 | 25 | Moonshine streaming models (English-only speech while gaming or while the GPU is busy, and on PCs without a usable GPU when the user does not allow Srota on the CPU; downloaded) | MIT | [LICENSE](https://github.com/moonshine-ai/moonshine/blob/main/LICENSE): every streaming model and every English model is MIT; only listed legacy non-English base and tiny models are non-commercial | Yes | Keep the MIT notice | Not trained by Cay | OK |
+| 26 | Kitten TTS 2 Mini (Cay's voice, with its speakers, styles and English dictionary; downloaded on PCs with a usable GPU) | Apache-2.0 | [card](https://huggingface.co/KittenML/kitten-tts-2-mini) (`apache-2.0`), at revision `8e89ae2` | Yes; Cay downloads it from its makers and hosts nothing | Keep the licence with any copy | Not trained by Cay. Only its stock voices are used, never a clone of a person's | OK |
 
 ## Options and decision, per problem
 
@@ -226,7 +227,7 @@ install rules out Microsoft's redistributable package.
   carries no NVIDIA file, no DirectML file and no model under a non-OSI licence.
 - **Downloaded by Cay's setup or Settings:** Qwen3-1.7B or Qwen3.5-2B and Qwen3-0.6B or Qwen3.5-0.8B
   (Apache-2.0);
-  Srota (Apache-2.0 grant, with the dataset credits of problem 1); Qwen3-VL-2B-Instruct (Apache-2.0,
+  Srota (Apache-2.0 grant, with the dataset credits of problem 1); Kitten TTS 2 Mini (Apache-2.0); Qwen3-VL-2B-Instruct (Apache-2.0,
   optional); the Vulkan `llama-server` build (MIT); on NVIDIA PCs, the CUDA `llama-server` build and
   `cudart-llama-bin-win-cuda-*-x64.zip`, from llama.cpp's own releases (NVIDIA CUDA EULA); the
   DirectML ONNX Runtime build only if that path is chosen; English-only Moonshine streaming (MIT) for

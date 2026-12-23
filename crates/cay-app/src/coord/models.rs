@@ -231,7 +231,7 @@ fn run(
                     &stt_exe,
                 );
                 return line
-                    .zip(SttPipes::new().ok())
+                    .zip(WorkerPipes::new().ok())
                     .map(|(mut line, pipes)| {
                         line.stdin = Some(pipe_handle(&pipes.child_in));
                         line.stdout = Some(pipe_handle(&pipes.child_out));
@@ -399,18 +399,18 @@ struct Hear {
 }
 
 /// The two pipes of a speech worker about to start; `cay.exe` keeps its ends once it has.
-struct SttPipes {
-    child_in: PipeReader,
-    to_child: PipeWriter,
-    from_child: PipeReader,
-    child_out: PipeWriter,
+pub(super) struct WorkerPipes {
+    pub(super) child_in: PipeReader,
+    pub(super) to_child: PipeWriter,
+    pub(super) from_child: PipeReader,
+    pub(super) child_out: PipeWriter,
 }
 
-impl SttPipes {
-    fn new() -> std::io::Result<SttPipes> {
+impl WorkerPipes {
+    pub(super) fn new() -> std::io::Result<WorkerPipes> {
         let (child_in, to_child) = std::io::pipe()?;
         let (from_child, child_out) = std::io::pipe()?;
-        Ok(SttPipes {
+        Ok(WorkerPipes {
             child_in,
             to_child,
             from_child,
@@ -420,12 +420,12 @@ impl SttPipes {
 }
 
 #[cfg(windows)]
-fn pipe_handle(p: &impl std::os::windows::io::AsRawHandle) -> PipeHandle {
+pub(super) fn pipe_handle(p: &impl std::os::windows::io::AsRawHandle) -> PipeHandle {
     PipeHandle(p.as_raw_handle() as u64)
 }
 
 #[cfg(not(windows))]
-fn pipe_handle(p: &impl std::os::fd::AsRawFd) -> PipeHandle {
+pub(super) fn pipe_handle(p: &impl std::os::fd::AsRawFd) -> PipeHandle {
     PipeHandle(p.as_raw_fd() as u64)
 }
 
@@ -483,7 +483,7 @@ struct Host<'p> {
     /// The running router's file has the fine-tune merged in. A scan since it started doesn't change it.
     router_merged: Rc<Cell<bool>>,
     /// The pipes the launch line named, until the worker they belong to has started.
-    stt_pipes: Rc<RefCell<Option<SttPipes>>>,
+    stt_pipes: Rc<RefCell<Option<WorkerPipes>>>,
     stt: Option<SttLink>,
     cloud: Cloud,
     secrets: &'p dyn Secrets,
@@ -896,7 +896,7 @@ impl Host<'_> {
         let Some(pipes) = self.stt_pipes.borrow_mut().take() else {
             return;
         };
-        let SttPipes {
+        let WorkerPipes {
             mut to_child,
             mut from_child,
             ..

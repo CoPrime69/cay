@@ -887,6 +887,7 @@ impl Coord {
             self.to_models(ToModels::Game { pid, on: false });
             self.game_gone(pid, now);
             if self.chains.playing.is_empty() {
+                self.voice.game(false);
                 self.sched_do(SchedCmd::GameEnded, now);
             }
         }
@@ -928,6 +929,7 @@ impl Coord {
             on: true,
         });
         if self.chains.playing.len() == 1 {
+            self.voice.game(true);
             self.sched_do(SchedCmd::GameStarted, now);
         }
         Some(p.pid)

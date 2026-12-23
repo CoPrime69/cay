@@ -84,6 +84,26 @@ pub mod ty {
     ];
 }
 
+/// Type bytes of the voice, which is `cay-stt` started with `--voice` as a process of its own. It speaks
+/// only these, in the same framing, and each payload is plain bytes.
+pub mod voice {
+    /// To the voice: one of the moods below, then the line as UTF-8. It takes the place of any line before
+    /// it, and an empty line only ends that one.
+    pub const SAY: u8 = 0x10;
+    /// From the voice, once: it is loaded.
+    pub const READY: u8 = 0x90;
+    /// From the voice: the next piece of the line, 24 kHz mono i16 little-endian.
+    pub const SOUND: u8 = 0x91;
+    /// From the voice, once for each `SAY` in order: nothing more comes of it.
+    pub const SAID: u8 = 0x92;
+
+    pub const PLAIN: u8 = 0;
+    pub const HAPPY: u8 = 1;
+    pub const SOFT: u8 = 2;
+
+    pub const RATE: u32 = 24_000;
+}
+
 /// Why a frame could not be read, decoded or encoded. Never carries payload content.
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
@@ -466,6 +486,19 @@ fn read_exact(r: &mut impl Read, buf: &mut [u8]) -> Result<(), ProtoError> {
         io::ErrorKind::UnexpectedEof => ProtoError::Truncated,
         _ => ProtoError::Io(e),
     })
+}
+
+/// Writes one frame of plain bytes, then flushes. One over the limit is refused.
+pub fn write_raw(w: &mut impl Write, ty: u8, payload: &[u8]) -> Result<(), ProtoError> {
+    let len = payload.len();
+    if !length_ok(ty, len) {
+        return Err(ProtoError::BadLength { ty, len });
+    }
+    let bytes = len.to_le_bytes();
+    w.write_all(&[ty, bytes[0], bytes[1], bytes[2]])?;
+    w.write_all(payload)?;
+    w.flush()?;
+    Ok(())
 }
 
 /// Encodes and writes one frame, then flushes.

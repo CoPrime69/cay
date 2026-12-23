@@ -8,7 +8,8 @@ updating its section here is not merged.
 
 One small resident Rust process, `cay.exe`, owns the island, the hotkey, the rules router, the
 scheduler, memory and the ModelManager. Heavy work runs in child processes that exist only while
-needed: one `llama-server` per loaded model and the speech worker `cay-stt`. Chrome starts
+needed: one `llama-server` per loaded model, the speech worker `cay-stt`, and a second `cay-stt` that is
+Cay's voice. Chrome starts
 `cay-bridge`, one per profile, which connects to `cay.exe`. Every child Cay starts is bound to it
 by a Windows job object, so no child outlives it.
 
@@ -542,6 +543,8 @@ code maps like the code), the rest are `Os(code)`.
   `read_from_device_to_deque` calls `unwrap()` on `ReleaseBuffer`, which with `panic = "abort"` would
   end `cay.exe` if a microphone left at that moment; its `read_from_device` does not, but the
   communications category, the effects query and ducking need these same interfaces anyway.
+- **Cay's voice** (`audio::play`). `play` queues mono samples on the default output through `waveOut`, so pieces follow one
+  another without a gap, on a thread that ends after 30 s with nothing to play. `hush` ends it and the PC's own voice.
 - **Ducking.** Every `open_mic` also opts out of Windows' ducking, and `set_ducking_opt_out` does
   the same alone. The preference exists only on a playback session (on a capture one Windows
   answers `AUDCLNT_E_WRONG_ENDPOINT_TYPE`), so it is set on this process's session on the default
@@ -814,7 +817,7 @@ another folder, by its full path): `models\<file>`, `llama\<cpu|cuda|vulkan>\lla
 holds its zips' hashes; a file reaches its final name only after its hash passed. The folder is stat'ed
 again at each press and each command the rules miss, so a download finished while Cay runs counts at the
 next command. A component counts only with a build to run it on: the big router needs a GPU build, and
-the small one any build. Speech counts when all of its files are there.
+the small one any build. Speech counts when all of its files are there, and so does the voice.
 
 **Cay never runs an unverified file.** A child starts only if its model passes its pinned hash and its
 build's folder holds exactly what the marker recorded when the zips' hashes had just passed: no file
@@ -827,7 +830,7 @@ corruption and a careless swap, not software running as you that rewrites both (
 
 `cay doctor` lists what this PC needs, with each size and host, and `cay doctor --fetch-models` lists it
 and then downloads what is missing (`cay-app::fetch`): always the CPU build and the small router, plus,
-with a discrete adapter, the big router and the CUDA build on NVIDIA or the Vulkan one elsewhere.
+with a discrete adapter, the big router, Cay's voice and the CUDA build on NVIDIA or the Vulkan one elsewhere.
 
 - **Hosts.** A download starts only over HTTPS on the default port at `github.com` or `huggingface.co`.
   Those two hand downloads to their own file servers, so a redirect, and only a redirect, may also reach
@@ -904,9 +907,18 @@ The microphone stays open while Cay works, like a call. `coord/session.rs` decid
   question takes any words said within 20 s (est.); later ones are first asked about as above. "Send it" sends
   and a card's own verb confirms it. A bare "yes", "send" or number that picks nothing does neither, as anyone
   nearby may say one.
-- **Cay's voice.** Results and new cards are said in one sentence with Windows' own voice, which works offline
-  (`Audio::speak`), and it stops when the user speaks. Words that began while it spoke, and are mostly its own,
-  are dropped.
+- **Cay's voice.** Results and new cards are said in one or two short sentences (`coord/voice.rs`), and it stops when
+  the user speaks. Words that began while it spoke, and are mostly its own, are dropped. A result is said
+  brightly, trouble softly, and a question rises. The voice is Kitten TTS 2 Mini with one of its stock speakers for the
+  whole line, Iris for English and Ananya for Hindi and Hinglish, set to the same pitch. It runs on the CPU in a process
+  of its own, `cay-stt --voice`, which starts with the session, ends 60 s after it, and ends at once when a game starts.
+  `Audio::play` plays what it sends. On the test laptop it loads in 2 s to 3 s and is heard 1.1 s to 1.8 s after a line is
+  given to it, or 2.8 s when the line is one 160-character sentence, which is made in pieces. It commits 360 MiB
+  loaded, 590 MiB after a line and 690 MiB at most. That is outside the RAM cap's sum, so only a PC whose models run
+  on its graphics card gets it: with them on the CPU the two would pass 2 GB together.
+- **The PC's own voice** (`Audio::speak`) says the line instead when the voice's files are not there or don't pass their
+  hashes, while a game runs, when the worker has not begun a line within 8 s (est.), and, until Cay starts anew,
+  once the worker has failed. It works offline too.
 - **End.** A press, a click on "Mic on", "that's all" or "stop listening", 5 minutes (est.) with nothing asked of
   Cay, a game in front, or a microphone that can't be opened again.
 

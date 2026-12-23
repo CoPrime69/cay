@@ -6,7 +6,10 @@
 //! `error` saying none is loaded. Frames come on stdin and go out on stdout; the main thread is the
 //! only stdout writer. Logs go to stderr and never hold content.
 //!
-//! Exit codes: 0 on `shutdown` or when stdin closes, 1 when stdout fails, 2 on a protocol error
+//! Started with `--voice` and a folder instead, it is Cay's voice and nothing else: text in, speech out.
+//!
+//! Exit codes: 0 on `shutdown` or when stdin closes, 1 when stdout fails or the voice
+//! can't load, 2 on a protocol error
 //! the stream cannot recover from, 3 on a protocol version mismatch.
 
 #![deny(unsafe_code)]
@@ -23,6 +26,7 @@ use cay_stt::proto::{
     Xlit,
 };
 use cay_stt::rss::private_commit_kb;
+use cay_stt::voice::serve::{serve, threads};
 use cay_stt::xlit::Romaniser;
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
@@ -39,6 +43,16 @@ enum Exit {
 }
 
 fn main() -> ExitCode {
+    if let Some(folder) = folder_after("--voice") {
+        let mut out = BufWriter::new(io::stdout().lock());
+        return match serve(&folder, threads(), io::stdin(), &mut out) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                log(&format!("the voice stopped: {e}"));
+                ExitCode::from(1)
+            }
+        };
+    }
     let rx = match spawn_reader(io::stdin()) {
         Ok(rx) => rx,
         Err(e) => {
@@ -47,7 +61,7 @@ fn main() -> ExitCode {
         }
     };
     let mut out = BufWriter::new(io::stdout().lock());
-    match run(&rx, &mut out, xlit_folder()) {
+    match run(&rx, &mut out, folder_after("--xlit")) {
         Ok(Exit::Clean) => ExitCode::SUCCESS,
         Ok(Exit::Protocol) => ExitCode::from(2),
         Ok(Exit::Version) => ExitCode::from(3),
@@ -58,11 +72,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// The folder after `--xlit`, if the command line names one.
-fn xlit_folder() -> Option<PathBuf> {
+/// The folder the command line names after this option.
+fn folder_after(option: &str) -> Option<PathBuf> {
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
-        if a == "--xlit" {
+        if a == option {
             return args.next().map(PathBuf::from);
         }
     }

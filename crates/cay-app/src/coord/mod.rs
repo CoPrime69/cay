@@ -24,6 +24,7 @@ mod setup;
 mod small_talk;
 mod so_far;
 mod trouble;
+mod voice;
 mod ways;
 mod worker;
 
@@ -76,6 +77,7 @@ use self::models::{
     Decoded, FromModels, Link, ModelSetup, RouteAsk, Routed, SpeechAsk, Stage, ToModels,
 };
 use self::so_far::SoFar;
+use self::voice::Mood;
 use self::worker::{Job, Known, Undo};
 use crate::agents::{Asked, Server, Stand};
 use crate::chains::parse as chain_said;
@@ -320,7 +322,9 @@ pub struct Coord {
     /// Settings: each press hears one command, and Cay says nothing aloud.
     one_command: bool,
     silent: bool,
-    aloud: RefCell<Option<session::Aloud>>,
+    voice: voice::Voice,
+    /// The words of the last line said aloud.
+    said: RefCell<Vec<String>>,
     /// Words heard while a goal runs, which a planner is asked about.
     judged: HashMap<u64, session::Judged>,
     /// The words being routed came over an open microphone.
@@ -386,6 +390,12 @@ impl Coord {
             .models
             .as_ref()
             .map(|m| (m.layout.clone(), m.manifest.clone()));
+        let voice = w.models.as_ref().map(|m| voice::Files {
+            layout: m.layout.clone(),
+            manifest: m.manifest.clone(),
+            exe: m.stt_exe.clone(),
+        });
+        let voice = voice::Voice::new(w.platform.clone(), voice);
         let models = w.models.and_then(|m| {
             models::start(
                 m,
@@ -476,7 +486,8 @@ impl Coord {
             session: None,
             one_command: w.switches.one_command,
             silent: w.switches.silent,
-            aloud: RefCell::new(None),
+            voice,
+            said: RefCell::default(),
             judged: HashMap::new(),
             overheard: false,
             early: None,
@@ -1263,8 +1274,10 @@ impl Coord {
         {
             *line = format!("{line} {}", s(aside, &[]));
         }
-        if let UiEvent::Done { line, .. } | UiEvent::Error { line } = &e {
-            self.say_aloud(line);
+        match &e {
+            UiEvent::Done { line, .. } => self.say_aloud(line, Mood::Happy),
+            UiEvent::Error { line } => self.say_aloud(line, Mood::Soft),
+            _ => {}
         }
         self.cue_waiting(matches!(
             e,
@@ -1805,7 +1818,7 @@ impl Coord {
                     &[("reply", &needed.unwrap_or_default())],
                 );
                 // Never the phrase itself: heard back from the speakers, it would be the answer.
-                self.say_aloud(&s(strings::CARD_NEEDS_ALOUD, &[]));
+                self.say_aloud(&s(strings::CARD_NEEDS_ALOUD, &[]), Mood::Plain);
                 self.tell(UiEvent::Note(line));
             }
             ReplyEffect::NoSuchCard(n) => {
@@ -1882,7 +1895,7 @@ impl Coord {
         self.sync_card_state(now);
         if new {
             self.needs_you(id, now);
-            self.say_aloud(&card.title.0);
+            self.say_aloud(&card.title.0, Mood::Plain);
         }
     }
 
