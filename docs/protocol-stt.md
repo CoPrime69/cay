@@ -90,6 +90,20 @@ Checked on decode and on encode, so neither side can send a frame the other refu
 - The worker sends a `heartbeat` for each `ping`, and every second while a session-mode
   utterance is open (from `utt_start` with `mode` `session` until its `utt_end`).
 
+## The voice
+
+`cay-stt --voice <folder>` is another process with the same framing and frames of its own (`proto::voice`). Their payloads
+are plain bytes, so they are not in the fixture. Everything else that arrives is skipped.
+
+| Type | Direction | Payload |
+| --- | --- | --- |
+| `0x10` say | to the voice | One byte for the mood (0 plain, 1 happy, 2 soft), then the line as UTF-8. It ends the line before it, and an empty line only does that. |
+| `0x90` ready | from the voice | Empty. Sent once, when it has loaded. |
+| `0x91` sound | from the voice | The next piece of the line, 24 kHz mono signed 16-bit little-endian PCM, at most 64 KiB. |
+| `0x92` said | from the voice | Empty. Sent once for each `say`, in order, also for one that was cut off or can't be said. |
+
+It exits with 0 when its stdin closes, and with 1 when it can't load the voice or write to its stdout.
+
 ## What the worker does today
 
 The worker loads no speech engine yet. It answers `hello` with its private commit in `rss_kb` and
@@ -104,8 +118,8 @@ fails, `xlit` gets an `error` of code `xlit` naming the request's `id`.
 ## Privacy
 
 - The worker never opens a network connection and never writes audio or text to disk; its
-  source names no networking or file-writing API, and reads only its three hashed model files,
-  which a test checks.
+  source names no networking or file-writing API, and reads only its hashed model files,
+  which a test checks. The same holds for the voice.
 - Text a user said or a model wrote (`hotwords`, `raw_text`, `xlit`, `window.forced_prefix`,
   `partial`, `final`, `xlit_result`) is held in a type whose `Debug` output is only its length,
   and audio's `Debug` shows no samples. Decode errors carry the frame name, an error category and

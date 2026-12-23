@@ -3,6 +3,7 @@
 mod capture;
 mod cue;
 mod notify;
+mod play;
 mod policy;
 mod speak;
 
@@ -62,6 +63,7 @@ const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 pub struct WinAudio {
     notify: Mutex<Option<notify::Notify>>,
     voice: speak::Voice,
+    player: play::Player,
 }
 
 impl Audio for WinAudio {
@@ -94,11 +96,16 @@ impl Audio for WinAudio {
         cue::play(cue);
     }
 
+    fn play(&self, sound: Vec<i16>, rate: u32) {
+        self.player.play(sound, rate);
+    }
+
     fn speak(&self, line: &str) {
         self.voice.say(line);
     }
 
     fn hush(&self) {
+        self.player.stop();
         self.voice.hush();
     }
 

@@ -292,6 +292,8 @@ keys! {
     PART_ROUTER = "part_router",
     PART_ROUTER_DOES = "part_router_does",
     PART_SPEECH = "part_speech",
+    PART_VOICE = "part_voice",
+    PART_VOICE_DOES = "part_voice_does",
     PART_SPEECH_DOES = "part_speech_does",
     PART_CPU = "part_cpu",
     PART_GPU = "part_gpu",

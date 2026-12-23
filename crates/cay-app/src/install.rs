@@ -90,10 +90,27 @@ pub struct SpeechPins {
     /// Srota's audio encoder.
     pub mmproj: Pinned,
     pub xlit: [Pinned; 3],
+    /// What Cay speaks with. Without it, the PC's own voice does.
+    pub voice: [Pinned; 4],
 }
 
 const MODELS: &str = "https://huggingface.co/cay-ai/cay/resolve/main";
 const LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11714";
+
+/// The voice's model as its makers published it, at one revision.
+const KITTEN: &str = "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/\
+8e89ae2a718ee4bb893c67d67657e520e6112faf";
+/// Its folder in the models folder.
+const VOICE: &str = "kitten-tts-2-mini";
+
+/// One of the voice's files, all of which go in one folder.
+fn voice_pin(path: &str, sha256: &str, size: u64) -> Pinned {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    Pinned {
+        file: format!("{VOICE}/{name}"),
+        ..pinned(KITTEN, path, sha256, size)
+    }
+}
 
 /// An IndicXlit file: in its own folder in the repo, under one flat name in the models folder.
 fn xlit_pin(name: &str, sha256: &str, size: u64) -> Pinned {
@@ -164,6 +181,28 @@ impl Manifest {
                         "vocab.json",
                         "660e59922425047f6fe4e7f68b546fd8e8fa45a7fc56ee24a767ab4a66fcae04",
                         10_065,
+                    ),
+                ],
+                voice: [
+                    voice_pin(
+                        "kitten_tts_2_mini.onnx",
+                        "fa821c1cdd8f7fbfdbd5d1cae0a767673871d62696b85af7db059a9bd26b42d2",
+                        82_711_386,
+                    ),
+                    voice_pin(
+                        "voices_en.npz",
+                        "5c18573d075f53f6f218c2056dfc84ad10e976e81e23d55e5a7a6adc6e9135a4",
+                        5_747_328,
+                    ),
+                    voice_pin(
+                        "voices_hi.npz",
+                        "ce6d14445f10b16347daa9385f411d87f8cc73d989f5467c0fd975abdf906329",
+                        2_089_954,
+                    ),
+                    voice_pin(
+                        "g2p/cmu_misaki_us.json",
+                        "ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04",
+                        3_418_388,
                     ),
                 ],
             }),
@@ -418,6 +457,8 @@ pub struct Installed {
     pub small_router: Option<PathBuf>,
     /// Srota's model and audio encoder, when IndicXlit is there too.
     pub srota: Option<(PathBuf, PathBuf)>,
+    /// Cay's own voice, all of it.
+    pub voice: bool,
     pub cpu_exe: Option<PathBuf>,
     pub gpu_exe: Option<(Build, PathBuf)>,
     pub slots: PathBuf,
@@ -440,6 +481,8 @@ impl Installed {
             .as_ref()
             .filter(|s| s.xlit.iter().all(|p| file(p).is_some()))
             .and_then(|s| Some((file(&s.srota)?, file(&s.mmproj)?)));
+        let voice = manifest.speech.as_ref();
+        let voice = voice.is_some_and(|s| s.voice.iter().all(|p| file(p).is_some()));
         let gpu_exe = [Build::Cuda, Build::Vulkan]
             .into_iter()
             .find_map(|b| exe(b).map(|e| (b, e)));
@@ -448,6 +491,7 @@ impl Installed {
             router: merged.or_else(|| file(&manifest.router)),
             small_router: file(&manifest.small_router),
             srota,
+            voice,
             cpu_exe: exe(Build::Cpu),
             gpu_exe,
             slots: layout.slots(),
@@ -534,6 +578,24 @@ impl Installed {
             })
     }
 
+    /// The voice's launch line once its files pass their hashes. The speech worker's program holds it too.
+    pub fn voice_line(
+        layout: &Layout,
+        manifest: &Manifest,
+        crypto: &dyn Crypto,
+        seen: &mut Verified,
+        exe: &Path,
+    ) -> Option<LaunchSpec> {
+        let pins = &manifest.speech.as_ref()?.voice;
+        pins.iter()
+            .all(|p| seen.file(crypto, &layout.model(&p.file), &p.sha256))
+            .then(|| LaunchSpec {
+                exe: exe.to_path_buf(),
+                args: vec!["--voice".into(), layout.model(VOICE).into_os_string()],
+                ..LaunchSpec::default()
+            })
+    }
+
     /// The launch line of a child, or `None` when this PC cannot start it. It reads no file: Cay starts
     /// a child through [`Self::verified_line`].
     pub fn line(&self, spec: &ChildSpec) -> Option<LaunchSpec> {
@@ -598,6 +660,7 @@ mod tests {
                 srota: p("srota.gguf", 4),
                 mmproj: p("mmproj.gguf", 5),
                 xlit: [p("x1", 1), p("x2", 1), p("x3", 1)],
+                voice: ["v1", "v2", "v3", "v4"].map(|f| p(f, 1)),
             }),
             cpu: vec![p("cpu.zip", 1)],
             cuda: vec![p("cuda.zip", 1), p("rt.zip", 1)],

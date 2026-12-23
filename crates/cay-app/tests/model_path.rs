@@ -926,6 +926,7 @@ fn speech_manifest() -> Manifest {
             srota: pin("srota.gguf", &[0; 4]),
             mmproj: pin("mmproj.gguf", &[0; 5]),
             xlit: XLIT_FILES.map(|f| pin(f, &[0])),
+            voice: ["v1", "v2", "v3", "v4"].map(|f| pin(f, &[0])),
         }),
         ..manifest()
     }

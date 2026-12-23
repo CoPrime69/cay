@@ -60,6 +60,7 @@ SOFTWARE.
 | Model | Licence | Source | How Cay delivers it |
 | --- | --- | --- | --- |
 | IndicXlit | MIT (code and models) | [AI4Bharat/IndicXlit](https://github.com/AI4Bharat/IndicXlit) | Downloaded with the speech model; converted to ONNX by Cay |
+| Kitten TTS 2 Mini | Apache-2.0 | [KittenML/kitten-tts-2-mini](https://huggingface.co/KittenML/kitten-tts-2-mini) | Downloaded from its makers, unchanged, when a GPU is found; Cay's voice |
 | Qwen3-1.7B | Apache-2.0 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) | Downloaded at first run when a GPU is found; Cay's version is changed (Cay's LoRA merged in, quantised to GGUF) |
 | Qwen3-0.6B | Apache-2.0 | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | Downloaded; the CPU router and the small GPU router; quantised to GGUF |
 | Srota (`moorlee/qwen3-asr-0.6b-hinglish`) | Apache-2.0, as granted by its author; a fine-tune of [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) (Apache-2.0). Trained on [HiACC](https://zenodo.org/records/15551669), created by Shruti Singh and supervised by Muskaan Singh and Virender Kadyan (CC BY 4.0), and on [OpenSLR-104](https://openslr.org/104/), the MUCS 2021 Hindi-English set from IIT Bombay's Spoken Tutorial project (CC BY-SA 4.0) | [moorlee/qwen3-asr-0.6b-hinglish](https://huggingface.co/moorlee/qwen3-asr-0.6b-hinglish) | Downloaded at first run; the default speech model. On PCs without a usable GPU it runs on the CPU, if you allow that in setup or Settings |

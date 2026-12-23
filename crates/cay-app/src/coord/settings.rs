@@ -296,6 +296,12 @@ fn parts(layout: &Layout, manifest: &Manifest, builds: &[Build]) -> Vec<Part> {
             size: p.srota.size + p.mmproj.size + p.xlit.iter().map(|x| x.size).sum::<u64>(),
             here: there.srota.is_some(),
         });
+        out.push(Part {
+            name: strings::PART_VOICE,
+            does: strings::PART_VOICE_DOES,
+            size: p.voice.iter().map(|v| v.size).sum(),
+            here: there.voice,
+        });
     }
     out.push(Part {
         name: strings::PART_GPU,

@@ -21,7 +21,7 @@ For Windows 10 (1809 or later) and 11, 64-bit.
 1. Once v0.1.0 is out, get the installer or the zip from the [Releases page](https://github.com/CoPrime69/cay/releases).
    Both are about 10 MB, and neither needs admin rights. With the zip, unzip it anywhere and start `cay.exe`.
 2. Cay is not code-signed yet, so SmartScreen warns. Choose **More info**, then **Run anyway**.
-3. The first start opens a setup that downloads the models: about 3.0 GB with an NVIDIA graphics card, 2.4 GB with
+3. The first start opens a setup that downloads the models: about 3.1 GB with an NVIDIA graphics card, 2.5 GB with
    another separate card, or 0.4 GB with none. With none, Cay is typing only unless you add speech, about 0.9 GB more.
 
 Then press Ctrl+Space and speak, or press Esc while it listens to type.

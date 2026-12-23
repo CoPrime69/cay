@@ -635,6 +635,11 @@ impl Audio for FakeAudio {
         Some(Box::new(move || lock(&state).output_level))
     }
 
+    fn play(&self, sound: Vec<i16>, rate: u32) {
+        self.log
+            .record("play", format!("{} samples, {rate}", sound.len()));
+    }
+
     fn speak(&self, line: &str) {
         self.log.record("speak", line.to_owned());
     }

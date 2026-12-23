@@ -3196,7 +3196,7 @@ fn cays_own_voice_is_no_command() {
     let mut h = start(vec![read]);
     let _models = in_session(&mut h);
     h.now = Instant::now();
-    h.c.say_aloud("You can read now, and I'll wait.");
+    h.c.say_aloud("You can read now, and I'll wait.", Mood::Plain);
     h.says("read now");
     assert_eq!(runs.load(Ordering::SeqCst), 0);
     assert!(h.c.tasks.is_empty());

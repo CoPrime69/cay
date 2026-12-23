@@ -129,6 +129,14 @@ fn wanted<'m>(manifest: &'m Manifest, adapters: &[Adapter], picks: Picks) -> Vec
     items.push(Item::Model(&manifest.small_router));
     if builds.len() > 1 {
         items.push(Item::Model(manifest.best_router()));
+        // With every model on the CPU, the voice as well would take more memory than Cay may (est.).
+        items.extend(
+            manifest
+                .speech
+                .iter()
+                .flat_map(|s| &s.voice)
+                .map(Item::Model),
+        );
     }
     if let Some(s) = manifest.speech.as_ref().filter(|_| picks.speech) {
         items.push(Item::Model(&s.srota));
@@ -458,7 +466,7 @@ pub(crate) mod tests {
         assert!(text.contains("llama.cpp build (cpu)"), "{text}");
         assert!(text.contains("from huggingface.co"), "{text}");
         assert!(text.contains("from github.com"), "{text}");
-        assert!(text.contains("To fetch: 3.05 GB"), "{text}");
+        assert!(text.contains("To fetch: 3.14 GB"), "{text}");
         assert!(text.contains("NVIDIA's CUDA EULA"), "{text}");
     }
 

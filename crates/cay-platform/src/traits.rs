@@ -194,10 +194,13 @@ pub trait Audio: Send + Sync {
     /// Reads how loud the PC's default output is, 0.0 to 1.0, on the thread that asked for it. `None`
     /// when nothing can say.
     fn output_level(&self) -> Option<Box<dyn Fn() -> f32>>;
+    /// Plays mono sound at `rate` samples a second, after any given before it. Never waits, and a PC with no
+    /// output plays nothing.
+    fn play(&self, sound: Vec<i16>, rate: u32);
     /// Says a line aloud with the PC's own voice, in place of any line still being said. Never waits, and
     /// a PC with no voice says nothing.
     fn speak(&self, line: &str);
-    /// Stops the line being said.
+    /// Stops the line being said and what `play` was given.
     fn hush(&self);
 }
 

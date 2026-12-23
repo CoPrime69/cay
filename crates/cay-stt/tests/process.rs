@@ -322,3 +322,15 @@ fn stdout_carries_only_frames() {
     }
     assert_eq!(names, ["hello", "heartbeat"]);
 }
+
+#[test]
+fn a_voice_without_its_files_ends_at_once() {
+    let status = Command::new(env!("CARGO_BIN_EXE_cay-stt"))
+        .args(["--voice", "no such folder"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("spawn cay-stt");
+    assert_eq!(status.code(), Some(1));
+}
