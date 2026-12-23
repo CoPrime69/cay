@@ -328,6 +328,7 @@ h1, h2, h3 { text-wrap: balance; }
 .block { display: flex; flex-direction: column; gap: 20px; scroll-margin-top: 24px; }
 .block-head { display: flex; flex-direction: column; gap: 10px; }
 .block-head .eyebrow { font-size: 14px; letter-spacing: .1em; }
+.block-head p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--soft2); max-width: 720px; }
 .block-head h2 { margin: 0; font-size: clamp(30px, 4vw, 48px); font-weight: 800; letter-spacing: -0.04em; line-height: 1.02; }
 
 .cards { display: grid; gap: 16px; }
@@ -357,6 +358,12 @@ h1, h2, h3 { text-wrap: balance; }
 .steps div { display: flex; flex-direction: column; gap: 4px; }
 .steps b { font-size: 18px; }
 .steps span { font-size: 15.5px; line-height: 1.55; color: var(--soft2); }
+.steps div { min-width: 0; }
+.steps a, .block-head a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.steps code {
+  align-self: flex-start; max-width: 100%; margin: 4px 0; padding: 8px 12px; border-radius: 10px;
+  background: var(--chip2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+}
 
 .band {
   background: var(--ink); color: #fff; border-radius: 28px; padding: clamp(32px, 5vw, 56px);
