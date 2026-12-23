@@ -47,6 +47,9 @@ $cay.WaitForExit()
 
 $stt = Start-Process cmd -ArgumentList "/c `"`"$app\cay-stt.exe`" < nul`"" -PassThru -Wait -WindowStyle Hidden
 Assert 'the speech worker starts, and ends when its input does' ($stt.ExitCode -eq 0)
+# A worker from before the voice ignores this and ends with 0.
+$voice = Start-Process "$app\cay-stt.exe" -ArgumentList '--voice', "$app\no-such-folder" -PassThru -Wait -WindowStyle Hidden
+Assert "it holds Cay's voice, which says when its files are missing" ($voice.ExitCode -eq 1)
 
 # As if the user had let it start with Windows.
 Set-ItemProperty $run 'Cay' "`"$app\cay.exe`""
