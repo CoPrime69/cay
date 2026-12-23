@@ -63,9 +63,10 @@ Cutting it:
 
 - [ ] One pull request sets `0.1.0` in `VERSION`, `Cargo.toml` and `Cargo.lock` (`cargo check`), and in
       CHANGELOG.md puts `## [0.1.0] - <date>` under an empty `## [Unreleased]`. `package` runs on it.
-- [ ] After it is merged, run `package` on `main` and download its artifact. Check the hashes against
+- [ ] After it is merged, run `package` on `main`, with `cli_planner` left off (ADR-0027), and download its artifact. Check the hashes against
       `SHA256SUMS.txt`, and install it once more.
-- [ ] Make a draft from those same files, then read it over:
+- [ ] Make a draft from those same files, `SHA256SUMS.txt` among them, since the website tells people to compare with
+      it. Then read it over:
       `gh release create v0.1.0 --draft --target <merged commit> --title "Cay 0.1.0" --notes-file <notes> <files>`
 - [ ] The maintainer publishes the draft.
 - [ ] Download the installer from the release page in Chrome and in Edge, compare its hash and install it. If

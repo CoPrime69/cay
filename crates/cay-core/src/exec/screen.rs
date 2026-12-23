@@ -9,6 +9,7 @@ use std::fmt;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use cay_platform::ElemState;
 use cay_skill_api::args::{Arg, ArgProvenance, ArgValue, Args};
 use cay_skill_api::ids::{ElemId, SkillId, WindowId};
 use cay_skill_api::lock::HeldLocks;
@@ -175,6 +176,8 @@ impl Executor<'_> {
         let mut steps = 0;
         let mut still = 0;
         let mut looked_again = false;
+        // What was clicked last, and which of `did` says so.
+        let mut clicked = None;
         // How many steps did nothing since one last did.
         let mut missed = 0;
         let goal = run.plan.transcript.words.iter().map(|w| w.w.as_str());
@@ -303,6 +306,15 @@ impl Executor<'_> {
             if read.list.is_empty() && !wide {
                 break End::Asked(UserText("I can't see anything clickable here.".into()));
             }
+            // Without it a planner that turned something on may go on to turn it off.
+            if let Some((n, e)) = clicked.take() {
+                let UserText(said) = &mut did[n];
+                match read.same_as(&e).and_then(|now| now.state) {
+                    Some(ElemState::On) => said.push_str(", which is now on"),
+                    Some(ElemState::Off) => said.push_str(", which is now off"),
+                    _ => {}
+                }
+            }
             let recent = &did[did.len().saturating_sub(3)..];
             let seen = Seen {
                 goal: &goal,
@@ -424,6 +436,9 @@ impl Executor<'_> {
             rounds = 0;
             missed = 0;
             did.push(UserText(summary(&action, &read)));
+            if let (true, Action::Click(id)) = (wide, &action) {
+                clicked = read.find(*id).map(|e| (did.len() - 1, e.clone()));
+            }
             if own {
                 // That skill ended this task's look at the screen.
                 screens.moved(run.id, wide);

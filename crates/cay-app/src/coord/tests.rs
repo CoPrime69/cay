@@ -1969,7 +1969,7 @@ fn planning_with(skills: Vec<Probe>, says: &[&'static str]) -> (H, Scripted) {
     let secrets = Arc::new(fakes::FakeSecrets::default());
     h.c.memory = Arc::new(crate::memory::Store::open(None, None, crypto, secrets).0);
     h.c.planner = Some(crate::planner::Picked {
-        choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
+        choice: crate::planner::Choice::usual(crate::keys::Provider::Anthropic),
         minds: Arc::new(crate::planner::Minds {
             planner: Box::new(mind.clone()),
             checker: Box::new(mind.clone()),
@@ -2354,6 +2354,13 @@ fn a_planner_is_picked_kept_and_turned_off_in_settings() {
     assert_eq!(h.settings().unwrap().planner, None);
     assert_eq!(kept(), None);
     assert!(h.c.planner.is_none());
+    // A company can't plan without its key, and another's key is not its key.
+    h.ui(pick("anthropic:m-1"));
+    h.ui(UiCommand::ForgetKey(crate::keys::Provider::OpenAi));
+    assert!(h.c.planner.is_some());
+    h.ui(UiCommand::ForgetKey(crate::keys::Provider::Anthropic));
+    assert!(h.c.planner.is_none());
+    assert_eq!(kept(), None);
     let _ = std::fs::remove_dir_all(&data);
 }
 

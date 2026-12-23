@@ -81,7 +81,7 @@ pub(crate) const BROWSE: &str = "browser.open";
 const OPENING: &str = r#"You help operate a Windows PC. You get the user's goal. Say what has to be open to reach it, in the order needed.
 Reply with lines only, no other words:
 open "name"             an app by its name, or a website by its address, such as open "github.com"
-open "address" as "who"  the same in a browser profile, only when the goal names a profile or an account
+open "address" as "who"  the same in a browser profile, only when the goal names a profile or an account, such as "open my work profile, go to ...": then for each address it is about
 find "words"            right after an open line: looks the words up in the search box there. Only when the goal is something found by its name in a big collection, such as a video, a song or a product
 search "words"          a web search, when you don't know the address
 here                    when the goal is about the window the user has open now, as in "this page", "this project" or "here"
@@ -138,6 +138,7 @@ Rules:
 - If things you expect are missing, the window may still be loading: wait.
 - Write questions and summaries in the language of the goal, in plain words.
 - Take the most direct step. Never repeat a step that changed nothing: try another way, or ask.
+- [on] or [off] in the list is how a thing is set now, and a click turns it to the other. Leave one alone that is as the goal wants it.
 - To play, start or watch something means it is open and playing: a list of results is not that yet, so click one.
 - As soon as the goal is met, write done. Do nothing the goal did not ask for. If the window or the steps already hold the answer, write done with it and ask nothing.
 - A message box that is empty after "enter" or a click on send has been sent: do not send it again.

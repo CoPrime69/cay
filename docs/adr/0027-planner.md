@@ -70,9 +70,18 @@ These are single steps on made-up screens, not whole goals on real sites.
 
 ## Consequences
 
-- The command-line option uses a sign-in that belongs to another program. It is meant for the developer's own
-  use. Before the first public release it must be reviewed against that program's terms, or removed:
-  ADR-0026 option 2 says why.
+- The command-line option uses a sign-in that belongs to another program. Its terms, read on 2026-12-23, tell
+  developers to use API keys and don't let another app use its users' plan sign-ins. So only a build made with the
+  `cli-planner` feature reads `cli:`. That is for the developer's own test builds, which the `package` workflow
+  makes when asked. The builds people download are made without it and take such a setting as no planner.
+- **No planner of Cay's own on the PC yet.** On 2026-12-23 a 4B model (Qwen3-4B, Q4_K_M, about 4.4 GB of video
+  memory with room for two questions) finished 10 of the 37 whole tasks that need a planner. It answered in 0.3 s
+  (median), but copied the examples it was shown, pressed the wrong button once, and often gave steps that don't
+  exist. A bigger one doesn't fit beside Cay's speech on a 6 GB card. The user's own server still works.
+- **Each company has a usual model,** its small one, so picking one is a press and not a name to type.
+  On 2026-12-23 OpenAI's (`gpt-6-luna`, low effort) finished 62 of our 65 whole tasks, and 65 after the planner was
+  told what a clicked switch is now set to. One run each; a question took 1.3 s (median). The other three companies'
+  are checked against their documentation only.
 - The command-line program is started ahead of each question, because starting and ending it took most of the time:
   2.3 to 3.6 s for a question before, 0.7 to 0.8 s now (one laptop, a few questions each, the larger model).
   The first starts at the press of the hotkey, before anything is said, and is told nothing until there is a
@@ -84,6 +93,5 @@ These are single steps on made-up screens, not whole goals on real sites.
   misheard ones included.
 - What the model's maker keeps, and for how long, is covered by its own terms. The user's account pays.
 - The README, CONTRIBUTING and [the user's page](../cloud-speech.md#a-planner-of-your-choice) now say so, and
-  so do Settings and the first-run screen. The website still says "no cloud" and has to change before a release
-  has this.
+  so do Settings, the first-run screen and the website.
 - Section 15b of [the architecture](../architecture.md) says how it works.
