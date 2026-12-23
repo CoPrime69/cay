@@ -8,6 +8,10 @@ on:
       version:
         description: Version to name the files with; VERSION if empty
         required: false
+      cli_planner:
+        description: For the developer's own test build only, let a command-line program plan (ADR-0027)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/package.yml
@@ -59,7 +63,13 @@ jobs:
           if ((Get-FileHash $exe).Hash -ne $env:INNO_SHA256) { throw 'Inno Setup does not match its hash' }
           Start-Process $exe -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$env:RUNNER_TEMP\inno`""
       - name: Zip
-        run: python tools/ci/portable_zip.py --version $env:VERSION_NAME --out dist
+        env:
+          CLI_PLANNER: ${{ inputs.cli_planner && '--cli-planner' || '' }}
+        run: |
+          $extra = @()
+          if ($env:CLI_PLANNER) { $extra += $env:CLI_PLANNER }
+          python tools/ci/portable_zip.py --version $env:VERSION_NAME --out dist @extra
+          if ($LASTEXITCODE) { throw 'no zip' }
       - name: Installer
         run: |
           Expand-Archive "dist\cay-$env:VERSION_NAME-windows-x64-portable.zip" "$env:RUNNER_TEMP\unzipped"

@@ -1395,8 +1395,10 @@ in Settings counts from the next command; a goal under way keeps its planner.
 
 - **Who plans.** `Choice::read` takes three forms: a company Cay keeps a key for (`anthropic:<model>`, and `openai`,
   `gemini` or `openrouter`), a server with the chat completions format and no key (`<address>#<model>`, plain `http`
-  only to this PC), or a command-line program the user is signed in to (`cli:<model>`, with `@<folder>` for a sign-in
-  kept apart). `Chat` speaks HTTP with no proxy and no redirect, so the key and the screen go to one host. `Program`
+  only to this PC), or, only in a build with the `cli-planner` feature, a command-line program the user is signed in
+  to (`cli:<model>`, with `@<folder>` for a sign-in kept apart). `Choice::usual` is the model a company starts with.
+  `Chat` speaks HTTP with no proxy and no redirect, so the key and the screen go to one host. It opens the
+  connection when a question is coming, and asks a company's model for low effort unless the model turned that down. `Program`
   starts the program once for each question with no tools, no settings and no saved session, so all it can do is
   answer. A question gets 60 s (est.); a busy or silent server is asked once more.
 - **What starts a goal.** `Coord::route_model` gives a planner every line the rules miss, but only for the user's own

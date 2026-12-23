@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use cay_app::args::{DEFAULT_HOTKEY, DEFAULT_STOP};
 use cay_app::coord::{Coord, UiLink, Wiring};
 use cay_app::island::{Switches, UiCommand, UiEvent};
+use cay_app::keys::{self, Provider};
 use cay_app::memory::Store;
 use cay_app::planner::{Choice, Minds, Picked};
 use cay_app::skills::builtin_with;
@@ -145,6 +146,16 @@ fn store() -> Arc<Store> {
     Arc::new(Store::open(None, None, Arc::new(crypto), Arc::new(secrets)).0)
 }
 
+/// Gives the pretend PC the key of the company `CAY_PLANNER` names, from the variable `cay key save` reads.
+fn own_key(platform: &Platform) {
+    let who = std::env::var("CAY_PLANNER").ok();
+    if let Some(Choice::Company(company, _)) = who.and_then(|w| Choice::read(&w))
+        && let Ok(key) = std::env::var(company.variable())
+    {
+        keys::save(&*platform.secrets, company, &key).expect("the key can be saved");
+    }
+}
+
 fn words_of(card: &Card) -> String {
     let body = match &card.body {
         CardBody::FullText(t) => t.0.clone(),
@@ -162,7 +173,8 @@ fn words_of(card: &Card) -> String {
 }
 
 fn has(text: &str, parts: &str) -> bool {
-    let text = text.to_lowercase();
+    // Some models write the curly apostrophe.
+    let text = text.to_lowercase().replace('\u{2019}', "'");
     parts.split('|').any(|p| text.contains(&p.to_lowercase()))
 }
 
@@ -237,6 +249,7 @@ impl App {
         }
         let memory = memory.unwrap_or_else(store);
         let platform = Arc::new(platform);
+        own_key(&platform);
         let screens = Screens::new(Vec::new(), None);
         let (registry, rules, aliases) = builtin_with(&screens);
         let (ui_tx, ui) = unbounded();
@@ -651,7 +664,7 @@ fn shop_with(mind: impl Fn() -> Box<dyn Mind> + Sync, memory: Arc<Store>) -> usi
             trouble: Default::default(),
         };
         let picked = Picked {
-            choice: Choice::read("cli:sonnet").unwrap(),
+            choice: Choice::usual(Provider::Anthropic),
             minds: Arc::new(minds),
         };
         Counted::over(picked, &asked)

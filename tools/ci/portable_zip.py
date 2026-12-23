@@ -63,10 +63,11 @@ def find_runtime():
     return max(folders, key=lambda f: [int(n) for n in f.parents[1].name.split(".")])
 
 
-def build():
+def build(cli_planner=False):
     """A release build; the target folder is wherever CARGO_TARGET_DIR says."""
+    features = ["--features", "cay-app/cli-planner"] if cli_planner else []
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "cay-app", "-p", "cay-stt",
-                    "--bin", "cay", "--bin", "cay-stt"], check=True, cwd=ROOT)
+                    "--bin", "cay", "--bin", "cay-stt", *features], check=True, cwd=ROOT)
     return Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 
 
@@ -75,9 +76,11 @@ def main():
     p.add_argument("--version", default=(ROOT / "VERSION").read_text(encoding="utf8").strip())
     p.add_argument("--out", type=Path, default=ROOT / "dist")
     p.add_argument("--exe-dir", type=Path, help="use programs already built here")
+    p.add_argument("--cli-planner", action="store_true",
+                   help="let a command-line program plan; only for the developer's own builds (ADR-0027)")
     a = p.parse_args()
     runtime = find_runtime()
-    exe_dir = a.exe_dir or build()
+    exe_dir = a.exe_dir or build(a.cli_planner)
     with tempfile.TemporaryDirectory() as tmp:
         licences = Path(tmp) / "licences.txt"
         subprocess.run([sys.executable, ROOT / "tools" / "ci" / "licences.py", licences], check=True, cwd=ROOT)

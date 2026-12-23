@@ -8,6 +8,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{sleep, spawn};
@@ -34,6 +35,7 @@ const RETRY: Duration = Duration::from_secs(1); // (est.)
 const MAX_REPLY: u64 = 1024 * 1024;
 /// On top of the answer, for a model that thinks before it writes.
 const THINKING: u32 = 4000; // (est.)
+const CLAUDE_SMALL: &str = "claude-haiku-5-5";
 
 /// Who plans, as the settings file and `--planner` write it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +44,8 @@ pub enum Choice {
     Company(Provider, String),
     /// `http://127.0.0.1:1234/v1#<model>`: any server with the chat completions format, with no key.
     Server { base: String, model: String },
-    /// `cli:<model>`, or `cli:<model>@<folder>` for a sign-in kept in a folder of its own.
+    /// `cli:<model>`, or `cli:<model>@<folder>` for a sign-in kept in a folder of its own. Only a build
+    /// with the `cli-planner` feature reads it.
     Program {
         model: String,
         folder: Option<PathBuf>,
@@ -50,6 +53,18 @@ pub enum Choice {
 }
 
 impl Choice {
+    /// What a company plans with unless the user names another model: its small one, which does a step for
+    /// a fraction of a cent.
+    pub fn usual(provider: Provider) -> Choice {
+        let model = match provider {
+            Provider::OpenAi => "gpt-6-luna",
+            Provider::Anthropic => CLAUDE_SMALL,
+            Provider::Gemini => "gemini-3.5-flash-lite",
+            Provider::OpenRouter => "openai/gpt-6-luna",
+        };
+        Choice::Company(provider, model.into())
+    }
+
     pub fn read(text: &str) -> Option<Choice> {
         let text = text.trim();
         if let Some((base, model)) = text.split_once('#') {
@@ -61,7 +76,7 @@ impl Choice {
             });
         }
         let (who, model) = text.split_once(':')?;
-        if who == "cli" {
+        if who == "cli" && cfg!(feature = "cli-planner") {
             let (model, folder) = match model.split_once('@') {
                 Some((m, f)) => (m, Some(PathBuf::from(f)).filter(|f| f.is_absolute())?),
                 None => {
@@ -148,7 +163,9 @@ impl Trouble {
             Err(Refused::NoKey | Refused::Key) => Some(strings::STATUS_PLANNER_KEY),
             Err(Refused::Credit | Refused::Busy) => Some(strings::STATUS_PLANNER_LIMIT),
             Err(Refused::Model) => Some(strings::STATUS_PLANNER_MISSING),
-            Err(Refused::Unreachable) => Some(strings::STATUS_PLANNER_UNREACHABLE),
+            Err(Refused::Unreachable | Refused::Effort) => {
+                Some(strings::STATUS_PLANNER_UNREACHABLE)
+            }
         });
     }
 }
@@ -156,9 +173,10 @@ impl Trouble {
 impl Minds {
     pub fn new(choice: &Choice, platform: &Arc<Platform>) -> Minds {
         let trouble = Trouble::default();
+        let agent = agent();
         let chat = |provider, base: &str, model: &str| Chat {
             trouble: trouble.clone(),
-            ..Chat::new(provider, base, model, platform)
+            ..Chat::new(agent.clone(), provider, base, model, platform)
         };
         let mind = |c: &Choice| -> Box<dyn Mind> {
             match c {
@@ -179,7 +197,7 @@ impl Minds {
         // command-line program it does not: about 1.5 s against 0.8 s, so the planner's own does it.
         let quick = match choice {
             Choice::Company(Provider::Anthropic, _) => {
-                Choice::Company(Provider::Anthropic, "claude-haiku-5-5".into())
+                Choice::Company(Provider::Anthropic, CLAUDE_SMALL.into())
             }
             same => same.clone(),
         };
@@ -210,42 +228,59 @@ enum Refused {
     Model,
     Unreachable,
     Declined,
+    /// It doesn't know the effort setting.
+    Effort,
 }
 
 /// A model over HTTP.
 struct Chat {
+    /// The planner and the checker have one between them, so they use the same connection.
     agent: Agent,
     /// Whose key goes along; `None` for a server with none.
     provider: Option<Provider>,
     base: String,
     model: String,
     platform: Arc<Platform>,
+    /// The model turned the effort setting down, as older ones do.
+    plain: AtomicBool,
     trouble: Trouble,
 }
 
+/// No proxy from the environment and no redirect, so the key and the screen go to one host.
+fn agent() -> Agent {
+    let config = Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .user_agent("cay")
+        .timeout_connect(Some(CONNECT))
+        .timeout_global(Some(LIMIT))
+        .max_idle_age(KEPT);
+    #[cfg(windows)]
+    let config = config.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    config.build().into()
+}
+
 impl Chat {
-    /// No proxy from the environment and no redirect, so the key and the screen go to one host.
-    fn new(provider: Option<Provider>, base: &str, model: &str, platform: &Arc<Platform>) -> Chat {
-        let config = Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .proxy(None)
-            .user_agent("cay")
-            .timeout_connect(Some(CONNECT))
-            .timeout_global(Some(LIMIT));
-        #[cfg(windows)]
-        let config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
+    fn new(
+        agent: Agent,
+        provider: Option<Provider>,
+        base: &str,
+        model: &str,
+        platform: &Arc<Platform>,
+    ) -> Chat {
         Chat {
-            agent: config.build().into(),
+            agent,
             provider,
             base: base.to_owned(),
             model: model.to_owned(),
             platform: platform.clone(),
+            plain: AtomicBool::new(false),
             trouble: Trouble::default(),
         }
     }
@@ -270,14 +305,19 @@ impl Chat {
             Some(Provider::OpenAi) => "max_completion_tokens",
             _ => "max_tokens",
         };
-        json!({
+        let mut body = json!({
             "model": self.model,
             name: limit,
             "messages": [
                 { "role": "system", "content": ask.system },
                 { "role": "user", "content": ask.user },
             ],
-        })
+        });
+        // A step is a small question. A server of the user's own may not know the setting.
+        if self.provider.is_some() && !self.plain.load(Ordering::Relaxed) {
+            body["reasoning_effort"] = json!("low");
+        }
+        body
     }
 
     fn send(&self, body: &[u8]) -> Result<String, Refused> {
@@ -330,8 +370,13 @@ impl Chat {
 
 impl Mind for Chat {
     fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
-        let body = self.body(ask).to_string();
+        let mut body = self.body(ask).to_string();
         let mut got = self.send(body.as_bytes());
+        if got == Err(Refused::Effort) {
+            self.plain.store(true, Ordering::Relaxed);
+            body = self.body(ask).to_string();
+            got = self.send(body.as_bytes());
+        }
         // Asking does nothing but answer, so asking twice is safe.
         if matches!(got, Err(Refused::Busy | Refused::Unreachable)) && !cancel.is_cancelled() {
             sleep(RETRY);
@@ -341,6 +386,24 @@ impl Mind for Chat {
             self.trouble.after(&got, false);
         }
         got.map_err(|why| self.say(why))
+    }
+
+    /// Opens the connection, which takes longer than a short answer. Nothing goes along, not even the key.
+    fn ready(&self, _: &str) {
+        if self.provider.is_none() {
+            return;
+        }
+        let (agent, base) = (self.agent.clone(), self.base.clone());
+        spawn(move || {
+            if let Ok(mut answer) = agent.get(format!("{base}/models")).call() {
+                // Read to its end, or the connection can't be used again.
+                let _ = answer
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_REPLY)
+                    .read_to_vec();
+            }
+        });
     }
 }
 
@@ -386,6 +449,13 @@ fn refused(status: u16, body: &Value) -> Refused {
             .is_some_and(|m| m.contains("credit balance"));
     match status {
         _ if no_credit => Refused::Credit,
+        400 if error["param"] == "reasoning_effort"
+            || error["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("reasoning_effort")) =>
+        {
+            Refused::Effort
+        }
         402 => Refused::Credit,
         401 | 403 => Refused::Key,
         404 => Refused::Model,
@@ -405,7 +475,7 @@ fn said(why: Refused, who: &str, model: &str) -> UserText {
         Refused::Key => strings::PLANNER_KEY,
         Refused::Credit => strings::PLANNER_CREDIT,
         Refused::Busy => strings::PLANNER_BUSY,
-        Refused::Unreachable => strings::PLANNER_UNREACHABLE,
+        Refused::Unreachable | Refused::Effort => strings::PLANNER_UNREACHABLE,
     };
     UserText(s(key, &[("who", who)]))
 }
@@ -696,6 +766,7 @@ mod tests {
             folder: folder.map(Into::into),
         };
         let company = |p, m: &str| Some(Choice::Company(p, m.into()));
+        let ours = cfg!(feature = "cli-planner");
         for (text, want) in [
             ("anthropic:m-1", company(Provider::Anthropic, "m-1")),
             ("OpenAI:gpt-x", company(Provider::OpenAi, "gpt-x")),
@@ -703,7 +774,7 @@ mod tests {
                 "openrouter:a/b:free",
                 company(Provider::OpenRouter, "a/b:free"),
             ),
-            ("cli:sonnet", Some(program("sonnet", None))),
+            ("cli:sonnet", ours.then(|| program("sonnet", None))),
             (
                 "http://127.0.0.1:1234/v1/#qwen",
                 Some(Choice::Server {
@@ -731,7 +802,11 @@ mod tests {
             let text = r"cli:sonnet@C:\Users\me\.other";
             let want = program("sonnet", Some(r"C:\Users\me\.other"));
             assert_eq!(want.to_string(), text);
-            assert_eq!(Choice::read(text), Some(want));
+            assert_eq!(Choice::read(text), ours.then_some(want));
+        }
+        for p in Provider::ALL {
+            let usual = Choice::usual(p);
+            assert_eq!(Choice::read(&usual.to_string()), Some(usual));
         }
     }
 
@@ -776,7 +851,7 @@ mod tests {
         if let Some(p) = provider {
             keys::save(&*platform.secrets, p, key).unwrap();
         }
-        Chat::new(provider, base, "m", &platform)
+        Chat::new(agent(), provider, base, "m", &platform)
     }
 
     #[test]
@@ -813,10 +888,26 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_knows_no_effort_is_asked_without_it() {
+        let no =
+            r#"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}"#;
+        let answer = r#"{"choices":[{"message":{"content":"wait"}}]}"#;
+        let (base, served) = server(vec![(400, no), (200, answer), (200, answer)]);
+        let c = chat(Some(Provider::OpenAi), &base, "sk-a1");
+        for _ in 0..2 {
+            assert_eq!(c.ask(&ASK, &CancelToken::new()).unwrap(), "wait");
+        }
+        let seen = served.join().unwrap();
+        let had: Vec<_> = seen.iter().map(|r| r.contains("effort")).collect();
+        assert_eq!(had, [true, false, false]);
+    }
+
+    #[test]
     fn with_no_key_nothing_is_sent() {
         let platform = Arc::new(fakes::platform().0);
         // Nothing listens there, so a request would say it can't be reached.
         let c = Chat::new(
+            agent(),
             Some(Provider::Gemini),
             "http://127.0.0.1:9/v1",
             "m",

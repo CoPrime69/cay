@@ -200,6 +200,10 @@ impl Coord {
             self.cloud = false;
             self.keep_switch(prefs::CLOUD_SPEECH, false);
         }
+        let plans = |p: &Picked| matches!(p.choice, Choice::Company(who, _) if who == provider);
+        if !failed && self.planner.as_ref().is_some_and(plans) {
+            self.set_planner(None);
+        }
         self.show_switches();
         if failed {
             self.show_settings(Some(s(strings::SET_KEY_STUCK, &[])));

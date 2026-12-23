@@ -68,15 +68,17 @@ know, and Cay's own model no longer tries those first.
 - **Still yours to decide:** sends wait for "send it". Deleting, posting, accepting and submitting wait for "yes". Cay
   never pays, buys or logs in for you. Searching, opening, plain buttons and typing into a box run without asking.
 
-To pick one, open Settings, go to Planner, type who plans and click Save. Remove turns it off. The choice is one
-line in `settings.toml`, in Cay's data folder, which you can also write yourself before Cay starts. Use one of
-these; in Settings, type only what is between the quotes:
+To pick one, open Settings and go to Planner. Add your API key from OpenAI, Anthropic, Gemini or OpenRouter, then
+press Use. "Turn off" stops it, and so does removing that key. Each company starts with its small model: in our
+own test tasks a step with OpenAI's cost about a tenth of a US cent or less (est.), which your account there pays.
+
+For another model, or a server of your own, use the box under "Another model". The choice is one line in
+`settings.toml`, in Cay's data folder, which you can also write yourself before Cay starts. It takes one of these;
+in Settings, type only what is between the quotes:
 
 ```toml
 planner = "anthropic:<model>"                  # or openai:, gemini:, openrouter:, on your own key
 planner = "http://127.0.0.1:1234/v1#<model>"   # a server with the chat completions format, without a key
-planner = 'cli:<model>'                        # a command-line program you are signed in to
-planner = 'cli:<model>@C:\path\to\folder'      # the same, with its sign-in in a folder of its own
 ```
 
 - **For one run:** `--planner` takes the same forms, or `off`.
@@ -84,6 +86,5 @@ planner = 'cli:<model>@C:\path\to\folder'      # the same, with its sign-in in a
   `ANTHROPIC_API_KEY`. Either way it is kept in Windows Credential Manager.
   `openai`, `gemini` and `openrouter` work the same way, and `cay key remove` deletes one. The OpenAI key is the
   one cloud speech uses. Your account pays for each step.
-- **Servers:** one on another PC has to use `https://`. One on this PC keeps everything here.
-- **The command-line program** is for the developer's own use while Cay is being built. It may be gone in the first
-  public release ([ADR-0027](adr/0027-planner.md)).
+- **Servers:** one on another PC has to use `https://`. One on this PC keeps everything here, but needs a strong
+  model: a 4B one finished only 10 of our 37 test goals ([ADR-0027](adr/0027-planner.md)).

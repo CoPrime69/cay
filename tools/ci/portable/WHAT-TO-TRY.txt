@@ -42,7 +42,7 @@ NEW IN THIS BUILD, please check
   A small line with an amber dot   shows when something is off, such as "no mic". Point at it with the
                                    mouse: it says what to do. A click opens the page in Settings
   Ask for something long           the answer should close by itself, also after you point at it
-With a planner on (Settings, Planner)
+With a planner on (Settings, Planner: add your API key, then press Use)
   open YouTube and play a jazz video
                                    and other goals with clicks: does Cay's arrow go to the right thing,
                                    and does the click land there? Lists that move are the hard ones
@@ -112,7 +112,8 @@ KNOWN LIMITS
   about 91 of 100 English commands and 85 of 100 Hinglish ones. Read what it asks before "yes".
 - It can't find a person and message them, write an email, or work inside apps such as Notion.
   It says "I can't do that yet." A planner, which is off until you pick one in Settings, can try
-  goals that no single command fits.
+  goals that no single command fits. It needs an API key of yours from OpenAI, Anthropic, Gemini
+  or OpenRouter.
 - It never presses pay, buy or log in buttons, and never presses Enter for you when you ask for a key.
 - It looks for files in your projects folder, Desktop, Documents, Downloads and the top of your
   home folder, and only a few folders deep.

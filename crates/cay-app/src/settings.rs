@@ -14,6 +14,7 @@ use crate::args::{DEFAULT_HOTKEY, DEFAULT_STOP, chord, chord_text};
 use crate::donate::{self, Clip, ClipId, Ticked, Wish};
 use crate::island::{Switches, UiCommand};
 use crate::keys::Provider;
+use crate::planner::Choice;
 use crate::prefs::Sounds;
 use crate::strings::{self as k, s};
 
@@ -144,6 +145,7 @@ const ALOUD: ControlId = ControlId(37);
 const KEY_ADD: u32 = 70;
 const KEY_SAVE: u32 = 80;
 const KEY_REMOVE: u32 = 90;
+const KEY_USE: u32 = 40;
 const ADULT: ControlId = ControlId(50);
 const IN_INDIA: ControlId = ControlId(51);
 const AGREE: ControlId = ControlId(52);
@@ -299,6 +301,10 @@ impl Window {
         if add.is_some() || id == PICK_PLANNER {
             self.adding = add;
             return Act::Redraw;
+        }
+        if let Some(provider) = company(id, KEY_USE) {
+            let usual = Choice::usual(provider).to_string();
+            return Act::Send(UiCommand::SetPlanner(Some(usual)));
         }
         if let Some(provider) = company(id, KEY_REMOVE) {
             return Act::Send(UiCommand::ForgetKey(provider));
@@ -781,19 +787,23 @@ impl Window {
         };
         page.blocks.push(Block::Text(s(k::SET_PLANNER_ABOUT, &[])));
         let now = s(k::SET_PLANNER_NOW, &[]);
+        let plans = state.planner.as_deref().and_then(Choice::read);
         page.blocks.push(match &state.planner {
-            Some(who) => row(now, who.clone(), REMOVE_PLANNER, k::SET_REMOVE),
+            Some(who) => {
+                let who = match &plans {
+                    Some(Choice::Company(p, model)) => {
+                        let who = [("company", p.name()), ("model", model)];
+                        s(k::SET_PLANNER_WITH, &who)
+                    }
+                    _ => who.clone(),
+                };
+                row(now, who, REMOVE_PLANNER, k::SET_PLANNER_TURN_OFF)
+            }
             None => Block::Row(Row {
                 title: now,
                 detail: s(k::SET_PLANNER_NONE, &[]),
                 ..Row::default()
             }),
-        });
-        page.blocks.push(if self.adding.is_none() {
-            field(s(k::SET_PLANNER_PASTE, &[]), false, SAVE_PLANNER)
-        } else {
-            let title = s(k::SET_PLANNER_PICK, &[]);
-            row(title, String::new(), PICK_PLANNER, k::SET_CHANGE)
         });
         page.blocks
             .push(Block::Section(s(k::SET_PLANNER_KEYS, &[])));
@@ -801,11 +811,21 @@ impl Window {
             let say = |key| s(key, &[("company", provider.name())]);
             let title = say(k::SET_PLANNER_KEY);
             page.blocks.push(if state.keys.contains(&provider) {
+                let on = matches!(&plans, Some(Choice::Company(p, _)) if *p == provider);
                 let detail = match provider {
-                    Provider::OpenAi => k::SET_KEY_DETAIL,
+                    _ if on => k::SET_PLANNER_KEY_ON,
+                    Provider::OpenAi => k::SET_PLANNER_KEY_BOTH,
                     _ => k::SET_PLANNER_KEY_SAVED,
                 };
-                row(title, say(detail), ControlId(KEY_REMOVE + i), k::SET_REMOVE)
+                let r#use =
+                    (!on).then(|| control(ControlId(KEY_USE + i), k::SET_PLANNER_USE, true));
+                let remove = control(ControlId(KEY_REMOVE + i), k::SET_REMOVE, false);
+                Block::Row(Row {
+                    title,
+                    detail: say(detail),
+                    end: End::Buttons(r#use.into_iter().chain([remove]).collect()),
+                    ..Row::default()
+                })
             } else if self.adding == Some(provider) {
                 let label = say(k::SET_PLANNER_KEY_PASTE);
                 field(label, true, ControlId(KEY_SAVE + i))
@@ -814,6 +834,14 @@ impl Window {
                 row(title, detail, ControlId(KEY_ADD + i), k::SET_ADD)
             });
         }
+        page.blocks
+            .push(Block::Section(s(k::SET_PLANNER_OTHER, &[])));
+        page.blocks.push(if self.adding.is_none() {
+            field(s(k::SET_PLANNER_PASTE, &[]), false, SAVE_PLANNER)
+        } else {
+            let title = s(k::SET_PLANNER_PICK, &[]);
+            row(title, String::new(), PICK_PLANNER, k::SET_CHANGE)
+        });
     }
 
     fn memory(&self, page: &mut Page) {
@@ -1223,8 +1251,8 @@ mod tests {
         };
         assert_eq!(boxes(&w), [(SAVE_PLANNER.0, false)]);
         assert_eq!(
-            submit(&mut w, SAVE_PLANNER, "cli:sonnet"),
-            Act::Send(UiCommand::SetPlanner(Some("cli:sonnet".into())))
+            submit(&mut w, SAVE_PLANNER, "openai:m"),
+            Act::Send(UiCommand::SetPlanner(Some("openai:m".into())))
         );
         for (p, i) in Provider::ALL.into_iter().zip(0..) {
             let save = ControlId(KEY_SAVE + i);
@@ -1239,19 +1267,32 @@ mod tests {
                 press(&mut w, ControlId(KEY_REMOVE + i)),
                 Act::Send(UiCommand::ForgetKey(p))
             );
+            let usual = Some(Choice::usual(p).to_string());
+            assert_eq!(
+                press(&mut w, ControlId(KEY_USE + i)),
+                Act::Send(UiCommand::SetPlanner(usual))
+            );
         }
         press(&mut w, ControlId(KEY_ADD));
         press(&mut w, PICK_PLANNER);
         assert_eq!(boxes(&w), [(SAVE_PLANNER.0, false)]);
-        w.state.planner = Some("cli:sonnet".into());
+        w.state.planner = Some("anthropic:m-1".into());
         w.state.keys = Provider::ALL.to_vec();
         let page = w.page();
-        assert!(rows(&page).iter().any(|r| r.detail == "cli:sonnet"));
-        let removes = rows(&page)
-            .iter()
-            .filter(|r| matches!(&r.end, End::Button(c) if c.label == "Remove"))
-            .count();
-        assert_eq!(removes, 1 + Provider::ALL.len());
+        assert!(
+            rows(&page)
+                .iter()
+                .any(|r| r.detail == "Anthropic, with m-1")
+        );
+        let labels = |r: &&Row| match &r.end {
+            End::Buttons(all) => all.iter().map(|c| c.label.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let all: Vec<Vec<String>> = rows(&page).iter().map(labels).collect();
+        let with = |want: &[&str]| all.iter().filter(|b| *b == want).count();
+        // Whoever plans already can't be picked again.
+        assert_eq!(with(&["Use", "Remove"]), Provider::ALL.len() - 1);
+        assert_eq!(with(&["Remove"]), 1);
         assert_eq!(
             press(&mut w, REMOVE_PLANNER),
             Act::Send(UiCommand::SetPlanner(None))
@@ -1479,7 +1520,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            w.state.planner = saved.then(|| "cli:sonnet".into());
+            w.state.planner = saved.then(|| "http://127.0.0.1:1/v1#m".into());
             w.state.hotkey = None;
             if saved {
                 w.state.donation = donating();

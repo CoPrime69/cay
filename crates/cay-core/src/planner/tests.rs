@@ -716,6 +716,28 @@ fn a_plain_button_is_pressed_and_one_that_agrees_waits() {
 }
 
 #[test]
+fn a_planner_is_told_what_a_click_left_something_set_to() {
+    let app = || {
+        let mut app = links(&["Shuffle"]);
+        app.extra[0].role = "button".into();
+        app.extra[0].state = Some(ElemState::Off);
+        app.on_invoke = Some(Box::new(|a, _| a.extra[0].state = Some(ElemState::On)));
+        app
+    };
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("shuffle my songs", app(), &look, &look);
+    let click = format!("click {}", number(&look.asked()[1], "Shuffle"));
+    let planner = Scripted::new(&["here", &click, "ask \"what?\""]);
+    run("shuffle my songs", app(), &planner, &planner);
+    let asked = planner.asked();
+    assert!(
+        asked[2].contains("1. Clicked Shuffle, which is now on\n"),
+        "{}",
+        asked[2]
+    );
+}
+
+#[test]
 fn a_thing_that_went_away_is_told_to_the_planner_which_picks_again() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
     run("open the bills", links(&["Bills"]), &look, &look);

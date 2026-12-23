@@ -524,7 +524,7 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
     let says = ["open \"painter\"", "here", "ask \"stuck\""];
     mind.0.lock().unwrap().0.extend(says);
     h.c.planner = Some(crate::planner::Picked {
-        choice: crate::planner::Choice::read("cli:sonnet").unwrap(),
+        choice: crate::planner::Choice::usual(crate::keys::Provider::Anthropic),
         minds: Arc::new(crate::planner::Minds {
             planner: Box::new(mind.clone()),
             checker: Box::new(mind.clone()),
