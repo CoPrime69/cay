@@ -22,6 +22,7 @@ use windows::Win32::UI::Accessibility::{
     TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
     UIA_ValuePatternId,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindowVisible, PostMessageW,
     WM_MOUSEWHEEL, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -207,10 +208,12 @@ fn the_height_grows_with_the_text_stops_at_the_maximum_and_the_width_stays() {
                     let (h2, w2) = heights[1];
                     let (h3, w3) = heights[2];
                     assert!(h1 < h2 && h2 < h3, "{heights:?}");
-                    // The first is read while its width may still be a pixel short.
-                    assert!((w1 - w2).abs() <= 3 && w2 == w3, "{heights:?}");
-                    let scale = h1 as f32 / ROW;
-                    assert!((h3 as f32 - HEIGHT_MAX * scale).abs() <= 1.5, "{heights:?}");
+                    // Each is read once it is in view, when it may still be a pixel or two from its size.
+                    assert!((w1 - w2).abs() <= 3 && (w2 - w3).abs() <= 3, "{heights:?}");
+                    // SAFETY: no preconditions; the window is this test's own.
+                    let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+                    let near = |h: i32, full: f32| (h as f32 - full * scale).abs() <= 3.0;
+                    assert!(near(h1, ROW) && near(h3, HEIGHT_MAX), "{heights:?}");
                     return true;
                 }
             }

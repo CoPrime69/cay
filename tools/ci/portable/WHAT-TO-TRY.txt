@@ -6,8 +6,8 @@ START
    From the installer: start Cay from the Start menu.
 2. Cay isn't code-signed yet, so Windows may warn you. Choose More info, then Run anyway.
 3. The first start opens a short setup. It looks at your PC and downloads what suits it:
-     NVIDIA graphics card             about 3.0 GB, voice and typing
-     another separate graphics card   about 2.4 GB, voice and typing
+     NVIDIA graphics card             about 3.1 GB, voice and typing
+     another separate graphics card   about 2.5 GB, voice and typing
      no separate graphics card        about 0.4 GB, typing only
    With no separate card you can add voice under Customise: about 0.9 GB more, and slower.
    If the download stops, start Cay again and it carries on. The hotkeys work once setup is done.
@@ -28,6 +28,10 @@ NEW IN THIS BUILD, please check
                                    "that's all". Add to what it is doing, say "stop", or talk to
                                    someone else: it should leave that alone. Settings, Voice turns
                                    it off, and the voice that reads results too
+  Settings, Models, "Cay's voice"  download it (94 MB), then press Ctrl+Space and ask for something: Cay
+                                   says the result in a natural voice, in English and Hindi. A new
+                                   setup on a PC with a graphics card already has it. Without it you
+                                   hear Windows' own voice. Is anything read wrongly?
   Speak right after Ctrl+Space     the first word used to get lost
   the second zip in downloads      say "find" or "open" before it; the newest is the first
   find the zip I downloaded on     say the date of a download you still have
