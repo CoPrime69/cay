@@ -19,7 +19,6 @@ use windows::Win32::System::Com::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY, ERROR_FILE_EXISTS, ERROR_FILE_TOO_LARGE,
-    GetLastError,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetLongPathNameW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -54,12 +53,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// - `restore` finds each item in the Recycle Bin folder by original path and deletion time
 ///   (the Bin keeps the time to the second, so the nearest within 2 s (est.)) whose `$I` record
 ///   gives the item's whole original path, since a shown name may hide its extension;
-///   then it invokes each
-///   one's "undelete" verb and removes the `$I` record the verb leaves behind. It restores nothing
-///   and is `NotFound` when an item is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when
-///   something now occupies an original path: the verb would otherwise open a "Replace or Skip"
-///   dialog even with UI turned off. An item the verb reports as restored but leaves in the Bin
-///   ends the call with `Os(ERROR_CANCELLED)`.
+///   then it moves each one's own file in the Bin back, with no shell, makes its folder again if
+///   that is gone, and removes the `$I` record. It restores nothing and is `NotFound` when an item
+///   is no longer in the Bin, and `Os(ERROR_ALREADY_EXISTS)` when something now occupies an
+///   original path.
 /// - `bin_quota` is the volume's Recycle Bin size (`MaxCapacity` under the user's per-volume
 ///   `BitBucket` key, capped by the `RecycleBinSize` policy's percentage of the volume), 0 when
 ///   the volume (`NukeOnDelete`) or the `NoRecycleFiles` policy deletes outright, and `NotFound`
@@ -133,27 +130,18 @@ impl Files for WinFiles {
             &std::path::absolute(path).map_err(|e| from_io(&e))?,
         ))
         .map_err(|e| match e.raw_os_error() {
-            Some(c) if is_taken(c as u32) => PlatformError::Busy,
+            Some(c) if is_taken(c.into()) => PlatformError::Busy,
             _ => from_io(&e),
         })
     }
 
     fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<()> {
-        let from =
-            wide(verbatim(&std::path::absolute(from).map_err(|e| from_io(&e))?).as_os_str())?;
-        let to = wide(verbatim(&std::path::absolute(to).map_err(|e| from_io(&e))?).as_os_str())?;
-        // SAFETY: both are NUL-terminated wide strings that outlive the call. Leaving out
-        // MOVEFILE_REPLACE_EXISTING is what makes an existing `to` an error.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-            // SAFETY: reads this thread's last error, with no arguments.
-            let code = unsafe { GetLastError() };
-            return Err(if is_taken(code) {
-                PlatformError::Busy
-            } else {
-                from_win32(code)
-            });
-        }
-        Ok(())
+        let from = std::path::absolute(from).map_err(|e| from_io(&e))?;
+        let to = std::path::absolute(to).map_err(|e| from_io(&e))?;
+        move_to_new(&from, &to).map_err(|e| match e {
+            PlatformError::Os(code) if is_taken(code) => PlatformError::Busy,
+            e => e,
+        })
     }
 
     fn dir_is_empty(&self, path: &Path) -> Result<bool> {
@@ -187,6 +175,18 @@ impl Files for WinFiles {
     fn clean_name(&self, raw: &str) -> Option<String> {
         clean_name(raw)
     }
+}
+
+/// Moves `from` to `to`, both absolute, within a volume and only if nothing is at `to`.
+fn move_to_new(from: &Path, to: &Path) -> Result<()> {
+    let from = wide(verbatim(from).as_os_str())?;
+    let to = wide(verbatim(to).as_os_str())?;
+    // SAFETY: both are NUL-terminated wide strings that outlive the call. Leaving out
+    // MOVEFILE_REPLACE_EXISTING is what makes an existing `to` an error.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(last_error());
+    }
+    Ok(())
 }
 
 /// The longest name [`clean_name`] returns, in UTF-16 units: NTFS's 255 less the staging name's dot and
@@ -223,8 +223,10 @@ fn clean_name(raw: &str) -> Option<String> {
     (!name.is_empty() && !device && fits).then(|| name.to_string())
 }
 
-fn is_taken(code: u32) -> bool {
-    code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS
+fn is_taken(code: i64) -> bool {
+    [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS]
+        .map(i64::from)
+        .contains(&code)
 }
 
 /// `Os(ERROR_FILE_TOO_LARGE)` when the sizes on one volume add up to more than its quota, or its

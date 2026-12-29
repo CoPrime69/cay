@@ -1,12 +1,12 @@
-//! Finding recycled items in the Recycle Bin folder and putting them back with its "undelete"
-//! verb; Windows has no restore API.
+//! Finding recycled items in the Recycle Bin folder and moving them back; Windows has no restore API,
+//! and the Bin's own "undelete" opens a window for a slow move, which can crash.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cay_platform::{PlatformError, Result};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, FILETIME, PROPERTYKEY};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, FILETIME, PROPERTYKEY};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToBSTR, PropVariantToFileTime,
@@ -14,15 +14,14 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Variant::PSTF_UTC;
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_FASTPROPERTIESONLY, IPropertyStore};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, BHID_SFUIObject, CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder,
-    IContextMenu, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI,
+    BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, IShellItem, IShellItem2,
+    KF_FLAG_DEFAULT, SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHCNF_PATHW, SHChangeNotify,
     SHGetKnownFolderItem, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, HMENU, SW_SHOWNORMAL};
-use windows_core::{GUID, Interface, s};
+use windows_core::{GUID, HSTRING, Interface};
 
-use super::{plain, verbatim};
-use crate::error::{from_hresult, from_win32};
+use super::{move_to_new, plain, verbatim};
+use crate::error::{from_hresult, from_io, from_win32};
 
 /// The property set of a recycled item's origin (`FMTID_Displaced`).
 const DISPLACED: GUID = GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);
@@ -40,14 +39,10 @@ const DATE_DELETED: PROPERTYKEY = PROPERTYKEY {
 const SLACK: Duration = Duration::from_secs(2);
 /// Bin items read per enumeration call.
 const BATCH: usize = 64;
-/// The command ids the context menu may use.
-const LAST_ID: u32 = 0x7FFF;
 
 /// Puts `items` back where they were deleted from. Restores nothing when one is no longer in the
-/// Bin (`NotFound`) or its original path is taken (`Os(ERROR_ALREADY_EXISTS)`). Each path is
-/// checked again just before its own undelete, so one taken meanwhile stops the restore there
-/// and leaves it and the rest in the Bin. So does an item the verb left in the Bin while reporting
-/// success, as it does when its original folder cannot be made: `Os(ERROR_CANCELLED)`.
+/// Bin (`NotFound`) or its original path is taken (`Os(ERROR_ALREADY_EXISTS)`). A path taken
+/// meanwhile stops the restore there and leaves it and the rest in the Bin.
 pub(super) fn restore(items: &[(PathBuf, SystemTime)]) -> Result<()> {
     restore_counted(items).1
 }
@@ -58,45 +53,31 @@ pub(super) fn restore_counted(items: &[(PathBuf, SystemTime)]) -> (usize, Result
         Ok(targets) => targets,
         Err(e) => return (0, Err(e)),
     };
-    put_each(&targets, undelete)
+    put_each(&targets)
 }
 
-/// Puts each target back in order, counting only those whose path is there afterwards.
-fn put_each<T>(
-    targets: &[(&PathBuf, T)],
-    undelete: impl Fn(&T) -> Result<()>,
-) -> (usize, Result<()>) {
-    for (done, (path, entry)) in targets.iter().enumerate() {
-        let put = vacant(path).and_then(|()| undelete(entry)).and_then(|()| {
-            fs::symlink_metadata(verbatim(path))
-                .map(|_| ())
-                .map_err(|_| from_win32(ERROR_CANCELLED.0))
-        });
-        if let Err(e) = put {
+/// Moves each Bin file back to its path, in order, and counts those it moved.
+fn put_each(targets: &[(&PathBuf, PathBuf)]) -> (usize, Result<()>) {
+    for (done, (path, file)) in targets.iter().enumerate() {
+        if let Err(e) = put(file, path) {
             return (done, Err(e));
         }
     }
     (targets.len(), Ok(()))
 }
 
-/// Each item's Bin entry, checked: its original path is free and it is still in the Bin.
-fn targets(items: &[(PathBuf, SystemTime)]) -> Result<Vec<(&PathBuf, IShellItem)>> {
+/// Each item's own file in the Bin, checked: its original path is free and it is still in the Bin.
+fn targets(items: &[(PathBuf, SystemTime)]) -> Result<Vec<(&PathBuf, PathBuf)>> {
     let mut targets = Vec::with_capacity(items.len());
     for ((path, _), found) in items.iter().zip(find(items)?) {
         let (entry, _) = found.ok_or(PlatformError::NotFound)?;
-        vacant(path)?;
-        targets.push((path, entry));
+        if fs::symlink_metadata(verbatim(path)).is_ok() {
+            return Err(from_win32(ERROR_ALREADY_EXISTS.0));
+        }
+        let file = stored(&entry).ok_or(PlatformError::NotFound)?;
+        targets.push((path, file));
     }
     Ok(targets)
-}
-
-/// `Os(ERROR_ALREADY_EXISTS)` when something occupies `path`: undelete over it opens a "Replace
-/// or Skip" dialog even with UI off.
-fn vacant(path: &Path) -> Result<()> {
-    if fs::symlink_metadata(verbatim(path)).is_ok() {
-        return Err(from_win32(ERROR_ALREADY_EXISTS.0));
-    }
-    Ok(())
 }
 
 /// For each item, the Bin entry deleted from its path nearest its time, within [`SLACK`].
@@ -205,40 +186,37 @@ fn origin(entry: &IShellItem) -> Option<(String, SystemTime)> {
     Some((fold(&plain(Path::new(&folder))), deleted))
 }
 
-/// Invokes an entry's "undelete" verb, which moves it back to where it was deleted from.
-fn undelete(entry: &IShellItem) -> Result<()> {
-    let file = stored(entry);
-    // SAFETY: the entry is alive.
-    let menu: IContextMenu =
-        unsafe { entry.BindToHandler(None, &BHID_SFUIObject) }.map_err(from_hresult)?;
-    let popup = Popup::new()?;
-    // SAFETY: the handler is alive and `popup` is a menu this thread owns.
-    unsafe { menu.QueryContextMenu(popup.0, 0, 1, LAST_ID, CMF_NORMAL) }
-        .ok()
-        .map_err(from_hresult)?;
-    let info = CMINVOKECOMMANDINFO {
-        cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI,
-        lpVerb: s!("undelete"),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: `info` is filled in as the call requires and outlives it.
-    unsafe { menu.InvokeCommand(&info) }.map_err(from_hresult)?;
-    if let Some(file) = file {
-        drop_record(&file);
+/// Moves the Bin's `file` back to `path`, in a folder made again if it is gone, and removes the
+/// record of where it was from, which nothing lists any more. A Bin is on the volume of what is in
+/// it, so nothing is copied, however large it is.
+fn put(file: &Path, path: &Path) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(verbatim(folder)).map_err(|e| from_io(&e))?;
+    }
+    move_to_new(file, path)?;
+    tell_explorer(file, path);
+    if let Some(record) = record_of(file) {
+        let _ = fs::remove_file(verbatim(&record));
     }
     Ok(())
 }
 
-/// The verb moves the item's `$R` file back but leaves its `$I` record, which the Bin no longer
-/// shows: removes that one record once `file`, the item's `$R` file, has left the Bin. While the
-/// file is still there the record is what lists it, so it stays.
-fn drop_record(file: &Path) {
-    if let Some(record) = record_of(file)
-        && fs::symlink_metadata(verbatim(file)).is_err()
-    {
-        let _ = fs::remove_file(verbatim(&record));
+/// Says that `from` is now `to`, so that open folders and the Bin's icon show it.
+fn tell_explorer(from: &Path, to: &Path) {
+    let event = if verbatim(to).is_dir() {
+        SHCNE_RENAMEFOLDER
+    } else {
+        SHCNE_RENAMEITEM
+    };
+    let (from, to) = (HSTRING::from(from), HSTRING::from(to));
+    // SAFETY: both are NUL-terminated wide strings, as SHCNF_PATHW says, that outlive the call.
+    unsafe {
+        SHChangeNotify(
+            event,
+            SHCNF_PATHW,
+            Some(from.as_ptr().cast()),
+            Some(to.as_ptr().cast()),
+        );
     }
 }
 
@@ -246,25 +224,6 @@ fn drop_record(file: &Path) {
 fn record_of(file: &Path) -> Option<PathBuf> {
     let id = file.file_name()?.to_str()?.strip_prefix("$R")?;
     Some(file.with_file_name(format!("$I{id}")))
-}
-
-/// An empty popup menu for a context menu handler to fill, destroyed on drop.
-struct Popup(HMENU);
-
-impl Popup {
-    fn new() -> Result<Popup> {
-        // SAFETY: no preconditions; the menu is owned by the guard.
-        unsafe { CreatePopupMenu() }
-            .map(Popup)
-            .map_err(from_hresult)
-    }
-}
-
-impl Drop for Popup {
-    fn drop(&mut self) {
-        // SAFETY: the menu was created by this guard and is not used after this.
-        let _ = unsafe { DestroyMenu(self.0) };
-    }
 }
 
 /// One property value, cleared on drop.
@@ -324,54 +283,33 @@ fn fold(p: &Path) -> String {
 mod tests {
     use super::*;
 
-    /// Five paths in a new folder, none of them there yet.
-    fn five(tag: &str) -> (PathBuf, Vec<PathBuf>) {
-        let dir = std::env::temp_dir().join(format!("cay-bin-{tag}-{}", std::process::id()));
+    #[test]
+    fn what_was_moved_back_is_counted_and_a_taken_path_stops_there() {
+        let dir = std::env::temp_dir().join(format!("cay-bin-count-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let paths = (0..5).map(|i| dir.join(format!("{i}.txt"))).collect();
-        (dir, paths)
-    }
-
-    #[test]
-    fn the_count_is_of_items_whose_paths_are_back_in_order() {
-        let (dir, paths) = five("count");
-        let targets: Vec<_> = paths.iter().map(|p| (p, p)).collect();
-        // The verb works for all.
-        let put = |p: &&PathBuf| fs::write(p, "x").map_err(|e| crate::error::from_io(&e));
-        assert_eq!(put_each(&targets, put), (5, Ok(())));
-        for p in &paths {
-            fs::remove_file(p).unwrap();
-        }
-        // The verb fails on the third.
-        let put = |p: &&PathBuf| {
-            if **p == paths[2] {
-                return Err(PlatformError::Denied);
-            }
-            fs::write(p, "x").map_err(|e| crate::error::from_io(&e))
-        };
-        assert_eq!(put_each(&targets, put), (2, Err(PlatformError::Denied)));
-        // The first two are now taken, so the first one stops it.
-        assert_eq!(
-            put_each(&targets, put),
-            (0, Err(from_win32(ERROR_ALREADY_EXISTS.0)))
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_verb_that_says_ok_and_moves_nothing_is_not_counted() {
-        let (dir, paths) = five("noop");
-        let targets: Vec<_> = paths.iter().map(|p| (p, p)).collect();
-        let put = |p: &&PathBuf| {
-            if **p != paths[1] {
-                fs::write(p, "x").unwrap();
-            }
-            Ok(())
-        };
-        let (done, end) = put_each(&targets, put);
-        assert_eq!(done, 1);
-        assert_eq!(end, Err(PlatformError::Os(1223)));
+        // The first one's folder is gone by now.
+        let paths = ["gone/0.txt", "1.txt", "2.txt"].map(|p| dir.join(p));
+        let targets: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let file = dir.join(format!("$R{i}"));
+                fs::write(&file, "old").unwrap();
+                fs::write(dir.join(format!("$I{i}")), "record").unwrap();
+                (p, file)
+            })
+            .collect();
+        fs::write(&paths[1], "new").unwrap();
+        let taken = Err(from_win32(ERROR_ALREADY_EXISTS.0));
+        assert_eq!(put_each(&targets), (1, taken));
+        assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "new");
+        assert!(!dir.join("$I0").exists());
+        assert!(dir.join("$R1").exists() && dir.join("$I1").exists());
+        assert!(!paths[2].exists());
+        fs::remove_file(&paths[1]).unwrap();
+        assert_eq!(put_each(&targets[1..]), (2, Ok(())));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -455,27 +393,6 @@ mod tests {
         for n in 28..whole.len() {
             assert_eq!(recorded_path(&whole[..n]), None, "cut at {n}");
         }
-    }
-
-    #[test]
-    fn only_the_restored_items_own_record_goes_and_only_once_it_is_out() {
-        let dir = std::env::temp_dir().join(format!("cay-bin-record-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("$RAB12CD.txt");
-        let own = dir.join("$IAB12CD.txt");
-        let other = dir.join("$IZZ99ZZ.txt");
-        for f in [&file, &own, &other] {
-            fs::write(f, "x").unwrap();
-        }
-        // The item is still in the Bin: its record stays.
-        drop_record(&file);
-        assert!(own.exists());
-        // The verb moved it out.
-        fs::remove_file(&file).unwrap();
-        drop_record(&file);
-        assert!(!own.exists());
-        assert!(other.exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
