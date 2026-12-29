@@ -1002,6 +1002,74 @@ fn a_press_the_gate_refuses_leaves_the_goal_going() {
     s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
 }
 
+/// A page with a link to the bills and one button.
+fn bills_and_a_button(name: &str) -> App {
+    let mut app = links(&["Bills", name]);
+    app.extra[1].role = "button".into();
+    app
+}
+
+#[test]
+fn a_public_or_deleting_press_the_goal_never_asked_for_is_turned_down_once_with_no_card() {
+    for name in ["Subscribe to Asha.", "Like", "Delete all", "Move to bin"] {
+        let app = || bills_and_a_button(name);
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("open the bills", app(), &look, &look);
+        let press = format!("click {}", number(&look.asked()[1], name));
+        let bills = format!("click {}", number(&look.asked()[1], "Bills"));
+
+        // It listens, so the user is asked nothing.
+        let planner = Scripted::new(&["here", &press, &bills, "ask \"what?\""]);
+        let (r, s, _) = run("open the bills", app(), &planner, &planner);
+        assert!(r.titles.is_empty(), "{name}: {r:?}");
+        s.with(|a| assert_eq!(a.invoked, [K_EXTRA], "{name}"));
+        let told = &planner.asked()[2];
+        assert!(told.contains("the goal does not ask for that"), "{told}");
+
+        // It means it: the card comes as ever, and nothing is pressed without a yes.
+        let planner = Scripted::new(&["here", &press, &press, "ask \"what?\""]);
+        let (r, s, _) = run("open the bills", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), 1, "{name}: {r:?}");
+        s.with(|a| assert!(a.invoked.is_empty(), "{name}"));
+    }
+}
+
+#[test]
+fn a_public_or_deleting_press_the_goal_asks_for_gets_its_card_at_once() {
+    for (goal, name) in [
+        ("subscribe to asha", "Subscribe to Asha."),
+        ("like the video", "like this video along with 20 others"),
+        ("delete the last bill", "Delete"),
+        // The page's word for it is another than the user's.
+        ("delete the last bill", "Move to bin"),
+        ("isko hata do", "Remove"),
+    ] {
+        let app = || bills_and_a_button(name);
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run(goal, app(), &look, &look);
+        let press = format!("click {}", number(&look.asked()[1], name));
+        let planner = Scripted::new(&["here", &press]);
+        let (r, s, _) = run(goal, app(), &planner, &planner);
+        assert_eq!(r.titles.len(), 1, "{goal}: {r:?}");
+        assert_eq!(planner.asked().len(), 2, "{goal}");
+        s.with(|a| assert!(a.invoked.is_empty(), "{goal}"));
+    }
+}
+
+#[test]
+fn a_video_about_buying_opens_and_a_link_that_only_looks_like_one_is_not_pressed() {
+    let name = "How to buy a house in 2026";
+    let press = click_on(name);
+    for (target, pressed) in [("https://example.com/v", 1), ("https://example.com/#", 0)] {
+        let mut app = links(&[name]);
+        app.extra[0].value = Some(target.into());
+        let planner = Scripted::new(&["here", &press, "ask \"what?\""]);
+        let (r, s, _) = run("play a video about houses", app, &planner, &planner);
+        assert!(r.titles.is_empty(), "{r:?}");
+        s.with(|a| assert_eq!(a.invoked.len(), pressed, "{target}"));
+    }
+}
+
 #[test]
 fn long_numbers_are_masked_and_short_ones_kept() {
     for (said, want) in [

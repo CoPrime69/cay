@@ -275,6 +275,21 @@ const AFTER_A_BOOK: &[&str] = &["title", "name", "author", "cover", "search"];
 /// A word stuck to the end of a verb, as in "buynow" and "deleteall".
 const GLUED: &[&str] = &["now", "all", "message", "msg"];
 
+/// What ends one saying in a name and begins another: "How it works | Buy tickets". A price does too.
+const BREAKS: &[char] = &[
+    '.', ',', ':', ';', '!', '?', '|', '/', '(', ')', '[', ']', '"', '\u{2013}', '\u{2014}',
+    '\u{2022}', '\u{2026}', '\u{b7}', '\u{bb}', '\u{203a}', '\u{2192}', '$', '\u{20b9}',
+    '\u{20ac}', '\u{a3}', '\u{964}',
+];
+/// How a title begins that only talks about buying or paying. No offer begins with one of these.
+const ASKS: &[&str] = &[
+    "how", "why", "what", "where", "who", "which", "whether", "should", "is", "was", "does", "did",
+    "never", "dont", "i", "we", "he", "she", "they", "kaise", "kyon", "kyun", "kya",
+];
+/// The same, but only right before "to": "Best phones to buy".
+const LISTS: &[&str] = &["best", "top", "reasons", "ways", "things", "tips"];
+const AT_ONCE: &[&str] = &["now", "abhi"];
+
 /// Whether a role is plain navigation, which a form's fields say nothing about.
 pub(crate) fn is_navigation_role(role: &str) -> bool {
     NAVIGATION_ROLES.contains(&role)
@@ -370,13 +385,62 @@ pub fn classify(el: &Element, form: Option<&FormInfo>) -> ActionClass {
     raise(verb.unwrap_or(by_role), by_form)
 }
 
+/// Whether every "buy", "pay" or the like in a link's long name is only what its title is about: "How to buy
+/// a house". One that can't be told from an offer, as "Buy or rent?", is taken for an offer.
+fn only_talks_of_it(name: &str, words: &[String]) -> bool {
+    let parts: Vec<Vec<String>> = name.split(BREAKS).map(words_of).collect();
+    let mut found = FORBIDDEN.iter().filter(|f| holds_phrase(words, f));
+    found.all(|f| {
+        let mut with = parts.iter().filter(|p| holds_phrase(p, f)).peekable();
+        with.peek().is_some() && with.all(|p| talks_of(p, f))
+    })
+}
+
+/// Whether one saying talks of `verb` rather than offers it: it begins as a title does, says nothing else a
+/// press could commit to, and the verb is neither its end, as a button's would be, nor before an amount.
+fn talks_of(words: &[String], verb: &str) -> bool {
+    let is = |table: &[&str], w: &String| table.contains(&w.as_str());
+    let number = |w: &String| w.chars().all(char::is_numeric);
+    let n = verb.split(' ').count();
+    let at_once = |w: &String| {
+        let stem = w.strip_suffix("now");
+        is(AT_ONCE, w) || stem.is_some_and(|s| words.iter().any(|x| x == s))
+    };
+    let Some(first) = words.iter().find(|w| !number(w)) else {
+        return false;
+    };
+    if commits(words, &[]) || words.iter().any(at_once) {
+        return false;
+    }
+    (0..words.len())
+        .filter(|&i| words.get(i..i + n).is_some_and(|w| w.join(" ") == verb))
+        .all(|i| {
+            let after = words.get(i + n);
+            let to = i > 0 && words[i - 1] == "to";
+            after.is_some_and(|w| !number(w)) && (is(ASKS, first) || to && is(LISTS, first))
+        })
+}
+
+/// Whether the user's words ask for the public or deleting press a name stands for. A page may call a delete
+/// by another word than theirs, but a like is no follow.
+pub(crate) fn asked_for(name: &str, said: &[String]) -> bool {
+    let name = words_of(name);
+    DELETES.iter().any(|v| holds_phrase(&name, v)) && DELETES.iter().any(|v| holds_phrase(said, v))
+        || PUBLIC
+            .iter()
+            .any(|v| holds_phrase(&name, v) && holds_phrase(said, v))
+}
+
 /// The part of a name that can say what a press does. A long one on a row or a link is a title, or a chat
-/// with its last message: only its start can, though "pay" and the like count anywhere.
+/// with its last message: only its start can, though "pay" and the like count anywhere but in a link's title
+/// that only talks of them.
 pub fn press_name<'a>(role: &str, name: &'a str) -> std::borrow::Cow<'a, str> {
     let words = words_of(name);
     let title =
         words.len() >= CONTENT_WORDS && CONTENT_ROLES.contains(&role.to_lowercase().as_str());
-    if !title || FORBIDDEN.iter().any(|f| holds_phrase(&words, f)) {
+    let offers = FORBIDDEN.iter().any(|f| holds_phrase(&words, f))
+        && !(role.eq_ignore_ascii_case("link") && only_talks_of_it(name, &words));
+    if !title || offers {
         return name.into();
     }
     let mut start = name.split_whitespace();
@@ -954,6 +1018,70 @@ mod tests {
             class("button", "Yes, please delete all of it"),
             C::Destructive
         );
+    }
+
+    #[test]
+    fn a_long_link_name_that_talks_of_buying_is_a_title_and_one_that_offers_it_is_not() {
+        let class = |role: &str, name: &str| {
+            let name = press_name(role, name);
+            classify(&el(role, &name), Some(&PLAIN))
+        };
+        for name in [
+            "How to buy a house",
+            "How to buy a house in 2026",
+            "Why I never pay full price for flights",
+            "What happens if you register a company abroad",
+            "Should you book a hotel or a hostel?",
+            "Never buy a used car without this check",
+            "We tried to buy a house in Mumbai",
+            "10 reasons to buy an old camera",
+            "Top 5 phones to buy in 2026",
+            "Kaise kharidein apna pehla ghar",
+            "Is it smart to pay off a loan early? | Money talk",
+        ] {
+            assert_eq!(class("link", name), C::Navigate, "{name}");
+            // A button does what it says, and a row may be a chat.
+            for role in ["button", "menuitem", "listitem"] {
+                assert_eq!(class(role, name), C::Forbidden, "{role} {name}");
+            }
+        }
+        for name in [
+            "Buy now",
+            "Pay 499",
+            "Book tickets",
+            "Proceed to pay",
+            "Buy tickets for the show tonight",
+            "Click here to pay your electricity bill",
+            "Tap to pay your bill with UPI",
+            "Proceed securely to pay for your order",
+            "Yes, I agree to pay the full amount",
+            "I agree to pay the full amount today",
+            "Already have an account? Sign in here",
+            "How it works | Book tickets for tonight",
+            "How it works. Pay your bill online",
+            "How to buy now and save more",
+            "When you are ready pay online here",
+            "Are you ready to pay online today?",
+            "How to buynow and save more",
+            "Top deals of the week buy online",
+            "What you pay 499 for each month",
+            "How the red kettle works \u{20b9}499 Buy it today",
+            "The red kettle with a long name Buy",
+            // Titles, but nothing tells them from an offer.
+            "Book review: the old man and the sea",
+            "Buy or rent in 2026? The numbers",
+            "The best way to pay off a loan",
+            "What to know before you buy",
+        ] {
+            for role in ["link", "button"] {
+                assert_eq!(class(role, name), C::Forbidden, "{role} {name}");
+            }
+        }
+        for name in ["Send", "Send now", "Send this to all of them"] {
+            for role in ["link", "button"] {
+                assert_eq!(class(role, name), C::ExternalSend, "{role} {name}");
+            }
+        }
     }
 
     #[test]

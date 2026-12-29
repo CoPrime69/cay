@@ -70,6 +70,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)). Add your own API key in Settings and press Use.
   It says several steps at once when they are certain, so a form or a search takes fewer waits.
   It searches, clicks and types on the way without asking, and still waits for "send it" before a send and "yes" before a delete or a post.
+- A planner that picks a "Subscribe", "Like" or "Delete" button your request didn't ask for is told so first, so you are not asked about its slip.
+- A link such as "How to buy a house" opens in a goal. "Buy now", "Pay 499" and anything that can't be told from an offer are still never pressed.
 - The planner keeps your last three requests in mind for ten minutes. After a video, "something math related" is a video too,
   "no, the blue one" puts the last one right, and "continue" takes up what failed or was stopped.
 - A goal counts as done only when a second look agrees. When it can't be reached, Cay says how far it came.
@@ -109,6 +111,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Open a Steam game on another of your accounts. "Not the work one" is an answer.
 - Several commands in one sentence: "open Word and Excel", "set the volume to 30 and turn Bluetooth off".
   "Play" and "start" open an installed game.
+- When one of several commands fails, the others still run if they don't depend on it, as in "start a maths video and close the calculator".
+  After "then", with an "it", or when something would be deleted or sent, the rest stops as before, and Cay names what it left out.
 - "Close Spotify" and "Notepad band karo" close an app's windows as their X does, so an app with unsaved work still asks.
 - Joined commands: "open Word and as soon as it opens put it on the left", "turn Wi-Fi off for now and back on after 2 hours".
 - Opening apps, windows, display, sound, Wi-Fi and Bluetooth can wait for an app to open or close, or for a time. Quitting Cay drops what is waiting.

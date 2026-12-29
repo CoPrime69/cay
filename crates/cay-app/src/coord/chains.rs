@@ -28,7 +28,7 @@ use super::front::file_name;
 use super::models::ToModels;
 use super::{By, Coord, transcript};
 use crate::agents::Stand;
-use crate::chains::{Step, When, after_parts, joined, one, parse, same_words};
+use crate::chains::{Step, When, after_parts, apart, joined, one, parse, plainly, same_words};
 use crate::island::UiEvent;
 use crate::strings::{self, s};
 
@@ -68,6 +68,10 @@ pub(super) enum Signal {
 struct Chain {
     id: u32,
     left: VecDeque<Step>,
+    /// The step that runs now.
+    now: String,
+    /// The steps that failed while others went on.
+    failed: Vec<String>,
     /// The app its last launch opened, by the name it was given.
     app: Option<String>,
     /// The app it last saw open, so that one gone by the next look counts as closed.
@@ -390,18 +394,22 @@ impl Coord {
             self.submit_for(plan, self.target, by, now);
             return true;
         }
-        let Some(lines) = joined(text) else {
+        let Some(steps) = self.plain_steps(text) else {
             return false;
         };
-        if !lines.iter().all(|l| self.is_plain(l)) {
-            return false;
-        }
-        let step = |line| Step {
+        self.start_chain(steps, now);
+        true
+    }
+
+    /// The commands of a line that joins only ones Cay knows.
+    fn plain_steps(&self, text: &str) -> Option<Vec<Step>> {
+        let lines = joined(text).filter(|l| l.iter().all(|l| self.is_plain(l)))?;
+        let step = |(line, apart)| Step {
             line,
             when: When::Next,
+            apart,
         };
-        self.start_chain(lines.into_iter().map(step).collect(), now);
-        true
+        Some(lines.into_iter().zip(apart(text)).map(step).collect())
     }
 
     /// The plan the rules make of a line said on its own.
@@ -436,6 +444,8 @@ impl Coord {
             self.chains.all.push(Chain {
                 id,
                 left: steps.into(),
+                now: String::new(),
+                failed: Vec::new(),
                 app: None,
                 seen: None,
                 alone: false,
@@ -482,6 +492,8 @@ impl Coord {
             self.chains.all.push(Chain {
                 id,
                 left: VecDeque::new(),
+                now: String::new(),
+                failed: Vec::new(),
                 app: None,
                 seen: None,
                 alone: false,
@@ -501,6 +513,7 @@ impl Coord {
         c.left.push_back(Step {
             line,
             when: When::Next,
+            apart: false,
         });
         if std::mem::take(&mut c.idle) {
             self.next_in_chain(id, now);
@@ -511,14 +524,7 @@ impl Coord {
     /// The user has finished a line whose first `done` commands have begun: the rest follows them, as the
     /// whole line would have run. Returns whether it does.
     pub(super) fn go_on(&mut self, id: u32, text: &str, done: usize, now: Instant) -> bool {
-        let plain = |line| Step {
-            line,
-            when: When::Next,
-        };
-        let steps = parse(text).or_else(|| {
-            let lines = joined(text).filter(|l| l.iter().all(|l| self.is_plain(l)))?;
-            Some(lines.into_iter().map(plain).collect())
-        });
+        let steps = parse(text).or_else(|| self.plain_steps(text));
         let begun = self.chains.before(id);
         let rest = match steps {
             Some(steps) => {
@@ -560,7 +566,16 @@ impl Coord {
         way: Option<Way>,
         now: Instant,
     ) {
-        let steps: Vec<Step> = commands.iter().map(|c| one(c)).collect();
+        let mut steps: Vec<Step> = commands.iter().map(|c| one(c)).collect();
+        // The planner's words say nothing of how the user joined them, so theirs do. One that also leans on
+        // what they said before is in more than these words.
+        let said = way.as_ref().filter(|w| w.also.is_empty());
+        let free = said.map(|w| apart(&plainly(&w.goal))).unwrap_or_default();
+        if free.len() == steps.len() && free.iter().skip(1).all(|f| *f) {
+            for s in steps.iter_mut().skip(1) {
+                s.apart = s.when == When::Next;
+            }
+        }
         let id = match by {
             By::Chain { id, .. } => id,
             _ => {
@@ -578,6 +593,8 @@ impl Coord {
             None => self.chains.all.push(Chain {
                 id,
                 left: steps.into(),
+                now: String::new(),
+                failed: Vec::new(),
                 app: None,
                 seen: None,
                 alone: false,
@@ -608,7 +625,8 @@ impl Coord {
             }
             c.idle = true;
             if !c.open {
-                let way = self.chains.all.remove(i).way;
+                let Chain { way, failed, .. } = self.chains.all.remove(i);
+                self.say_failed(&failed);
                 if let Some(way) = way.filter(|_| !preview) {
                     self.commands_ended(way, false, now);
                 }
@@ -678,6 +696,7 @@ impl Coord {
             return;
         };
         c.alone |= step.when != When::Next;
+        c.now.clone_from(&step.line);
         let alone = c.alone;
         if !self.route_quietly(&step.line, By::Chain { id, alone }, now) {
             self.chains.all.retain(|c| c.id != id);
@@ -698,17 +717,24 @@ impl Coord {
         }
     }
 
-    /// How a chain's step ended. The steps after one that failed do not run.
+    /// How a chain's step ended. After one that failed only those run that stand apart from it, are read by
+    /// Cay's own rules and stay on this PC. A "no" from the user ends them all.
     pub(super) fn chain_step_ended(&mut self, id: u32, how: &Stand, now: Instant) {
         if matches!(how, Stand::Done(_)) {
             return self.next_in_chain(id, now);
         }
         if let Some(i) = self.chains.all.iter().position(|c| c.id == id) {
-            let Chain { left, way, .. } = self.chains.all.remove(i);
+            let mut chain = self.chains.all.remove(i);
+            let (left, way) = (std::mem::take(&mut chain.left), chain.way.take());
             let whole = way.is_some();
             if let (Some(way), Stand::Failed(_)) = (way, how) {
                 self.commands_ended(way, true, now);
             }
+            let no = [strings::NOT_DONE, strings::STOPPED].map(|k| s(k, &[]));
+            let goes_on = matches!(how, Stand::Failed(why) if !no.contains(why));
+            let (go, left): (VecDeque<Step>, VecDeque<Step>) = left
+                .into_iter()
+                .partition(|s| goes_on && s.apart && self.is_plain(&s.line));
             if !left.is_empty() {
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 // A goal that came down to commands is kept in its own words.
@@ -717,6 +743,24 @@ impl Coord {
                 }
                 self.say_dropped(&lines);
             }
+            // What went on before this one hid the line of the one that failed first.
+            let more = !chain.failed.is_empty();
+            chain.failed.push(std::mem::take(&mut chain.now));
+            if !go.is_empty() {
+                chain.left = go;
+                self.chains.all.push(chain);
+                self.next_in_chain(id, now);
+            } else if more {
+                self.say_failed(&chain.failed);
+            }
+        }
+    }
+
+    /// Names the parts that failed once the others are done, whose lines came over theirs.
+    fn say_failed(&self, lines: &[String]) {
+        if !lines.is_empty() {
+            let lines = lines.join("; ");
+            self.say(s(strings::CHAIN_FAILED, &[("lines", &lines)]));
         }
     }
 

@@ -1263,7 +1263,10 @@ decides nothing here.
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block, turn in, vote, voice call, restart now)
-  and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
+  and a click that submits a form wait for "yes". In a planned goal only the first word of a row's or a link's name of five words or
+  more counts, since the rest is a title (`press_name`), though "pay" and the like count anywhere in it. The one exception is a real link whose name
+  begins as a title does and only talks of it ("How to buy a house"); what can't be told from an offer ("Buy or rent?", "Book review: ...")
+  is held back. The riskiest signal wins. Unknown is the default:
   only a link, tab, menu or scrollbar with a name the tables can read, Enter in a search box, and a click in a
   text box or the user's own words going in one, run without asking, and a verb still raises them. The last two
   press no Enter, so there a word such as "reply" only says what the box is for. Enter in that box and the button beside it
@@ -1416,7 +1419,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   when the goal asks for full screen (`fullscreen on`), and nothing else.
   Every step is a step of the executor, with the same gate, card, re-check and locks as any other. Text it types
   counts as the user's only where every word of it is in the goal; the rest is labelled `Page`, so it has to be
-  shown whole.
+  shown whole. A press that is public or deletes, in a goal whose words don't ask for one, is turned down the first time with the
+  reason (`Planner::take`), so no card comes for a planner's slip. Chosen again, it gets its card as ever.
 - **What Cay does itself.** The first question also shows one example of each skill that needs no window, from its manifest.
   The answer may then be plain commands (`do "set volume to 30"`) in place of places to open. The goal ends there, and
   `Coord::run_planned` runs them in order as joined commands, each through the rules, gate and cards like any other. One
@@ -1696,7 +1700,10 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   or closes, for a time, or until a time of day. "Later" is asked about. Each step is the user's own words, routed
   afresh under `By::Chain` when its turn comes; once the line has waited for something, its steps may only use
   skills whose manifest says `trigger_ok`. A step that fails drops the ones after it, and the island names them, as does a
-  stop. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
+  stop. Those that stand apart from it still run (`chains::apart`): nothing in the user's line sets an order, a time or a condition, the
+  part neither points back ("it", "that") nor names a thing an earlier part named, and Cay's own rules read it as something that
+  stays on this PC and deletes nothing. The parts a planner made of a line are held to the user's words in the same way, all of them or none. A card or
+  a question the user turns down ends the whole line. The parts that failed are named again at the end. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
   its process. Waiting steps are kept in memory only, so quitting Cay drops them.
 - **Games.** When a window comes to the front, Cay asks whether its program sits in a launcher title's folder or has the
   screen to itself through Direct3D. If so the models are unloaded and the scheduler treats a game as running, until
