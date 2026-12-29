@@ -21,7 +21,7 @@ use cay_skill_api::{trail, web};
 
 use super::TaskProvenance;
 use super::composite::Step;
-use super::step::{Executor, Stop, TaskEvent, TaskRun};
+use super::step::{Executor, REFUSED, Stop, TaskEvent, TaskRun};
 use crate::perception::{ScreenRead, clean, clean_to};
 use crate::planner::{BROWSE, LAUNCH};
 use crate::sched::{LOOP_STEP_LIMIT, LOOP_TIME_LIMIT, SchedCmd};
@@ -398,9 +398,11 @@ impl Executor<'_> {
                 Ok(_) if self.previewing() => break End::Done,
                 Ok(_) => {}
                 // The page moved on under it, or something was in the way: the planner looks again and may
-                // see another way. Never after a send, which may have gone.
-                Err(Stop::Failed(why, _))
-                    if wide && missed < MISSES && (own || !screens.sending(run.id)) =>
+                // see another way. Never after a send, which may have gone, unless the gate held it back.
+                Err(Stop::Failed(why, code))
+                    if wide
+                        && missed < MISSES
+                        && (own || code == REFUSED || !screens.sending(run.id)) =>
                 {
                     missed += 1;
                     trail::note("screen.missed", || format!("{missed} in a row: {}", why.0));

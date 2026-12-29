@@ -208,6 +208,68 @@ pub fn after_parts(text: &str, done: usize) -> String {
     left
 }
 
+/// What people say before a command that says nothing of it: "Hi, could you please ...".
+const OPENERS: &[&str] = &[
+    "hi",
+    "hii",
+    "hey",
+    "hello",
+    "ok",
+    "okay",
+    "so",
+    "cay",
+    "please",
+    "kindly",
+    "just",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "can u",
+    "i want you to",
+    "i need you to",
+    "i would like you to",
+    "id like you to",
+    "go ahead and",
+    "bro",
+    "bhai",
+    "yaar",
+    "zara",
+];
+/// Ways to say "open" that would leave a word in the name of what to open.
+const OPEN_UP: &[&str] = &["open up", "start up", "boot up", "fire up"];
+
+/// The command in a line, without what was said around its start, so the rules read "Hi, could you open
+/// up Chrome" as "open Chrome". A line that is nothing but those words is left as it is.
+pub fn plainly(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let lower: Vec<String> = words
+        .iter()
+        .map(|w| w.to_lowercase().replace(|c: char| !c.is_alphanumeric(), ""))
+        .collect();
+    let at = |from: usize, all: &[&str]| {
+        let phrase = |p: &&&str| {
+            let mut n = 0;
+            let fits = p.split(' ').all(|w| {
+                n += 1;
+                lower.get(from + n - 1).is_some_and(|l| l == w)
+            });
+            fits && from + n < lower.len()
+        };
+        let found = all.iter().find(phrase);
+        found.map(|p| p.split(' ').count())
+    };
+    let mut from = 0;
+    while let Some(n) = at(from, OPENERS) {
+        from += n;
+    }
+    match at(from, OPEN_UP) {
+        Some(n) => format!("open {}", words[from + n..].join(" ")),
+        None if from == 0 => text.to_owned(),
+        None => words[from..].join(" "),
+    }
+}
+
 /// Whether two texts say the same words, whatever their capitals and punctuation.
 pub fn same_words(a: &str, b: &str) -> bool {
     let bare = |s: &str| -> Vec<String> {
@@ -436,6 +498,26 @@ fn resolve(words: &[Said], line: String, before: &[Step]) -> Option<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_said_around_a_command_is_no_part_of_it() {
+        for (said, command) in [
+            ("Hi, could you open Chrome", "open Chrome"),
+            ("hey cay please zip my notes", "zip my notes"),
+            (
+                "start up Star Farm from my other account",
+                "open Star Farm from my other account",
+            ),
+            ("Can you open up Notepad?", "open Notepad?"),
+            ("open Chrome", "open Chrome"),
+            ("start up", "start up"),
+            ("please", "please"),
+            ("type hi there", "type hi there"),
+            ("cayenne recipe", "cayenne recipe"),
+        ] {
+            assert_eq!(plainly(said), command, "{said}");
+        }
+    }
 
     #[test]
     fn a_command_is_done_with_once_another_begins() {

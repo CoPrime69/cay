@@ -580,6 +580,7 @@ fn why(status: &str) -> &'static str {
         strings::STATUS_PLANNER_MISSING => strings::WHY_PLANNER_MISSING,
         strings::STATUS_PLANNER_UNREACHABLE => strings::WHY_PLANNER_UNREACHABLE,
         strings::STATUS_MEMORY_LIMIT => strings::WHY_MEMORY_LIMIT,
+        strings::STATUS_CARD_FAILED => strings::WHY_CARD_FAILED,
         _ => strings::WHY_GPU_BUSY,
     }
 }

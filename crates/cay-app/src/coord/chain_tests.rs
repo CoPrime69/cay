@@ -240,6 +240,21 @@ fn a_launch_asks_which_account_then_the_rest_follows_the_game() {
 }
 
 #[test]
+fn a_game_opens_on_the_account_said_however_it_is_asked_for() {
+    for line in [
+        "launch star farm from heron account",
+        "start up star farm from heron account",
+        "Hi, could you please start up Star Farm on my heron account?",
+    ] {
+        let mut h = start();
+        h.say(line, false);
+        h.until("launch", |h| h.did("start("));
+        assert!(h.did("use_account(Arcade, 2)"), "{line}: {:?}", h.calls());
+        assert!(!h.question("account"), "{line}");
+    }
+}
+
+#[test]
 fn later_is_asked_about_and_a_timer_runs_it() {
     let mut h = start();
     h.say("turn bluetooth off and back on later", false);

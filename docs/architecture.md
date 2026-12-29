@@ -747,7 +747,9 @@ the offload line, spill detection and game detection are not here: they arrive a
   The VRAM figures, the margin and the caps live in `ModelCfg::default()`. While the models are up
   the tier only steps down, one tier at a time, on a failed load, a partial offload, a spill or
   the RAM cap, and a lower tier lasts until the next warming. The island says "GPU busy" for
-  tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU.
+  tier 2 and "GPU busy: slower mode" for CPU mode on a PC with a usable GPU. A model that can't start
+  on the card says "graphics card trouble" instead, and one that hangs there for 45 s
+  goes straight to CPU mode.
 - **Speech.** Hinglish through Srota on both GPU tiers. English only, through Moonshine inside
   `cay-stt`, in game mode and in CPU mode on a PC with a usable GPU. On a PC without one, or without
   Moonshine, which Cay can't install yet, Srota runs on the CPU unless the user turns `srota_on_cpu` off (it is on

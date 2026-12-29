@@ -145,6 +145,7 @@ impl Machine {
                 full_offload,
             } => self.load_finished(child, full_offload),
             Event::LoadFailed(c) => self.failed(c, Reason::LoadFailed),
+            Event::LoadStuck(c) => self.failed(c, Reason::LoadStuck),
             Event::Spill(c) => {
                 if self.on(c) == Some(Placement::Gpu) {
                     self.failed(c, Reason::Spill);
@@ -369,6 +370,8 @@ impl Machine {
         };
         self.untrim(why);
         let lower = match tier {
+            // A card that hangs would hang on the smaller model too, after another long wait.
+            Tier::Gpu1 | Tier::Gpu2 if why == Reason::LoadStuck => Some(Tier::Cpu),
             Tier::Gpu1 if self.installed.contains(&Component::SmallRouter) => Some(Tier::Gpu2),
             Tier::Gpu1 | Tier::Gpu2 => Some(Tier::Cpu),
             Tier::Cpu => None,
@@ -386,6 +389,7 @@ impl Machine {
                 self.set(to, why);
                 self.out.push(Command::Show(match t {
                     _ if cap => Line::MemoryLimit,
+                    _ if matches!(why, Reason::LoadFailed | Reason::LoadStuck) => Line::CardFailed,
                     Tier::Gpu2 => Line::GpuBusy,
                     _ => Line::SlowerMode,
                 }));

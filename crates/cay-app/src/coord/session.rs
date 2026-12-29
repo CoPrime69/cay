@@ -24,6 +24,7 @@ use super::models::ToModels;
 use super::voice::Mood;
 use super::worker::Job;
 use super::{By, Coord, Held, UiEvent, chain_said, routine_said, small_talk};
+use crate::chains::plainly;
 use crate::strings::{self, s};
 
 /// With nothing asked of Cay for this long, the microphone closes (est.).
@@ -319,6 +320,7 @@ impl Coord {
 
     /// Whether Cay's own rules know what to do with the words.
     fn is_command(&self, text: &str, now: Instant) -> bool {
+        let text = &*plainly(text);
         let found = self.by_rules(text, false, now);
         matches!(found, L0Result::Plan(_) | L0Result::Repeat(_))
             || routine_said(text).is_some()

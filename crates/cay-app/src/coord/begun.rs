@@ -16,7 +16,7 @@ use cay_skills::apps::Found;
 
 use super::chains::{Signal, own_plan};
 use super::{Coord, transcript};
-use crate::chains::{first_parts, parse, same_words};
+use crate::chains::{first_parts, parse, plainly, same_words};
 use crate::routines::parse as routine_said;
 
 /// How many settled words a planner is asked about, the first time.
@@ -62,7 +62,7 @@ impl Coord {
             });
         }
         let words: Vec<&str> = text.split_whitespace().take(settled).collect();
-        let words = words.join(" ");
+        let words = plainly(&words.join(" "));
         // A condition may change when any part of it runs.
         if routine_said(&words).is_some() || parse(&words).is_some() {
             return;
@@ -175,6 +175,8 @@ impl Coord {
         let Some(id) = begun.chain.filter(|id| self.chains.is_open(*id)) else {
             return false;
         };
+        // What it began with was read this way too.
+        let text = &*plainly(text);
         let first = first_parts(text);
         let so_far = begun.parts.len();
         let begins = begun.utt == utt

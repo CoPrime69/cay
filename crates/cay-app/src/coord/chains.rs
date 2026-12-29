@@ -270,7 +270,11 @@ fn one_line(
 fn launch_at(words: &[&str]) -> Option<usize> {
     let lower: Vec<String> = words
         .iter()
-        .map(|w| w.to_lowercase().trim_matches([',', '.']).to_owned())
+        .map(|w| {
+            w.to_lowercase()
+                .trim_matches([',', '.', '!', '?'])
+                .to_owned()
+        })
         .collect();
     let account = lower.iter().any(|w| w == "account");
     let verb = match lower.first()?.as_str() {
@@ -361,9 +365,14 @@ impl Coord {
     pub(super) fn opens_nothing(&self, found: &L0Result) -> bool {
         match found {
             L0Result::Miss => true,
-            L0Result::Plan(p) => !p.lines.iter().all(|l| self.is_there(l)),
+            L0Result::Plan(p) => !self.all_there(p),
             _ => false,
         }
+    }
+
+    /// Whether every app a plan opens is on this PC.
+    pub(super) fn all_there(&self, p: &Plan) -> bool {
+        p.lines.iter().all(|l| self.is_there(l))
     }
 
     /// A launch of nothing installed may mean a site, which a model can tell.

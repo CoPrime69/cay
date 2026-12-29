@@ -225,7 +225,10 @@ impl Window {
         if let Some(status) = state.mend {
             self.go_to(match status {
                 k::STATUS_NO_MIC => Group::Voice,
-                k::STATUS_GPU_TIER2 | k::STATUS_GPU_BUSY | k::STATUS_MEMORY_LIMIT => Group::Models,
+                k::STATUS_GPU_TIER2
+                | k::STATUS_GPU_BUSY
+                | k::STATUS_CARD_FAILED
+                | k::STATUS_MEMORY_LIMIT => Group::Models,
                 _ => Group::Planner,
             });
         }
@@ -1056,6 +1059,7 @@ mod tests {
             (k::STATUS_NO_MIC, Group::Voice),
             (k::STATUS_PLANNER_SIGNED_OUT, Group::Planner),
             (k::STATUS_GPU_BUSY, Group::Models),
+            (k::STATUS_CARD_FAILED, Group::Models),
         ] {
             let mend = Some(status);
             w.set(State {

@@ -27,6 +27,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A card shows the real icon of the app it is about, read from the app on your PC.
 - A small line on the island says why Cay is slower or can't do something, such as "no mic", "planner signed out" or
   "GPU busy: slower mode". Point at it to read what to do, and click it to open the right page of Settings.
+  "Graphics card trouble" means the card itself failed to start a model. Cay then goes on without it after 45 seconds at most.
 - While a card or the text box is open, a line under it says how many other tasks are running. Click it to list them, each
   with its own Stop, and press Esc or click the list to go back.
 - The text box has a microphone button, also Alt+M: it lists your microphones, and the one you pick is used from the next
@@ -48,6 +49,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers.
+- Say it as you would to a person: "hi, could you start up ..." is the command after the greeting. When what a command names
+  isn't on this PC, the planner works out what you meant, if you picked one.
 - An app's name said alone opens it, and a misheard one ("pannotepad") opens the app it is nearest to.
 - Press Ctrl+Space once and speak, in English or in Hindi and English mixed. Cay stops listening when you do. Press Esc while it listens to type instead.
 - Cay starts while you are still speaking: in "open Chrome and go to ...", Chrome opens as soon as you go on to the next part.
@@ -74,6 +77,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay's own pointer glides to what it is about to click or is pointing out. It never takes a click.
 - Cay asks its planner about a page only once it has loaded, and moves on as soon as the answer says enough, so a goal takes
   fewer and shorter steps.
+- Cay sees the links in a page's headings, such as the titles in a list of videos. When it is led back to a place it was at
+  before, it tries another way, and stops when there is none.
 - A click goes to the thing that was picked, even when the page moved meanwhile: a list that gained a row, a menu still
   sliding in, or a bar over part of a button.
 - "Undo" right after Cay did something takes that back. Otherwise it is the app's own undo.
@@ -82,6 +87,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 #### Files
 
 - Find, open, create, move, copy, rename, zip and delete files and folders in your own words, such as "the venv in alpha" or "all the pdfs in downloads".
+  A folder you give no name is called "new folder".
 - Find a file by what you remember: "the zip I downloaded on 2 November", "the second zip in downloads", "the latest pdf on my desktop".
 - Several steps in one sentence, with "it" and "its".
 - A delete shows each path and size first, then goes to the Recycle Bin. Nothing is ever replaced.

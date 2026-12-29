@@ -360,6 +360,10 @@ impl<'t> Sentence<'t> {
             let alone = self.clause(cut.clone(), rules, aliases, set);
             match spans.last_mut() {
                 Some((span, clause)) if alone.is_none() || clause.is_none() => {
+                    // It begins a command nothing here can read, which is no more of a name.
+                    if self.begins(&cut) {
+                        return None;
+                    }
                     *span = span.start..cut.end;
                     *clause = self.clause(span.clone(), rules, aliases, set);
                 }
@@ -370,6 +374,19 @@ impl<'t> Sentence<'t> {
         // With no file in it at all, the sentence is the model's.
         let ours = clauses.iter().any(|c| c.act.is_some());
         ours.then_some(clauses)
+    }
+
+    /// Whether a new command begins here, and not a folder's name: "and create ...", "and copy folder".
+    fn begins(&self, cut: &Range<usize>) -> bool {
+        let at = self.bare(cut.clone());
+        let mut verbs = self.verbs_first.iter();
+        verbs.any(|(v, act)| {
+            let next = at.start + v.len();
+            *act != Act::Go
+                && self.starts(&at, v)
+                && next < at.end
+                && !self.has(&(next..next + 1), FILES)
+        })
     }
 
     /// "In project A delete its venv" is two commands, and speech has no comma to say so.
@@ -585,7 +602,15 @@ impl<'t> Sentence<'t> {
                 .clone()
                 .take(1)
                 .find(|i| kinds.contains(&&*self.words[*i]))?;
+            let new = kind.checked_sub(1).filter(|i| self.words[*i] == "new");
             at.start = kind + 1;
+            // With no name it is called what Windows calls one, and what follows says where: "a new
+            // folder on the desktop".
+            let where_to = ["in", "on", "at", "inside", "here", "there"];
+            if at.is_empty() || self.has(&(at.start..at.start + 1), &where_to) {
+                let named = self.words[kind] == "folder";
+                return new.filter(|_| named).map(|i| i..at.end);
+            }
             if self.has(
                 &(at.start..(at.start + 1).min(at.end)),
                 &["called", "named"],
@@ -835,7 +860,22 @@ impl<'t> Build<'t> {
     }
 
     fn make(&mut self, name: Range<usize>) -> Option<()> {
-        let (mut name, mut parent) = (name, self.here.clone());
+        // "Open downloads and make a new folder" means there too.
+        let opened = self.lines.last().is_some_and(|l| {
+            let op = l.args.get("op").map(Arg::value);
+            &*l.skill.0 == "file.open" && op == Some(&ArgValue::Enum("open".into()))
+        });
+        let folder = |t: &Thing| match t {
+            Thing::Said { what, within } => {
+                within.is_none()
+                    && !self.t.words[what.clone()]
+                        .iter()
+                        .any(|w| has_extension(&w.w))
+            }
+            Thing::Made(_) => false,
+        };
+        let shown = self.last.clone().filter(|t| opened && folder(t));
+        let (mut name, mut parent) = (name, self.here.clone().or(shown));
         let n = name.len();
         let last = &self.s.words[name.end - 1];
         if n > 1 && THERE.contains(&&**last) {
@@ -1064,6 +1104,23 @@ mod tests {
                 "make a folder called bills in documents and move all the pdfs in downloads to it",
                 "fs.mkdir(name=bills in documents); \
                  file.put(op=move | to=$0 | what=all the pdfs in downloads)",
+            ),
+            (
+                "go to desktop and create a new folder for me",
+                "fs.mkdir(name=new folder | parent=desktop)",
+            ),
+            (
+                "open downloads and make a new folder called bills",
+                "file.open(op=open | what=downloads); fs.mkdir(name=bills | parent=downloads)",
+            ),
+            (
+                "create a new folder on the desktop",
+                "fs.mkdir(name=new folder on the desktop)",
+            ),
+            ("go to desktop and create a folder", "model"),
+            (
+                "go to my notes and rename the third one after the first",
+                "model",
             ),
             (
                 "create a project called bot and create a folder called tests in it",

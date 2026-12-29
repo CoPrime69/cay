@@ -63,6 +63,7 @@ fn platform_event() -> impl Strategy<Value = Event> {
         8 => (child(), proptest::bool::weighted(0.9))
             .prop_map(|(child, full_offload)| Event::LoadFinished { child, full_offload }),
         1 => child().prop_map(Event::LoadFailed),
+        1 => child().prop_map(Event::LoadStuck),
         1 => child().prop_map(Event::Spill),
         1 => child().prop_map(Event::ChildExited),
         1 => child().prop_map(Event::ChildHung),
