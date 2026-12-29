@@ -1702,7 +1702,6 @@ pub fn platform() -> (Platform, Fakes) {
         aec_query: true,
         radios_api: true,
         ifileop_cancel: true,
-        undelete_verb: true,
         policy_config: true,
         uia: true,
         dxgi_budget: true,

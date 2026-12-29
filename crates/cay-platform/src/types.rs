@@ -21,8 +21,6 @@ pub struct Capabilities {
     pub radios_api: bool,
     /// A running recycle can be cancelled.
     pub ifileop_cancel: bool,
-    /// The Recycle Bin's undelete verb is available.
-    pub undelete_verb: bool,
     /// The default audio device can be set.
     pub policy_config: bool,
     /// The accessibility tree can be read.

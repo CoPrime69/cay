@@ -116,6 +116,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Open a Steam game on another of your accounts. "Not the work one" is an answer.
 - Several commands in one sentence: "open Word and Excel", "set the volume to 30 and turn Bluetooth off".
   "Play" and "start" open an installed game.
+- Undoing a delete moves everything back at once, however large it is. Windows' own progress window no longer opens, which could crash Cay.
 - When one of several commands fails, the others still run if they don't depend on it, as in "start a maths video and close the calculator".
   After "then", with an "it", or when something would be deleted or sent, the rest stops as before, and Cay names what it left out.
 - "Close Spotify" and "Notepad band karo" close an app's windows as their X does, so an app with unsaved work still asks.

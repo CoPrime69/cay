@@ -124,7 +124,7 @@ implementation into one `Platform` value and hands it to the core.
   `Toast`, a `ClipSnapshot` and a `RecycleReceipt`'s paths. A fake's call record and a stray
   `{:?}` then cannot leak it. `LaunchSpec` hides its environment values (see Children).
 - **Capabilities.** `Platform::capabilities()` says which optional OS features exist (AEC query,
-  radios API, cancellable recycle, undelete verb, default-device setting, UIA, VRAM budget, GPU
+  radios API, cancellable recycle, default-device setting, UIA, VRAM budget, GPU
   counters, console attach). The core asks it instead of using `cfg` checks.
 - **Events.** OS notifications (hotkey down and up, foreground changes, power, session, process
   exit, microphone frames, pipe connections) arrive as `crossbeam_channel::Receiver`s. A backend's
@@ -478,9 +478,7 @@ code maps like the code), the rest are `Os(code)`.
   fails with `restore`'s error for it rather than the first failure. The failure is a
   `RecycleError`, whose `left_in_bin` is a receipt of every item not put back, so the caller can
   name them and `restore` them later; it is empty when every path is where it was. It lists what
-  was not put back, so an item the user has since removed from the Bin is listed too. The shell's
-  undelete can report success and move nothing (its original folder cannot be made), so `restore`
-  counts an item only once its path exists, and otherwise fails with `Os(ERROR_CANCELLED)`. The
+  was not put back, so an item the user has since removed from the Bin is listed too. The
   receipt keeps each path in its long form, every 8.3 short name expanded (`GetLongPathNameW` while the item still
   exists), because the Bin's records keep that form and `restore` matches on it: a GitHub
   runner's `%TEMP%` is a short path. On the baseline laptop a stop while the shell was still scanning a
@@ -492,13 +490,12 @@ code maps like the code), the rest are `Os(code)`.
   time to the second, so the nearest within 2 s) whose `$I` record gives the item's whole
   original path: with extensions hidden a folder `report` and a file `report.pdf` both show as
   "report", and a file `a.txt.txt` as "a.txt", so the shown name cannot tell them apart. It
-  then invokes each item's "undelete" verb: 10 of 10
-  restores passed in each of three runs, median 0.35 to 0.40 s and slowest 0.40 to 0.68 s with
-  about 100 other items in the Bin, since the Bin is read item by item. The verb leaves the
-  item's `$I` record (its origin) behind, which the Bin no longer shows, so `restore` removes
-  that one record, the twin of the item's own `$R` file, once that file has left the Bin. It restores nothing when an item is gone from the Bin, or when its
-  original path is taken: there the verb opens a "Replace or Skip" dialog even with UI turned
-  off. Each path is checked again just before its own undelete. The shell rejects `\\?\` paths
+  then moves each item's own `$R` file back with `MoveFileExW`, makes its folder again if that is
+  gone, removes the item's `$I` record (its origin), which the Bin no longer shows, and tells Explorer. The Bin is
+  on the item's own volume, so nothing is copied. The Bin's "undelete" verb did this before: for a
+  slow move it opens Windows' progress window whatever the flags say, and that window crashed the
+  process once in `DUI70.dll` with two restores under way. `restore` restores nothing when an item is gone from the Bin, or when its
+  original path is taken, and a move never replaces what came there meanwhile. The shell rejects `\\?\` paths
   but parses plain paths longer than `MAX_PATH`, so it gets the plain absolute path and Cay's own
   file calls get the prefixed one.
 - **Audio devices** (`audio`, `WinAudio`). `devices` lists the active playback and capture

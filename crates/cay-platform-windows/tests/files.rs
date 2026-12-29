@@ -237,7 +237,6 @@ fn recycles_a_file_and_restores_it() {
     s.restore(&r).unwrap();
     assert_eq!(fs::read_to_string(&a).unwrap(), "hello");
     assert!(!in_bin(&a));
-    // The undelete verb leaves the record behind; restore removes it.
     assert_eq!(records(&a), 0);
 }
 
@@ -279,17 +278,17 @@ fn refuses_items_over_the_quota_and_deletes_nothing() {
 }
 
 #[test]
-fn a_restore_the_shell_silently_refuses_fails_and_a_retry_works() {
-    let mut s = Scratch::new("silent");
+fn a_restore_to_a_folder_that_cannot_be_made_fails_and_a_retry_works() {
+    let mut s = Scratch::new("no-folder");
     let sub = s.dir.join("sub");
     fs::create_dir(&sub).unwrap();
     let f = sub.join("a.txt");
     fs::write(&f, "a").unwrap();
     let r = s.recycle(std::slice::from_ref(&f), &mut never()).unwrap();
-    // A file where the original folder was: the verb reports success and moves nothing.
+    // A file where the original folder was.
     fs::remove_dir(&sub).unwrap();
     fs::write(&sub, "in the way").unwrap();
-    assert_eq!(WinFiles.restore(&r), Err(PlatformError::Os(1223)));
+    assert!(WinFiles.restore(&r).is_err());
     assert!(in_bin(&f));
     fs::remove_file(&sub).unwrap();
     s.restore(&r).unwrap();
@@ -398,11 +397,11 @@ fn restore_of_an_item_not_in_the_bin_is_not_found() {
     assert_eq!(WinFiles.restore(&r), Err(PlatformError::NotFound));
 }
 
-/// The undelete-restore measurement: recycle and restore a file 10 times; each must come back
-/// with its contents.
+/// The restore measurement: recycle and restore a file 10 times; each must come back with its
+/// contents.
 #[test]
-fn restore_by_undelete_ten_times() {
-    let mut s = Scratch::new("undelete");
+fn restores_ten_times() {
+    let mut s = Scratch::new("ten");
     let mut passed = 0;
     let mut times = Vec::new();
     for i in 0..10 {
@@ -419,7 +418,7 @@ fn restore_by_undelete_ten_times() {
     }
     times.sort();
     println!(
-        "undelete restore: {passed}/10, median {:?}, max {:?}",
+        "restore: {passed}/10, median {:?}, max {:?}",
         times[4], times[9]
     );
     assert_eq!(passed, 10);
