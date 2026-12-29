@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cay_core::know::secret::looks_secret;
+use cay_core::router::l0::reply::Reply as Heard;
 use cay_core::router::l0::{Context, L0Result, route};
 use cay_platform::WindowId;
 
@@ -136,17 +137,23 @@ impl Coord {
     /// The rules, then the model, for words the user isn't saying now. They never answer a card, pick from
     /// a list or repeat the user's last step: those come back `false`, with nothing done.
     pub(super) fn route_quietly(&mut self, text: &str, by: By, now: Instant) -> bool {
-        if let Some(plan) = own_plan(text).or_else(|| self.named_plan(text)) {
-            let target = self.window_now();
-            self.submit_for(plan, target, by, now);
-            return true;
-        }
         let found = route(
             &transcript(text),
             &self.rules,
             &self.aliases,
             &Context::default(),
         );
+        // "Close Cay" names no app.
+        if matches!(found, L0Result::Reply(Heard::EndSession)) {
+            self.go_away(now);
+            self.ended(by, Stand::Done(String::new()), now);
+            return true;
+        }
+        if let Some(plan) = own_plan(text).or_else(|| self.named_plan(text)) {
+            let target = self.window_now();
+            self.submit_for(plan, target, by, now);
+            return true;
+        }
         let found = self.without_model(text, found, false);
         match found {
             L0Result::Plan(plan) => {

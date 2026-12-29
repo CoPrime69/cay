@@ -8,7 +8,9 @@ use cay_skill_api::plan::{Plan, PlanSource};
 use super::*;
 use crate::exec::testkit::{args, line, plan, transcript};
 use crate::sched::{TaskKind, TaskState};
-use crate::screen::testkit::{App, K_EXTRA, K_SEND, Ran, Setup, Stage, WINDOW, drive, element};
+use crate::screen::testkit::{
+    App, K_EXTRA, K_SEND, OTHER_WINDOW, Ran, Setup, Stage, WINDOW, drive, element,
+};
 
 /// Answers from a script, and keeps what it was asked.
 #[derive(Default)]
@@ -97,6 +99,13 @@ fn number(prompt: &str, name: &str) -> String {
     line.unwrap().split(' ').next().unwrap().to_owned()
 }
 
+/// The answer that clicks the one link there is.
+fn click_on(name: &str) -> String {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("look", links(&[name]), &look, &look);
+    format!("click {}", number(&look.asked()[1], name))
+}
+
 #[test]
 fn a_goal_runs_step_by_step_and_ends_with_its_answer() {
     let look = Scripted::new(&["here", "ask \"what?\""]);
@@ -124,11 +133,44 @@ fn a_goal_runs_step_by_step_and_ends_with_its_answer() {
 #[test]
 fn a_done_the_checker_doubts_goes_back_once() {
     let planner = Scripted::new(&["here", "done \"ok\"", "done \"ok now\""]);
-    let checker = Scripted::new(&["No, the page still says draft."]);
+    let checker = Scripted::new(&["No, the page still says draft.", "yes"]);
     let (r, ..) = run("publish nothing", links(&["Bills"]), &planner, &checker);
     assert_eq!(r.told, ["ok now"], "{r:?}");
     assert!(planner.asked()[2].contains("the page still says draft"));
-    assert_eq!(checker.asked().len(), 1);
+    assert_eq!(checker.asked().len(), 2);
+}
+
+#[test]
+fn a_window_something_came_over_is_brought_back() {
+    let plan = goal("open the bills");
+    let click = click_on("Bills");
+    let planner = Scripted::new(&["here", &click, "done \"The bills are open.\""]);
+    let checker = Scripted::new(&["yes"]);
+    // Nothing but a real click works on it.
+    let mut app = links(&["Bills"]);
+    app.invokable.clear();
+    let mut setup = Setup::new(app);
+    setup.foreground = OTHER_WINDOW;
+    let (r, s, f) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&planner, &checker, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    assert_eq!(r.told, ["The bills are open."], "{r:?}");
+    assert_eq!(f.windows.state().foreground, Some(WINDOW));
+    s.with(|a| assert!(a.clicks.len() == 1 && !a.unheld_press));
+}
+
+#[test]
+fn a_done_the_checker_never_takes_ends_as_not_reached() {
+    let still = "done \"Opened the channel, but nothing plays yet.\"";
+    let click = click_on("Videos");
+    let planner = Scripted::new(&["here", still, &click, still, still, still]);
+    let checker = Scripted::new(&["No, nothing plays.", "no", "no", "yes"]);
+    let (r, ..) = run("play a video", links(&["Videos"]), &planner, &checker);
+    assert!(r.told.is_empty(), "{r:?}");
+    assert_eq!(r.asked, ["Opened the channel, but nothing plays yet."]);
+    assert!(matches!(r.state, Some(TaskState::Failed { .. })), "{r:?}");
+    assert_eq!(checker.asked().len(), 3);
 }
 
 #[test]
@@ -1407,20 +1449,52 @@ fn a_goal_handed_back_as_itself_is_asked_again_for_what_to_open() {
 #[test]
 fn what_was_asked_before_is_told_and_its_screens_only_after_the_opening() {
     let plan = goal("no, the other one");
+    let before = Earlier {
+        said: "find a cheap flight".into(),
+        failed: true,
+        ..Earlier::default()
+    };
     let earlier = Earlier {
         said: "open my bill".into(),
         did: vec!["Opened example.com".into(), "Clicked May bill".into()],
         end: "Your May bill is open.".into(),
+        failed: false,
     };
     let planner = Scripted::new(&["here", "ask \"stuck\""]);
     run_as(&plan, links(&["A"]), &planner, &planner, |p| {
-        p.since(Some(earlier))
+        p.since(vec![before, earlier])
     });
     let asked = planner.asked();
     assert!(asked[0].contains("open my bill") && asked[0].contains("Opened example.com"));
     assert!(!asked[0].contains("May"), "{}", asked[0]);
+    let first = "Earlier, the user asked: find a cheap flight (not reached)\nJust before,";
+    assert!(asked[0].contains(first), "{}", asked[0]);
     assert!(asked[1].contains("Clicked May bill; ") || asked[1].contains("Clicked May bill"));
     assert!(asked[1].contains("Your May bill is open."));
+}
+
+#[test]
+fn a_word_to_carry_on_opens_what_was_asked_before_and_is_no_way_of_its_own() {
+    let click = click_on("Bills");
+    let go_on = |said: &str, before: &str| {
+        let plan = goal(said);
+        let planner = Scripted::new(&["open \"example.com\"", &click, "done \"It is open.\""]);
+        let checker = Scripted::new(&["yes"]);
+        let earlier = Earlier {
+            said: before.into(),
+            failed: true,
+            ..Earlier::default()
+        };
+        let (r, _, f) = run_as(&plan, links(&["Bills"]), &planner, &checker, |p| {
+            p.since(vec![earlier])
+        });
+        assert!(planner.asked()[0].contains("It was not reached."));
+        assert_eq!(opened(&f).len(), 1);
+        assert_eq!(r.told, ["It is open."], "{r:?}");
+        r.way.is_some_and(|w| !w.steps.is_empty())
+    };
+    assert!(!go_on("continue", "open the bills on example.com"));
+    assert!(go_on("open the bills on example.com", "open the news"));
 }
 
 #[test]

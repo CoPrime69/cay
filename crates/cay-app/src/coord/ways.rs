@@ -13,9 +13,11 @@ use super::{By, Coord, Running};
 use crate::strings::{self, s};
 
 /// How long after a command the next one may be about it.
-const RECENT: Duration = Duration::from_secs(5 * 60);
+const RECENT: Duration = Duration::from_secs(10 * 60);
+/// How many of them are kept for that.
+const MAX_LAST: usize = 3;
 
-/// The user's last command. It holds their words, so it has no `Debug`.
+/// One of the user's last commands. It holds their words, so it has no `Debug`.
 #[derive(Clone)]
 pub(super) struct Last {
     said: String,
@@ -24,6 +26,8 @@ pub(super) struct Last {
     did: Vec<String>,
     end: String,
     failed: bool,
+    /// A planner had it, so another question to one may hold it.
+    planned: bool,
     at: Instant,
 }
 
@@ -88,18 +92,25 @@ impl Coord {
         })
     }
 
-    /// Adds what is known of this goal from before. Only the user's own command leans on their last one.
+    /// Adds what is known of this goal from before. Only the user's own command leans on their last ones. The
+    /// planner tells whether it does; a command it never had is told only if the words point back at it.
     pub(super) fn recall(&mut self, text: &str, by: &By, known: &mut Known, now: Instant) {
-        if let (By::User(_), Some(last)) = (by, &self.last)
-            && now.saturating_duration_since(last.at) < RECENT
-            && follows(text, &last.said, last.failed)
-        {
-            known.earlier = Some(Earlier {
-                said: last.said.clone(),
-                did: last.did.clone(),
-                end: last.end.clone(),
-            });
-            if corrects(text) {
+        if let By::User(_) = by {
+            let lately = |l: &&Last| now.saturating_duration_since(l.at) < RECENT;
+            let last = self.lasts.back().filter(lately);
+            let points = last.is_some_and(|l| follows(text, &l.said, l.failed));
+            let n = self.lasts.len();
+            let told = self.lasts.iter().enumerate();
+            let told = told.filter(|(i, l)| lately(l) && (l.planned || points && i + 1 == n));
+            known.earlier = told
+                .map(|(_, l)| Earlier {
+                    said: l.said.clone(),
+                    did: l.did.clone(),
+                    end: l.end.clone(),
+                    failed: l.failed,
+                })
+                .collect();
+            if let Some(last) = last.filter(|_| corrects(text)) {
                 let about = last.about.clone();
                 // Someone else may have said it. The way is replaced once this goal is met.
                 if !known.overheard {
@@ -148,7 +159,7 @@ impl Coord {
 
     /// The last command turned out wrong.
     pub(super) fn last_undone(&mut self) {
-        if let Some(about) = self.last.as_ref().map(|l| l.about.clone()) {
+        if let Some(about) = self.lasts.back().map(|l| l.about.clone()) {
             self.way_failed(&about);
         }
     }
@@ -208,24 +219,25 @@ impl Coord {
         if failed && let Some(goal) = words_of(t.job.as_ref()) {
             self.way_failed(&goal);
         }
-        let By::User(line) = &t.by else {
-            return;
-        };
-        self.last = match &t.job {
-            Some(Job::Goal(_, _, known)) => words_of(t.job.as_ref()).map(|said| Last {
-                about: known.fixes.clone().unwrap_or_else(|| said.clone()),
-                said,
-                did: t.did.clone(),
-                end: end.to_owned(),
-                failed,
-                at: now,
-            }),
-            Some(Job::Plan(plan))
+        let last = match (&t.job, &t.by) {
+            // Of a joined command, each part that was a goal of its own.
+            (Some(Job::Goal(_, _, known)), By::User(_) | By::Chain { alone: false, .. }) => {
+                words_of(t.job.as_ref()).map(|said| Last {
+                    about: known.fixes.clone().unwrap_or_else(|| said.clone()),
+                    said,
+                    did: t.did.clone(),
+                    end: end.to_owned(),
+                    failed,
+                    planned: true,
+                    at: now,
+                })
+            }
+            (Some(Job::Plan(plan)), By::User(_))
                 if plan.lines.iter().any(|l| l.skill.0.starts_with("memory.")) =>
             {
                 None
             }
-            _ => line
+            (_, By::User(line)) => line
                 .clone()
                 .filter(|l| !looks_secret(l) && !may_hold_code(l))
                 .map(|said| Last {
@@ -234,21 +246,48 @@ impl Coord {
                     did: Vec::new(),
                     end: String::new(),
                     failed,
+                    planned: false,
                     at: now,
                 }),
+            _ => return,
         };
+        self.keep_last(last);
+    }
+
+    /// `None` is a command nothing is kept of, so what came before it is no longer what was said last.
+    fn keep_last(&mut self, last: Option<Last>) {
+        let Some(last) = last else {
+            return self.lasts.clear();
+        };
+        // Said once more, or handed back as commands.
+        self.lasts.retain(|l| l.said != last.said);
+        self.lasts.push_back(last);
+        while self.lasts.len() > MAX_LAST {
+            self.lasts.pop_front();
+        }
+    }
+
+    /// The rest of a joined command, which its last goal took down with it.
+    pub(super) fn left_undone(&mut self, lines: &[String]) {
+        if let Some(last) = self.lasts.back_mut().filter(|l| l.planned && l.failed) {
+            for line in lines {
+                last.said.push_str(", then ");
+                last.said.push_str(line);
+            }
+        }
     }
 
     /// The commands of a goal have all run, or one of them failed.
     pub(super) fn commands_ended(&mut self, way: Way, failed: bool, now: Instant) {
-        self.last = Some(Last {
+        self.keep_last(Some(Last {
             said: way.also.first().unwrap_or(&way.goal).clone(),
             about: way.goal.clone(),
             did: way.commands.clone(),
             end: String::new(),
             failed,
+            planned: true,
             at: now,
-        });
+        }));
         if failed {
             self.way_failed(&way.goal);
         } else {

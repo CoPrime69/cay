@@ -705,11 +705,16 @@ impl Coord {
         }
         if let Some(i) = self.chains.all.iter().position(|c| c.id == id) {
             let Chain { left, way, .. } = self.chains.all.remove(i);
+            let whole = way.is_some();
             if let (Some(way), Stand::Failed(_)) = (way, how) {
                 self.commands_ended(way, true, now);
             }
             if !left.is_empty() {
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
+                // A goal that came down to commands is kept in its own words.
+                if !whole {
+                    self.left_undone(&lines);
+                }
                 self.say_dropped(&lines);
             }
         }

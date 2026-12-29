@@ -40,10 +40,10 @@ commands the planner turned it into.
   purchase and any other public or final act asks as before, and none of them is ever a step of a way.
 - **An answer such as "yes" or "the second one"** means nothing without its question. It is not kept and the way ends
   before it, so the question is asked again.
-- **What the user added** goes to the planner with that same request, and with no other. For five minutes, what the user
-  asked just before goes with a request that leans on it, such as "no, the blue one", with the steps and the end
-  a planner had already seen. Of a command Cay did by itself only the user's words go, never what it found, and of a command
-  about memory nothing.
+- **What the user added** goes to the planner with that same request, and with no other. For ten minutes, the last three requests
+  a planner had go with the next one, with the steps and the end of the latest, which it had already seen: whether "continue" or "something
+  funnier" leans on them only the planner can tell. A command Cay did by itself goes only with a request that points back at
+  it, such as "no, the blue one": the user's words, never what it found. Of a command about memory nothing goes.
 - **Control.** Settings, Memory lists each way in words, with Edit for what was added, and Delete. "Don't learn" keeps
   none. "Forget everything" deletes them. Words that look like a password, a code or a card number are not kept.
   Rows are sealed as in [ADR-0025](0025-envelope-encryption.md). 200 are kept at most, and one goes after 90 days without use.

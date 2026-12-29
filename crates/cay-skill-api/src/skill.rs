@@ -72,6 +72,11 @@ pub trait InputTurns {
     /// Comes back holding `input`, waiting for it if it was given or taken back, with the target
     /// window still in front if the step needs that: `Denied` if it is not, `Cancelled` on a stop.
     fn ensure(&self) -> Result<(), PlatformError>;
+    /// Brings the target window back in front when another came over it, once the user isn't using the PC.
+    /// Only for a goal, which goes on by itself: `Denied` for any other step.
+    fn bring_back(&self, _: &HeldLocks) -> Result<(), PlatformError> {
+        Err(PlatformError::Denied)
+    }
 }
 
 /// Requests to the Chrome extension for one profile.

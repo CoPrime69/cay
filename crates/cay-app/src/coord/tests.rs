@@ -674,6 +674,58 @@ fn a_typed_miss_says_so() {
 }
 
 #[test]
+fn sending_cay_away_is_no_goal() {
+    let (mut h, mind) = planning(&["ask \"stuck\""]);
+    h.line("close yourself");
+    h.until("hidden", |e| e.iter().any(|e| matches!(e, UiEvent::Hide)));
+    assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn what_a_planner_had_before_goes_with_the_next_goal_and_nothing_else_does() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let says = [
+        "here",
+        "ask \"I can't\"",
+        "here",
+        "done \"Opened it\"",
+        "yes",
+        "here",
+        "ask \"I can't\"",
+    ];
+    let (mut h, mind) = planning_with(vec![read], &says);
+    h.line("sort out my rover notes");
+    h.until("error", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    h.line("read now");
+    h.until("done", |e| done_line(e).is_some());
+    h.events.clear();
+    h.line("continue");
+    h.until("done", |e| done_line(e).is_some());
+    h.line("something funnier");
+    h.until("the end", |_| mind.asked.load(Ordering::SeqCst) == 7);
+    let asked = mind.users.lock().unwrap().clone();
+    assert!(!asked[0].contains("the user asked"), "{}", asked[0]);
+    let before = "Just before, the user asked: sort out my rover notes";
+    assert!(asked[2].contains(before), "{}", asked[2]);
+    assert!(asked[2].contains("It was not reached."), "{}", asked[2]);
+    let before = "Earlier, the user asked: sort out my rover notes (not reached)\nJust before, the user asked: continue";
+    assert!(asked[5].contains(before), "{}", asked[5]);
+    assert!(asked.iter().all(|a| !a.contains("read now")));
+
+    // Long after, nothing goes.
+    h.now += Duration::from_secs(60 * 60);
+    mind.says
+        .lock()
+        .unwrap()
+        .extend(["here", "ask \"I can't\""]);
+    h.line("sort out my socks");
+    h.until("the last", |_| mind.asked.load(Ordering::SeqCst) == 9);
+    assert!(!mind.users.lock().unwrap()[7].contains("the user asked"));
+}
+
+#[test]
 fn a_typed_rule_runs_through_scheduler_and_executor_to_done() {
     let p = Probe::new(READ, ActionClass::Navigate);
     let runs = p.runs.clone();
