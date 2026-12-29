@@ -850,6 +850,7 @@ fn one_skill(args: Vec<(&str, ArgSpec)>, drafts: bool) -> ManifestSet {
         timeout_ms: 1000,
         locks: vec![],
         needs_foreground: false,
+        only_opens: false,
         foreground: vec![],
         trigger_ok: false,
         languages: vec![],

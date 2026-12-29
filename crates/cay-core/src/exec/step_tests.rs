@@ -1621,6 +1621,22 @@ fn a_re_read_never_holds_input_and_run_does() {
     );
 }
 
+/// It may run while the user types, so it has nothing to press with.
+#[test]
+fn a_step_that_only_opens_runs_without_input_and_still_waits_its_turn_for_it() {
+    let log = new_log();
+    let mut f = Fake::new("app.launch", &log, plain_preview(C::Navigate));
+    f.locks = vec![Lock::Input];
+    let t = transcript("open notepad");
+    let app = args(vec![("app", said(&t, 1, 1))]);
+    let p = plan(PlanSource::L0, &t, vec![line("app.launch", app)]);
+    let r = drive(&p, vec![Arc::new(f)], Vec::new());
+    assert_eq!(r.state, TaskState::Done, "{:?}", r.events);
+    assert!(r.grants > 0);
+    let log = logged(&log);
+    assert!(log.contains(&"run".to_string()), "{log:?}");
+}
+
 #[test]
 fn a_long_wait_for_input_reads_the_world_again_before_run() {
     let run_it = |slow_input| {

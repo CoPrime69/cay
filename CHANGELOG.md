@@ -46,6 +46,11 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   Settings, Models. Without it, Windows' own voice speaks.
 - Cay asks less. It saves, archives or closes things in a goal you gave. It
   still asks before it sends, deletes, posts or agrees to anything.
+- Cay answers short lines sooner: it no longer reads the list of your apps again for each one. An app you installed a moment ago is
+  still found when you ask for it.
+- An app, page or file you just asked for opens at once, also while you move the mouse or type. Clicks and typing still wait until
+  you stop.
+- What you add or correct while Cay works on a goal counts at once. Cay no longer thinks its last question through first.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers. "That's all", "go away" or "close yourself" ends the talk.

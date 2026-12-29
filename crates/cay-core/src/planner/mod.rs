@@ -14,7 +14,7 @@ use cay_skill_api::class::ActionClass;
 use cay_skill_api::ids::{ElemId, ShortId, SkillId};
 use cay_skill_api::memory::{Way, Went};
 use cay_skill_api::plan::PlanLine;
-use cay_skill_api::skill::{CancelToken, Element};
+use cay_skill_api::skill::{CancelToken, Element, Unheard};
 use cay_skill_api::text::{Transcript, UserText, WordSpan};
 use cay_skill_api::{trail, web};
 
@@ -213,6 +213,11 @@ pub enum Meant {
     Ignore,
 }
 
+/// A question of [`meant_for`] may come soon.
+pub fn ready_for_more(mind: &dyn Mind) {
+    mind.ready(MEANT);
+}
+
 /// Asks who `words` are for. A model that gives no answer leaves the goal as it is.
 pub fn meant_for(
     mind: &dyn Mind,
@@ -367,6 +372,8 @@ pub struct Planner<'a> {
     /// The goal alone, as said.
     asked: String,
     cancel: CancelToken,
+    /// What the user said that the goal doesn't have yet: it ends the question under way.
+    unheard: Unheard,
     /// What was named before any screen was shown.
     places: Vec<Line>,
     /// What was done before the goal began.
@@ -443,6 +450,7 @@ impl<'a> Planner<'a> {
             goal: goal.clone(),
             asked: text_of(goal),
             cancel,
+            unheard: Unheard::default(),
             places: Vec::new(),
             before: Vec::new(),
             names: Vec::new(),
@@ -489,6 +497,14 @@ impl<'a> Planner<'a> {
     #[must_use]
     pub fn going(mut self, way: Option<(Way, bool)>) -> Planner<'a> {
         self.way = way;
+        self
+    }
+
+    /// Lets what the user says meanwhile end its question, so the next one has their words.
+    #[must_use]
+    pub fn hearing(mut self, unheard: &Unheard) -> Planner<'a> {
+        self.cancel = self.cancel.or_unheard(unheard);
+        self.unheard = unheard.clone();
         self
     }
 
@@ -589,8 +605,12 @@ impl<'a> Planner<'a> {
         let start = Instant::now();
         let reply = mind.ask(&ask, &self.cancel);
         trail::note("planner.answer", || {
-            let said = reply.as_ref().map_or_else(|e| &e.0, |r| r);
-            format!("{} ms: {}", start.elapsed().as_millis(), masked(said))
+            let said = match &reply {
+                Ok(r) => masked(r),
+                Err(_) if self.cancel.is_cancelled() => "dropped".into(),
+                Err(e) => masked(&e.0),
+            };
+            format!("{} ms: {said}", start.elapsed().as_millis())
         });
         reply
     }
@@ -955,10 +975,9 @@ impl<'a> Planner<'a> {
                     ));
                 }
                 // It may be a message the user began, and nothing else keeps that.
-                if *over && line.contains(" = ") && !self.wrote(seen) && can_send(&seen.list) {
-                    if !std::mem::replace(&mut self.over_told, true) {
-                        return Err("The user may have written what is in that box. Only if the goal wants it gone, write that again.".into());
-                    }
+                let theirs = line.contains(" = ") && !self.wrote(seen) && can_send(&seen.list);
+                if *over && theirs && !std::mem::replace(&mut self.over_told, true) {
+                    return Err("The user may have written what is in that box. Only if the goal wants it gone, write that again.".into());
                 }
                 self.typed = Some((id, new));
                 let text = self.text(text, search).ok_or("That can't be typed.")?;
@@ -1437,7 +1456,11 @@ impl<'a> Planner<'a> {
         self.planner.ready(STEPS);
         let reply = match self.ask(self.planner, &system, goal.trim_end(), false, |_| false) {
             Ok(r) => r,
-            Err(why) => return Some(Choice::Ask(why)),
+            Err(why) => {
+                // Cut short by the user's words, it is asked again with them.
+                self.reopen = self.cancel.is_cancelled();
+                return Some(Choice::Ask(why));
+            }
         };
         let answer = lines(&reply);
         if self.overheard && matches!(answer.first(), Some(Line::Ignore)) {
@@ -1566,6 +1589,9 @@ impl StepChooser for Planner<'_> {
 
     fn added(&mut self, text: &UserText) {
         self.answered(text);
+        self.unheard.taken();
+        // They go on about it, so it was theirs.
+        self.overheard = false;
         // A change of mind belongs to this once, and so do the steps taken before it.
         self.kept_way.also.pop();
         self.kept_way.doubted = true;

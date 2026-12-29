@@ -2,8 +2,8 @@
 //! scheduler behind a scripted coordinator on the real clock.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cay_platform::fakes::{FakeClipboard, FakeWindows, Fakes};
@@ -564,6 +564,8 @@ pub struct Setup {
     pub says: Vec<&'static str>,
     /// What the user adds to the goal in place of an answer to each other card, before `on_card` answers.
     pub adds: Vec<&'static str>,
+    /// Once it runs: how anything else speaks to the worker.
+    pub to_worker: Arc<OnceLock<Sender<WorkerCmd>>>,
 }
 
 impl Setup {
@@ -585,6 +587,7 @@ impl Setup {
             terminal: false,
             says: Vec::new(),
             adds: Vec::new(),
+            to_worker: Arc::default(),
         }
     }
 
@@ -649,6 +652,7 @@ pub fn drive(
     let reg = SkillRegistry::new(skills, manifests).unwrap();
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
+    let _ = setup.to_worker.set(commands.clone());
     let ext = setup.ext.take();
     let preview = stage.preview.clone();
     let exec = Executor {

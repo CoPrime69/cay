@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use cay_platform::fakes::Fakes;
@@ -7,6 +8,7 @@ use cay_platform::{ElemState, Element, ProcInfo};
 use cay_skill_api::plan::{Plan, PlanSource};
 
 use super::*;
+use crate::exec::step::WorkerCmd;
 use crate::exec::testkit::{args, line, plan, transcript};
 use crate::sched::{TaskKind, TaskState};
 use crate::screen::testkit::{
@@ -1934,7 +1936,7 @@ fn since_enter(
     after: impl Fn(&mut App) + Send + Copy + 'static,
     cancel_after: Option<u64>,
 ) -> Duration {
-    let entered = std::sync::Arc::new(Mutex::new(None));
+    let entered = Arc::new(Mutex::new(None));
     let planner = searches(|| searchable(move |a| after(a)), "enter");
     let at = entered.clone();
     let app = searchable(move |a| {
@@ -2054,4 +2056,107 @@ fn a_window_that_does_not_answer_for_a_moment_does_not_end_a_wait() {
         }
     });
     assert_eq!(r.asked, ["what?"], "{r:?}");
+}
+
+/// Answers from a script, except that the user says more during its question `at`, which it then answers only
+/// when nobody waits any more.
+struct Interrupted {
+    script: Scripted,
+    at: usize,
+    to_worker: Arc<OnceLock<Sender<WorkerCmd>>>,
+    unheard: Unheard,
+    let_go: Mutex<bool>,
+}
+
+impl Interrupted {
+    fn new(says: &[&str], at: usize) -> Interrupted {
+        Interrupted {
+            script: Scripted::new(says),
+            at,
+            to_worker: Arc::default(),
+            unheard: Unheard::default(),
+            let_go: Mutex::default(),
+        }
+    }
+}
+
+const MORE: &str = "no, the one from October";
+
+impl Mind for Interrupted {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        if self.script.asked().len() != self.at {
+            return self.script.ask(ask, cancel);
+        }
+        self.script.asked.lock().unwrap().push(ask.user.to_owned());
+        let worker = self.to_worker.get().unwrap();
+        worker
+            .send(WorkerCmd::Added(UserText(MORE.into())))
+            .unwrap();
+        self.unheard.more();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !cancel.is_cancelled() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        *self.let_go.lock().unwrap() = cancel.is_cancelled();
+        Err(UserText("Nobody waited.".into()))
+    }
+}
+
+/// Runs a goal whose user says more during a question of `cut`.
+fn interrupted(planner: &dyn Mind, checker: &dyn Mind, cut: &Interrupted) -> (Ran, Stage) {
+    let plan = goal("tell me the bill");
+    let setup = Setup {
+        to_worker: cut.to_worker.clone(),
+        ..Setup::new(links(&["Bills"]))
+    };
+    let (r, s, _) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(planner, checker, &plan.transcript, r.cancel.clone())
+            .hearing(&cut.unheard);
+        e.run_goal(r, s, &mut p);
+    });
+    assert!(*cut.let_go.lock().unwrap(), "the question was let go");
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert!(r.asked.is_empty() && r.failed.is_empty(), "{r:?}");
+    (r, s)
+}
+
+#[test]
+fn what_the_user_adds_ends_the_question_under_way_and_no_step_is_done_twice() {
+    let click = click_on("Bills");
+    let planner = Interrupted::new(&["here", &click, "done \"It is 42 rupees.\""], 2);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s) = interrupted(&planner, &checker, &planner);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    let asked = planner.script.asked();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(!asked[2].contains(MORE), "{}", asked[2]);
+    assert!(asked[3].contains(MORE), "{}", asked[3]);
+    assert!(asked[3].contains("1. Clicked Bills"), "{}", asked[3]);
+}
+
+#[test]
+fn what_the_user_adds_before_anything_opened_has_that_question_asked_again() {
+    let planner = Interrupted::new(&["here", "done \"It is 42 rupees.\""], 0);
+    let checker = Scripted::new(&["yes"]);
+    let (r, _) = interrupted(&planner, &checker, &planner);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    let asked = planner.script.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[1].contains(MORE), "{}", asked[1]);
+    assert!(
+        !asked[1].contains("The bill is"),
+        "it has no screen in it: {}",
+        asked[1]
+    );
+}
+
+#[test]
+fn a_goal_the_user_adds_to_is_not_done_before_it_is_looked_at_again() {
+    let planner = Scripted::new(&["here", "done \"It is 7.\"", "done \"It is 42 rupees.\""]);
+    let checker = Interrupted::new(&["yes"], 0);
+    let (r, _) = interrupted(&planner, &checker, &checker);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    let asked = planner.asked();
+    assert!(asked[2].contains(MORE), "{}", asked[2]);
 }

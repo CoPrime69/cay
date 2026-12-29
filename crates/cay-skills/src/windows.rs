@@ -425,7 +425,7 @@ impl Arrange {
 
     /// The one app of that name. With several, only a window already open can say which.
     fn app(&self, name: &str, p: &Platform) -> Result<Option<Found>, SkillError> {
-        let mut all = self.apps.find(name, p)?;
+        let mut all = self.apps.find_to_open(name, p)?;
         Ok((all.len() == 1).then(|| all.remove(0)))
     }
 

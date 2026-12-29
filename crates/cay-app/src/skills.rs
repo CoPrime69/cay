@@ -44,11 +44,15 @@ pub fn lexicon() -> Lexicon {
 /// The registry, its rules and the empty alias table. A built-in file that does not load is a bug in
 /// this build; tests load them all.
 pub fn builtin() -> (SkillRegistry, Rules, Aliases) {
-    builtin_with(&Screens::new(Vec::new(), None))
+    builtin_with(&Screens::new(Vec::new(), None), &Arc::default())
 }
 
-/// The same, reading the screen through `screens`, which a planner's goal then shares.
-pub fn builtin_with(screens: &Arc<Screens>) -> (SkillRegistry, Rules, Aliases) {
+/// The same, reading the screen through `screens`, which a planner's goal then shares, and finding apps in
+/// `apps`, which the coordinator does too, so that the list is read once for both.
+pub fn builtin_with(
+    screens: &Arc<Screens>,
+    apps: &Arc<Catalogue>,
+) -> (SkillRegistry, Rules, Aliases) {
     let manifests: Vec<Manifest> = MANIFESTS
         .iter()
         .chain(files::MANIFESTS)
@@ -60,11 +64,10 @@ pub fn builtin_with(screens: &Arc<Screens>) -> (SkillRegistry, Rules, Aliases) {
     let set = ManifestSet::new(manifests).expect("the built-in manifests agree");
     let rules = Rules::new(&set, lexicon());
     let aliases = Aliases::new(Vec::new(), rules.lexicon());
-    let apps = Arc::new(Catalogue::default());
     let mut skills: Vec<Arc<dyn Skill>> = vec![
         Arc::new(Launch::new(apps.clone())),
         Arc::new(Arrange::new(apps.clone())),
-        Arc::new(Close::new(apps)),
+        Arc::new(Close::new(apps.clone())),
         Arc::new(Switch(RadioKind::Wifi)),
         Arc::new(Switch(RadioKind::Bluetooth)),
         Arc::new(Mkdir),

@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use super::chains::Signal;
 use super::*;
 use crate::island::{UiCommand, UiEvent};
-use crate::skills::{Places, builtin};
+use crate::skills::{Places, builtin_with};
 
 const WAIT: Duration = Duration::from_secs(15);
 const GAME: u32 = 70;
@@ -29,7 +29,9 @@ struct H {
 
 fn start() -> H {
     let (platform, f) = fakes::platform();
-    let (registry, rules, aliases) = builtin();
+    let screens = cay_core::screen::Screens::new(Vec::new(), None);
+    let apps = Arc::default();
+    let (registry, rules, aliases) = builtin_with(&screens, &apps);
     let (events, ui) = unbounded();
     let (_cmd, commands) = unbounded();
     let key = cay_platform::Key::Space;
@@ -41,7 +43,8 @@ fn start() -> H {
     };
     let c = Coord::new(Wiring {
         planner: None,
-        screens: cay_core::screen::Screens::new(Vec::new(), None),
+        screens,
+        apps,
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -702,4 +705,52 @@ fn a_question_the_user_waves_away_ends_the_whole_line() {
     h.until("dropped", |h| h.told("I won't do this now: turn wifi off"));
     h.until("end", |h| h.c.tasks.is_empty());
     assert!(wifi_is_on(&h));
+}
+
+#[test]
+fn the_list_of_apps_is_read_once_for_everyone_and_not_for_each_line() {
+    let mut h = start();
+    h.say("open painter", false);
+    h.until("launch", |h| {
+        h.calls().iter().any(|c| c.contains("launch_app"))
+    });
+    for line in ["go on", "why there", "leave it"] {
+        h.say(line, false);
+    }
+    assert_eq!(h.f.shell.state().apps_reads, 1);
+}
+
+#[test]
+fn an_app_installed_a_moment_ago_is_found_when_the_user_asks_for_it() {
+    struct Nobody;
+    impl cay_core::planner::Mind for Nobody {
+        fn ask(
+            &self,
+            _: &cay_core::planner::Ask,
+            _: &cay_skill_api::skill::CancelToken,
+        ) -> Result<String, UserText> {
+            Err(UserText("The planner was asked.".into()))
+        }
+    }
+    let mut h = start();
+    h.say("go on", false);
+    h.c.planner = Some(crate::planner::Picked {
+        choice: crate::planner::Choice::usual(crate::keys::Provider::Anthropic),
+        minds: Arc::new(crate::planner::Minds {
+            planner: Box::new(Nobody),
+            checker: Box::new(Nobody),
+            trouble: Default::default(),
+        }),
+    });
+    h.f.shell.state().apps.push(InstalledApp {
+        name: "Notebook".into(),
+        id: "Notebook".into(),
+        exe: Some(r"C:\Apps\Notebook.exe".into()),
+    });
+    h.now = Instant::now();
+    h.say("open notebook", false);
+    h.until("launch", |h| {
+        h.calls().iter().any(|c| c.contains("launch_app"))
+    });
+    assert_eq!(h.f.shell.state().apps_reads, 2);
 }

@@ -900,9 +900,10 @@ The microphone stays open while Cay works, like a call. `coord/session.rs` decid
 - **Whose words.** What the rules know runs at once. For the rest a planner decides. A new goal is planned with
   a note that it may be overheard, and `ignore` ends it with nothing done. While a goal runs, a one-word
   question (`meant_for`) says whether the words are about it, are a new command or are nobody's; no answer
-  means nobody's. The island shows what was ignored for 4 s.
-- **More about a running goal.** The words join the goal as the user's own (`WorkerCmd::Added`). The planner reads
-  them before its next step, and a card on show goes away unanswered, since it was drawn up without them.
+  means nobody's. What asks it gets ready when words begin while a goal runs. The island shows what was ignored for 4 s.
+- **More about a running goal.** The words join the goal as the user's own (`WorkerCmd::Added`). A question its planner is
+  at ends then (`Unheard`), what it would have answered is not done, and the planner is asked anew with the words. A step
+  already under way goes on to its end, and the planner is told of it. A card on show goes away unanswered, since it was drawn up without them.
 - **Stop.** "Stop", "ruko" and the like end the work at the first pause and leave the microphone open. The stop
   hotkey ends both.
 - **Answers.** An option's name, its place ("the second one", "dusra wala") or its number picks it. A planner's
@@ -1167,7 +1168,10 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   arrival order. A step that needs `input` waits while the user types or moves the mouse (input
   less than 1.5 s ago; input into the island, the hotkey, and input within 50 ms of Cay's own do
   not count), and during a game unless its command was spoken during the
-  game. Starting a game takes `input` back from every other task.
+  game. A step whose manifest says `only_opens` presses nothing, and takes `input` only so that two steps
+  never fight for the foreground. The user's typing and mouse don't hold it up if they asked for it, or added
+  to its goal, less than 30 s ago (est.); one of a routine, an agent or a line that has waited does wait
+  (`SchedCmd::OnlyOpens`). Starting a game takes `input` back from every other task.
 - **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
   once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
   card is shown again and the locks are released, and a grant the step had before its card
@@ -1280,7 +1284,8 @@ decides nothing here.
   skill that reports `looked_at` must pass the untrimmed accessible name, or padding pushes a verb
   out of it.
 - **`input`.** A look reads the world, which can outlast a batch, so a step's re-read holds its other
-  locks and not `input`; it asks for `input` last, and only `run` holds it. `input` is the one lock a
+  locks and not `input`; it asks for `input` last, and only `run` holds it. The `run` of a skill that `only_opens` doesn't
+  see it in its `ctx.locks`, so a press there would fail. `input` is the one lock a
   step may wait for while it holds others: nothing holding `input` ever waits, so no cycle can form. A step
   asking for anything else gives back what it holds and asks for all of it at once, and one kept from
   `input` by the user or a game waits holding nothing. A read of the target older than 100 ms when `input`
@@ -1410,7 +1415,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   `Chat` speaks HTTP with no proxy and no redirect, so the key and the screen go to one host. It opens the
   connection when a question is coming, and asks a company's model for low effort unless the model turned that down. `Program`
   starts the program once for each question with no tools, no settings and no saved session, so all it can do is
-  answer. A question gets 60 s (est.); a busy or silent server is asked once more.
+  answer. A question gets 60 s (est.); a busy or silent server is asked once more. Nobody waits for the answer to one that
+  was stopped: the program is ended, and a request ends by itself on its own thread.
 - **What starts a goal.** `Coord::route_model` gives a planner every line the rules miss, but only for the user's own
   words said now: `By::User`, or a joined command that hasn't waited yet. A coding agent's, a routine's and a waited
   step's words go to the router model. With a planner on, the router gets no early start at a pause. The task is a
@@ -1657,6 +1663,10 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   what began before a card armed never counts however late it arrives, and a reply begun before a
   card's number changed never counts either. Expired cards are taken out at the real time first.
   `on_reply` decides; a card's expiry ends its task as "not done".
+- **The list of apps.** The skills and the coordinator share one `apps::Catalogue`, since reading what is installed takes over
+  half a second. A press, or words in a session, have it read on a thread of its own if it is over a minute old (est.). A
+  line that only may be an app's name trusts it while it is newer than that, or while it is being read. A name the user asked to
+  open that is not in it has it read again, once for each command, so an app installed a moment ago is found.
 - **Typing rule without a hook.** While a step waits for `input`, the coordinator reads the age of
   the user's last input. Input within 300 ms (est.) of the island's own gesture is that gesture.
 - **Stop.** The stop hotkey or button stops every task in one scheduler call and cancels each worker

@@ -24,6 +24,7 @@ Name the file after the id: `skills/<id>.toml`. Copy a neighbour and change it.
 | `timeout_ms` | The whole `run()`, above 0; default 8000. |
 | `locks` | `input`, `console`, `model`, `tab:{profile}/{tab}`, `window:{hwnd}`. `model` comes alone: a step holds no other lock while its model call runs. |
 | `needs_foreground` | `run()` needs the foreground (it types, clicks or brings a window forward), so `locks` must include `input`. A composite lists those steps in `foreground` instead. |
+| `only_opens` | `run()` only opens something or brings it forward and presses nothing, so it doesn't wait for the user to stop typing when they just asked for it. It runs without `input` in its `ctx.locks`, so a press would fail. Only with `read` and `needs_foreground`. |
 | `trigger_ok` | May a trigger run it? Only with `read` or `local_write`. |
 | `languages` | The examples' languages, such as `["en", "hi-Latn"]`; for the eval generator, not the runtime. |
 | `drafts` | May Cay write the text? Needs a `span` argument named `text` and `external_send`, so the text waits for "send it". |

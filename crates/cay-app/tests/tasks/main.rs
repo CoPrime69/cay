@@ -253,7 +253,8 @@ impl App {
         let platform = Arc::new(platform);
         own_key(&platform);
         let screens = Screens::new(Vec::new(), None);
-        let (registry, rules, aliases) = builtin_with(&screens);
+        let apps = Arc::default();
+        let (registry, rules, aliases) = builtin_with(&screens, &apps);
         let (ui_tx, ui) = unbounded();
         let (cmd, commands) = unbounded();
         let c = Coord::new(Wiring {
@@ -262,6 +263,7 @@ impl App {
             data: None,
             planner: who.map(|who| who(&platform)),
             screens,
+            apps,
             platform,
             registry: Arc::new(registry),
             rules,

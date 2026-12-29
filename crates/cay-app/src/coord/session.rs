@@ -134,7 +134,7 @@ impl Coord {
         }
         self.voice.hush();
         self.to_models(ToModels::Press);
-        self.ready_planner();
+        self.get_ready();
     }
 
     pub(super) fn on_mic_lost(&mut self, utt: u64, now: Instant) {
@@ -331,7 +331,7 @@ impl Coord {
     }
 
     /// The goal words may be about: the latest, as the island shows it.
-    fn goal_under_way(&self) -> Option<TaskId> {
+    pub(super) fn goal_under_way(&self) -> Option<TaskId> {
         self.planner.as_ref()?;
         let goals = self.tasks.iter();
         let goals = goals.filter(|(_, t)| matches!(t.job, Some(Job::Goal(..))));
@@ -398,9 +398,14 @@ impl Coord {
             self.say_to_question(id, j.text.clone());
             return self.sync_card_state(now);
         }
-        let task = self.tasks.get(&j.task);
-        if let Some(w) = task.and_then(|t| t.to_worker.as_ref()) {
+        let Some(t) = self.tasks.get_mut(&j.task) else {
+            return;
+        };
+        t.asked = Some(now);
+        if let Some(w) = &t.to_worker {
             let _ = w.send(WorkerCmd::Added(UserText(j.text.clone())));
+            // Its planner's question knows nothing of them, so nobody waits for that answer.
+            t.unheard.more();
         }
     }
 

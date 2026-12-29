@@ -63,6 +63,10 @@ pub struct Manifest {
     /// Plain skills: `run()` needs the foreground (the typing rule applies).
     #[serde(default)]
     pub needs_foreground: bool,
+    /// `run()` only opens something or brings it forward, and presses nothing: the user's own typing doesn't
+    /// hold it up when they just asked for it, and it is never given `input` to press with.
+    #[serde(default)]
+    pub only_opens: bool,
     /// Composites only: the steps that need the foreground.
     #[serde(default)]
     pub foreground: Vec<SkillId>,
@@ -344,6 +348,8 @@ pub enum ManifestError {
         "{0}: needs_foreground = true needs the input lock, which guards the foreground window"
     )]
     ForegroundWithoutInput(String),
+    #[error("{0}: only_opens is for a plain skill that reads and needs the foreground")]
+    OpensMore(String),
     #[error(
         "{0}: the model lock cannot come with another lock; a step holds no other lock while its model call runs"
     )]
@@ -637,6 +643,9 @@ impl Manifest {
         if self.needs_foreground && !self.locks.contains(&LockTemplate::Input) {
             return Err(E::ForegroundWithoutInput(id()));
         }
+        if self.only_opens && !(self.needs_foreground && side_effect == SideEffect::Read) {
+            return Err(E::OpensMore(id()));
+        }
         Ok(())
     }
 
@@ -651,6 +660,9 @@ impl Manifest {
         }
         if self.needs_foreground {
             return Err(E::NeedsForegroundOnComposite(id()));
+        }
+        if self.only_opens {
+            return Err(E::OpensMore(id()));
         }
         if self.steps.is_empty() {
             return Err(E::NoSteps(id()));
@@ -1639,6 +1651,17 @@ args = { to = "$to", text = "$0.url" }
         let mut m = send();
         m.locks.retain(|l| *l != LockTemplate::Input);
         assert_eq!(err(&m), ManifestError::ForegroundWithoutInput(id()));
+    }
+
+    /// It is let through while the user types, so nothing that could press may say so.
+    #[test]
+    fn only_a_step_that_reads_and_comes_forward_may_say_it_only_opens() {
+        let mut m = send();
+        m.only_opens = true;
+        assert_eq!(err(&m), ManifestError::OpensMore(id()));
+        let mut m = chain();
+        m.only_opens = true;
+        assert_eq!(err(&m), ManifestError::OpensMore(m.id.0.to_string()));
     }
 
     /// A step holds no other lock while its model call runs, so `input` is never held across one.

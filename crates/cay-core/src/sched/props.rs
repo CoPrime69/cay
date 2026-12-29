@@ -72,6 +72,7 @@ fn live(cmd: SchedCmd, s: &Scheduler, fresh: &mut u32) -> SchedCmd {
             timeout,
             side_effect,
         },
+        SchedCmd::OnlyOpens { task } => SchedCmd::OnlyOpens { task: pick(task) },
         SchedCmd::NeedLocks { task, locks } => SchedCmd::NeedLocks {
             task: pick(task),
             locks,
@@ -129,6 +130,7 @@ fn op() -> impl Strategy<Value = Op> {
             timeout: Duration::from_millis(ms),
             side_effect,
         }),
+        2 => task().prop_map(|task| SchedCmd::OnlyOpens { task }),
         8 => (task(), lock_set()).prop_map(|(task, locks)| SchedCmd::NeedLocks { task, locks }),
         6 => (task(), lock_set()).prop_map(|(task, locks)| SchedCmd::Release { task, locks }),
         3 => task().prop_map(|task| SchedCmd::StepEnded { task }),

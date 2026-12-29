@@ -22,7 +22,8 @@ mod tests;
 pub const MAX_RUNNING: usize = 4;
 /// The longest a step holds `input` before the scheduler takes it back.
 pub const INPUT_BATCH: Duration = Duration::from_millis(40);
-/// A foreground step waits until the user's own input is this old.
+/// A foreground step waits until the user's own input is this old, unless it [only opens](SchedCmd::OnlyOpens)
+/// something.
 pub const TYPING_QUIET: Duration = Duration::from_millis(1500);
 /// Input this soon after Cay's own is Cay's echo, not the user typing.
 pub const OWN_INPUT_ECHO: Duration = Duration::from_millis(50);
@@ -119,6 +120,11 @@ pub enum SchedCmd {
         task: TaskId,
         timeout: Duration,
         side_effect: bool,
+    },
+    /// The open step only opens something the user just asked for and presses nothing, so their typing
+    /// doesn't hold it up. It still takes `input`, which keeps two steps from fighting for the foreground.
+    OnlyOpens {
+        task: TaskId,
     },
     /// Locks the open step needs now, granted all at once or not at all. `model` is asked for alone,
     /// with nothing held, so no lock is held across a model call. A step with a side effect asks
@@ -256,6 +262,8 @@ struct Step {
     acted: bool,
     /// `acted` when the step showed its card; a mismatch on re-verify undoes only the grant after it.
     acted_before_card: bool,
+    /// See [`SchedCmd::OnlyOpens`].
+    only_opens: bool,
     /// Running time left before the step times out.
     left: Duration,
 }
@@ -377,6 +385,7 @@ impl Scheduler {
                     side_effect: true,
                     acted: true,
                     acted_before_card: true,
+                    only_opens: false,
                     left: Duration::ZERO,
                 }),
                 card: s.card,
@@ -535,6 +544,7 @@ impl Scheduler {
                     side_effect,
                     acted: false,
                     acted_before_card: false,
+                    only_opens: false,
                     left: timeout,
                 });
                 t.steps_since_ok += 1;
@@ -544,6 +554,10 @@ impl Scheduler {
                 } else if matches!(t.state, TaskState::Running { .. }) {
                     self.set_state(task, TaskState::Running { step }, now, out);
                 }
+            }
+            SchedCmd::OnlyOpens { task } => {
+                let step = self.active(task)?.open.as_mut();
+                step.ok_or(SchedError::WrongState)?.only_opens = true;
             }
             SchedCmd::NeedLocks { task, locks } => {
                 if self.active(task)?.open.is_none() {
@@ -908,7 +922,7 @@ impl Scheduler {
             Some(TaskState::Paused {
                 why: PauseWhy::Speaking,
             })
-        } else if self.typing(now) {
+        } else if self.typing(now) && !t.open.as_ref().is_some_and(|s| s.only_opens) {
             Some(TaskState::WaitingYou)
         } else {
             None

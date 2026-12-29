@@ -44,6 +44,7 @@ fn app_with(data: Option<PathBuf>, switches: Switches, prepare: impl FnOnce(&Fak
         not_games: Vec::new(),
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
+        apps: Default::default(),
         switches,
         data,
         platform: Arc::new(platform),

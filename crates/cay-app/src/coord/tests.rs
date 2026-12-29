@@ -275,6 +275,7 @@ fn start_with(skills: Vec<Probe>, prepare: impl FnOnce(&mut Platform)) -> H {
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
+        apps: Default::default(),
         switches: Switches {
             one_command: true,
             ..Default::default()
@@ -480,6 +481,7 @@ fn a_taken_hotkey_is_said_and_cay_still_starts() {
     let _c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
+        apps: Default::default(),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -1663,6 +1665,85 @@ fn a_press_gets_the_planner_ready_for_the_question_that_comes() {
 }
 
 #[test]
+fn a_press_has_the_list_of_apps_read_meanwhile() {
+    let mut h = start(vec![]);
+    let now = h.now;
+    h.c.on_hotkey(HotkeyEvent::Down(h.main), now);
+    let limit = Instant::now() + WAIT;
+    while h.f.shell.state().apps_reads == 0 {
+        assert!(Instant::now() < limit, "nobody read it");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs what the tasks send for a while, by the test's clock.
+fn run_on(h: &mut H, d: Duration) {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if let Ok(e) = h.c.task_events().recv_timeout(Duration::from_millis(5)) {
+            let now = h.now.max(Instant::now());
+            h.c.on_task(e, now);
+        }
+    }
+    h.collect();
+}
+
+#[test]
+fn what_the_user_just_asked_to_open_opens_while_they_use_the_mouse() {
+    let opens = || {
+        let toml = format!("only_opens = true{FOREGROUND}");
+        let mut p = Probe::new(&toml, ActionClass::Navigate);
+        p.locks = vec![Lock::Input];
+        let runs = p.runs.clone();
+        let mut h = start(vec![p]);
+        h.f.input.state().last_input_age = Duration::ZERO;
+        h.now = Instant::now();
+        (h, runs)
+    };
+    // The line's own Enter was well before this input.
+    let ask = |h: &mut H| {
+        let (now, at) = (h.now, h.now - Duration::from_secs(5));
+        let line = UiCommand::Line {
+            text: "front now".into(),
+            started: at,
+            at,
+            to_cards: false,
+        };
+        h.c.on_ui(line, now);
+        h.collect();
+    };
+    let (mut h, runs) = opens();
+    ask(&mut h);
+    h.until("done", |e| done_line(e).is_some());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let waited = |h: &H| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Waiting { why: Some(_), .. }))
+    };
+    assert!(!waited(&h), "{:?}", h.events);
+
+    // Nobody at the PC asked for these just now.
+    for by in [By::Agent(1), By::Routine] {
+        let (mut h, runs) = opens();
+        let now = h.now;
+        assert!(h.c.route_quietly("front now", by, now));
+        run_on(&mut h, Duration::from_millis(200));
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert!(waited(&h), "{:?}", h.events);
+    }
+    let (mut h, runs) = opens();
+    ask(&mut h);
+    h.tick(JUST_ASKED);
+    run_on(&mut h, Duration::from_millis(200));
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "by now they do something else"
+    );
+}
+
+#[test]
 fn a_press_finds_the_window_in_front_when_its_event_never_came() {
     let mut h = start(vec![]);
     let now = h.now;
@@ -1730,6 +1811,7 @@ fn the_loop_wakes_the_ui_for_events_and_ends_on_quit() {
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
+        apps: Default::default(),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -3302,6 +3384,43 @@ fn more_about_a_goal_reaches_its_planner_and_the_rest_does_not() {
     let last = &users[4];
     assert!(last.contains("the one from last October"), "{last}");
     assert!(!last.contains("bridge"), "{last}");
+}
+
+#[test]
+fn more_about_a_goal_ends_the_question_its_planner_is_at() {
+    let (mut h, mind) = planning(&["here"]);
+    let _models = in_session(&mut h);
+    h.says("how much is my bill");
+    let asked = |mind: &Scripted, n| {
+        let limit = Instant::now() + WAIT;
+        while mind.asked.load(Ordering::SeqCst) < n && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(mind.asked.load(Ordering::SeqCst), n);
+    };
+    // Its next step, which it would think about for long.
+    asked(&mind, 2);
+    let more = ["same", "done \"It is 42\"", "yes"];
+    mind.says.lock().unwrap().extend(more);
+    let readied = mind.readied.lock().unwrap().len();
+    h.says("the one from last October");
+    h.judged();
+    h.until("done", |e| {
+        done_line(e).is_some_and(|l| l.starts_with("It is 42"))
+    });
+    assert_eq!(mind.cancelled.load(Ordering::SeqCst), 1);
+    let users = mind.users.lock().unwrap().clone();
+    assert!(users[3].contains("the one from last October"), "{users:?}");
+    let ended = |e: &UiEvent| matches!(e, UiEvent::Error { .. } | UiEvent::Stopped);
+    assert!(!h.events.iter().any(ended), "{:?}", h.events);
+    // What asks whose words they are got ready as they began, and not before a goal.
+    let whose = mind.systems.lock().unwrap()[2].clone();
+    let limit = Instant::now() + WAIT;
+    while !mind.readied.lock().unwrap()[readied..].contains(&whose) {
+        assert!(Instant::now() < limit, "nobody got it ready");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!mind.readied.lock().unwrap()[..readied].contains(&whose));
 }
 
 #[test]

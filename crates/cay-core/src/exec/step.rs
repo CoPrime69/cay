@@ -356,6 +356,10 @@ impl Executor<'_> {
             timeout,
             side_effect: m.side_effect != Some(SideEffect::Read),
         }));
+        if m.only_opens {
+            let opens = SchedCmd::OnlyOpens { task: run.id };
+            self.send(TaskEvent::Sched(opens));
+        }
 
         if self.previewing() {
             let would = self.preview_line(run, prov, i, m, &**skill, &args, timeout)?;
@@ -385,8 +389,14 @@ impl Executor<'_> {
             held: Cell::new(true),
             cancel: run.cancel.clone(),
         };
+        // It may run while the user types, so it gets nothing to press with.
+        let locks = if m.only_opens {
+            locks.only(|l| *l != Lock::Input)
+        } else {
+            locks
+        };
         let mut ctx = self.ctx(run, &locks, Instant::now() + timeout);
-        if precheck.locks.contains(&Lock::Input) {
+        if precheck.locks.contains(&Lock::Input) && !m.only_opens {
             ctx.turns = Some(&turns);
         }
         let waited = self.waited.get().saturating_sub(waited);

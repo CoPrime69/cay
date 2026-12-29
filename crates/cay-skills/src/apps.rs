@@ -1,7 +1,7 @@
 //! App skills.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,8 @@ use crate::names;
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// How long a launcher's game is looked for. Most take longer to start than anyone should wait to hear so.
 const GAME_SHOWS: Duration = Duration::from_secs(2);
+/// How long the list is taken to hold every app there is (est.).
+const FRESH: Duration = Duration::from_secs(60);
 
 /// One thing that can be opened: an entry of the system's app list, or a title a launcher installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,11 +103,29 @@ pub fn inside(exe: &Path, folder: &Path) -> bool {
     }) && any
 }
 
-/// Everything that can be opened on this PC, by name. It is kept, and read again only when a name
-/// misses it.
+/// Everything that can be opened on this PC, by name. Reading it takes over half a second, so it is kept,
+/// and read again only when a name misses it: an old list for any name, and a newer one only for a name the
+/// user asked to open, once for each command.
 #[derive(Default)]
 pub struct Catalogue {
-    all: Mutex<Option<Vec<Found>>>,
+    list: Mutex<List>,
+    /// Held during a read, so that nobody else begins one and the old list can still be looked at.
+    reading: Mutex<()>,
+}
+
+#[derive(Default)]
+struct List {
+    all: Vec<Found>,
+    /// When the read of it began. `None`: it was never read.
+    since: Option<Instant>,
+    /// When the user began the command that is under way.
+    asked: Option<Instant>,
+}
+
+impl List {
+    fn is_fresh(&self) -> bool {
+        self.since.is_some_and(|at| at.elapsed() < FRESH)
+    }
 }
 
 impl Catalogue {
@@ -119,15 +139,72 @@ impl Catalogue {
         Ok(apps.into_iter().map(Found::App).chain(titles).collect())
     }
 
-    /// Everything the name fits.
+    fn list(&self) -> MutexGuard<'_, List> {
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The user begins to ask for something: a list that is old by now is read again meanwhile.
+    pub fn get_ready(self: &Arc<Self>, p: &Arc<Platform>) {
+        if self.list().is_fresh() || self.is_reading() {
+            return;
+        }
+        let (apps, p) = (Arc::clone(self), Arc::clone(p));
+        // One that fails is tried again by whoever misses a name.
+        let _ = thread::Builder::new()
+            .name("apps".into())
+            .spawn(move || apps.renew(&p, List::is_fresh));
+    }
+
+    /// The user began this command at `at`: an app that was there by then is found when they ask to open it.
+    pub fn asked(&self, at: Instant) {
+        self.list().asked = Some(at.min(Instant::now()));
+    }
+
+    fn is_reading(&self) -> bool {
+        matches!(self.reading.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    /// Reads the list again, unless the one another read has left by then will do.
+    fn renew(&self, p: &Platform, will_do: impl Fn(&List) -> bool) -> Result<(), PlatformError> {
+        let _one = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        if will_do(&self.list()) {
+            return Ok(());
+        }
+        let since = Instant::now();
+        let all = Self::read(p)?;
+        trail::note("apps.read", || {
+            format!("{} in {} ms", all.len(), since.elapsed().as_millis())
+        });
+        let mut list = self.list();
+        (list.all, list.since) = (all, Some(since));
+        Ok(())
+    }
+
+    /// Everything the name fits, where a line only may hold an app's name. It waits for a read only when
+    /// the list is old and nobody is reading it.
     pub fn find(&self, name: &str, p: &Platform) -> Result<Vec<Found>, PlatformError> {
-        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
-        let hits = matching(all.as_deref().unwrap_or_default(), name);
+        let old_will_do = |l: &List| l.since.is_some() && self.is_reading();
+        let hits = {
+            let list = self.list();
+            let hits = matching(&list.all, name);
+            (!hits.is_empty() || list.is_fresh() || old_will_do(&list)).then_some(hits)
+        };
+        if let Some(hits) = hits {
+            return Ok(hits);
+        }
+        self.renew(p, List::is_fresh)?;
+        Ok(matching(&self.list().all, name))
+    }
+
+    /// Everything the name fits, where the user asked to open it: they may have installed it a moment ago.
+    pub fn find_to_open(&self, name: &str, p: &Platform) -> Result<Vec<Found>, PlatformError> {
+        let will_do = |l: &List| l.is_fresh() && l.since >= l.asked;
+        let hits = matching(&self.list().all, name);
         if !hits.is_empty() {
             return Ok(hits);
         }
-        let fresh = all.insert(Self::read(p)?);
-        Ok(matching(fresh, name))
+        self.renew(p, will_do)?;
+        Ok(matching(&self.list().all, name))
     }
 }
 
@@ -135,15 +212,15 @@ impl Catalogue {
     /// What the name is likely a mishearing of, for a step that does no harm if it isn't. The caller has
     /// looked for the name itself.
     fn near(&self, name: &str) -> Vec<Found> {
-        let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
         let fits = |f: &&Found| names::near(f.name(), name) && !names::holds(f.name(), "uninstall");
-        let hits = all.iter().flatten().filter(fits).cloned().collect();
+        let hits = self.list().all.iter().filter(fits).cloned().collect();
         trail::note("launch.near", || format!("{name}: {hits:?}"));
         hits
     }
 
-    /// The one thing a launch of these words opened, once any question was answered.
+    /// The one thing a launch of these words opens, once any question is answered.
     pub fn opened(&self, asked: &str, p: &Platform) -> Option<Found> {
+        self.find_to_open(asked, p).ok()?;
         self.fits(asked, p)?.into_iter().next()
     }
 
@@ -282,12 +359,12 @@ struct Picked {
 impl Launch {
     fn find(&self, args: &Args, ctx: &Ctx) -> Result<Picked, SkillError> {
         let asked = wanted(args, ctx)?;
-        let mut hits = self.apps.find(&asked, ctx.platform)?;
+        let mut hits = self.apps.find_to_open(&asked, ctx.platform)?;
         let mut hint = None;
         if hits.is_empty()
             && let Some((name, rest)) = split_account(&asked)
         {
-            hits = self.apps.find(name, ctx.platform)?;
+            hits = self.apps.find_to_open(name, ctx.platform)?;
             let from = |f: &Found| matches!(f, Found::Title(t) if names::holds(&t.launcher, rest));
             if hits.iter().any(from) {
                 hits.retain(from);
@@ -679,16 +756,77 @@ mod tests {
         }
     }
 
+    fn reads(w: &World) -> usize {
+        w.fakes.shell.state().apps_reads
+    }
+
     #[test]
-    fn the_list_is_read_once_and_again_only_on_a_miss() {
+    fn an_app_installed_a_moment_ago_opens_and_the_list_is_read_once_for_each_command() {
         let w = world(vec![app("Notepad", None)]);
-        let s = Launch::default();
+        let apps = Arc::new(Catalogue::default());
+        let s = Launch::new(apps.clone());
         s.check(&named("notepad"), &w.ctx()).unwrap();
         s.check(&named("notepad"), &w.ctx()).unwrap();
-        assert_eq!(w.fakes.shell.state().apps_reads, 1);
+        assert_eq!(reads(&w), 1);
         w.fakes.shell.state().apps.push(app("Paint", None));
+        apps.asked(Instant::now());
         s.check(&named("paint"), &w.ctx()).unwrap();
-        assert_eq!(w.fakes.shell.state().apps_reads, 2);
+        assert_eq!(reads(&w), 2);
+        // Every look of one command at a name nothing has.
+        apps.asked(Instant::now());
+        for _ in 0..3 {
+            assert!(apps.opened("sesame street", &w.platform).is_none());
+            s.check(&named("sesame street"), &w.ctx()).unwrap_err();
+        }
+        assert_eq!(reads(&w), 3);
+    }
+
+    #[test]
+    fn a_line_that_only_may_be_an_app_reads_no_list_again_while_it_is_new() {
+        let w = world(vec![app("Notepad", None)]);
+        let apps = Catalogue::default();
+        for line in ["go on", "why there", "notepad"] {
+            apps.asked(Instant::now());
+            apps.find(line, &w.platform).unwrap();
+            assert!(apps.only_one("sesame street", &w.platform).is_none());
+        }
+        assert_eq!(reads(&w), 1);
+        // An old one is read again.
+        let old = Instant::now().checked_sub(FRESH);
+        apps.list().since = old;
+        apps.find("go on", &w.platform).unwrap();
+        assert_eq!(reads(&w), 2);
+    }
+
+    #[test]
+    fn nobody_waits_for_a_read_under_way_but_who_asked_to_open_something() {
+        let w = world(vec![app("Notepad", None)]);
+        let apps = Catalogue::default();
+        apps.find("notepad", &w.platform).unwrap();
+        w.fakes.shell.state().apps.push(app("Paint", None));
+        apps.list().since = Instant::now().checked_sub(FRESH);
+        let read = apps.reading.lock().unwrap();
+        // Either would wait for ever if it waited.
+        assert!(apps.find("paint", &w.platform).unwrap().is_empty());
+        assert_eq!(apps.find("notepad", &w.platform).unwrap().len(), 1);
+        drop(read);
+        let found = apps.find_to_open("paint", &w.platform).unwrap();
+        assert_eq!((found.len(), reads(&w)), (1, 2));
+    }
+
+    #[test]
+    fn a_command_that_may_come_has_an_old_list_read_and_a_new_one_left() {
+        let (platform, fakes) = cay_platform::fakes::platform();
+        let p = Arc::new(platform);
+        let apps = Arc::new(Catalogue::default());
+        apps.get_ready(&p);
+        let end = Instant::now() + Duration::from_secs(10);
+        while apps.list().since.is_none() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        apps.get_ready(&p);
+        apps.find("anything", &p).unwrap();
+        assert_eq!(fakes.shell.state().apps_reads, 1);
     }
 
     #[test]

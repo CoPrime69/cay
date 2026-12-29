@@ -149,6 +149,36 @@ fn foreground_steps_wait_while_the_user_types_and_background_steps_do_not() {
 }
 
 #[test]
+fn a_step_that_only_opens_does_not_wait_for_the_user_to_stop_typing() {
+    let mut h = Harness::new();
+    for n in 1..=3 {
+        h.command(n);
+    }
+    h.cmd(SchedCmd::OnlyOpens { task: t(1) });
+    h.cmd(SchedCmd::OnlyOpens { task: t(2) });
+    h.at(1000);
+    h.cmd(SchedCmd::UserInput { island: false });
+    assert!(granted(&h.need(1, &[Lock::Input]), 1));
+    // Two never come to the front at once, and one that presses waits as ever.
+    assert!(!granted(&h.need(2, &[Lock::Input]), 2));
+    h.need(3, &[Lock::Input]);
+    assert_eq!(h.s.state(t(3)), Some(&TaskState::WaitingYou));
+    let ev = h.cmd(SchedCmd::StepEnded { task: t(1) });
+    assert!(granted(&ev, 2) && !granted(&ev, 3));
+    // It is only for that step.
+    h.cmd(SchedCmd::StepEnded { task: t(2) });
+    h.step(1, true);
+    h.need(1, &[Lock::Input]);
+    assert_eq!(h.s.state(t(1)), Some(&TaskState::WaitingYou));
+    // A game holds it up as before.
+    h.cmd(SchedCmd::GameStarted);
+    h.step(2, false);
+    h.cmd(SchedCmd::OnlyOpens { task: t(2) });
+    h.need(2, &[Lock::Input]);
+    assert_eq!(h.s.state(t(2)), Some(&TaskState::WaitingGame));
+}
+
+#[test]
 fn island_input_and_cays_own_input_are_not_the_user_typing() {
     let mut h = Harness::new();
     h.command(1);

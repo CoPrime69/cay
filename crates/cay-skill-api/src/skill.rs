@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cay_platform::{Platform, PlatformError};
@@ -596,7 +596,27 @@ pub enum RadioKind {
 
 /// Asks a running skill to stop. Clones share one flag.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken {
+    stopped: Arc<AtomicBool>,
+    unheard: Option<Unheard>,
+}
+
+/// What the user said about work under way that whoever does it hasn't taken in yet. Clones share one count.
+/// It may be taken in before it is counted, so for a moment the count can be below 0.
+#[derive(Clone, Debug, Default)]
+pub struct Unheard(Arc<AtomicIsize>);
+
+impl Unheard {
+    /// The user said more. Called once the words are on their way, so whoever stops for them finds them.
+    pub fn more(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// One of them was taken in.
+    pub fn taken(&self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 impl CancelToken {
     pub fn new() -> CancelToken {
@@ -604,11 +624,20 @@ impl CancelToken {
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    /// The same, for a wait that the user's next words end too: it counts as cancelled until they are taken in.
+    pub fn or_unheard(&self, unheard: &Unheard) -> CancelToken {
+        CancelToken {
+            stopped: Arc::clone(&self.stopped),
+            unheard: Some(unheard.clone()),
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        let more = |u: &Unheard| u.0.load(Ordering::Acquire) > 0;
+        self.stopped.load(Ordering::Acquire) || self.unheard.as_ref().is_some_and(more)
     }
 }
 
@@ -653,6 +682,22 @@ mod tests {
         a.cancel();
         assert!(b.is_cancelled());
         assert!(!CancelToken::new().is_cancelled());
+    }
+
+    #[test]
+    fn a_wait_ends_for_words_not_taken_in_yet_and_the_work_does_not() {
+        let (work, unheard) = (CancelToken::new(), Unheard::default());
+        let wait = work.or_unheard(&unheard);
+        unheard.more();
+        assert!(wait.is_cancelled() && !work.is_cancelled());
+        unheard.taken();
+        assert!(!wait.is_cancelled());
+        // Taken in before they were counted.
+        unheard.taken();
+        unheard.more();
+        assert!(!wait.is_cancelled());
+        work.cancel();
+        assert!(wait.is_cancelled());
     }
 
     #[test]

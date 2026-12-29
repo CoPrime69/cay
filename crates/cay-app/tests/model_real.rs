@@ -91,6 +91,7 @@ fn a_miss_is_routed_by_the_real_model_and_opens_the_app() {
     let c = Coord::new(Wiring {
         planner: None,
         screens: cay_core::screen::Screens::new(Vec::new(), None),
+        apps: Default::default(),
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
