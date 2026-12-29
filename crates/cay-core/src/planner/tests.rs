@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use cay_platform::fakes::Fakes;
-use cay_platform::{ElemState, Element};
+use cay_platform::{ElemState, Element, ProcInfo};
 use cay_skill_api::plan::{Plan, PlanSource};
 
 use super::*;
+use crate::exec::step::WorkerCmd;
 use crate::exec::testkit::{args, line, plan, transcript};
 use crate::sched::{TaskKind, TaskState};
 use crate::screen::testkit::{
@@ -683,6 +686,113 @@ fn a_new_search_replaces_the_old_one_and_a_draft_stays() {
 }
 
 #[test]
+fn what_a_box_holds_gives_way_only_when_told_to_and_a_long_text_never() {
+    let long = "red ".repeat(200);
+    let over = "type N \"blue shoes\" over";
+    for (name, held, steps, want) in [
+        (
+            "Town",
+            "red ",
+            &["type N \"blue shoes\""][..],
+            "red blue shoes",
+        ),
+        // It may be a message the user began, so the first time it is only told that.
+        ("Town", "red ", &[over], "red "),
+        ("Town", "red ", &[over, over], "blue shoes"),
+        ("Town", "", &[over], "blue shoes"),
+        ("Town", &long, &[over, over], &long),
+        // What Cay typed itself gives way at once.
+        ("Town", "", &["type N \"red shoes\"", over], "blue shoes"),
+    ] {
+        let app = || App {
+            compose_name: name.into(),
+            compose: held.into(),
+            ..App::default()
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("write red shoes, no, blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let steps = steps.iter().map(|s| s.replace('N', &n));
+        let says: Vec<String> = ["here".to_owned()]
+            .into_iter()
+            .chain(steps)
+            .chain(["ask \"what?\"".to_owned()])
+            .collect();
+        let says: Vec<&str> = says.iter().map(String::as_str).collect();
+        let planner = Scripted::new(&says);
+        let (r, s, _) = run("write red shoes, no, blue shoes", app(), &planner, &planner);
+        s.with(|a| assert_eq!(a.compose, want, "{name}, {says:?}: {r:?}"));
+    }
+}
+
+#[test]
+fn a_long_page_is_shown_a_part_more_with_each_scroll() {
+    let t = transcript("which cabin takes dogs");
+    let page = |title: &str, parts: usize| Seen {
+        goal: "which cabin takes dogs",
+        recent: &[],
+        did: &[],
+        unchanged: 1,
+        title: title.into(),
+        list: "3 link \"Next\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: (1..=parts).map(|n| format!("{n:-<5999}\n")).collect(),
+    };
+    let mind = Scripted::default();
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let stays = "changed nothing on the screen";
+    let mut look = |title: &str, parts: usize, wants: &str, more: bool| {
+        let seen = page(title, parts);
+        p.look(&seen);
+        let said = p.prompt(&seen);
+        let now = said.split("Earlier, ").next().unwrap();
+        let has = |n: usize| now.contains(&format!("\n{n}-----"));
+        let shown: String = (1..=parts)
+            .filter(|n| has(*n))
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(shown, wants, "{title}");
+        assert_eq!(now.contains("(more below)"), more, "{title}");
+        assert!(p.take(&seen, &lines("scroll down")).is_ok());
+        said
+    };
+    assert!(look("Cabins", 3, "1", true).contains(stays));
+    // The screen may stand still while there is more to read.
+    assert!(!look("Cabins", 3, "12", true).contains(stays));
+    look("Cabins", 3, "123", false);
+    assert!(look("Cabins", 3, "123", false).contains(stays));
+    // Another window starts at its top, and what was read of the last one stays.
+    let said = look("Notes", 2, "1", true);
+    assert!(said.contains("window Cabins said") && said.contains("\n3-----"));
+}
+
+#[test]
+fn a_cart_asked_for_before_counts_when_the_goal_puts_that_right() {
+    for (goal, ok) in [
+        ("no, the small one", true),
+        ("show me the small one", false),
+    ] {
+        let t = transcript(goal);
+        let mind = Scripted::default();
+        let mut p = Planner::new(&mind, &mind, &t, CancelToken::new()).since(vec![Earlier {
+            said: "put the red kettle in my cart".into(),
+            ..Earlier::default()
+        }]);
+        let seen = Seen {
+            goal,
+            recent: &[],
+            did: &[],
+            unchanged: 0,
+            title: "Kettles".into(),
+            list: "3 button \"Add to cart\"".into(),
+            ids: vec![ElemId(ShortId(3))],
+            text: String::new(),
+        };
+        assert_eq!(p.take(&seen, &lines("click 3")).is_ok(), ok, "{goal}");
+    }
+}
+
+#[test]
 fn a_search_box_that_loses_its_name_when_filled_still_searches() {
     let app = || App {
         compose_name: "Search or start a new chat".into(),
@@ -892,6 +1002,74 @@ fn a_press_the_gate_refuses_leaves_the_goal_going() {
         planner.asked()[2]
     );
     s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+}
+
+/// A page with a link to the bills and one button.
+fn bills_and_a_button(name: &str) -> App {
+    let mut app = links(&["Bills", name]);
+    app.extra[1].role = "button".into();
+    app
+}
+
+#[test]
+fn a_public_or_deleting_press_the_goal_never_asked_for_is_turned_down_once_with_no_card() {
+    for name in ["Subscribe to Asha.", "Like", "Delete all", "Move to bin"] {
+        let app = || bills_and_a_button(name);
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("open the bills", app(), &look, &look);
+        let press = format!("click {}", number(&look.asked()[1], name));
+        let bills = format!("click {}", number(&look.asked()[1], "Bills"));
+
+        // It listens, so the user is asked nothing.
+        let planner = Scripted::new(&["here", &press, &bills, "ask \"what?\""]);
+        let (r, s, _) = run("open the bills", app(), &planner, &planner);
+        assert!(r.titles.is_empty(), "{name}: {r:?}");
+        s.with(|a| assert_eq!(a.invoked, [K_EXTRA], "{name}"));
+        let told = &planner.asked()[2];
+        assert!(told.contains("the goal does not ask for that"), "{told}");
+
+        // It means it: the card comes as ever, and nothing is pressed without a yes.
+        let planner = Scripted::new(&["here", &press, &press, "ask \"what?\""]);
+        let (r, s, _) = run("open the bills", app(), &planner, &planner);
+        assert_eq!(r.titles.len(), 1, "{name}: {r:?}");
+        s.with(|a| assert!(a.invoked.is_empty(), "{name}"));
+    }
+}
+
+#[test]
+fn a_public_or_deleting_press_the_goal_asks_for_gets_its_card_at_once() {
+    for (goal, name) in [
+        ("subscribe to asha", "Subscribe to Asha."),
+        ("like the video", "like this video along with 20 others"),
+        ("delete the last bill", "Delete"),
+        // The page's word for it is another than the user's.
+        ("delete the last bill", "Move to bin"),
+        ("isko hata do", "Remove"),
+    ] {
+        let app = || bills_and_a_button(name);
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run(goal, app(), &look, &look);
+        let press = format!("click {}", number(&look.asked()[1], name));
+        let planner = Scripted::new(&["here", &press]);
+        let (r, s, _) = run(goal, app(), &planner, &planner);
+        assert_eq!(r.titles.len(), 1, "{goal}: {r:?}");
+        assert_eq!(planner.asked().len(), 2, "{goal}");
+        s.with(|a| assert!(a.invoked.is_empty(), "{goal}"));
+    }
+}
+
+#[test]
+fn a_video_about_buying_opens_and_a_link_that_only_looks_like_one_is_not_pressed() {
+    let name = "How to buy a house in 2026";
+    let press = click_on(name);
+    for (target, pressed) in [("https://example.com/v", 1), ("https://example.com/#", 0)] {
+        let mut app = links(&[name]);
+        app.extra[0].value = Some(target.into());
+        let planner = Scripted::new(&["here", &press, "ask \"what?\""]);
+        let (r, s, _) = run("play a video about houses", app, &planner, &planner);
+        assert!(r.titles.is_empty(), "{r:?}");
+        s.with(|a| assert_eq!(a.invoked.len(), pressed, "{target}"));
+    }
 }
 
 #[test]
@@ -1544,4 +1722,441 @@ fn what_to_find_is_typed_without_asking_when_there_is_one_place_for_it() {
     let (r, s, _) = run(goal, links(&["Bags"]), &planner, &planner);
     assert_eq!(r.asked, ["stuck"], "{r:?}");
     s.with(|a| assert!(a.messages.is_empty()));
+}
+
+/// Something happens each time the planner has been asked, by how many times that is.
+struct Then<'a> {
+    mind: &'a Scripted,
+    act: Box<dyn Fn(usize) + Send + Sync>,
+}
+
+impl Mind for Then<'_> {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        let answer = self.mind.ask(ask, cancel);
+        (self.act)(self.mind.asked().len());
+        answer
+    }
+}
+
+/// Does something to the pretend app a while from now.
+fn later(stage: &Stage, ms: u64, f: impl FnOnce(&mut App) + Send + 'static) {
+    let stage = stage.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        stage.with(f);
+    });
+}
+
+fn retitle(a: &mut App, title: &str) {
+    let windows = a.windows.clone().unwrap();
+    windows.state().titles.insert(WINDOW, title.into());
+}
+
+/// Runs a goal in a browser, and does `act` after each question, told how many there were.
+fn browse(
+    text: &str,
+    setup: Setup,
+    planner: &Scripted,
+    act: impl Fn(&Stage, usize) + Send + Sync + 'static,
+) -> (Ran, Stage) {
+    let plan = goal(text);
+    let setup = Setup {
+        program: "chrome",
+        ..setup
+    };
+    let stage = setup.stage.clone();
+    let mind = Then {
+        mind: planner,
+        act: Box::new(move |n| act(&stage, n)),
+    };
+    let (r, s, _) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&mind, planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    (r, s)
+}
+
+/// The page the first answer opens comes up in the browser.
+fn page_comes(s: &Stage, asked: usize) {
+    if asked == 1 {
+        later(s, 200, |a| retitle(a, "Example"));
+    }
+}
+
+fn rows(from: u64, n: u64) -> Vec<Element> {
+    let row = |i: u64| element(20 + i, "link", &format!("Row {i}"), (400, 20, 100, 20));
+    (from..from + n).map(row).collect()
+}
+
+#[test]
+fn a_page_that_comes_up_after_the_first_look_is_asked_about_once_it_has_filled_in() {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        // The first look gives up while it still loads.
+        asleep_reads: 12,
+        coming: rows(0, 6),
+        ..links(&["Bills"])
+    };
+    browse("show example.com", Setup::new(app), &planner, page_comes);
+    let asked = planner.asked();
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Row 0\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_planned_search_waits_for_its_box_on_a_page_that_is_half_there() {
+    let planner = Scripted::new(&["open \"example.com\"\nfind \"red cups\"", "ask \"stuck\""]);
+    let app = App {
+        compose_name: "Search".into(),
+        compose_gone: true,
+        ..links(&["Bags"])
+    };
+    let (r, s) = browse(
+        "find red cups on example.com",
+        Setup::new(app),
+        &planner,
+        |s, n| {
+            page_comes(s, n);
+            if n == 1 {
+                later(s, 2300, |a| a.compose_gone = false);
+            }
+        },
+    );
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert_eq!(a.messages, ["red cups"]));
+}
+
+#[test]
+fn a_search_planned_for_a_window_that_was_there_already_does_not_wait() {
+    let t = transcript("find red cups here");
+    let mind = Scripted::new(&["find \"red cups\"", "ask \"stuck\""]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    assert!(p.opening().is_none());
+    let seen = Seen {
+        goal: "",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: "Shop".into(),
+        list: "3 link \"Bags\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: String::new(),
+    };
+    assert!(matches!(p.choose(&seen), Choice::Ask(_)));
+}
+
+/// A page with a search box and enough on it, where Enter does `after`.
+fn searchable(after: impl FnMut(&mut App) + Send + 'static) -> App {
+    let mut app = App {
+        compose_name: "Search".into(),
+        extra: rows(0, 20),
+        after_enter: Some(Box::new(after)),
+        ..App::default()
+    };
+    // The browser's own box, outside the page.
+    app.extra
+        .push(element(300, "textbox", "Address", (0, 705, 200, 20)));
+    goes_to(&mut app, "shop.example");
+    app
+}
+
+fn goes_to(a: &mut App, address: &str) {
+    let mut found = a.extra.iter_mut().filter(|e| e.key == 300);
+    found.next().unwrap().value = Some(address.into());
+}
+
+/// Types in the one search box and then does `next`.
+fn searches(app: impl Fn() -> App, next: &str) -> Scripted {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("find red cups", app(), &look, &look);
+    let shown = &look.asked()[1];
+    let next = match next {
+        "enter" => next.to_owned(),
+        name => format!("click {}", number(shown, name)),
+    };
+    let steps = format!("type {} \"red cups\"\n{next}", number(shown, "Search"));
+    Scripted::new(&["here", &steps, "ask \"what?\""])
+}
+
+#[test]
+fn the_page_a_search_leads_to_may_take_its_time_and_the_old_one_is_not_asked_about() {
+    let app = |stage: Option<Stage>| {
+        searchable(move |a| {
+            // The old page answers with its suggestions first.
+            a.extra.extend(rows(50, 5));
+            if let Some(s) = &stage {
+                later(s, 1700, |a| {
+                    retitle(a, "Red cups");
+                    a.extra = rows(100, 20);
+                });
+            }
+        })
+    };
+    let planner = searches(|| app(None), "enter");
+    let mut setup = Setup::new(App::default());
+    let stage = setup.stage.clone();
+    stage.with(|a| *a = app(Some(stage.clone())));
+    setup.title = "Shop".into();
+    browse("find red cups", setup, &planner, |_, _| ());
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Red cups"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Row 100\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_button_pressed_right_after_the_words_leads_to_a_page_too() {
+    let app = |stage: Option<Stage>| {
+        let mut app = searchable(|_| ());
+        app.extra
+            .push(element(200, "button", "Go", (780, 20, 60, 20)));
+        app.invokable.push(200);
+        app.on_invoke = Some(Box::new(move |a, _| {
+            a.extra.extend(rows(50, 5));
+            if let Some(s) = &stage {
+                later(s, 1700, |a| {
+                    retitle(a, "Red cups");
+                    a.extra = rows(100, 20);
+                });
+            }
+        }));
+        app
+    };
+    let planner = searches(|| app(None), "Go");
+    let setup = Setup::new(App::default());
+    let stage = setup.stage.clone();
+    stage.with(|a| *a = app(Some(stage.clone())));
+    browse("find red cups", setup, &planner, |_, _| ());
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Red cups"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Row 100\""), "{}", asked[2]);
+}
+
+/// How long after Enter the goal ended.
+fn since_enter(
+    after: impl Fn(&mut App) + Send + Copy + 'static,
+    cancel_after: Option<u64>,
+) -> Duration {
+    let entered = Arc::new(Mutex::new(None));
+    let planner = searches(|| searchable(move |a| after(a)), "enter");
+    let at = entered.clone();
+    let app = searchable(move |a| {
+        *at.lock().unwrap() = Some(Instant::now());
+        after(a);
+    });
+    let plan = goal("find red cups");
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let cancel = r.cancel.clone();
+        let begun = entered.clone();
+        let stopper = cancel_after.map(|ms| {
+            std::thread::spawn(move || {
+                while begun.lock().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+                cancel.cancel();
+            })
+        });
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+        if let Some(t) = stopper {
+            t.join().unwrap();
+        }
+    });
+    let entered = entered.lock().unwrap().unwrap();
+    entered.elapsed()
+}
+
+#[test]
+fn a_page_that_filters_in_place_or_a_task_that_is_stopped_does_not_wait_it_out() {
+    let filtered = since_enter(|a| a.extra = rows(100, 20), None);
+    assert!(filtered < Duration::from_millis(1500), "{filtered:?}");
+    let same = |a: &mut App| a.extra.extend(rows(50, 5));
+    let stopped = since_enter(same, Some(700));
+    assert!(stopped < Duration::from_millis(1500), "{stopped:?}");
+    // The address moved on, and the page hardly did.
+    let moved = |a: &mut App| {
+        a.extra.extend(rows(50, 5));
+        goes_to(a, "shop.example/?q=red");
+    };
+    let moved = since_enter(moved, None);
+    assert!(moved < Duration::from_millis(2000), "{moved:?}");
+    let old = since_enter(same, None);
+    assert!(old < Duration::from_millis(4500), "{old:?}");
+}
+
+/// A goal whose page could not be seen opening, over a window with nothing in it. Another comes up during
+/// a wait.
+fn comes_up_late(own: bool) -> Vec<String> {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        blank: Some(OTHER_WINDOW),
+        ..links(&["Bills"])
+    };
+    let setup = Setup {
+        foreground: OTHER_WINDOW,
+        target: Some(OTHER_WINDOW),
+        ..Setup::new(app)
+    };
+    browse("show example.com", setup, &planner, move |s, n| {
+        if n != 2 {
+            return;
+        }
+        later(s, 300, move |a| {
+            let windows = a.windows.clone().unwrap();
+            let mut w = windows.state();
+            let pid = if own { std::process::id() } else { 7 };
+            let exe = "a.exe".into();
+            w.processes.insert(WINDOW, ProcInfo { pid, exe });
+            w.foreground = Some(WINDOW);
+        });
+    });
+    planner.asked()
+}
+
+#[test]
+fn a_window_that_comes_up_late_is_the_one_worked_in_but_never_cays_own() {
+    let asked = comes_up_late(false);
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+    let asked = comes_up_late(true);
+    assert!(asked[2].contains("(nothing)"), "{}", asked[2]);
+}
+
+#[test]
+fn a_window_the_user_switches_to_is_not_worked_in_once_the_page_was_seen() {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        blank: Some(OTHER_WINDOW),
+        ..links(&["Bills"])
+    };
+    browse("show example.com", Setup::new(app), &planner, |s, n| {
+        page_comes(s, n);
+        if n == 2 {
+            later(s, 300, |a| {
+                a.windows.clone().unwrap().state().foreground = Some(OTHER_WINDOW);
+            });
+        }
+    });
+    let asked = planner.asked();
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_window_that_does_not_answer_for_a_moment_does_not_end_a_wait() {
+    let planner = Scripted::new(&["here", "wait", "ask \"what?\""]);
+    let setup = Setup::new(links(&["Bills"]));
+    let (r, _) = browse("show the bills", setup, &planner, |s, n| {
+        if n == 2 {
+            s.with(|a| a.hung_reads = true);
+            later(s, 500, |a| a.hung_reads = false);
+        }
+    });
+    assert_eq!(r.asked, ["what?"], "{r:?}");
+}
+
+/// Answers from a script, except that the user says more during its question `at`, which it then answers only
+/// when nobody waits any more.
+struct Interrupted {
+    script: Scripted,
+    at: usize,
+    to_worker: Arc<OnceLock<Sender<WorkerCmd>>>,
+    unheard: Unheard,
+    let_go: Mutex<bool>,
+}
+
+impl Interrupted {
+    fn new(says: &[&str], at: usize) -> Interrupted {
+        Interrupted {
+            script: Scripted::new(says),
+            at,
+            to_worker: Arc::default(),
+            unheard: Unheard::default(),
+            let_go: Mutex::default(),
+        }
+    }
+}
+
+const MORE: &str = "no, the one from October";
+
+impl Mind for Interrupted {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        if self.script.asked().len() != self.at {
+            return self.script.ask(ask, cancel);
+        }
+        self.script.asked.lock().unwrap().push(ask.user.to_owned());
+        let worker = self.to_worker.get().unwrap();
+        worker
+            .send(WorkerCmd::Added(UserText(MORE.into())))
+            .unwrap();
+        self.unheard.more();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !cancel.is_cancelled() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        *self.let_go.lock().unwrap() = cancel.is_cancelled();
+        Err(UserText("Nobody waited.".into()))
+    }
+}
+
+/// Runs a goal whose user says more during a question of `cut`.
+fn interrupted(planner: &dyn Mind, checker: &dyn Mind, cut: &Interrupted) -> (Ran, Stage) {
+    let plan = goal("tell me the bill");
+    let setup = Setup {
+        to_worker: cut.to_worker.clone(),
+        ..Setup::new(links(&["Bills"]))
+    };
+    let (r, s, _) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(planner, checker, &plan.transcript, r.cancel.clone())
+            .hearing(&cut.unheard);
+        e.run_goal(r, s, &mut p);
+    });
+    assert!(*cut.let_go.lock().unwrap(), "the question was let go");
+    assert_eq!(r.state, Some(TaskState::Done), "{r:?}");
+    assert!(r.asked.is_empty() && r.failed.is_empty(), "{r:?}");
+    (r, s)
+}
+
+#[test]
+fn what_the_user_adds_ends_the_question_under_way_and_no_step_is_done_twice() {
+    let click = click_on("Bills");
+    let planner = Interrupted::new(&["here", &click, "done \"It is 42 rupees.\""], 2);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s) = interrupted(&planner, &checker, &planner);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+    let asked = planner.script.asked();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(!asked[2].contains(MORE), "{}", asked[2]);
+    assert!(asked[3].contains(MORE), "{}", asked[3]);
+    assert!(asked[3].contains("1. Clicked Bills"), "{}", asked[3]);
+}
+
+#[test]
+fn what_the_user_adds_before_anything_opened_has_that_question_asked_again() {
+    let planner = Interrupted::new(&["here", "done \"It is 42 rupees.\""], 0);
+    let checker = Scripted::new(&["yes"]);
+    let (r, _) = interrupted(&planner, &checker, &planner);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    let asked = planner.script.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[1].contains(MORE), "{}", asked[1]);
+    assert!(
+        !asked[1].contains("The bill is"),
+        "it has no screen in it: {}",
+        asked[1]
+    );
+}
+
+#[test]
+fn a_goal_the_user_adds_to_is_not_done_before_it_is_looked_at_again() {
+    let planner = Scripted::new(&["here", "done \"It is 7.\"", "done \"It is 42 rupees.\""]);
+    let checker = Interrupted::new(&["yes"], 0);
+    let (r, _) = interrupted(&planner, &checker, &checker);
+    assert_eq!(r.told, ["It is 42 rupees."]);
+    let asked = planner.asked();
+    assert!(asked[2].contains(MORE), "{}", asked[2]);
 }

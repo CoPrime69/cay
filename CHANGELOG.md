@@ -46,6 +46,11 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   Settings, Models. Without it, Windows' own voice speaks.
 - Cay asks less. It saves, archives or closes things in a goal you gave. It
   still asks before it sends, deletes, posts or agrees to anything.
+- Cay answers short lines sooner: it no longer reads the list of your apps again for each one. An app you installed a moment ago is
+  still found when you ask for it.
+- An app, page or file you just asked for opens at once, also while you move the mouse or type. Clicks and typing still wait until
+  you stop.
+- What you add or correct while Cay works on a goal counts at once. Cay no longer thinks its last question through first.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
 - Say "hello", "thanks" or "what can you do" and Cay answers. "That's all", "go away" or "close yourself" ends the talk.
@@ -70,9 +75,14 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)). Add your own API key in Settings and press Use.
   It says several steps at once when they are certain, so a form or a search takes fewer waits.
   It searches, clicks and types on the way without asking, and still waits for "send it" before a send and "yes" before a delete or a post.
+- A planner that picks a "Subscribe", "Like" or "Delete" button your request didn't ask for is told so first, so you are not asked about its slip.
+- A link such as "How to buy a house" opens in a goal. "Buy now", "Pay 499" and anything that can't be told from an offer are still never pressed.
 - The planner keeps your last three requests in mind for ten minutes. After a video, "something math related" is a video too,
   "no, the blue one" puts the last one right, and "continue" takes up what failed or was stopped.
 - A goal counts as done only when a second look agrees. When it can't be reached, Cay says how far it came.
+- "Actually make that 7" changes what a box holds instead of adding to it. A long text in a box always stays.
+- The planner reads a long page to its end, a part at a time, and sees longer names, so that titles which differ only at
+  their end can be told apart.
 - When another window comes over the one a goal is working in, Cay brings that one back and goes on, once you aren't typing or
   clicking.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
@@ -82,6 +92,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay's own pointer glides to what it is about to click or is pointing out. It never takes a click.
 - Cay asks its planner about a page only once it has loaded, and moves on as soon as the answer says enough, so a goal takes
   fewer and shorter steps.
+- Cay waits for the page a search leads to, for a search box that loads late and for a browser that is slow to start, so it
+  no longer clicks on what the page before showed.
 - Cay sees the links in a page's headings, such as the titles in a list of videos. When it is led back to a place it was at
   before, it tries another way, and stops when there is none.
 - A click goes to the thing that was picked, even when the page moved meanwhile: a list that gained a row, a menu still
@@ -104,6 +116,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Open a Steam game on another of your accounts. "Not the work one" is an answer.
 - Several commands in one sentence: "open Word and Excel", "set the volume to 30 and turn Bluetooth off".
   "Play" and "start" open an installed game.
+- When one of several commands fails, the others still run if they don't depend on it, as in "start a maths video and close the calculator".
+  After "then", with an "it", or when something would be deleted or sent, the rest stops as before, and Cay names what it left out.
 - "Close Spotify" and "Notepad band karo" close an app's windows as their X does, so an app with unsaved work still asks.
 - Joined commands: "open Word and as soon as it opens put it on the left", "turn Wi-Fi off for now and back on after 2 hours".
 - Opening apps, windows, display, sound, Wi-Fi and Bluetooth can wait for an app to open or close, or for a time. Quitting Cay drops what is waiting.

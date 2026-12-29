@@ -90,6 +90,18 @@ fn page_text_cannot_break_out_of_its_line() {
 }
 
 #[test]
+fn titles_alike_up_to_their_last_words_are_told_apart_in_a_wide_list() {
+    let title =
+        |day| format!("Planning notes of the team that looks after the garden, {day} March");
+    let titles = [title(3), title(10)];
+    let of = |t: &String| el("link", t, 0, 0, 10, 10);
+    let mut r = read(vec![of(&titles[0])]);
+    r.list.push(read(vec![of(&titles[1])]).list.remove(0));
+    let text = r.render_wide();
+    assert!(titles.iter().all(|t| text.contains(t.as_str())), "{text}");
+}
+
+#[test]
 fn nothing_read_prints_in_debug() {
     let mut e = el("textbox", "Manan private", 0, 0, 10, 10);
     e.value = Some("private draft".into());

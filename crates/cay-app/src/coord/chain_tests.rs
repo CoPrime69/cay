@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use super::chains::Signal;
 use super::*;
 use crate::island::{UiCommand, UiEvent};
-use crate::skills::{Places, builtin};
+use crate::skills::{Places, builtin_with};
 
 const WAIT: Duration = Duration::from_secs(15);
 const GAME: u32 = 70;
@@ -29,7 +29,9 @@ struct H {
 
 fn start() -> H {
     let (platform, f) = fakes::platform();
-    let (registry, rules, aliases) = builtin();
+    let screens = cay_core::screen::Screens::new(Vec::new(), None);
+    let apps = Arc::default();
+    let (registry, rules, aliases) = builtin_with(&screens, &apps);
     let (events, ui) = unbounded();
     let (_cmd, commands) = unbounded();
     let key = cay_platform::Key::Space;
@@ -41,7 +43,8 @@ fn start() -> H {
     };
     let c = Coord::new(Wiring {
         planner: None,
-        screens: cay_core::screen::Screens::new(Vec::new(), None),
+        screens,
+        apps,
         switches: Default::default(),
         data: None,
         platform: Arc::new(platform),
@@ -575,4 +578,179 @@ fn a_planner_says_what_to_open_while_a_goal_is_being_said() {
         assert!(later.contains(done), "{later}");
     }
     assert_eq!(h.launches("Painter"), 1);
+}
+
+/// One whose planner says these lines, and then has no more to say.
+fn planning(says: &[&'static str]) -> H {
+    let mut h = start();
+    let mind = Told::default();
+    mind.0.lock().unwrap().0.extend(says);
+    h.c.planner = Some(crate::planner::Picked {
+        choice: crate::planner::Choice::usual(crate::keys::Provider::Anthropic),
+        minds: Arc::new(crate::planner::Minds {
+            planner: Box::new(mind.clone()),
+            checker: Box::new(mind),
+            trouble: Default::default(),
+        }),
+    });
+    h
+}
+
+fn wifi_is_on(h: &H) -> bool {
+    h.f.radios.state().wifi == cay_platform::RadioState::On
+}
+
+#[test]
+fn a_part_that_stands_apart_runs_after_one_that_failed() {
+    // Painter is not open, so closing it fails.
+    for line in [
+        "close painter and turn wifi off",
+        "close painter, turn wifi off",
+        "close painter, close mailer and turn wifi off",
+    ] {
+        let mut h = start();
+        h.say(line, false);
+        h.until("wifi off", |h| !wifi_is_on(h));
+        h.until("what failed, at the end", |h| {
+            h.lines()
+                .last()
+                .is_some_and(|l| l.starts_with("This part didn't work: close painter"))
+        });
+        assert!(!h.told("I won't do this now"), "{line}: {:?}", h.lines());
+        assert!(!h.c.chains.is_waiting(), "{line}");
+    }
+}
+
+#[test]
+fn a_part_that_may_lean_on_the_one_that_failed_is_dropped_and_named() {
+    for line in [
+        "close painter, then turn wifi off",
+        "close painter and then turn wifi off",
+        "close painter but turn wifi off",
+        "close painter then open mailer and turn wifi off",
+        "close painter and turn wifi off in 10 minutes",
+    ] {
+        let mut h = start();
+        h.say(line, false);
+        h.until("dropped", |h| h.told("I won't do this now"));
+        h.until("end", |h| h.c.tasks.is_empty());
+        assert!(h.told("turn wifi off"), "{line}: {:?}", h.lines());
+        assert!(wifi_is_on(&h), "{line}");
+        assert!(!h.c.chains.is_waiting(), "{line}");
+    }
+}
+
+#[test]
+fn what_a_planner_made_of_a_line_is_held_to_the_users_own_words() {
+    // The planner has nothing to say to the first part, so it fails.
+    const TWO: &str = "do \"start a maths video\"\ndo \"turn wifi off\"";
+    for (line, says, runs) in [
+        ("start a maths video and turn wifi off", TWO, true),
+        ("Hi, start a maths video, turn wifi off please", TWO, true),
+        ("start a maths video, then turn wifi off", TWO, false),
+        (
+            "start a maths video and turn wifi off once it plays",
+            TWO,
+            false,
+        ),
+        ("start a maths video and turn it off", TWO, false),
+        // Nothing says which words the second command came from.
+        ("start a maths video with no wifi", TWO, false),
+        (
+            "start a maths video and move the maths video left",
+            TWO,
+            false,
+        ),
+    ] {
+        let mut h = planning(&[says]);
+        h.say(line, false);
+        if runs {
+            h.until("wifi off", |h| !wifi_is_on(h));
+            h.until("end", |h| h.told("This part didn't work"));
+        } else {
+            h.until("dropped", |h| h.told("I won't do this now: turn wifi off"));
+            h.until("end", |h| h.c.tasks.is_empty());
+            assert!(wifi_is_on(&h), "{line}");
+        }
+    }
+    // Whatever joined them: what deletes, asks or needs a planner never runs on.
+    for second in [
+        "delete the notes file",
+        "send hello to asha on whatsapp",
+        "find me a good song",
+    ] {
+        let says: &'static str =
+            Box::leak(format!("do \"start a maths video\"\ndo \"{second}\"").into_boxed_str());
+        let mut h = planning(&[says]);
+        h.say(&format!("start a maths video and {second}"), false);
+        h.until("dropped", |h| {
+            h.told(&format!("I won't do this now: {second}"))
+        });
+        h.until("end", |h| h.c.tasks.is_empty());
+        assert!(!h.c.chains.is_waiting(), "{second}");
+    }
+}
+
+#[test]
+fn a_question_the_user_waves_away_ends_the_whole_line() {
+    let mut h = start();
+    h.say("launch star farm and turn wifi off", false);
+    h.until("question", |h| h.question("account"));
+    let card = h.events.iter().find_map(|e| match e {
+        UiEvent::Card(c) => Some(c.id),
+        _ => None,
+    });
+    let (card, now) = (card.unwrap(), h.now);
+    h.c.answer_card(card, CardAnswer::Declined, now);
+    h.until("dropped", |h| h.told("I won't do this now: turn wifi off"));
+    h.until("end", |h| h.c.tasks.is_empty());
+    assert!(wifi_is_on(&h));
+}
+
+#[test]
+fn the_list_of_apps_is_read_once_for_everyone_and_not_for_each_line() {
+    let mut h = start();
+    h.say("open painter", false);
+    h.until("launch", |h| {
+        h.calls().iter().any(|c| c.contains("launch_app"))
+    });
+    for line in ["go on", "why there", "leave it"] {
+        h.say(line, false);
+    }
+    assert_eq!(h.f.shell.state().apps_reads, 1);
+}
+
+#[test]
+fn an_app_installed_a_moment_ago_is_found_when_the_user_asks_for_it() {
+    struct Nobody;
+    impl cay_core::planner::Mind for Nobody {
+        fn ask(
+            &self,
+            _: &cay_core::planner::Ask,
+            _: &cay_skill_api::skill::CancelToken,
+        ) -> Result<String, UserText> {
+            Err(UserText("The planner was asked.".into()))
+        }
+    }
+    let mut h = start();
+    h.say("go on", false);
+    h.c.planner = Some(crate::planner::Picked {
+        choice: crate::planner::Choice::usual(crate::keys::Provider::Anthropic),
+        minds: Arc::new(crate::planner::Minds {
+            planner: Box::new(Nobody),
+            checker: Box::new(Nobody),
+            trouble: Default::default(),
+        }),
+    });
+    h.f.shell.state().apps.push(InstalledApp {
+        name: "Notebook".into(),
+        id: "Notebook".into(),
+        exe: Some(r"C:\Apps\Notebook.exe".into()),
+    });
+    h.now = Instant::now();
+    h.say("open notebook", false);
+    h.until("launch", |h| {
+        h.calls().iter().any(|c| c.contains("launch_app"))
+    });
+    assert_eq!(h.f.shell.state().apps_reads, 2);
 }

@@ -81,6 +81,7 @@ impl Home {
         let c = Coord::new(Wiring {
             planner: None,
             screens: cay_core::screen::Screens::new(Vec::new(), None),
+            apps: Default::default(),
             switches: Switches::default(),
             data: None,
             platform: Arc::new(platform),

@@ -156,6 +156,7 @@ keys! {
     CHAIN_NO_APP = "chain_no_app",
     CHAIN_BAD_LINE = "chain_bad_line",
     CHAIN_DROPPED = "chain_dropped",
+    CHAIN_FAILED = "chain_failed",
     CHAIN_NOT_SEEN = "chain_not_seen",
     CHAIN_NOT_ALONE = "chain_not_alone",
     AGENTS_BUSY = "agents_busy",

@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use cay_core::planner::way::follows;
+
 /// What a step waits for, once the step before it is done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum When {
@@ -22,6 +24,8 @@ pub enum When {
 pub struct Step {
     pub line: String,
     pub when: When,
+    /// It runs even if a step before it failed: see [`apart`].
+    pub apart: bool,
 }
 
 const OPENS: &[&str] = &[
@@ -86,6 +90,37 @@ const LITTLE: &[&str] = &[
     "the", "my", "a", "an", "is", "has", "have", "been", "up", "it", "that", "this", "game", "app",
     "program", "window", "once", "just", "comes", "gets", "of", "one",
 ];
+/// Words that put one part of a line after another, or make it wait for something.
+const ORDER: &[&str] = &[
+    "after",
+    "afterwards",
+    "agar",
+    "baad",
+    "before",
+    "finally",
+    "first",
+    "if",
+    "jab",
+    "last",
+    "later",
+    "next",
+    "once",
+    "pehle",
+    "phir",
+    "so",
+    "then",
+    "till",
+    "unless",
+    "until",
+    "when",
+    "whenever",
+    "while",
+];
+/// Words that point back at what was said, beside those a new goal is searched for (`follows`).
+const POINTS: &[&str] = &[
+    "both", "here", "inko", "ise", "isko", "its", "their", "these", "they", "this", "unko", "usse",
+    "wahan", "ye", "yeh",
+];
 const NUMBERS: &[&str] = &[
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
     "twelve",
@@ -139,7 +174,11 @@ pub fn parse(text: &str) -> Option<Vec<Step>> {
             (Some(_), Some(_)) => return None,
             (one, two) => one.or(two).unwrap_or(When::Next),
         };
-        steps.push(Step { line, when });
+        steps.push(Step {
+            line,
+            when,
+            apart: false,
+        });
     }
     // "turn it down after the game closes" needs a game to mean.
     let mut opened = false;
@@ -179,6 +218,48 @@ pub fn joined(text: &str) -> Option<Vec<String>> {
         }
     }
     (lines.len() > 1).then_some(lines)
+}
+
+/// Of each command [`joined`] makes of a line, whether it would mean the same had those before it not been
+/// said. In doubt it would not: nothing in the line may set an order, a time or a condition, and the command
+/// may neither point back nor name a thing an earlier one named.
+pub fn apart(text: &str) -> Vec<bool> {
+    let lines = joined(text).unwrap_or_default();
+    let words = |s: &str| -> Vec<String> {
+        let all = s.split(|c: char| !c.is_alphanumeric() && c != '-');
+        all.filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let is = |table: &[&str], w: &String| table.contains(&w.as_str());
+    let plain = |(join, piece): &(String, Vec<Said>)| {
+        matches!(&*join.trim().to_lowercase(), "" | "," | "and" | "aur")
+            && condition(piece).1.is_none()
+    };
+    if words(text).iter().any(|w| is(ORDER, w)) || !pieces(text).iter().all(plain) {
+        return vec![false; lines.len()];
+    }
+    let mut named: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for line in &lines {
+        let mut said = words(line);
+        // In "the calculator that you opened", "that" belongs to its own part.
+        while let Some(i) = said
+            .windows(2)
+            .position(|w| w[0] == "that" && is(&["you", "i", "we"], &w[1]))
+        {
+            said.remove(i);
+        }
+        let points = follows(&said.join(" "), "", false) || said.iter().any(|w| is(POINTS, w));
+        out.push(!out.is_empty() && !points && !said.iter().any(|w| named.contains(w)));
+        // "Close Word and close Excel" names two things, and its verb is none of them.
+        let names = said.into_iter().skip(1).filter(|w| {
+            let joins = ["off", "for", "from", "with"];
+            w.chars().count() > 2 && !is(LITTLE, w) && !is(COMMAND_ENDS, w) && !is(&joins, w)
+        });
+        named.extend(names);
+    }
+    out
 }
 
 /// The commands a line still being said is done with: each is followed by "and", "then" or a comma and by the
@@ -296,10 +377,12 @@ pub fn one(text: &str) -> Step {
         Some(when) if !rest.is_empty() => Step {
             line: join_words(&rest),
             when,
+            apart: false,
         },
         _ => Step {
             line: text.to_owned(),
             when: When::Next,
+            apart: false,
         },
     }
 }
@@ -644,6 +727,7 @@ mod tests {
                 .map(|(line, when)| Step {
                     line: line.into(),
                     when,
+                    apart: false,
                 })
                 .collect();
             assert_eq!(parse(text), Some(want), "{text}");
@@ -676,6 +760,48 @@ mod tests {
         }
         for text in ["open Word", "find salt and pepper", ""] {
             assert_eq!(joined(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_command_stands_apart_only_when_nothing_ties_it_to_those_before() {
+        for (text, want) in [
+            (
+                "start a maths video and close the calculator",
+                &[false, true][..],
+            ),
+            (
+                "start a maths video and close the calculator that you opened up",
+                &[false, true],
+            ),
+            (
+                "Open Word, mute and turn bluetooth off",
+                &[false, true, true],
+            ),
+            ("close Word and Excel", &[false, true]),
+            ("wifi band karo aur Word kholo", &[false, true]),
+            // Only the part that points back does.
+            (
+                "open Word, put it on the left and mute",
+                &[false, false, true],
+            ),
+            ("zip the folder and delete it", &[false, false]),
+            ("open Word and close that", &[false, false]),
+            ("open Word and close this", &[false, false]),
+            ("zip the report and move the report", &[false, false]),
+            ("close vlc and open vlc", &[false, false]),
+            ("turn wifi off and turn bluetooth off", &[false, true]),
+            ("download the song, then turn wifi off", &[false, false]),
+            ("open Word and then mute", &[false, false]),
+            ("open Word then mute and close Excel", &[false; 3]),
+            ("open Word but mute", &[false, false]),
+            ("open Word and mute once done", &[false, false]),
+            ("open Word and mute in 5 minutes", &[false, false]),
+            ("open Word and mute at 10:30 pm", &[false, false]),
+            ("open Word phir mute", &[false, false]),
+            ("open Word", &[]),
+        ] {
+            assert_eq!(apart(text), want, "{text}");
         }
     }
 

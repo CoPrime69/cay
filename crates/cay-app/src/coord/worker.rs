@@ -17,7 +17,7 @@ use cay_skill_api::ids::{SkillId, TaskId};
 use cay_skill_api::lock::HeldLocks;
 use cay_skill_api::memory::Way;
 use cay_skill_api::plan::Plan;
-use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, SkillError, UndoRecord};
+use cay_skill_api::skill::{CancelToken, Ctx, MemoryView, SkillError, UndoRecord, Unheard};
 use cay_skill_api::text::UserText;
 
 use crate::planner::Minds;
@@ -83,6 +83,7 @@ pub(super) struct Spawn {
     pub preview: Arc<AtomicBool>,
     pub target: Option<WindowId>,
     pub cancel: CancelToken,
+    pub unheard: Unheard,
     pub to_coord: Sender<TaskEvent>,
     pub from_coord: Receiver<WorkerCmd>,
 }
@@ -123,6 +124,7 @@ fn run(s: Spawn) {
                     .after(&known.before)
                     .knowing(&known.names)
                     .overheard(known.overheard)
+                    .hearing(&s.unheard)
                     .since(known.earlier.clone())
                     .going(known.way.clone());
                 return exec.run_goal(&run, &s.screens, &mut planner);

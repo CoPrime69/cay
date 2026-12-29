@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Instant;
 
-use cay_core::planner::{first_place, opening_system};
+use cay_core::planner::{first_place, opening_system, ready_for_more};
 use cay_skill_api::skill::CancelToken;
 use cay_skills::apps::Found;
 
@@ -107,15 +107,23 @@ impl Coord {
         }
     }
 
-    /// A command may be coming: a planner that takes time to start does it meanwhile. It is told nothing
-    /// yet.
-    pub(super) fn ready_planner(&self) {
+    /// A command may be coming: a list of apps that is old is read, and a planner that takes time to start
+    /// does it meanwhile. It is told nothing yet.
+    pub(super) fn get_ready(&self) {
+        self.chains.apps.get_ready(&self.platform);
         let Some(picked) = &self.planner else { return };
         let minds = Arc::clone(&picked.minds);
         let system = opening_system(&self.examples());
+        // Words said while a goal runs are asked about first.
+        let more = self.session.is_some() && self.goal_under_way().is_some();
         let _ = thread::Builder::new()
             .name("plan-ready".into())
-            .spawn(move || minds.planner.ready(&system));
+            .spawn(move || {
+                if more {
+                    ready_for_more(&*minds.checker);
+                }
+                minds.planner.ready(&system);
+            });
     }
 
     /// Asks the planner what the goal needs open first, once for each press.

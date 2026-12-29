@@ -2,8 +2,8 @@
 //! scheduler behind a scripted coordinator on the real clock.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cay_platform::fakes::{FakeClipboard, FakeWindows, Fakes};
@@ -113,6 +113,8 @@ pub struct App {
     pub trees: u32,
     /// The window shows nothing at all that can be read.
     pub empty: bool,
+    /// Another window, which shows nothing either.
+    pub blank: Option<WindowId>,
     /// Reads left that show no document: Chromium before its tree is on.
     pub asleep_reads: u32,
     pub released: u32,
@@ -175,6 +177,7 @@ impl Default for App {
             integrity: Integrity::Medium,
             trees: 0,
             empty: false,
+            blank: None,
             asleep_reads: 0,
             released: 0,
             unheld_press: false,
@@ -301,10 +304,11 @@ impl A11y for Stage {
     }
 
     fn tree(&self, root: WindowId, _depth: u8, _budget: Duration) -> Result<Vec<Element>> {
-        if root != WINDOW {
-            return Err(PlatformError::NotFound);
-        }
         let mut a = self.app.lock().unwrap();
+        if root != WINDOW {
+            let blank = a.blank == Some(root);
+            return blank.then(Vec::new).ok_or(PlatformError::NotFound);
+        }
         a.trees += 1;
         if a.hung_reads {
             return Err(PlatformError::Busy);
@@ -560,6 +564,8 @@ pub struct Setup {
     pub says: Vec<&'static str>,
     /// What the user adds to the goal in place of an answer to each other card, before `on_card` answers.
     pub adds: Vec<&'static str>,
+    /// Once it runs: how anything else speaks to the worker.
+    pub to_worker: Arc<OnceLock<Sender<WorkerCmd>>>,
 }
 
 impl Setup {
@@ -581,6 +587,7 @@ impl Setup {
             terminal: false,
             says: Vec::new(),
             adds: Vec::new(),
+            to_worker: Arc::default(),
         }
     }
 
@@ -645,6 +652,7 @@ pub fn drive(
     let reg = SkillRegistry::new(skills, manifests).unwrap();
     let (to_coord, events) = channel();
     let (commands, from_coord) = channel();
+    let _ = setup.to_worker.set(commands.clone());
     let ext = setup.ext.take();
     let preview = stage.preview.clone();
     let exec = Executor {

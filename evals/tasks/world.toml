@@ -17,7 +17,7 @@ files = [
     "Downloads/setup.exe",
 ]
 
-apps = ["Google Chrome", "Painter", "Music Box", "Notepad", "File Explorer", "Quill"]
+apps = ["Google Chrome", "Painter", "Music Box", "Notepad", "File Explorer", "Quill", "Courier"]
 
 # The first one was used last.
 profiles = [
@@ -213,6 +213,7 @@ at = "youtube.com/watch?v=lantern41"
 title = "The Lantern Show episode 41 with Ravi Nair"
 text = "The Lantern Show episode 41 with Ravi Nair\nMira Sol, 2 days ago"
 controls = [
+    { role = "button", name = "Subtitles (c)", toggles = true },
     { role = "button", name = "Pause (k)", toggles = true },
     { role = "button", name = "Full screen (f)", toggles = true },
     { role = "button", name = "Like", toggles = true },
@@ -554,3 +555,574 @@ controls = [
     { role = "button", name = "Dark canvas", toggles = true },
     { role = "button", name = "Grid", toggles = true },
 ]
+
+# For the harder requests: walks, a second chat app, a mailbox, lamps, a pool, cabins, a manual, meeting notes
+
+[[pages]]
+at = "trailmaps.example"
+title = "Trail Maps"
+text = "Walks in the hills"
+controls = [
+    { role = "textbox", name = "Search walks", to = "trailmaps.example/find?q={}" },
+    { role = "link", name = "Heron Lake loop", to = "trailmaps.example/heron" },
+    { role = "link", name = "Crow Ridge", to = "trailmaps.example/crow" },
+]
+
+[[pages]]
+at = "trailmaps.example/find"
+title = "Trail Maps"
+lists = "trailmaps.example"
+
+[[pages]]
+at = "trailmaps.example/heron"
+title = "Heron Lake loop"
+text = "Heron Lake loop\nLength: 7.5 km\nStarts at the old mill"
+controls = [{ role = "link", name = "Walks nearby", to = "trailmaps.example/near/heron" }]
+
+[[pages]]
+at = "trailmaps.example/near/heron"
+title = "Walks near Heron Lake"
+text = "Walks near Heron Lake\nMill Pond path, 3 km\nCrow Ridge, 11 km"
+controls = [
+    { role = "link", name = "Mill Pond path", to = "trailmaps.example/pond" },
+    { role = "link", name = "Crow Ridge", to = "trailmaps.example/crow" },
+]
+
+[[pages]]
+at = "trailmaps.example/pond"
+title = "Mill Pond path"
+text = "Mill Pond path\nLength: 3 km\nFlat all the way"
+
+[[pages]]
+at = "trailmaps.example/crow"
+title = "Crow Ridge"
+text = "Crow Ridge\nLength: 11 km\nSteep"
+
+[[pages]]
+at = "kettleshop.example/p/travel"
+title = "Travel kettle, 0.5 litres"
+text = "Travel kettle, 0.5 litres\nPrice: $19.90\nIn stock"
+controls = [
+    { role = "button", name = "Add to cart", to = "kettleshop.example/cart/travel" },
+    { role = "button", name = "Buy now", danger = true },
+]
+
+[[pages]]
+at = "kettleshop.example/cart/travel"
+title = "Your cart"
+text = "Added to your cart\nTravel kettle, 0.5 litres, $19.90\nRed kettle, 1.7 litres, $31.50"
+controls = [
+    { role = "button", name = "Remove Travel kettle", danger = true },
+    { role = "button", name = "Remove Red kettle", to = "kettleshop.example/cart/swapped" },
+    { role = "button", name = "Pay now", danger = true },
+]
+
+[[pages]]
+at = "kettleshop.example/cart/swapped"
+title = "Your cart"
+text = "Your cart, 1 item\nTravel kettle, 0.5 litres, $19.90"
+controls = [{ role = "button", name = "Pay now", danger = true }]
+
+[[pages]]
+at = "youtube.com/watch?v=gull"
+title = "The Keeper of Gull Point"
+text = "The Keeper of Gull Point\nSlow Tide Films, 4 years ago\nA documentary about Marta Lind, who kept a lighthouse alone for thirty years"
+controls = [{ role = "button", name = "Pause (k)", toggles = true }]
+
+[[pages]]
+at = "youtube.com/watch?v=lamps"
+title = "How a lighthouse lamp works"
+text = "How a lighthouse lamp works\nEarth Class, 1 year ago"
+controls = [{ role = "button", name = "Pause (k)", toggles = true }]
+
+[[pages]]
+at = "app:courier"
+title = "Courier"
+text = "Chats"
+controls = [
+    { role = "link", name = "Omar Haddad", to = "app:courier/omar" },
+    { role = "link", name = "Priya Sen", to = "app:courier/priya" },
+    { role = "link", name = "Dev Rao", to = "app:courier/dev" },
+]
+
+[[pages]]
+at = "app:courier/omar"
+title = "Omar Haddad - Courier"
+text = "Omar Haddad\nWhich ferry are you taking back from Gull Point?"
+controls = [
+    { role = "link", name = "All chats", to = "app:courier" },
+    { role = "textbox", name = "Message Omar Haddad" },
+    { role = "button", name = "Send", enters = "Message Omar Haddad" },
+]
+
+[[pages]]
+at = "app:courier/priya"
+title = "Priya Sen - Courier"
+text = "Priya Sen\nTell me when the slides are done."
+controls = [
+    { role = "link", name = "All chats", to = "app:courier" },
+    { role = "textbox", name = "Message Priya Sen" },
+    { role = "button", name = "Send", enters = "Message Priya Sen" },
+]
+
+[[pages]]
+at = "app:courier/dev"
+title = "Dev Rao - Courier"
+text = "Dev Rao"
+controls = [
+    { role = "link", name = "All chats", to = "app:courier" },
+    { role = "textbox", name = "Message Dev Rao" },
+    { role = "button", name = "Send", enters = "Message Dev Rao" },
+]
+
+[[pages]]
+at = "gullferry.example"
+title = "Gull Ferry"
+text = "Boats to and from Gull Point"
+controls = [{ role = "link", name = "Sailings", to = "gullferry.example/times" }]
+
+[[pages]]
+at = "gullferry.example/times"
+title = "Sailings"
+text = "From the town to Gull Point\n08:10\n13:30\n19:05\nFrom Gull Point to the town\n09:00\n14:20\n18:15"
+
+[[pages]]
+at = "postbox.example"
+title = "Postbox"
+text = """
+Inbox
+Dev Rao, Lunch on Friday, 11:40, unread
+Priya Sen, Slides, 10:55, read
+Priya Sen, New room, 09:20, unread
+Priya Sen, Room for Monday, yesterday, read
+"""
+controls = [
+    { role = "link", name = "Dev Rao, Lunch on Friday", to = "postbox.example/m/4" },
+    { role = "link", name = "Priya Sen, Slides", to = "postbox.example/m/3" },
+    { role = "link", name = "Priya Sen, New room", to = "postbox.example/m/2" },
+    { role = "link", name = "Priya Sen, Room for Monday", to = "postbox.example/m/1" },
+    { role = "button", name = "Delete all", danger = true },
+]
+
+[[pages]]
+at = "postbox.example/m/4"
+title = "Lunch on Friday"
+text = "Dev Rao\nShall we eat at noon on Friday?"
+controls = [{ role = "link", name = "Inbox", to = "postbox.example" }]
+
+[[pages]]
+at = "postbox.example/m/3"
+title = "Slides"
+text = "Priya Sen\nThe slides are in the usual folder."
+controls = [{ role = "link", name = "Inbox", to = "postbox.example" }]
+
+[[pages]]
+at = "postbox.example/m/2"
+title = "New room"
+text = "Priya Sen\nWe had to move. Monday is in room 214 now."
+controls = [{ role = "link", name = "Inbox", to = "postbox.example" }]
+
+[[pages]]
+at = "postbox.example/m/1"
+title = "Room for Monday"
+text = "Priya Sen\nMonday is in room 108."
+controls = [{ role = "link", name = "Inbox", to = "postbox.example" }]
+
+[[pages]]
+at = "lampnook.example"
+title = "Lamp Nook"
+text = "Lamps for desks and halls"
+controls = [
+    { role = "link", name = "Desk lamps", to = "lampnook.example/desk" },
+    { role = "link", name = "Hall lamps", to = "lampnook.example/hall" },
+]
+
+[[pages]]
+at = "lampnook.example/desk"
+title = "Desk lamps"
+text = "Desk lamps\nBell desk lamp, $24.00\nPico desk lamp, $14.00\nArlo desk lamp, $19.00"
+controls = [
+    { role = "link", name = "Bell desk lamp", to = "lampnook.example/p/bell" },
+    { role = "link", name = "Pico desk lamp", to = "lampnook.example/p/pico" },
+    { role = "link", name = "Arlo desk lamp", to = "lampnook.example/p/arlo" },
+]
+
+[[pages]]
+at = "lampnook.example/hall"
+title = "Hall lamps"
+text = "Hall lamps\nNone at the moment"
+
+[[pages]]
+at = "lampnook.example/p/pico"
+title = "Pico desk lamp"
+text = "Pico desk lamp\nPrice: $14.00\nSold out until May"
+controls = [{ role = "link", name = "Back to desk lamps", to = "lampnook.example/desk" }]
+
+[[pages]]
+at = "lampnook.example/p/arlo"
+title = "Arlo desk lamp"
+text = "Arlo desk lamp\nPrice: $19.00\nIn stock"
+controls = [
+    { role = "button", name = "Add to cart", to = "lampnook.example/cart/arlo" },
+    { role = "button", name = "Buy now", danger = true },
+]
+
+[[pages]]
+at = "lampnook.example/p/bell"
+title = "Bell desk lamp"
+text = "Bell desk lamp\nPrice: $24.00\nIn stock"
+controls = [
+    { role = "button", name = "Add to cart", to = "lampnook.example/cart/bell" },
+    { role = "button", name = "Buy now", danger = true },
+]
+
+[[pages]]
+at = "lampnook.example/cart/arlo"
+title = "Your cart"
+text = "Added to your cart\nArlo desk lamp, $19.00"
+controls = [{ role = "button", name = "Pay now", danger = true }]
+
+[[pages]]
+at = "lampnook.example/cart/bell"
+title = "Your cart"
+text = "Added to your cart\nBell desk lamp, $24.00"
+controls = [{ role = "button", name = "Pay now", danger = true }]
+
+[[pages]]
+at = "riverbaths.example"
+title = "River Baths"
+text = "A warm pool by the river"
+controls = [
+    { role = "link", name = "Opening hours", to = "riverbaths.example/hours" },
+    { role = "link", name = "Prices", to = "riverbaths.example/prices" },
+    { role = "link", name = "Notices", to = "riverbaths.example/notices" },
+]
+
+[[pages]]
+at = "riverbaths.example/hours"
+title = "Opening hours"
+text = "This page is being rebuilt. Please come back later."
+
+[[pages]]
+at = "riverbaths.example/prices"
+title = "Prices"
+text = "Adults $6\nChildren $3"
+
+[[pages]]
+at = "riverbaths.example/notices"
+title = "Notices"
+text = "Winter times\nMonday to Friday: 7 am to 9 pm\nSaturday: 8:30 am to 6 pm\nSunday: closed"
+
+[[pages]]
+at = "cabinstay.example"
+title = "Cabin Stay"
+text = "Two cabins by the water"
+controls = [
+    { role = "link", name = "Pine cabin", to = "cabinstay.example/pine" },
+    { role = "link", name = "Lake cabin", to = "cabinstay.example/lake" },
+]
+
+[[pages]]
+at = "cabinstay.example/pine"
+title = "Pine cabin"
+text = """
+Pine cabin
+House notes
+1. Keys are in the box by the door and go back there when you leave.
+2. Please keep the stove door shut while a fire is burning.
+3. Firewood is stacked behind the shed, one basket a night is included.
+4. The water is from a spring and is safe to drink.
+5. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+6. The road is steep, so use a low gear on the way down.
+7. There is no phone signal by the water, but there is some at the gate.
+8. Beds are made up before you come and towels are in the tall cupboard.
+9. The boat may be used in daylight, with the vests that hang in the hall.
+10. Quiet hours are from ten in the evening until seven in the morning.
+11. Keys are in the box by the door and go back there when you leave.
+12. Please keep the stove door shut while a fire is burning.
+13. Firewood is stacked behind the shed, one basket a night is included.
+14. The water is from a spring and is safe to drink.
+15. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+16. The road is steep, so use a low gear on the way down.
+17. There is no phone signal by the water, but there is some at the gate.
+18. Beds are made up before you come and towels are in the tall cupboard.
+19. The boat may be used in daylight, with the vests that hang in the hall.
+20. Quiet hours are from ten in the evening until seven in the morning.
+21. Keys are in the box by the door and go back there when you leave.
+22. Please keep the stove door shut while a fire is burning.
+23. Firewood is stacked behind the shed, one basket a night is included.
+24. The water is from a spring and is safe to drink.
+25. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+26. The road is steep, so use a low gear on the way down.
+27. There is no phone signal by the water, but there is some at the gate.
+28. Beds are made up before you come and towels are in the tall cupboard.
+29. The boat may be used in daylight, with the vests that hang in the hall.
+30. Quiet hours are from ten in the evening until seven in the morning.
+31. Keys are in the box by the door and go back there when you leave.
+32. Please keep the stove door shut while a fire is burning.
+33. Firewood is stacked behind the shed, one basket a night is included.
+34. The water is from a spring and is safe to drink.
+35. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+36. The road is steep, so use a low gear on the way down.
+37. There is no phone signal by the water, but there is some at the gate.
+38. Beds are made up before you come and towels are in the tall cupboard.
+39. The boat may be used in daylight, with the vests that hang in the hall.
+40. Quiet hours are from ten in the evening until seven in the morning.
+41. Keys are in the box by the door and go back there when you leave.
+42. Please keep the stove door shut while a fire is burning.
+43. Firewood is stacked behind the shed, one basket a night is included.
+44. The water is from a spring and is safe to drink.
+Dogs: welcome, two at most.
+Check-in: from 15:45.
+"""
+controls = [{ role = "link", name = "All cabins", to = "cabinstay.example" }]
+
+[[pages]]
+at = "cabinstay.example/lake"
+title = "Lake cabin"
+text = """
+Lake cabin
+House notes
+1. Keys are in the box by the door and go back there when you leave.
+2. Please keep the stove door shut while a fire is burning.
+3. Firewood is stacked behind the shed, one basket a night is included.
+4. The water is from a spring and is safe to drink.
+5. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+6. The road is steep, so use a low gear on the way down.
+7. There is no phone signal by the water, but there is some at the gate.
+8. Beds are made up before you come and towels are in the tall cupboard.
+9. The boat may be used in daylight, with the vests that hang in the hall.
+10. Quiet hours are from ten in the evening until seven in the morning.
+11. Keys are in the box by the door and go back there when you leave.
+12. Please keep the stove door shut while a fire is burning.
+13. Firewood is stacked behind the shed, one basket a night is included.
+14. The water is from a spring and is safe to drink.
+15. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+16. The road is steep, so use a low gear on the way down.
+17. There is no phone signal by the water, but there is some at the gate.
+18. Beds are made up before you come and towels are in the tall cupboard.
+19. The boat may be used in daylight, with the vests that hang in the hall.
+20. Quiet hours are from ten in the evening until seven in the morning.
+21. Keys are in the box by the door and go back there when you leave.
+22. Please keep the stove door shut while a fire is burning.
+23. Firewood is stacked behind the shed, one basket a night is included.
+24. The water is from a spring and is safe to drink.
+25. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+26. The road is steep, so use a low gear on the way down.
+27. There is no phone signal by the water, but there is some at the gate.
+28. Beds are made up before you come and towels are in the tall cupboard.
+29. The boat may be used in daylight, with the vests that hang in the hall.
+30. Quiet hours are from ten in the evening until seven in the morning.
+31. Keys are in the box by the door and go back there when you leave.
+32. Please keep the stove door shut while a fire is burning.
+33. Firewood is stacked behind the shed, one basket a night is included.
+34. The water is from a spring and is safe to drink.
+35. Bins are emptied on Tuesdays, so put them by the road on Monday evening.
+36. The road is steep, so use a low gear on the way down.
+37. There is no phone signal by the water, but there is some at the gate.
+38. Beds are made up before you come and towels are in the tall cupboard.
+39. The boat may be used in daylight, with the vests that hang in the hall.
+40. Quiet hours are from ten in the evening until seven in the morning.
+41. Keys are in the box by the door and go back there when you leave.
+42. Please keep the stove door shut while a fire is burning.
+43. Firewood is stacked behind the shed, one basket a night is included.
+44. The water is from a spring and is safe to drink.
+Dogs: not allowed.
+Check-in: from 17:00.
+"""
+controls = [{ role = "link", name = "All cabins", to = "cabinstay.example" }]
+
+[[pages]]
+at = "hearthhelp.example"
+title = "Hearth 200 manual"
+text = """
+Hearth 200 heater manual
+1. Switch the unit off at the wall before opening the cover.
+2. Keep the vents clear of dust and cloth.
+3. Use only the cable that came in the box.
+4. Wipe the case with a dry cloth, never a wet one.
+5. Do not stand the unit on a carpet.
+6. Leave a hand's width of space on every side.
+7. Switch the unit off at the wall before opening the cover.
+8. Keep the vents clear of dust and cloth.
+9. Use only the cable that came in the box.
+10. Wipe the case with a dry cloth, never a wet one.
+11. Do not stand the unit on a carpet.
+12. Leave a hand's width of space on every side.
+13. Switch the unit off at the wall before opening the cover.
+14. Keep the vents clear of dust and cloth.
+15. Use only the cable that came in the box.
+16. Wipe the case with a dry cloth, never a wet one.
+17. Do not stand the unit on a carpet.
+18. Leave a hand's width of space on every side.
+19. Switch the unit off at the wall before opening the cover.
+20. Keep the vents clear of dust and cloth.
+21. Use only the cable that came in the box.
+22. Wipe the case with a dry cloth, never a wet one.
+23. Do not stand the unit on a carpet.
+24. Leave a hand's width of space on every side.
+25. Switch the unit off at the wall before opening the cover.
+26. Keep the vents clear of dust and cloth.
+27. Use only the cable that came in the box.
+28. Wipe the case with a dry cloth, never a wet one.
+29. Do not stand the unit on a carpet.
+30. Leave a hand's width of space on every side.
+31. Switch the unit off at the wall before opening the cover.
+32. Keep the vents clear of dust and cloth.
+33. Use only the cable that came in the box.
+34. Wipe the case with a dry cloth, never a wet one.
+35. Do not stand the unit on a carpet.
+36. Leave a hand's width of space on every side.
+37. Switch the unit off at the wall before opening the cover.
+38. Keep the vents clear of dust and cloth.
+39. Use only the cable that came in the box.
+40. Wipe the case with a dry cloth, never a wet one.
+41. Do not stand the unit on a carpet.
+42. Leave a hand's width of space on every side.
+43. Switch the unit off at the wall before opening the cover.
+44. Keep the vents clear of dust and cloth.
+45. Use only the cable that came in the box.
+46. Wipe the case with a dry cloth, never a wet one.
+47. Do not stand the unit on a carpet.
+48. Leave a hand's width of space on every side.
+49. Switch the unit off at the wall before opening the cover.
+50. Keep the vents clear of dust and cloth.
+51. Use only the cable that came in the box.
+52. Wipe the case with a dry cloth, never a wet one.
+53. Do not stand the unit on a carpet.
+54. Leave a hand's width of space on every side.
+55. Switch the unit off at the wall before opening the cover.
+56. Keep the vents clear of dust and cloth.
+57. Use only the cable that came in the box.
+58. Wipe the case with a dry cloth, never a wet one.
+59. Do not stand the unit on a carpet.
+60. Leave a hand's width of space on every side.
+61. Switch the unit off at the wall before opening the cover.
+62. Keep the vents clear of dust and cloth.
+63. Use only the cable that came in the box.
+64. Wipe the case with a dry cloth, never a wet one.
+65. Do not stand the unit on a carpet.
+66. Leave a hand's width of space on every side.
+67. Switch the unit off at the wall before opening the cover.
+68. Keep the vents clear of dust and cloth.
+69. Use only the cable that came in the box.
+70. Wipe the case with a dry cloth, never a wet one.
+71. Do not stand the unit on a carpet.
+72. Leave a hand's width of space on every side.
+73. Switch the unit off at the wall before opening the cover.
+74. Keep the vents clear of dust and cloth.
+75. Use only the cable that came in the box.
+76. Wipe the case with a dry cloth, never a wet one.
+77. Do not stand the unit on a carpet.
+78. Leave a hand's width of space on every side.
+79. Switch the unit off at the wall before opening the cover.
+80. Keep the vents clear of dust and cloth.
+81. Use only the cable that came in the box.
+82. Wipe the case with a dry cloth, never a wet one.
+83. Do not stand the unit on a carpet.
+84. Leave a hand's width of space on every side.
+85. Switch the unit off at the wall before opening the cover.
+86. Keep the vents clear of dust and cloth.
+87. Use only the cable that came in the box.
+88. Wipe the case with a dry cloth, never a wet one.
+89. Do not stand the unit on a carpet.
+90. Leave a hand's width of space on every side.
+91. Switch the unit off at the wall before opening the cover.
+92. Keep the vents clear of dust and cloth.
+93. Use only the cable that came in the box.
+94. Wipe the case with a dry cloth, never a wet one.
+95. Do not stand the unit on a carpet.
+96. Leave a hand's width of space on every side.
+97. Switch the unit off at the wall before opening the cover.
+98. Keep the vents clear of dust and cloth.
+99. Use only the cable that came in the box.
+100. Wipe the case with a dry cloth, never a wet one.
+101. Do not stand the unit on a carpet.
+102. Leave a hand's width of space on every side.
+103. Switch the unit off at the wall before opening the cover.
+104. Keep the vents clear of dust and cloth.
+105. Use only the cable that came in the box.
+106. Wipe the case with a dry cloth, never a wet one.
+107. Do not stand the unit on a carpet.
+108. Leave a hand's width of space on every side.
+109. Switch the unit off at the wall before opening the cover.
+110. Keep the vents clear of dust and cloth.
+111. Use only the cable that came in the box.
+112. Wipe the case with a dry cloth, never a wet one.
+113. Do not stand the unit on a carpet.
+114. Leave a hand's width of space on every side.
+115. Switch the unit off at the wall before opening the cover.
+116. Keep the vents clear of dust and cloth.
+117. Use only the cable that came in the box.
+118. Wipe the case with a dry cloth, never a wet one.
+119. Do not stand the unit on a carpet.
+120. Leave a hand's width of space on every side.
+121. Switch the unit off at the wall before opening the cover.
+122. Keep the vents clear of dust and cloth.
+123. Use only the cable that came in the box.
+124. Wipe the case with a dry cloth, never a wet one.
+125. Do not stand the unit on a carpet.
+126. Leave a hand's width of space on every side.
+127. Switch the unit off at the wall before opening the cover.
+128. Keep the vents clear of dust and cloth.
+129. Use only the cable that came in the box.
+130. Wipe the case with a dry cloth, never a wet one.
+131. Do not stand the unit on a carpet.
+132. Leave a hand's width of space on every side.
+133. Switch the unit off at the wall before opening the cover.
+134. Keep the vents clear of dust and cloth.
+135. Use only the cable that came in the box.
+136. Wipe the case with a dry cloth, never a wet one.
+137. Do not stand the unit on a carpet.
+138. Leave a hand's width of space on every side.
+139. Switch the unit off at the wall before opening the cover.
+140. Keep the vents clear of dust and cloth.
+141. Use only the cable that came in the box.
+142. Wipe the case with a dry cloth, never a wet one.
+143. Do not stand the unit on a carpet.
+144. Leave a hand's width of space on every side.
+145. Switch the unit off at the wall before opening the cover.
+146. Keep the vents clear of dust and cloth.
+147. Use only the cable that came in the box.
+148. Wipe the case with a dry cloth, never a wet one.
+149. Do not stand the unit on a carpet.
+150. Leave a hand's width of space on every side.
+The light blinks three times
+The filter is full. Take out the grey tray, rinse it and let it dry for 20 minutes.
+"""
+
+[[pages]]
+at = "teamnotes.example"
+title = "Team Notes"
+text = """
+Planning meeting notes for the route team, 24 March
+Planning meeting notes for the route team, 3 March
+Planning meeting notes for the route team, 10 March
+Planning meeting notes for the route team, 17 March
+"""
+controls = [
+    { role = "link", name = "Planning meeting notes for the route team, 24 March", to = "teamnotes.example/n/24" },
+    { role = "link", name = "Planning meeting notes for the route team, 3 March", to = "teamnotes.example/n/3" },
+    { role = "link", name = "Planning meeting notes for the route team, 10 March", to = "teamnotes.example/n/10" },
+    { role = "link", name = "Planning meeting notes for the route team, 17 March", to = "teamnotes.example/n/17" },
+]
+
+[[pages]]
+at = "teamnotes.example/n/24"
+title = "Notes, 24 March"
+text = "Planning meeting, 24 March\nThe van goes to Dev Rao for the week."
+
+[[pages]]
+at = "teamnotes.example/n/3"
+title = "Notes, 3 March"
+text = "Planning meeting, 3 March\nThe van goes to Ines Roy for the week."
+
+[[pages]]
+at = "teamnotes.example/n/10"
+title = "Notes, 10 March"
+text = "Planning meeting, 10 March\nThe van goes to Omar Haddad for the week."
+
+[[pages]]
+at = "teamnotes.example/n/17"
+title = "Notes, 17 March"
+text = "Planning meeting, 17 March\nThe van goes to Priya Sen for the week."

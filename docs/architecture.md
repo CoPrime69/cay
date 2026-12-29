@@ -900,9 +900,10 @@ The microphone stays open while Cay works, like a call. `coord/session.rs` decid
 - **Whose words.** What the rules know runs at once. For the rest a planner decides. A new goal is planned with
   a note that it may be overheard, and `ignore` ends it with nothing done. While a goal runs, a one-word
   question (`meant_for`) says whether the words are about it, are a new command or are nobody's; no answer
-  means nobody's. The island shows what was ignored for 4 s.
-- **More about a running goal.** The words join the goal as the user's own (`WorkerCmd::Added`). The planner reads
-  them before its next step, and a card on show goes away unanswered, since it was drawn up without them.
+  means nobody's. What asks it gets ready when words begin while a goal runs. The island shows what was ignored for 4 s.
+- **More about a running goal.** The words join the goal as the user's own (`WorkerCmd::Added`). A question its planner is
+  at ends then (`Unheard`), what it would have answered is not done, and the planner is asked anew with the words. A step
+  already under way goes on to its end, and the planner is told of it. A card on show goes away unanswered, since it was drawn up without them.
 - **Stop.** "Stop", "ruko" and the like end the work at the first pause and leave the microphone open. The stop
   hotkey ends both.
 - **Answers.** An option's name, its place ("the second one", "dusra wala") or its number picks it. A planner's
@@ -1167,7 +1168,10 @@ scheduler wakeups. The figures below live here; the code names each as a constan
   arrival order. A step that needs `input` waits while the user types or moves the mouse (input
   less than 1.5 s ago; input into the island, the hotkey, and input within 50 ms of Cay's own do
   not count), and during a game unless its command was spoken during the
-  game. Starting a game takes `input` back from every other task.
+  game. A step whose manifest says `only_opens` presses nothing, and takes `input` only so that two steps
+  never fight for the foreground. The user's typing and mouse don't hold it up if they asked for it, or added
+  to its goal, less than 30 s ago (est.); one of a routine, an agent or a line that has waited does wait
+  (`SchedCmd::OnlyOpens`). Starting a game takes `input` back from every other task.
 - **Cards.** A task waiting on a card holds no lock. On confirm it asks for its locks again, all at
   once, and the grant tells the worker to re-verify the target before acting; on a mismatch the
   card is shown again and the locks are released, and a grant the step had before its card
@@ -1263,7 +1267,10 @@ decides nothing here.
   share, comment, reply wait for "send it", which a click with no full text to show cannot get;
   delete, remove, trash, clear get a delete card; like, follow, star, subscribe a public card; words
   that commit or answer a page's own question (submit, confirm, ok, continue, save, archive, block, turn in, vote, voice call, restart now)
-  and a click that submits a form wait for "yes". The riskiest signal wins. Unknown is the default:
+  and a click that submits a form wait for "yes". In a planned goal only the first word of a row's or a link's name of five words or
+  more counts, since the rest is a title (`press_name`), though "pay" and the like count anywhere in it. The one exception is a real link whose name
+  begins as a title does and only talks of it ("How to buy a house"); what can't be told from an offer ("Buy or rent?", "Book review: ...")
+  is held back. The riskiest signal wins. Unknown is the default:
   only a link, tab, menu or scrollbar with a name the tables can read, Enter in a search box, and a click in a
   text box or the user's own words going in one, run without asking, and a verb still raises them. The last two
   press no Enter, so there a word such as "reply" only says what the box is for. Enter in that box and the button beside it
@@ -1277,7 +1284,8 @@ decides nothing here.
   skill that reports `looked_at` must pass the untrimmed accessible name, or padding pushes a verb
   out of it.
 - **`input`.** A look reads the world, which can outlast a batch, so a step's re-read holds its other
-  locks and not `input`; it asks for `input` last, and only `run` holds it. `input` is the one lock a
+  locks and not `input`; it asks for `input` last, and only `run` holds it. The `run` of a skill that `only_opens` doesn't
+  see it in its `ctx.locks`, so a press there would fail. `input` is the one lock a
   step may wait for while it holds others: nothing holding `input` ever waits, so no cycle can form. A step
   asking for anything else gives back what it holds and asks for all of it at once, and one kept from
   `input` by the user or a game waits holding nothing. A read of the target older than 100 ms when `input`
@@ -1310,9 +1318,12 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
   page tree until it is first queried, so a first read with no document looks once more after 150 ms. In
   a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop. For a
-  planner, whose question takes about a second, the first look at a page just opened waits until it has stopped growing, 1.5 s
-  (est.) at most. After a link or a search in a browser it first waits up to 0.6 s (est.) for the page to leave,
-  which the window's title tells, since the page it leaves is what shows first.
+  planner, whose question takes about a second, the first look that finds a page just opened waits until it has stopped growing, 1.5 s
+  (est.) at most. After a link in a browser it first waits up to 0.6 s (est.) for the page to leave,
+  which the window's title tells, since the page it leaves is what shows first. After a search, which is Enter in a search box
+  or the press right after typing in one, it waits up to 2.5 s (est.) from the press, also when nothing has changed yet. That ends sooner when
+  most of what the page showed is replaced, as on a page that filters in place, and 0.6 s after the address in the browser's own
+  box changes. Then the page is given time to fill in, whether or not a sign came.
 - **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
   numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
   reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
@@ -1404,7 +1415,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   `Chat` speaks HTTP with no proxy and no redirect, so the key and the screen go to one host. It opens the
   connection when a question is coming, and asks a company's model for low effort unless the model turned that down. `Program`
   starts the program once for each question with no tools, no settings and no saved session, so all it can do is
-  answer. A question gets 60 s (est.); a busy or silent server is asked once more.
+  answer. A question gets 60 s (est.); a busy or silent server is asked once more. Nobody waits for the answer to one that
+  was stopped: the program is ended, and a request ends by itself on its own thread.
 - **What starts a goal.** `Coord::route_model` gives a planner every line the rules miss, but only for the user's own
   words said now: `By::User`, or a joined command that hasn't waited yet. A coding agent's, a routine's and a waited
   step's words go to the router model. With a planner on, the router gets no early start at a pause. The task is a
@@ -1413,7 +1425,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   when the goal asks for full screen (`fullscreen on`), and nothing else.
   Every step is a step of the executor, with the same gate, card, re-check and locks as any other. Text it types
   counts as the user's only where every word of it is in the goal; the rest is labelled `Page`, so it has to be
-  shown whole.
+  shown whole. A press that is public or deletes, in a goal whose words don't ask for one, is turned down the first time with the
+  reason (`Planner::take`), so no card comes for a planner's slip. Chosen again, it gets its card as ever.
 - **What Cay does itself.** The first question also shows one example of each skill that needs no window, from its manifest.
   The answer may then be plain commands (`do "set volume to 30"`) in place of places to open. The goal ends there, and
   `Coord::run_planned` runs them in order as joined commands, each through the rules, gate and cards like any other. One
@@ -1423,21 +1436,26 @@ in Settings counts from the next command; a goal under way keeps its planner.
   words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site if
   the goal holds it, and the next question says so; a name the goal doesn't hold opens nothing. The planner is told of up to two
   opens that fail. If the opening named one browser profile, later addresses open in it too.
-- **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
-  numbers for ids and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, up to 6,000 characters (est.) of text, every step done
-  and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the
+  The goal works in the window in front once the step is done. When what was opened could not be seen, as with a browser slow to start,
+  it moves to whatever else comes to the front, never to Cay's own windows, until its first step in a window.
+  A `wait` lasts 1 s, or ends once there is something to use, or a search box, where there was none.
+- **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 6,500 tokens, in the window's order, with
+  numbers for ids, the first 90 characters of each name and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, the first 6,000 characters (est.) of text, every step done
+  and the goal. Text that goes on says so, and each `scroll down` adds the next 6,000, up to 24,000. The text is the page's own from its start, on show or not, or an app's text elements. If the
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
-  also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
-  is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
+  also holds what it was shown of the window it left last, and the first 3,000 characters (est.) of the five before that, so facts read on two sites can both be used in a third. The same text
+  is not typed twice in a row into a box. New words in a search box replace the old ones, and so does `type 12 "text" over` in any other box, except where that
+  holds over 600 characters (est.). Where it may be a message the user began, the planner is told that once and has to say it again. Also, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. A `type` or a `click` that can't be read ends the answer there, so no `enter` after it runs, and one
   cut off at its limit is marked, so half a command never passes for a whole one. `Ask.enough` says when an answer still
   being written holds all that is read of it: a command nothing can follow, the first words of an explanation, or a "yes". `Program` reads the answer as it is
   written and stops there, since models go on to explain, and a check in real use took 2.6 to 6.2 s for that. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
 - **Several steps at once.** An answer may add up to four lines that follow for certain, and the opening may add
-  `find "words"` after a place, for the one search box there. `Planner::go_ahead` takes them one at a time, each by role
+  `find "words"` after a place, for the one search box there. While a page just opened has none, that waits up to three times,
+  and no more once a page that shows enough stayed the same for a whole wait. `Planner::go_ahead` takes them one at a time, each by role
   and name on a new look at the screen and through the gate like any other. A step that changed nothing, a missing thing, an
   answer from the user or a failure drops the rest. A `done` said ahead is always checked, and a "no" to it
   doesn't count as the first.
@@ -1645,6 +1663,10 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   what began before a card armed never counts however late it arrives, and a reply begun before a
   card's number changed never counts either. Expired cards are taken out at the real time first.
   `on_reply` decides; a card's expiry ends its task as "not done".
+- **The list of apps.** The skills and the coordinator share one `apps::Catalogue`, since reading what is installed takes over
+  half a second. A press, or words in a session, have it read on a thread of its own if it is over a minute old (est.). A
+  line that only may be an app's name trusts it while it is newer than that, or while it is being read. A name the user asked to
+  open that is not in it has it read again, once for each command, so an app installed a moment ago is found.
 - **Typing rule without a hook.** While a step waits for `input`, the coordinator reads the age of
   the user's last input. Input within 300 ms (est.) of the island's own gesture is that gesture.
 - **Stop.** The stop hotkey or button stops every task in one scheduler call and cancels each worker
@@ -1688,7 +1710,10 @@ in `select!` with a timer set from `next_wake`, so an idle Cay has no wakeups.
   or closes, for a time, or until a time of day. "Later" is asked about. Each step is the user's own words, routed
   afresh under `By::Chain` when its turn comes; once the line has waited for something, its steps may only use
   skills whose manifest says `trigger_ok`. A step that fails drops the ones after it, and the island names them, as does a
-  stop. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
+  stop. Those that stand apart from it still run (`chains::apart`): nothing in the user's line sets an order, a time or a condition, the
+  part neither points back ("it", "that") nor names a thing an earlier part named, and Cay's own rules read it as something that
+  stays on this PC and deletes nothing. The parts a planner made of a line are held to the user's words in the same way, all of them or none. A card or
+  a question the user turns down ends the whole line. The parts that failed are named again at the end. An app is looked for twice a second only until it opens, 5 minutes at most (est.); after that the wait is on
   its process. Waiting steps are kept in memory only, so quitting Cay drops them.
 - **Games.** When a window comes to the front, Cay asks whether its program sits in a launcher title's folder or has the
   screen to itself through Direct3D. If so the models are unloaded and the scheduler treats a game as running, until

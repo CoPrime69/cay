@@ -17,7 +17,9 @@ pub const MAX_ELEMS: usize = 60;
 pub const MAX_TOKENS: u32 = 250;
 /// The list for a planner that can read a long one. Its ids are numbers, not symbols.
 const WIDE_ELEMS: usize = 200;
-const WIDE_TOKENS: u32 = 5000;
+const WIDE_TOKENS: u32 = 6500;
+/// How long a name may be in it: a page's titles often differ only in their last words.
+const WIDE_NAME_CHARS: usize = 90;
 /// How long a name may be in the list.
 pub const NAME_CHARS: usize = 40;
 /// The longest name a card shows.
@@ -318,15 +320,15 @@ pub fn estimate_tokens(s: &str) -> u32 {
 }
 
 fn line_of(e: &ListElem) -> String {
-    format!("{} {}", e.id.0.symbol(), described(e))
+    format!("{} {}", e.id.0.symbol(), described(e, NAME_CHARS))
 }
 
 /// The same with the id as a number, since a long list has more than there are symbols.
 fn wide_line_of(e: &ListElem) -> String {
-    format!("{} {}", e.id.0.0, described(e))
+    format!("{} {}", e.id.0.0, described(e, WIDE_NAME_CHARS))
 }
 
-fn described(e: &ListElem) -> String {
+fn described(e: &ListElem, chars: usize) -> String {
     let mut line = format!(
         "{} \"{}\"",
         clean(&e.role),
@@ -334,7 +336,7 @@ fn described(e: &ListElem) -> String {
         if e.hints.password {
             "<redacted>".to_string()
         } else {
-            clean(e.name.as_str())
+            clean_to(e.name.as_str(), chars)
         }
     );
     let state = match e.state {

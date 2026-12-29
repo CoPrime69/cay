@@ -233,6 +233,7 @@ enum Refused {
 }
 
 /// A model over HTTP.
+#[derive(Clone)]
 struct Chat {
     /// The planner and the checker have one between them, so they use the same connection.
     agent: Agent,
@@ -242,7 +243,7 @@ struct Chat {
     model: String,
     platform: Arc<Platform>,
     /// The model turned the effort setting down, as older ones do.
-    plain: AtomicBool,
+    plain: Arc<AtomicBool>,
     trouble: Trouble,
 }
 
@@ -280,7 +281,7 @@ impl Chat {
             base: base.to_owned(),
             model: model.to_owned(),
             platform: platform.clone(),
-            plain: AtomicBool::new(false),
+            plain: Arc::default(),
             trouble: Trouble::default(),
         }
     }
@@ -359,6 +360,26 @@ impl Chat {
         }
     }
 
+    /// Asks a second time where that may help, unless nobody waits for it any more.
+    fn answer(&self, mut body: Value, gone: &CancelToken) -> Result<String, Refused> {
+        let mut got = self.send(body.to_string().as_bytes());
+        if got == Err(Refused::Effort) {
+            self.plain.store(true, Ordering::Relaxed);
+            if let Some(all) = body.as_object_mut() {
+                all.remove("reasoning_effort");
+            }
+            got = self.send(body.to_string().as_bytes());
+        }
+        // Asking does nothing but answer, so asking twice is safe.
+        if matches!(got, Err(Refused::Busy | Refused::Unreachable)) && !gone.is_cancelled() {
+            sleep(RETRY);
+            if !gone.is_cancelled() {
+                got = self.send(body.to_string().as_bytes());
+            }
+        }
+        got
+    }
+
     fn say(&self, why: Refused) -> UserText {
         let who = match self.provider {
             Some(p) => p.name().to_owned(),
@@ -370,18 +391,24 @@ impl Chat {
 
 impl Mind for Chat {
     fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
-        let mut body = self.body(ask).to_string();
-        let mut got = self.send(body.as_bytes());
-        if got == Err(Refused::Effort) {
-            self.plain.store(true, Ordering::Relaxed);
-            body = self.body(ask).to_string();
-            got = self.send(body.as_bytes());
-        }
-        // Asking does nothing but answer, so asking twice is safe.
-        if matches!(got, Err(Refused::Busy | Refused::Unreachable)) && !cancel.is_cancelled() {
-            sleep(RETRY);
-            got = self.send(body.as_bytes());
-        }
+        // A request can't be cut short, so it has its own thread, and one that was stopped is left to end by
+        // itself, within `LIMIT`.
+        let (chat, body, gone) = (self.clone(), self.body(ask), CancelToken::new());
+        let (done, answer) = channel();
+        let left = gone.clone();
+        spawn(move || {
+            let _ = done.send(chat.answer(body, &left));
+        });
+        let got = loop {
+            match answer.recv_timeout(Duration::from_millis(20)) {
+                Ok(got) => break got,
+                Err(RecvTimeoutError::Timeout) if !cancel.is_cancelled() => {}
+                Err(_) => {
+                    gone.cancel();
+                    break Err(Refused::Unreachable);
+                }
+            }
+        };
         if !cancel.is_cancelled() {
             self.trouble.after(&got, false);
         }
@@ -885,6 +912,24 @@ mod tests {
         let seen = served.join().unwrap();
         assert_eq!(seen.len(), 2);
         assert!(!seen[0].to_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn nobody_waits_for_an_answer_to_a_question_that_was_stopped() {
+        // It takes the request and says nothing.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", silent.local_addr().unwrap());
+        let c = chat(None, &base, "");
+        let (cancel, start) = (CancelToken::new(), Instant::now());
+        let stop = cancel.clone();
+        spawn(move || {
+            sleep(Duration::from_millis(50));
+            stop.cancel();
+        });
+        assert!(c.ask(&ASK, &cancel).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // It says nothing about the server.
+        assert_eq!(c.trouble.get(), None);
     }
 
     #[test]

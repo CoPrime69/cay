@@ -31,6 +31,7 @@ fn main() -> std::process::ExitCode {
     use cay_platform_windows::island::{UiLoop, UiOptions, already_running};
     use cay_platform_windows::{WinCrypto, WinSecrets, build_platform, local_time};
     use cay_skill_api::trail;
+    use cay_skills::apps::Catalogue;
 
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().is_some_and(|a| a == "doctor") {
@@ -69,7 +70,8 @@ fn main() -> std::process::ExitCode {
         return ExitCode::FAILURE;
     };
     let screens = Screens::new(Vec::new(), None);
-    let (registry, rules, aliases) = builtin_with(&screens);
+    let apps = Arc::new(Catalogue::default());
+    let (registry, rules, aliases) = builtin_with(&screens, &apps);
     let platform = Arc::new(platform);
     let planner = options.planner.map(|c| Picked::new(c, &platform));
     let (events_tx, events) = crossbeam_channel::unbounded();
@@ -108,6 +110,7 @@ fn main() -> std::process::ExitCode {
         platform,
         planner,
         screens,
+        apps,
         registry: Arc::new(registry),
         rules,
         aliases,

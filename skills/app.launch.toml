@@ -9,6 +9,7 @@ route       = "skill"
 side_effect = "read"
 locks       = ["input"]
 needs_foreground = true
+only_opens  = true
 trigger_ok  = true
 timeout_ms  = 120000
 languages   = ["en", "hi-Latn"]

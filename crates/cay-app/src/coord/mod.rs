@@ -60,9 +60,12 @@ use cay_skill_api::ids::{CardId, SkillId, TaskId};
 use cay_skill_api::lock::Lock;
 use cay_skill_api::memory::{MemoryId, Way};
 use cay_skill_api::plan::{Plan, PlanLine, PlanSource};
-use cay_skill_api::skill::{CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Verified};
+use cay_skill_api::skill::{
+    CancelToken, Choice, MemoryView, PreviewLine, UndoRecord, Unheard, Verified,
+};
 use cay_skill_api::text::{Transcript, UserText, Word};
 use cay_skill_api::trail;
+use cay_skills::apps::Catalogue;
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
 use self::agents::titled;
@@ -109,6 +112,9 @@ const SEND_FOLD: Duration = Duration::from_secs(10 * 60);
 /// How long after a step "again", "a little more" and "undo" still mean it (est.).
 const REPEAT_WINDOW: Duration = Duration::from_secs(15);
 
+/// How long after they asked the user still expects a window to come up over what they do (est.).
+const JUST_ASKED: Duration = Duration::from_secs(30);
+
 /// How long an outline stays on the screen (est.).
 const OUTLINE_SHOWS: Duration = Duration::from_secs(6);
 
@@ -142,6 +148,8 @@ pub struct Wiring {
     /// Who plans what no single command does, and the screens a plan reads, which `registry` shares.
     pub planner: Option<Picked>,
     pub screens: Arc<Screens>,
+    /// The apps on this PC, which `registry` shares too.
+    pub apps: Arc<Catalogue>,
     /// Cay's data folder, for the settings, the routines and the timing log.
     pub data: Option<PathBuf>,
     /// The first run isn't finished: only the setup window and the tray icon are there.
@@ -187,6 +195,10 @@ struct Held {
 struct Running {
     to_worker: Option<mpsc::Sender<WorkerCmd>>,
     cancel: CancelToken,
+    /// What the user said about it that its planner hasn't been told.
+    unheard: Unheard,
+    /// When the user last asked for it. `None`: they did not, or not now.
+    asked: Option<Instant>,
     job: Option<Job>,
     /// The window its command was given in, whenever it gets to start.
     target: Option<WindowId>,
@@ -410,6 +422,8 @@ impl Coord {
             .data
             .as_deref()
             .map(|d| Donations::new(d, w.platform.clone()));
+        let mut chains = Chains::new();
+        chains.apps = w.apps;
         let mut c = Coord {
             platform: w.platform,
             registry: w.registry,
@@ -451,7 +465,7 @@ impl Coord {
             asked,
             agent_tasks: agents::Tasks::default(),
             routines: routines::Routines::new(w.data.as_deref()),
-            chains: Chains::new(),
+            chains,
             icons: Icons::default(),
             front: Front::new(w.not_games.clone()),
             timings: w
@@ -1114,6 +1128,8 @@ impl Coord {
 
     pub fn on_task(&mut self, e: TaskEvent, now: Instant) {
         match e {
+            // It comes up over whatever the user does by now, so it waits like any other step.
+            TaskEvent::Sched(SchedCmd::OnlyOpens { task }) if !self.just_asked(task, now) => {}
             TaskEvent::Sched(cmd) => {
                 trail::note("task", || format!("{cmd:?}"));
                 if matches!(&cmd, SchedCmd::NeedLocks { locks, .. } | SchedCmd::CardConfirmed { locks, .. } if locks.contains(&Lock::Input))
@@ -1264,6 +1280,11 @@ impl Coord {
         }
     }
 
+    fn just_asked(&self, task: TaskId, now: Instant) -> bool {
+        let asked = self.tasks.get(&task).and_then(|t| t.asked);
+        asked.is_some_and(|at| now.saturating_duration_since(at) < JUST_ASKED)
+    }
+
     /// Whether this worker's task has already ended; what it says now counts for nothing.
     fn stopping_task(&self, task: TaskId) -> bool {
         !self.tasks.contains_key(&task)
@@ -1317,7 +1338,7 @@ impl Coord {
                     Output::StartCapture { utt, session, .. } => {
                         self.esc_refused = false;
                         self.to_models(ToModels::Press);
-                        self.ready_planner();
+                        self.get_ready();
                         self.start_capture(utt, session, now);
                         if self.capture.is_none() {
                             // Nothing can hear it, so nothing would end it: say why, with no island.
@@ -1347,7 +1368,7 @@ impl Coord {
                         self.tell(UiEvent::ListeningEnded);
                     }
                     Output::OpenTextBox => {
-                        self.ready_planner();
+                        self.get_ready();
                         self.tell(UiEvent::OpenTextBox);
                     }
                     Output::FocusIsland => self.tell(UiEvent::FocusIsland),
@@ -1690,6 +1711,7 @@ impl Coord {
         };
         let text = &*plain;
         let by = By::User(Some(whole.to_owned()));
+        self.chains.apps.asked(started);
         if self.cards.is_empty()
             && let Some(said) = routine_said(text)
         {
@@ -2039,11 +2061,18 @@ impl Coord {
             Job::Goal(..) => TaskKind::Loop,
             _ => TaskKind::Plain,
         };
+        let by_user = matches!(by, By::User(_) | By::Chain { alone: false, .. });
+        if !by_user {
+            // A line of the user's own was noted as it came in.
+            self.chains.apps.asked(now);
+        }
         self.tasks.insert(
             task,
             Running {
                 to_worker: None,
                 cancel: CancelToken::new(),
+                unheard: Unheard::default(),
+                asked: by_user.then_some(now),
                 job: Some(job),
                 target,
                 why: None,
@@ -2391,6 +2420,7 @@ impl Coord {
             preview: self.preview.clone(),
             target: t.target,
             cancel: t.cancel.clone(),
+            unheard: t.unheard.clone(),
             to_coord: self.to_coord.clone(),
             from_coord,
         });

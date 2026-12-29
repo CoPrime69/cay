@@ -36,13 +36,15 @@ const STUCK_AFTER: u32 = 2;
 /// How long a chooser's read may be planned for: only the first look uses it.
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
-/// How long "wait" waits.
 /// How often, and how far apart, to look for the page before this one once "back" was pressed.
 const BACK_LOOKS: u32 = 10;
 const BACK_POLL: Duration = Duration::from_millis(100);
+/// How long "wait" waits at most, and how far apart it looks for what it waits for.
 const WAIT: Duration = Duration::from_secs(1);
-/// How much of a window's text a planner gets, in characters (est.).
-const MAX_TEXT: usize = 6000;
+const WAIT_POLL: Duration = Duration::from_millis(100);
+/// How much of a window's text a planner can get, a part at a time, in characters (est.).
+const MAX_TEXT: usize = 24_000;
+const TOO_LONG: &str = "\n(the rest is too long to show)";
 /// How much of an address with its profile, or of why a step failed, the planner is told: cut short, it
 /// can't tell which profile a page is in.
 const NOTE_CHARS: usize = 200;
@@ -83,6 +85,8 @@ pub enum Action {
     Click(ElemId),
     /// `text` carries where it came from: the user's words or, for a draft, a page.
     Type(ElemId, Arg),
+    /// The same, in place of what the box holds.
+    Retype(ElemId, Arg),
     Enter,
     ScrollUp,
     ScrollDown,
@@ -196,8 +200,15 @@ impl Executor<'_> {
         if wide {
             screens.moved(run.id, wide);
         }
+        // What was opened last could not be seen, and no step was taken since.
+        let mut unsure = false;
         let mut opening = chooser.opening();
         let end = loop {
+            // It may have come up since, over the window that was in front instead.
+            if unsure && let Some(w) = self.other_in_front(target) {
+                target = Some(w);
+                screens.opened(run.id, wide);
+            }
             let run = &at(run, target);
             // No lock is held here, so one taken back means nothing.
             if run.cancel.is_cancelled() || self.taken_back().is_err() {
@@ -216,13 +227,9 @@ impl Executor<'_> {
             match opening.take() {
                 Some(Choice::Act(Action::Open(line, name))) => {
                     self.doing(run, format!("Opening {}", clean(&name.0)));
-                    let on_the_web;
-                    match self.open(run, prov, steps as usize, line) {
+                    let opened = match self.open(run, prov, steps as usize, line) {
                         Ok(_) if self.previewing() => break End::Done,
-                        Ok((window, no_app)) => {
-                            target = window;
-                            on_the_web = no_app;
-                        }
+                        Ok(opened) => opened,
                         // A planner may know another way, or another name.
                         Err(Stop::Failed(why, _)) if wide && missed < MISSES => {
                             missed += 1;
@@ -237,13 +244,14 @@ impl Executor<'_> {
                             continue;
                         }
                         Err(stop) => break end_of(stop),
-                    }
+                    };
+                    (target, unsure) = (opened.window, !opened.seen);
                     steps += 1;
                     rounds = 0;
                     still = 0;
                     screens.opened(run.id, wide);
                     let name = clean_to(&name.0, NOTE_CHARS);
-                    did.push(UserText(if wide && on_the_web && !web::is_address(&name) {
+                    did.push(UserText(if wide && opened.no_app && !web::is_address(&name) {
                         format!(
                             "No app is called {name}, so opened it or a search for it on the web"
                         )
@@ -358,10 +366,9 @@ impl Executor<'_> {
                     continue;
                 }
                 Choice::Act(Action::Wait) => {
-                    sleep(WAIT);
                     steps += 1;
                     did.push(UserText("Waited".into()));
-                    if let Err(e) = screens.reread(&ctx) {
+                    if let Err(e) = self.wait(&ctx, screens, &read, unsure) {
                         break end_of(e.into());
                     }
                     continue;
@@ -437,6 +444,7 @@ impl Executor<'_> {
             steps += 1;
             rounds = 0;
             missed = 0;
+            unsure = false;
             did.push(UserText(summary(&action, &read)));
             if let (true, Action::Click(id)) = (wide, &action) {
                 clicked = read.find(*id).map(|e| (did.len() - 1, e.clone()));
@@ -500,15 +508,59 @@ impl Executor<'_> {
         });
     }
 
-    /// Runs one opening step, and returns the window that is in front after it, and whether the name was
-    /// no app's.
+    /// Waits a moment, or until there is something to use or a search box where `seen` had none. `unsure`:
+    /// or until another window comes to the front, which the loop then moves to.
+    fn wait(
+        &self,
+        ctx: &Ctx,
+        screens: &Screens,
+        seen: &ScreenRead,
+        unsure: bool,
+    ) -> Result<(), SkillError> {
+        let search = |r: &ScreenRead| r.list.iter().any(|e| e.hints.search);
+        let until = Instant::now() + WAIT;
+        loop {
+            sleep(WAIT_POLL);
+            if ctx.cancel.is_cancelled() || unsure && self.other_in_front(ctx.target).is_some() {
+                return Ok(());
+            }
+            let over = Instant::now() >= until;
+            let now = match screens.reread(ctx) {
+                // A window still coming up may not answer for a moment.
+                Err(_) if !over => continue,
+                now => now?,
+            };
+            if seen.list.is_empty() && !now.list.is_empty() || !search(seen) && search(&now) {
+                // The rest of the page comes right behind it.
+                return screens.filled(ctx).map(drop);
+            }
+            if over {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The window in front, if it is not `than` and not one of Cay's own.
+    fn other_in_front(&self, than: Option<WindowId>) -> Option<WindowId> {
+        let windows = &self.platform.windows;
+        let own = |w| {
+            windows
+                .process(w)
+                .is_ok_and(|p| p.pid == std::process::id())
+        };
+        let front = windows.foreground().filter(|w| Some(*w) != than)?;
+        (!own(front)).then_some(front)
+    }
+
+    /// Runs one opening step.
     fn open(
         &self,
         run: &TaskRun,
         prov: &mut TaskProvenance,
         i: usize,
         mut line: PlanLine,
-    ) -> Result<(Option<WindowId>, bool), Stop> {
+    ) -> Result<Opened, Stop> {
+        let before = run.target;
         // It needs no window of its own, and the one worked in may have closed.
         let run = &at(run, None);
         let mut no_app = false;
@@ -537,9 +589,24 @@ impl Executor<'_> {
             line,
             fields: BTreeMap::new(),
         };
-        self.run_line(run, prov, i, &step, &[])?;
-        Ok((self.platform.windows.foreground(), no_app))
+        let (_, seen) = self.run_line(run, prov, i, &step, &[])?;
+        let front = self.other_in_front(None);
+        Ok(Opened {
+            window: front.or(before),
+            no_app,
+            seen: seen && front.is_some(),
+        })
     }
+}
+
+/// What an opening step left.
+struct Opened {
+    /// The window in front after it, or the one before it while that is none to work in.
+    window: Option<WindowId>,
+    /// The name was no app's.
+    no_app: bool,
+    /// It was seen to open.
+    seen: bool,
 }
 
 /// The same task, working in `target`.
@@ -572,7 +639,10 @@ fn text_of(ctx: &Ctx, read: &ScreenRead) -> String {
     });
     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let text = lines.collect::<Vec<_>>().join("\n");
-    text.chars().take(MAX_TEXT).collect()
+    match text.char_indices().nth(MAX_TEXT) {
+        Some((end, _)) => format!("{}{TOO_LONG}", &text[..end]),
+        None => text,
+    }
 }
 
 /// Whether a loop has used its steps or its own time, which leaves out waits on cards and locks.
@@ -589,7 +659,7 @@ fn end_of(stop: Stop) -> End {
 
 fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListElem> {
     match action {
-        Action::Click(id) | Action::Type(id, _) => read.find(*id).cloned(),
+        Action::Click(id) | Action::Type(id, _) | Action::Retype(id, _) => read.find(*id).cloned(),
         Action::Enter
         | Action::ScrollUp
         | Action::ScrollDown
@@ -609,6 +679,7 @@ fn doing(action: &Action, read: &ScreenRead) -> String {
     match action {
         Action::Click(id) => format!("Clicking {}", name(id)),
         Action::Type(id, _) => format!("Typing into {}", name(id)),
+        Action::Retype(id, _) => format!("Changing what is in {}", name(id)),
         Action::Enter => "Pressing Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
         Action::FullScreen(true) => "Going full screen".into(),
@@ -627,6 +698,7 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
     match action {
         Action::Click(id) => format!("Clicked {}", name(id)),
         Action::Type(id, _) => format!("Typed into {}", name(id)),
+        Action::Retype(id, _) => format!("Typed in place of what was in {}", name(id)),
         Action::Enter => "Pressed Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolled".into(),
         Action::FullScreen(true) => {
@@ -666,8 +738,9 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
             args.insert("act1".into(), act("click")?);
             args.insert("elem1".into(), elem(*id)?);
         }
-        Action::Type(id, text) => {
-            args.insert("act1".into(), act("type")?);
+        Action::Type(id, text) | Action::Retype(id, text) => {
+            let over = matches!(action, Action::Retype(..));
+            args.insert("act1".into(), act(if over { "retype" } else { "type" })?);
             args.insert("elem1".into(), elem(*id)?);
             args.insert("text1".into(), text.clone());
         }

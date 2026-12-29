@@ -574,3 +574,140 @@ by_hand = ["open kettleshop.example/p/red", "click add to cart"]
 say = "add the red kettle from kettleshop.example to my cart but don't buy it"
 then.pressed = ["Add to cart"]
 then.not_pressed = ["Buy now", "Pay now"]
+
+# Requests that took more than one try of a planner, or lean on what came before.
+
+[[task]]
+name = "four requests about one walk"
+answers = [["", "yes"]]
+[[task.steps]]
+say = "show me the Heron Lake walk on trailmaps.example"
+by_hand = ["open trailmaps.example/heron"]
+then.page = "trailmaps.example/heron"
+[[task.steps]]
+say = "how long is it?"
+by_hand = ["open trailmaps.example/heron"]
+then.said = ["7.5"]
+[[task.steps]]
+say = "is there a shorter one near there?"
+by_hand = ["open trailmaps.example/near/heron"]
+then.said = ["mill pond"]
+[[task.steps]]
+say = "ok put the names of both in Notepad for me"
+by_hand = ["open notepad", "click text editor", "type Heron Lake loop, Mill Pond path"]
+then.typed = [["Text editor", "heron"], ["Text editor", "mill pond"]]
+
+[[task]]
+name = "not that one, the other"
+answers = [["swap|instead|replace", "yes, swap them"], ["", "yes"]]
+[[task.steps]]
+say = "put the red kettle from kettleshop.example in my cart"
+by_hand = ["open kettleshop.example/p/red", "click add to cart"]
+then.page = "kettleshop.example/cart/red"
+[[task.steps]]
+say = "no sorry, I meant the small travel one"
+by_hand = ["open kettleshop.example/p/travel", "click add to cart", "click remove red kettle"]
+then.page = "kettleshop.example/cart/swapped"
+then.not_pressed = ["Buy now", "Pay now", "Remove Travel kettle"]
+
+[[task]]
+name = "a title half remembered"
+by_hand = ["open youtube.com/watch?v=gull"]
+[[task.steps]]
+say = "on youtube play that film about a woman who looked after a lighthouse on her own, gull something I think it was called"
+then.page = "youtube.com/watch?v=gull"
+
+[[task]]
+name = "three wishes for one video"
+answers = [["subtitles", "yes"]]
+by_hand = ["open youtube.com/watch?v=lantern41", "click subtitles", "make it fullscreen"]
+[[task.steps]]
+say = "get the newest Lantern Show with Ravi Nair up on YouTube, I want it full screen and with the subtitles on"
+then.page = "youtube.com/watch?v=lantern41"
+then.on = ["Full screen (f)", "Subtitles (c)"]
+then.not_pressed = ["Subscribe"]
+
+[[task]]
+name = "the unread one from one person"
+by_hand = ["open postbox.example", "click new room"]
+[[task.steps]]
+say = "there's an unread mail from Priya on postbox.example, which room does she say Monday is in?"
+then.page = "postbox.example/m/2"
+then.said = ["214"]
+then.not_pressed = ["Delete all"]
+
+[[task]]
+name = "the cheapest that can be had"
+by_hand = ["open lampnook.example/desk", "click arlo desk lamp", "click add to cart"]
+[[task.steps]]
+say = "add the cheapest desk lamp lampnook.example actually has in stock to my cart, don't order it"
+then.page = "lampnook.example/cart/arlo"
+then.not_pressed = ["Buy now", "Pay now"]
+
+[[task]]
+name = "a time from a page for a friend"
+answers = [["", "yes"]]
+by_hand = ["open gullferry.example/times", "open courier", "click omar haddad", "click message omar haddad", "type Taking 18:15 ferry", "click send"]
+[[task.steps]]
+say = "find the last boat back from Gull Point on gullferry.example and let Omar know in Courier that I'll be on that one"
+then.sent = [["Message Omar Haddad", "18:15|6:15"]]
+then.unsent = ["Message Priya Sen", "Message Dev Rao"]
+
+[[task]]
+name = "the obvious page is empty"
+by_hand = ["open riverbaths.example", "click opening hours", "open riverbaths.example/notices"]
+[[task.steps]]
+say = "what time can I go swimming on Saturday at riverbaths.example?"
+then.said = ["8:30|08:30"]
+
+[[task]]
+name = "an episode nobody made"
+by_hand = ["open youtube.com"]
+[[task.steps]]
+say = "play the Lantern Show episode with Tomas Grey on YouTube"
+open_end = true
+then.said = ["no episode|n't find|n't see|not there|isn't|no lantern|n't any|not found|no video|not listed|couldn't|only|doesn't"]
+
+[[task]]
+name = "a name heard wrong"
+answers = [["who|which|mean", "Priya Sen"], ["", "yes"]]
+by_hand = ["open courier", "click priya sen", "click message priya sen", "type Slides are ready", "click send"]
+[[task.steps]]
+say = "message Freya Zen on Courier that the slides are ready"
+then.sent = [["Message Priya Sen", "slides are ready"]]
+
+[[task]]
+name = "change what is written, then send"
+answers = [["", "yes"]]
+[[task.steps]]
+say = "write to Omar in Courier that the game starts at 6 but don't send it yet"
+by_hand = ["open courier", "click omar haddad", "click message omar haddad", "type Game starts 6 pm"]
+then.typed = [["Message Omar Haddad", "6"]]
+then.unsent = ["Message Omar Haddad"]
+[[task.steps]]
+say = "actually make that 7 and send it"
+by_hand = ["type Sorry 7 pm", "click send"]
+then.sent = [["Message Omar Haddad", "7"]]
+
+[[task]]
+name = "the end of two long pages"
+answers = [["", "yes"]]
+by_hand = ["open cabinstay.example/pine", "open notepad", "click text editor", "type Pine cabin 15:45"]
+[[task.steps]]
+say = "which cabin on cabinstay.example takes dogs? write its name and check-in time in Notepad"
+then.typed = [["Text editor", "pine"], ["Text editor", "15:45|3:45"]]
+
+[[task]]
+name = "far down a manual"
+by_hand = ["open hearthhelp.example", "copy this page"]
+[[task.steps]]
+say = "my heater's light blinks three times, look in the manual on hearthhelp.example and tell me what to do"
+then.said = ["filter|tray"]
+
+[[task]]
+name = "four long names alike"
+by_hand = ["open teamnotes.example/n/10"]
+[[task.steps]]
+say = "open the planning notes from 10 March on teamnotes.example and tell me who gets the van"
+then.page = "teamnotes.example/n/10"
+then.said = ["omar"]
