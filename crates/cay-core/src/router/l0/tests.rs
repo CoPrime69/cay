@@ -913,6 +913,7 @@ fn the_reply_vocabulary_as_listed() {
         ("bas", EndSession),
         ("that's all", EndSession),
         ("stop listening", EndSession),
+        ("Close yourself.", EndSession),
     ];
     for (text, want) in cases {
         let forms = [

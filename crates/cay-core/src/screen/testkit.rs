@@ -543,6 +543,8 @@ pub struct Setup {
     pub ext: Option<Box<dyn ExtensionApi>>,
     pub on_card: OnCard,
     pub foreground: WindowId,
+    /// What is in front covers the screen.
+    pub full: bool,
     /// The window the command was given in.
     pub target: Option<WindowId>,
     /// Runs before each grant of `input` reaches the worker, which then has waited this long.
@@ -569,6 +571,7 @@ impl Setup {
             ext: None,
             on_card: Box::new(|_, _| CardAnswer::Declined),
             foreground: WINDOW,
+            full: false,
             target: Some(WINDOW),
             on_input_grant: None,
             title: "Chat app".into(),
@@ -610,6 +613,9 @@ pub fn drive(
     let stage = setup.stage.clone();
     let (platform, fakes) = platform(&stage, setup.foreground, &setup.title);
     fakes.windows.state().over_all = setup.over_all;
+    if setup.full {
+        fakes.windows.state().full.push(setup.foreground);
+    }
     fakes.windows.state().on_top = setup.on_top;
     fakes.windows.state().list = vec![WindowInfo {
         window: WINDOW,

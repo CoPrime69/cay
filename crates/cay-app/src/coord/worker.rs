@@ -36,8 +36,8 @@ pub(super) struct Known {
     pub names: Vec<(String, String)>,
     /// It came over an open microphone, so it may be nobody's.
     pub overheard: bool,
-    /// What the user asked just before, when this leans on it.
-    pub earlier: Option<Earlier>,
+    /// What the user asked before, the latest last, as this may lean on it.
+    pub earlier: Vec<Earlier>,
     /// The command this one puts right.
     pub fixes: Option<String>,
     /// A way that worked before, and whether for the same words.

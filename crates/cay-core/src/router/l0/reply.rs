@@ -90,6 +90,9 @@ const END_SESSION: &[&str] = &[
     "bas itna hi",
     "goodbye",
     "bye",
+    "close yourself",
+    "close cay",
+    "go away",
 ];
 const VERBS: &[(&str, CardVerb)] = &[
     ("delete", CardVerb::Delete),

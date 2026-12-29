@@ -60,7 +60,8 @@ know, and Cay's own model no longer tries those first.
 - **Sent while Cay keeps listening:** what it hears that no rule of its own knows, with the goal it is working on,
   to find out whether it was meant for Cay.
 - **Never sent:** a window that shows a password box. Cay stops there and asks you. Numbers of 12 digits or more
-  are masked. If a request goes on from the one just before, such as "no, the blue one", that one goes too. Cay adds
+  are masked. The last three requests it planned in the past ten minutes go with the next one, so that "continue" means
+  something. If a request points back at a command Cay did itself, such as "no, the blue one", its words go too. Cay adds
   nothing from your files, your contacts or its memory, with two exceptions. What you added to a request, such as an
   answer to its question, goes with that same request the next time. And if the request
   uses a name you gave someone or something, such as "mummy", what you said it means goes with it. What the

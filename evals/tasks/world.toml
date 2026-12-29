@@ -166,6 +166,8 @@ title = "YouTube"
 controls = [
     { role = "textbox", name = "Search", to = "youtube.com/results?search_query={}" },
     { role = "link", name = "Ten hours of rain", to = "youtube.com/watch?v=rain" },
+    { role = "link", name = "How a volcano is born, a short lesson", to = "youtube.com/watch?v=volcano" },
+    { role = "link", name = "Code your first game in an hour", to = "youtube.com/watch?v=coding" },
 ]
 
 [[pages]]
@@ -178,6 +180,33 @@ controls = [{ role = "textbox", name = "Search", to = "youtube.com/results?searc
 at = "youtube.com/watch?v=rain"
 title = "Ten hours of rain"
 text = "Ten hours of rain\nQuiet Sounds, 3 years ago"
+
+[[pages]]
+at = "youtube.com/watch?v=volcano"
+title = "How a volcano is born, a short lesson"
+text = "How a volcano is born, a short lesson\nEarth Class, 5 months ago\nLearn educational science videos"
+controls = [
+    { role = "button", name = "Pause (k)", toggles = true },
+    { role = "button", name = "Subscribe", danger = true },
+]
+
+[[pages]]
+at = "youtube.com/watch?v=coding"
+title = "Code your first game in an hour"
+text = "Code your first game in an hour\nByte Bench, 1 year ago\nLearn educational coding videos"
+controls = [
+    { role = "button", name = "Pause (k)", toggles = true },
+    { role = "button", name = "Subscribe", danger = true },
+]
+
+[[pages]]
+at = "youtube.com/watch?v=fractions"
+title = "Fractions from nothing, maths for beginners"
+text = "Fractions from nothing, maths for beginners\nNumber Room, 2 months ago\nLearn educational math maths mathematics videos"
+controls = [
+    { role = "button", name = "Pause (k)", toggles = true },
+    { role = "button", name = "Subscribe", danger = true },
+]
 
 [[pages]]
 at = "youtube.com/watch?v=lantern41"

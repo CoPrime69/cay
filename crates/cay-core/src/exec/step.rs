@@ -377,6 +377,7 @@ impl Executor<'_> {
             exec: self,
             task: run.id,
             target: run.target.filter(|_| precheck.needs_foreground),
+            brings: prov.is_goal(),
             needs: precheck.locks.clone(),
             held: Cell::new(true),
             cancel: run.cancel.clone(),
@@ -877,6 +878,8 @@ struct Turns<'e, 'x> {
     task: TaskId,
     /// The window that must be in front while `input` is used, if the step needs one.
     target: Option<WindowId>,
+    /// It is a goal's, so it may bring that window back in front.
+    brings: bool,
     needs: Vec<Lock>,
     held: Cell<bool>,
     cancel: CancelToken,
@@ -893,6 +896,38 @@ impl InputTurns for Turns<'_, '_> {
     }
 
     fn ensure(&self) -> Result<(), PlatformError> {
+        self.hold()?;
+        match self.target {
+            Some(w) if self.exec.platform.windows.foreground() != Some(w) => {
+                Err(PlatformError::Denied)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn bring_back(&self, locks: &HeldLocks) -> Result<(), PlatformError> {
+        let w = self.target.filter(|_| self.brings);
+        let w = w.ok_or(PlatformError::Denied)?;
+        self.hold()?;
+        let Platform { windows, input, .. } = self.exec.platform;
+        // Nobody wants a film, a show of slides or a game covered.
+        let front = windows.foreground().filter(|front| *front != w);
+        if front.is_some_and(|front| windows.fullscreen(front) == Ok(true)) {
+            return Err(PlatformError::Denied);
+        }
+        if let Err(e) = windows.bring_forward(w) {
+            // Windows lets only the program with the last input choose what is in front, and that was the
+            // user's own click elsewhere. So the wheel turns by nothing where the pointer is.
+            input.scroll(locks, input.pointer().ok_or(e)?, 0)?;
+            windows.bring_forward(w)?;
+        }
+        Ok(())
+    }
+}
+
+impl Turns<'_, '_> {
+    /// Comes back holding `input`, which waits for a user who is using the PC.
+    fn hold(&self) -> Result<(), PlatformError> {
         let stopped = |_| PlatformError::Cancelled;
         if self.cancel.is_cancelled() {
             return Err(PlatformError::Cancelled);
@@ -912,12 +947,7 @@ impl InputTurns for Turns<'_, '_> {
             self.held
                 .set(!taken && self.needs.iter().all(|l| locks.holds(l)));
         }
-        match self.target {
-            Some(w) if self.exec.platform.windows.foreground() != Some(w) => {
-                Err(PlatformError::Denied)
-            }
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 

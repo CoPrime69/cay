@@ -48,7 +48,7 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
   still asks before it sends, deletes, posts or agrees to anything.
 - Common Hindi words in what you say are spelt the usual way, so "band karo" no longer turns into "baind karo".
 - Cay takes the microphone's sound before the driver's noise removal, so the first word isn't lost while that warms up.
-- Say "hello", "thanks" or "what can you do" and Cay answers.
+- Say "hello", "thanks" or "what can you do" and Cay answers. "That's all", "go away" or "close yourself" ends the talk.
 - Say it as you would to a person: "hi, could you start up ..." is the command after the greeting. When what a command names
   isn't on this PC, the planner works out what you meant, if you picked one.
 - An app's name said alone opens it, and a misheard one ("pannotepad") opens the app it is nearest to.
@@ -68,8 +68,13 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - A planner, off by default: a model you pick works out goals no single command fits, step by step, such as "tell me the top story
   on this page". It can carry text from one window to another, and leaves what Cay does itself, such as files or the volume, to Cay. It gets your words, the first of them while you are still speaking, and what the window shows, but never a window with a password box
   ([how](docs/cloud-speech.md#a-planner-of-your-choice)). Add your own API key in Settings and press Use.
-  It says several steps at once when they are certain, so a form or a search takes fewer waits. A request such as "no, the blue one" goes on from the one before.
+  It says several steps at once when they are certain, so a form or a search takes fewer waits.
   It searches, clicks and types on the way without asking, and still waits for "send it" before a send and "yes" before a delete or a post.
+- The planner keeps your last three requests in mind for ten minutes. After a video, "something math related" is a video too,
+  "no, the blue one" puts the last one right, and "continue" takes up what failed or was stopped.
+- A goal counts as done only when a second look agrees. When it can't be reached, Cay says how far it came.
+- When another window comes over the one a goal is working in, Cay brings that one back and goes on, once you aren't typing or
+  clicking.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.
 - Scroll, volume and brightness by a step, a page or a number, then "again", "ek baar aur" or "a little more" for 15 seconds after.
 - "Type" puts your words where the cursor is, checks that they arrived and puts your clipboard back. "Press" presses a key, but never Enter.

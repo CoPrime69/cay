@@ -68,6 +68,8 @@ struct Task {
 #[serde(deny_unknown_fields, default)]
 struct Step {
     say: Option<String>,
+    /// As the task's own, where each step ends somewhere else.
+    by_hand: Vec<String>,
     /// The user closes this game or app.
     close: Option<String>,
     /// The command must end with an error.
@@ -528,12 +530,16 @@ fn run(
 ) -> Result<(), String> {
     let mut a = App::start(task, setting, who, memory);
     let by_hand = who.map_or(&task.by_hand[..], |_| &[]);
+    let any = who.is_none() && task.steps.iter().any(|s| !s.by_hand.is_empty());
     let limit = who.map_or(SOON, |_| PLANNED);
     for text in by_hand {
         a.says(text, false, SOON)?;
     }
     for step in &task.steps {
-        if !by_hand.is_empty() {
+        if !by_hand.is_empty() || any {
+            for text in &step.by_hand {
+                a.says(text, false, SOON)?;
+            }
             // Commands by hand say nothing of the answer itself.
             let said = Vec::new();
             let then = step.then.clone();

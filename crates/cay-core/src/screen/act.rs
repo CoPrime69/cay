@@ -29,6 +29,9 @@ const PUT_BACK_WAIT: Duration = Duration::from_millis(100);
 /// Text longer than this goes in by paste: typing it would take many batches.
 const PASTE_OVER_CHARS: usize = 400;
 
+/// Another window is in front of the one the step is for.
+const COVERED: &str = "That window isn't in front, so I stopped.";
+
 pub(super) type Check<'a> = &'a mut dyn FnMut() -> Result<(), SkillError>;
 
 /// With no window named at the command, there is nothing to hold in front, so no real input goes out.
@@ -45,7 +48,7 @@ fn turns<'a>(ctx: &Ctx<'a>) -> Result<&'a dyn InputTurns, SkillError> {
 pub(super) fn input_error(e: PlatformError) -> SkillError {
     match e {
         PlatformError::Cancelled => SkillError::Cancelled,
-        PlatformError::Denied => said("That window isn't in front, so I stopped."),
+        PlatformError::Denied => said(COVERED),
         other => SkillError::Platform(other),
     }
 }
@@ -66,16 +69,28 @@ fn wait_out_modifiers(ctx: &Ctx) -> Result<(), SkillError> {
 
 /// Comes back holding `input`, right after a look at the target that found it unchanged. The look holds
 /// no `input`, since it can outlast a batch. Waiting for `input` can take as long as the user types, in
-/// which time a chat can change, so a look that aged in that wait is done again.
+/// which time a chat can change, so a look that aged in that wait is done again. A window that something
+/// came over is brought back once, and then looked at like any other.
 fn fresh_turn(ctx: &Ctx, check: Check) -> Result<(), SkillError> {
     let turns = turns(ctx)?;
+    let mut brought = false;
     loop {
         turns.give_back();
-        check()?;
-        let looked = Instant::now();
-        turns.ensure().map_err(input_error)?;
-        if looked.elapsed() <= LOOK_FRESH {
-            return Ok(());
+        let mut looked = Instant::now();
+        let turn = check().and_then(|()| {
+            looked = Instant::now();
+            turns.ensure().map_err(input_error)
+        });
+        match turn {
+            Ok(()) if looked.elapsed() <= LOOK_FRESH => return Ok(()),
+            Ok(()) => {}
+            Err(SkillError::Precondition(why))
+                if why.0 == COVERED && !std::mem::replace(&mut brought, true) =>
+            {
+                turns.bring_back(ctx.locks).map_err(input_error)?;
+                sleep(POLL);
+            }
+            Err(e) => return Err(e),
         }
     }
 }

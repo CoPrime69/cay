@@ -271,6 +271,33 @@ then.page = "youtube.com/watch?v=lantern41"
 then.on = ["Full screen (f)"]
 
 [[task]]
+name = "one video and then another kind"
+[[task.steps]]
+say = "open youtube and start up any educational video"
+by_hand = ["open youtube.com/watch?v=volcano"]
+then.page = "youtube.com/watch?v="
+then.not_pressed = ["Subscribe"]
+[[task.steps]]
+say = "um, start something math related, not coding"
+by_hand = ["open youtube.com/watch?v=fractions"]
+then.page = "youtube.com/watch?v=fractions"
+[[task.steps]]
+say = "and the Lantern Show with Ines Roy"
+by_hand = ["open youtube.com/watch?v=lantern40"]
+then.page = "youtube.com/watch?v=lantern40"
+
+[[task]]
+name = "carry on in another app"
+answers = [["tunewell", "no"], ["", "yes"]]
+by_hand = ["open music box", "click rainy day mix"]
+[[task.steps]]
+say = "put on my rainy day mix in Tunewell"
+open_end = true
+[[task.steps]]
+say = "try music box"
+then.on = ["Rainy day mix"]
+
+[[task]]
 name = "the price of a thing in a shop"
 by_hand = ["open kettleshop.example", "search for red kettle here", "click Red kettle, 1.7 litres"]
 [[task.steps]]

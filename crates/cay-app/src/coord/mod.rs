@@ -285,8 +285,8 @@ pub struct Coord {
     last_step: Option<(Plan, Instant)>,
     /// The task that keeps a changed memory, and the one it takes the place of.
     changing: Option<(TaskId, MemoryId)>,
-    /// The user's last command, for one that is about it.
-    last: Option<ways::Last>,
+    /// The user's last commands, the latest last, for one that is about them.
+    lasts: VecDeque<ways::Last>,
     /// The card asking to keep a display change, and how to go back if nobody answers it. Its own
     /// record, since a later task replaces `undoable`.
     keep: Option<(CardId, SkillId, UndoRecord)>,
@@ -464,7 +464,7 @@ impl Coord {
             undoable_at: None,
             last_step: None,
             changing: None,
-            last: None,
+            lasts: VecDeque::new(),
             keep: None,
             next_task: 1,
             cards: Vec::new(),
@@ -1573,7 +1573,7 @@ impl Coord {
                 before,
                 names: self.names_in(text),
                 overheard: self.overheard && matches!(by, By::User(_)),
-                earlier: None,
+                earlier: Vec::new(),
                 fixes: None,
                 way: None,
             };
@@ -1773,6 +1773,8 @@ impl Coord {
             if reply == Heard::No && self.tasks.values().any(goal) {
                 // "Stop" over a goal under way is for it, not a goal of its own.
                 self.machine_step(Input::StopDown, now);
+            } else if reply == Heard::EndSession {
+                self.go_away(now);
             } else if self.cards.is_empty() {
                 self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
             } else {
@@ -1785,6 +1787,12 @@ impl Coord {
             in_session: false,
         };
         self.answer(answer, started, now);
+    }
+
+    /// The user is done with Cay for now.
+    fn go_away(&mut self, now: Instant) {
+        self.machine_step(Input::EndSession, now);
+        self.tell(UiEvent::Hide);
     }
 
     /// Applies one answer. `at` is when the reply began, so a key or an utterance from before a card

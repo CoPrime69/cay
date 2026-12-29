@@ -921,7 +921,7 @@ The microphone stays open while Cay works, like a call. `coord/session.rs` decid
 - **The PC's own voice** (`Audio::speak`) says the line instead when the voice's files are not there or don't pass their
   hashes, while a game runs, when the worker has not begun a line within 8 s (est.), and, until Cay starts anew,
   once the worker has failed. It works offline too.
-- **End.** A press, a click on "Mic on", "that's all" or "stop listening", 5 minutes (est.) with nothing asked of
+- **End.** A press, a click on "Mic on", "that's all", "stop listening" or "close yourself", 5 minutes (est.) with nothing asked of
   Cay, a game in front, or a microphone that can't be opened again.
 
 - **End of speech.** The capture thread in `cay-app` (`coord/capture.rs`) judges each 20 ms frame's RMS.
@@ -1284,7 +1284,9 @@ decides nothing here.
   comes is done again.
   During `run`, `Ctx::turns` gives `input` up and gets it back: a step calls `ensure` just before
   each press, which waits for `input` if it was given or taken back and checks that the target
-  window is still in front (`Denied` if not), and uses both as `type_text`'s `between`. A `Busy` before
+  window is still in front (`Denied` if not), and uses both as `type_text`'s `between`. A planned goal brings its
+  window back once per press (`InputTurns::bring_back`) when another came over it, waiting for `input` as for a press, so never while the user
+  types or clicks nor over something full screen, and then looks at it again. A `Busy` before
   anything went out gives `input` back, waits for the modifier to go up, looks at the target again and
   presses; a `Busy` partway through a text fails the step, since part of it went out.
 - **Preview only.** While `Executor::preview` is on, a step looks and is gated as usual, then says what it would
@@ -1443,16 +1445,20 @@ in Settings counts from the next command; a goal under way keeps its planner.
   be taken again. `Coord::recall` finds one that `fit`s the new goal, the same words first, and `Planner::going` sets out on it; where
   it doesn't fit, the planner is asked. Commands a goal came down to run at once the next time. `Coord::learn_goal` and
   `commands_ended` keep a way, `way_failed` takes its steps away after a failure, an undo or a correction.
-- **What was asked just before.** For five minutes, `follows` tells if a goal leans on the last one ("no, the other one"),
-  and `Planner::since` then tells the planner of it: its words, and its steps and end if it was a goal. Of a command Cay did itself only the
-  words go, and of one about memory nothing. If `corrects` says it puts the last one right, it is kept with that goal's words as what the user added.
+- **What was asked before.** `Coord::lasts` keeps the last three commands for ten minutes. `Planner::since` tells the planner of
+  those among them that it had itself, since only it can tell that "something math related" goes on from a video: their words, whether they were
+  reached, and the steps and end of the latest. So "continue" takes up a goal that failed or was stopped, and after one that failed also the commands that were
+  to come after it. A command Cay did itself is told only if it was the last and `follows` says the goal points back at it ("no, the other one"), and
+  only its words; of one about memory nothing. If `corrects` says a goal puts the last one right, it is kept with that goal's words as what the user added.
+  What the user said for an earlier goal counts as their words when something is opened. A goal whose steps rest on such words is not learned as a way.
 - **Asking the user.** `ask "question?" "choice" "choice"` is `Choice::Question`, with up to four choices. The task gives up its
   locks and waits on a card that never expires; the wait doesn't count towards its time. The answer, a choice or any
   words, is sent back as `WorkerCmd::Said`, is a step the planner is told of, and joins the user's words for what may be
   opened or typed. The gate and the send card stay as they are. Cancel or "stop" ends the task. A third question in a row, with
   no step between, ends it too. An `ask` with no choices and no question mark only says why it can't go on (`Choice::Ask`).
-- **Done** is checked by a second question, to a small model for Anthropic's, else to the same one. The first "no"
-  goes back to the planner; the next "done" stands, and a checker that can't answer holds nothing up. The
+- **Done** is checked by a second question, to a small model for Anthropic's, else to the same one. A "no"
+  goes back to the planner with what is missing. After the third the goal ends as not reached, with the planner's own
+  summary of how far it came. A checker that can't answer holds nothing up. The
   summary is the task's last line (`TaskEvent::Told`), and `TaskEvent::Doing` names each step on the island.
 - **Trying it.** `cay-bench page --url URL --planner WHO --goal GOAL` runs goals on a real page and declines every
   card. What the page shows goes to that planner, so use public pages.
