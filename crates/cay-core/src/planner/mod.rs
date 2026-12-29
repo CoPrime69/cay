@@ -23,6 +23,7 @@ use crate::exec::asks_full_screen;
 use crate::exec::screen::{Action, Choice, Seen, StepChooser};
 use crate::router::l0::reply::lookup;
 use crate::sched::LOOP_STEP_LIMIT;
+use crate::screen::THIN;
 use crate::screen::quick::BROWSERS;
 
 mod circles;
@@ -80,6 +81,8 @@ const LEFT_CHARS: usize = 3_000;
 const MAX_AHEAD: usize = 4;
 /// How often a known way waits for its next thing to show, in seconds.
 const WAITS: u32 = 2;
+/// The same for the box of a planned search, on a page just opened.
+const BOX_WAITS: u32 = 3;
 /// How often a "done" may be turned down. One that is turned down again is told as what it is: not done.
 const DOUBTS: u32 = 2;
 /// How many of the last steps of an earlier goal it is told.
@@ -152,6 +155,7 @@ Rules:
 - Decide small things yourself. When the goal leaves a choice open, such as "a video" or "some music", take the first sensible one; never ask which.
 - The goal may have been misheard or misspelt. When the window shows a close match, such as "Aakash Gupta" for "aakash roopta", take it and name it in the summary. Ask only when two are equally likely.
 - If things you expect are missing, the window may still be loading: wait.
+- When a page does not have what the goal needs, look where else it may be, such as another link there or a search. Ask only when nothing is left to try.
 - Write questions and summaries in the language of the goal, in plain words.
 - Take the most direct step. Never repeat a step that changed nothing: try another way, or ask.
 - [on] or [off] in the list is how a thing is set now, and a click turns it to the other. Leave one alone that is as the goal wants it.
@@ -411,6 +415,8 @@ pub struct Planner<'a> {
     by_way: bool,
     /// How often the next of them was waited for.
     waits: u32,
+    /// The list at the last of them.
+    waited_at: String,
     /// The way reached the goal and all of it was taken again, so its end needs no second check.
     trusted: bool,
     /// The first step came from a way, and nothing has shown yet that it worked.
@@ -460,6 +466,7 @@ impl<'a> Planner<'a> {
             ahead: VecDeque::new(),
             by_way: false,
             waits: 0,
+            waited_at: String::new(),
             trusted: false,
             first_by_way: false,
             reopen: false,
@@ -1208,18 +1215,29 @@ impl<'a> Planner<'a> {
         self.waits = 0;
     }
 
+    /// Whether the box of a planned search may still show: nothing does yet, or the page was just opened and
+    /// shows next to nothing or something new since the last wait.
+    fn box_may_come(&self, seen: &Seen) -> bool {
+        if self.places.is_empty() {
+            return seen.list.is_empty() && self.waits == 0;
+        }
+        let settled = self.waits > 0 && seen.ids.len() >= THIN && seen.list == self.waited_at;
+        self.waits < BOX_WAITS && !settled
+    }
+
     /// The next step that is known already, if the screen still has what it is for. `None`: ask the model.
     fn go_ahead(&mut self, seen: &Seen) -> Option<Choice> {
         while let Some(next) = self.ahead.front().cloned() {
             let step = match next {
                 Next::Step(step) => step,
                 Next::Find(text) => {
-                    let mut boxes = seen.list.lines().filter_map(thing);
-                    let mut boxes = boxes.by_ref().filter(|t| t.3.contains(" @search"));
-                    let (Some((at, ..)), None) = (boxes.next(), boxes.next()) else {
-                        // The page may still be loading.
-                        if seen.list.is_empty() && self.waits == 0 {
-                            self.waits = 1;
+                    let boxes = seen.list.lines().filter_map(thing);
+                    let boxes = boxes.filter(|t| t.3.contains(" @search"));
+                    let boxes: Vec<u8> = boxes.map(|t| t.0).collect();
+                    let [at] = boxes[..] else {
+                        if boxes.is_empty() && self.box_may_come(seen) {
+                            self.waits += 1;
+                            self.waited_at.clone_from(&seen.list);
                             return Some(Choice::Act(Action::Wait));
                         }
                         break;

@@ -113,6 +113,8 @@ pub struct App {
     pub trees: u32,
     /// The window shows nothing at all that can be read.
     pub empty: bool,
+    /// Another window, which shows nothing either.
+    pub blank: Option<WindowId>,
     /// Reads left that show no document: Chromium before its tree is on.
     pub asleep_reads: u32,
     pub released: u32,
@@ -175,6 +177,7 @@ impl Default for App {
             integrity: Integrity::Medium,
             trees: 0,
             empty: false,
+            blank: None,
             asleep_reads: 0,
             released: 0,
             unheld_press: false,
@@ -301,10 +304,11 @@ impl A11y for Stage {
     }
 
     fn tree(&self, root: WindowId, _depth: u8, _budget: Duration) -> Result<Vec<Element>> {
-        if root != WINDOW {
-            return Err(PlatformError::NotFound);
-        }
         let mut a = self.app.lock().unwrap();
+        if root != WINDOW {
+            let blank = a.blank == Some(root);
+            return blank.then(Vec::new).ok_or(PlatformError::NotFound);
+        }
         a.trees += 1;
         if a.hung_reads {
             return Err(PlatformError::Busy);

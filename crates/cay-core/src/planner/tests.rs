@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use cay_platform::fakes::Fakes;
-use cay_platform::{ElemState, Element};
+use cay_platform::{ElemState, Element, ProcInfo};
 use cay_skill_api::plan::{Plan, PlanSource};
 
 use super::*;
@@ -1651,4 +1652,338 @@ fn what_to_find_is_typed_without_asking_when_there_is_one_place_for_it() {
     let (r, s, _) = run(goal, links(&["Bags"]), &planner, &planner);
     assert_eq!(r.asked, ["stuck"], "{r:?}");
     s.with(|a| assert!(a.messages.is_empty()));
+}
+
+/// Something happens each time the planner has been asked, by how many times that is.
+struct Then<'a> {
+    mind: &'a Scripted,
+    act: Box<dyn Fn(usize) + Send + Sync>,
+}
+
+impl Mind for Then<'_> {
+    fn ask(&self, ask: &Ask, cancel: &CancelToken) -> Result<String, UserText> {
+        let answer = self.mind.ask(ask, cancel);
+        (self.act)(self.mind.asked().len());
+        answer
+    }
+}
+
+/// Does something to the pretend app a while from now.
+fn later(stage: &Stage, ms: u64, f: impl FnOnce(&mut App) + Send + 'static) {
+    let stage = stage.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        stage.with(f);
+    });
+}
+
+fn retitle(a: &mut App, title: &str) {
+    let windows = a.windows.clone().unwrap();
+    windows.state().titles.insert(WINDOW, title.into());
+}
+
+/// Runs a goal in a browser, and does `act` after each question, told how many there were.
+fn browse(
+    text: &str,
+    setup: Setup,
+    planner: &Scripted,
+    act: impl Fn(&Stage, usize) + Send + Sync + 'static,
+) -> (Ran, Stage) {
+    let plan = goal(text);
+    let setup = Setup {
+        program: "chrome",
+        ..setup
+    };
+    let stage = setup.stage.clone();
+    let mind = Then {
+        mind: planner,
+        act: Box::new(move |n| act(&stage, n)),
+    };
+    let (r, s, _) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let mut p = Planner::new(&mind, planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+    });
+    (r, s)
+}
+
+/// The page the first answer opens comes up in the browser.
+fn page_comes(s: &Stage, asked: usize) {
+    if asked == 1 {
+        later(s, 200, |a| retitle(a, "Example"));
+    }
+}
+
+fn rows(from: u64, n: u64) -> Vec<Element> {
+    let row = |i: u64| element(20 + i, "link", &format!("Row {i}"), (400, 20, 100, 20));
+    (from..from + n).map(row).collect()
+}
+
+#[test]
+fn a_page_that_comes_up_after_the_first_look_is_asked_about_once_it_has_filled_in() {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        // The first look gives up while it still loads.
+        asleep_reads: 12,
+        coming: rows(0, 6),
+        ..links(&["Bills"])
+    };
+    browse("show example.com", Setup::new(app), &planner, page_comes);
+    let asked = planner.asked();
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Row 0\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_planned_search_waits_for_its_box_on_a_page_that_is_half_there() {
+    let planner = Scripted::new(&["open \"example.com\"\nfind \"red cups\"", "ask \"stuck\""]);
+    let app = App {
+        compose_name: "Search".into(),
+        compose_gone: true,
+        ..links(&["Bags"])
+    };
+    let (r, s) = browse(
+        "find red cups on example.com",
+        Setup::new(app),
+        &planner,
+        |s, n| {
+            page_comes(s, n);
+            if n == 1 {
+                later(s, 2300, |a| a.compose_gone = false);
+            }
+        },
+    );
+    assert_eq!(r.asked, ["stuck"], "{r:?}");
+    s.with(|a| assert_eq!(a.messages, ["red cups"]));
+}
+
+#[test]
+fn a_search_planned_for_a_window_that_was_there_already_does_not_wait() {
+    let t = transcript("find red cups here");
+    let mind = Scripted::new(&["find \"red cups\"", "ask \"stuck\""]);
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    assert!(p.opening().is_none());
+    let seen = Seen {
+        goal: "",
+        recent: &[],
+        did: &[],
+        unchanged: 0,
+        title: "Shop".into(),
+        list: "3 link \"Bags\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: String::new(),
+    };
+    assert!(matches!(p.choose(&seen), Choice::Ask(_)));
+}
+
+/// A page with a search box and enough on it, where Enter does `after`.
+fn searchable(after: impl FnMut(&mut App) + Send + 'static) -> App {
+    let mut app = App {
+        compose_name: "Search".into(),
+        extra: rows(0, 20),
+        after_enter: Some(Box::new(after)),
+        ..App::default()
+    };
+    // The browser's own box, outside the page.
+    app.extra
+        .push(element(300, "textbox", "Address", (0, 705, 200, 20)));
+    goes_to(&mut app, "shop.example");
+    app
+}
+
+fn goes_to(a: &mut App, address: &str) {
+    let mut found = a.extra.iter_mut().filter(|e| e.key == 300);
+    found.next().unwrap().value = Some(address.into());
+}
+
+/// Types in the one search box and then does `next`.
+fn searches(app: impl Fn() -> App, next: &str) -> Scripted {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("find red cups", app(), &look, &look);
+    let shown = &look.asked()[1];
+    let next = match next {
+        "enter" => next.to_owned(),
+        name => format!("click {}", number(shown, name)),
+    };
+    let steps = format!("type {} \"red cups\"\n{next}", number(shown, "Search"));
+    Scripted::new(&["here", &steps, "ask \"what?\""])
+}
+
+#[test]
+fn the_page_a_search_leads_to_may_take_its_time_and_the_old_one_is_not_asked_about() {
+    let app = |stage: Option<Stage>| {
+        searchable(move |a| {
+            // The old page answers with its suggestions first.
+            a.extra.extend(rows(50, 5));
+            if let Some(s) = &stage {
+                later(s, 1700, |a| {
+                    retitle(a, "Red cups");
+                    a.extra = rows(100, 20);
+                });
+            }
+        })
+    };
+    let planner = searches(|| app(None), "enter");
+    let mut setup = Setup::new(App::default());
+    let stage = setup.stage.clone();
+    stage.with(|a| *a = app(Some(stage.clone())));
+    setup.title = "Shop".into();
+    browse("find red cups", setup, &planner, |_, _| ());
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Red cups"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Row 100\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_button_pressed_right_after_the_words_leads_to_a_page_too() {
+    let app = |stage: Option<Stage>| {
+        let mut app = searchable(|_| ());
+        app.extra
+            .push(element(200, "button", "Go", (780, 20, 60, 20)));
+        app.invokable.push(200);
+        app.on_invoke = Some(Box::new(move |a, _| {
+            a.extra.extend(rows(50, 5));
+            if let Some(s) = &stage {
+                later(s, 1700, |a| {
+                    retitle(a, "Red cups");
+                    a.extra = rows(100, 20);
+                });
+            }
+        }));
+        app
+    };
+    let planner = searches(|| app(None), "Go");
+    let setup = Setup::new(App::default());
+    let stage = setup.stage.clone();
+    stage.with(|a| *a = app(Some(stage.clone())));
+    browse("find red cups", setup, &planner, |_, _| ());
+    let asked = planner.asked();
+    assert!(asked[2].contains("Window: Red cups"), "{}", asked[2]);
+    assert!(asked[2].contains("\"Row 100\""), "{}", asked[2]);
+}
+
+/// How long after Enter the goal ended.
+fn since_enter(
+    after: impl Fn(&mut App) + Send + Copy + 'static,
+    cancel_after: Option<u64>,
+) -> Duration {
+    let entered = std::sync::Arc::new(Mutex::new(None));
+    let planner = searches(|| searchable(move |a| after(a)), "enter");
+    let at = entered.clone();
+    let app = searchable(move |a| {
+        *at.lock().unwrap() = Some(Instant::now());
+        after(a);
+    });
+    let plan = goal("find red cups");
+    let setup = Setup {
+        program: "chrome",
+        ..Setup::new(app)
+    };
+    drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+        let cancel = r.cancel.clone();
+        let begun = entered.clone();
+        let stopper = cancel_after.map(|ms| {
+            std::thread::spawn(move || {
+                while begun.lock().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+                cancel.cancel();
+            })
+        });
+        let mut p = Planner::new(&planner, &planner, &plan.transcript, r.cancel.clone());
+        e.run_goal(r, s, &mut p);
+        if let Some(t) = stopper {
+            t.join().unwrap();
+        }
+    });
+    let entered = entered.lock().unwrap().unwrap();
+    entered.elapsed()
+}
+
+#[test]
+fn a_page_that_filters_in_place_or_a_task_that_is_stopped_does_not_wait_it_out() {
+    let filtered = since_enter(|a| a.extra = rows(100, 20), None);
+    assert!(filtered < Duration::from_millis(1500), "{filtered:?}");
+    let same = |a: &mut App| a.extra.extend(rows(50, 5));
+    let stopped = since_enter(same, Some(700));
+    assert!(stopped < Duration::from_millis(1500), "{stopped:?}");
+    // The address moved on, and the page hardly did.
+    let moved = |a: &mut App| {
+        a.extra.extend(rows(50, 5));
+        goes_to(a, "shop.example/?q=red");
+    };
+    let moved = since_enter(moved, None);
+    assert!(moved < Duration::from_millis(2000), "{moved:?}");
+    let old = since_enter(same, None);
+    assert!(old < Duration::from_millis(4500), "{old:?}");
+}
+
+/// A goal whose page could not be seen opening, over a window with nothing in it. Another comes up during
+/// a wait.
+fn comes_up_late(own: bool) -> Vec<String> {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        blank: Some(OTHER_WINDOW),
+        ..links(&["Bills"])
+    };
+    let setup = Setup {
+        foreground: OTHER_WINDOW,
+        target: Some(OTHER_WINDOW),
+        ..Setup::new(app)
+    };
+    browse("show example.com", setup, &planner, move |s, n| {
+        if n != 2 {
+            return;
+        }
+        later(s, 300, move |a| {
+            let windows = a.windows.clone().unwrap();
+            let mut w = windows.state();
+            let pid = if own { std::process::id() } else { 7 };
+            let exe = "a.exe".into();
+            w.processes.insert(WINDOW, ProcInfo { pid, exe });
+            w.foreground = Some(WINDOW);
+        });
+    });
+    planner.asked()
+}
+
+#[test]
+fn a_window_that_comes_up_late_is_the_one_worked_in_but_never_cays_own() {
+    let asked = comes_up_late(false);
+    assert!(asked[1].contains("(nothing)"), "{}", asked[1]);
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+    let asked = comes_up_late(true);
+    assert!(asked[2].contains("(nothing)"), "{}", asked[2]);
+}
+
+#[test]
+fn a_window_the_user_switches_to_is_not_worked_in_once_the_page_was_seen() {
+    let planner = Scripted::new(&["open \"example.com\"", "wait", "ask \"what?\""]);
+    let app = App {
+        blank: Some(OTHER_WINDOW),
+        ..links(&["Bills"])
+    };
+    browse("show example.com", Setup::new(app), &planner, |s, n| {
+        page_comes(s, n);
+        if n == 2 {
+            later(s, 300, |a| {
+                a.windows.clone().unwrap().state().foreground = Some(OTHER_WINDOW);
+            });
+        }
+    });
+    let asked = planner.asked();
+    assert!(asked[2].contains("\"Bills\""), "{}", asked[2]);
+}
+
+#[test]
+fn a_window_that_does_not_answer_for_a_moment_does_not_end_a_wait() {
+    let planner = Scripted::new(&["here", "wait", "ask \"what?\""]);
+    let setup = Setup::new(links(&["Bills"]));
+    let (r, _) = browse("show the bills", setup, &planner, |s, n| {
+        if n == 2 {
+            s.with(|a| a.hung_reads = true);
+            later(s, 500, |a| a.hung_reads = false);
+        }
+    });
+    assert_eq!(r.asked, ["what?"], "{r:?}");
 }

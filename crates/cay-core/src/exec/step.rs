@@ -237,7 +237,7 @@ impl Executor<'_> {
                 return;
             }
             match self.run_line(run, prov, i, step, &outputs) {
-                Ok(output) => outputs.push(output),
+                Ok((output, _)) => outputs.push(output),
                 // The steps before it did nothing, so this says nothing about the real run.
                 Err(Stop::Failed(..)) if i > run.start && self.previewing() => {
                     self.would(run, i, String::new(), false, None);
@@ -332,6 +332,7 @@ impl Executor<'_> {
         self.send(TaskEvent::Sched(SchedCmd::TaskFailed { task: run.id }));
     }
 
+    /// Runs one step, and returns its output and whether what it did was seen.
     pub(super) fn run_line(
         &self,
         run: &TaskRun,
@@ -339,7 +340,7 @@ impl Executor<'_> {
         i: usize,
         step: &Step,
         outputs: &[Option<String>],
-    ) -> Result<Option<String>, Stop> {
+    ) -> Result<(Option<String>, bool), Stop> {
         let missing = || failed(UserText("I can't do that yet.".into()), "no such skill");
         let line = &step.line;
         let m = self
@@ -357,7 +358,8 @@ impl Executor<'_> {
         }));
 
         if self.previewing() {
-            return self.preview_line(run, prov, i, m, &**skill, &args, timeout);
+            let would = self.preview_line(run, prov, i, m, &**skill, &args, timeout)?;
+            return Ok((would, false));
         }
         let (began, waited) = (Instant::now(), self.waited.get());
         let Decided {
@@ -367,7 +369,8 @@ impl Executor<'_> {
         } = self.decide(run, prov, i, m, &**skill, &args, timeout)?;
         // Turned on while this waited for a card or a lock.
         if self.previewing() {
-            return self.preview_line(run, prov, i, m, &**skill, &args, timeout);
+            let would = self.preview_line(run, prov, i, m, &**skill, &args, timeout)?;
+            return Ok((would, false));
         }
 
         if run.cancel.is_cancelled() {
@@ -440,6 +443,7 @@ impl Executor<'_> {
         if let Verified::No(why) = &verified {
             return Err(failed(why.clone(), "verify failed"));
         }
+        let seen = matches!(verified, Verified::Yes);
         self.send(TaskEvent::Verified {
             task: run.id,
             line: i,
@@ -448,7 +452,7 @@ impl Executor<'_> {
         });
         self.send(TaskEvent::Sched(SchedCmd::StepEnded { task: run.id }));
         prov.record_output(i, m);
-        Ok(outcome.output)
+        Ok((outcome.output, seen))
     }
 
     /// Reads the world with no lock held, gates, and comes back only holding what `run` needs,

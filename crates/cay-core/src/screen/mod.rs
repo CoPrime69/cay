@@ -20,6 +20,7 @@ pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -56,11 +57,13 @@ const FILL_WAIT: Duration = Duration::from_millis(1500);
 const FILLED: Duration = Duration::from_millis(150);
 const FILLED_THIN: Duration = Duration::from_millis(700);
 /// Fewer things than this, text too, is next to nothing. (est.)
-const THIN: usize = 12;
+pub(crate) const THIN: usize = 12;
 /// Between two looks at a page that is on its way.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-/// How long after a link or a search the page it leads to may take to begin. (est.)
+/// How long after a link the page it leads to may take to begin. (est.)
 const LEAVE_WAIT: Duration = Duration::from_millis(600);
+/// The same after a search, which some sites answer in the page itself, seconds later. (est.)
+const SEARCH_WAIT: Duration = Duration::from_millis(2500);
 /// Tasks whose reads are kept, the newest last. A task that failed before its end stays until pushed out.
 const SESSIONS: usize = 8;
 
@@ -120,8 +123,10 @@ struct Session {
     woken: bool,
     /// Reads list more, for a planner.
     wide: bool,
-    /// A page is on its way, so the next read waits until it has filled in.
+    /// A page is on its way, so the first read that finds it waits until it has filled in.
     filling: bool,
+    /// The last step put words in a search box.
+    searching: bool,
     /// The element the step acts on, as it was when it was picked.
     chosen: Option<ListElem>,
     /// What the step's latest look found.
@@ -228,8 +233,9 @@ impl Screens {
                 raw.clear();
             }
         }
-        let filling = self.with(ctx.task, |s| std::mem::take(&mut s.filling));
-        if filling && wide && page_up(&raw) && quick::in_browser(ctx, window) {
+        // With no page up yet, the next read is the one that has to wait.
+        let filling = page_up(&raw) && self.with(ctx.task, |s| std::mem::take(&mut s.filling));
+        if filling && wide && quick::in_browser(ctx, window) {
             let (until, mut grew) = (Instant::now() + FILL_WAIT, Instant::now());
             loop {
                 let quiet = if on_page(&raw) < THIN {
@@ -298,9 +304,22 @@ impl Screens {
         self.with(task, |s| s.filling = true);
     }
 
+    /// A new read of a page that has just begun to show, once it has filled in.
+    pub fn filled(&self, ctx: &Ctx) -> Result<ScreenRead, SkillError> {
+        self.with(ctx.task, |s| s.filling = true);
+        self.reread(ctx)
+    }
+
     /// The page that a link or a search leads to, once it is there, or `read` if none comes. What shows
-    /// first is the page it leaves, and the next step must not be chosen from that.
-    fn arrived(&self, ctx: &Ctx, was: &str, read: ScreenRead) -> Result<ScreenRead, SkillError> {
+    /// first is the page it leaves, and the next step must not be chosen from that. `search`: until when
+    /// the page of a search may take to begin.
+    fn arrived(
+        &self,
+        ctx: &Ctx,
+        was: &ScreenRead,
+        search: Option<Instant>,
+        mut read: ScreenRead,
+    ) -> Result<ScreenRead, SkillError> {
         let windows = &ctx.platform.windows;
         let Ok(window) = target_window(ctx) else {
             return Ok(read);
@@ -308,13 +327,34 @@ impl Screens {
         if !quick::in_browser(ctx, window) {
             return Ok(read);
         }
-        let until = Instant::now() + LEAVE_WAIT;
-        while windows.title(window).is_ok_and(|t| t == was) {
+        let mut until = search.unwrap_or_else(|| Instant::now() + LEAVE_WAIT);
+        let mut moved = false;
+        while windows.title(window).is_ok_and(|t| t == was.title.as_str()) {
+            if search.is_some() {
+                // Some pages show what was found without a new title.
+                if replaced(&was.raw, &read.raw) {
+                    break;
+                }
+                // The address can change before the page does.
+                if !moved && other_address(&was.raw, &read.raw) {
+                    moved = true;
+                    until = until.min(Instant::now() + LEAVE_WAIT);
+                }
+            }
             if Instant::now() >= until || ctx.cancel.is_cancelled() {
+                if search.is_some() {
+                    break;
+                }
                 // It may have changed the page in place.
                 return self.read(ctx);
             }
             sleep(LOOK_AGAIN);
+            // A page on its way out may not answer for a moment.
+            if search.is_some()
+                && let Ok(now) = self.read(ctx)
+            {
+                read = now;
+            }
         }
         self.with(ctx.task, |s| s.filling = true);
         self.read(ctx)
@@ -378,14 +418,41 @@ impl Screens {
     }
 }
 
-/// How much a page shows, without the browser around it.
-fn on_page(raw: &[Element]) -> usize {
+/// What a page shows, and then what is in the browser around it.
+fn split(raw: &[Element]) -> (Vec<&Element>, Vec<&Element>) {
     let page = content_rect(raw);
-    let inside = |e: &&Element| {
+    raw.iter().partition(|e| {
         let c = e.rect.centre();
         page.is_some_and(|r| (r.x..r.x + r.w).contains(&c.x) && (r.y..r.y + r.h).contains(&c.y))
+    })
+}
+
+/// How much a page shows, without the browser around it.
+fn on_page(raw: &[Element]) -> usize {
+    split(raw).0.len()
+}
+
+/// Whether most of what the page showed has gone, or most of what it shows now is new. A list of
+/// suggestions that opens or closes is less than that.
+fn replaced(was: &[Element], now: &[Element]) -> bool {
+    let named = |raw| -> HashSet<(&str, &str)> {
+        let shown = split(raw).0.into_iter();
+        let shown = shown.map(|e| (e.role.as_str(), e.name.as_str()));
+        shown.filter(|(_, name)| !name.is_empty()).collect()
     };
-    raw.iter().filter(inside).count()
+    let (was, now) = (named(was), named(now));
+    was.intersection(&now).count() * 2 < was.len().max(now.len())
+}
+
+/// Whether the browser's own box, which holds the page's address, now holds another.
+fn other_address(was: &[Element], now: &[Element]) -> bool {
+    let held = |raw| -> Vec<&str> {
+        let around = split(raw).1.into_iter().filter(|e| is_box(e));
+        around.filter_map(|e| e.value.as_deref()).collect()
+    };
+    // A read cut short may have left it out.
+    let (was, now) = (held(was), held(now));
+    !was.is_empty() && !now.is_empty() && was != now
 }
 
 fn is_box(e: &Element) -> bool {

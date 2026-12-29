@@ -1310,9 +1310,12 @@ elements in, list out. `cay-core::screen` holds the `t16.step` and `screen.send`
   nothing fills until the vision path lands. A window above Cay's integrity is refused. Chromium has no
   page tree until it is first queried, so a first read with no document looks once more after 150 ms. In
   a browser it keeps looking for 1.5 s: four public pages took 0.5 to 0.9 s to appear on the test laptop. For a
-  planner, whose question takes about a second, the first look at a page just opened waits until it has stopped growing, 1.5 s
-  (est.) at most. After a link or a search in a browser it first waits up to 0.6 s (est.) for the page to leave,
-  which the window's title tells, since the page it leaves is what shows first.
+  planner, whose question takes about a second, the first look that finds a page just opened waits until it has stopped growing, 1.5 s
+  (est.) at most. After a link in a browser it first waits up to 0.6 s (est.) for the page to leave,
+  which the window's title tells, since the page it leaves is what shows first. After a search, which is Enter in a search box
+  or the press right after typing in one, it waits up to 2.5 s (est.) from the press, also when nothing has changed yet. That ends sooner when
+  most of what the page showed is replaced, as on a page that filters in place, and 0.6 s after the address in the browser's own
+  box changes. Then the page is given time to fill in, whether or not a sign came.
 - **The list.** At most 60 elements and 250 tokens (estimated high from bytes), nearest the focus first,
   numbered in that order, `<id> <role> "<name>" [<state>] [@<hint>]`. A control inside a wrapper Windows
   reports as offscreen is not listed, so a step asks rather than finds it. In a browser only what lies inside
@@ -1423,6 +1426,9 @@ in Settings counts from the next command; a goal under way keeps its planner.
   words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site if
   the goal holds it, and the next question says so; a name the goal doesn't hold opens nothing. The planner is told of up to two
   opens that fail. If the opening named one browser profile, later addresses open in it too.
+  The goal works in the window in front once the step is done. When what was opened could not be seen, as with a browser slow to start,
+  it moves to whatever else comes to the front, never to Cay's own windows, until its first step in a window.
+  A `wait` lasts 1 s, or ends once there is something to use, or a search box, where there was none.
 - **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 6,500 tokens, in the window's order, with
   numbers for ids, the first 90 characters of each name and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, the first 6,000 characters (est.) of text, every step done
   and the goal. Text that goes on says so, and each `scroll down` adds the next 6,000, up to 24,000. The text is the page's own from its start, on show or not, or an app's text elements. If the
@@ -1438,7 +1444,8 @@ in Settings counts from the next command; a goal under way keeps its planner.
   being written holds all that is read of it: a command nothing can follow, the first words of an explanation, or a "yes". `Program` reads the answer as it is
   written and stops there, since models go on to explain, and a check in real use took 2.6 to 6.2 s for that. One that can't be used goes back with the reason, three tries in all, then the loop stops and says so.
 - **Several steps at once.** An answer may add up to four lines that follow for certain, and the opening may add
-  `find "words"` after a place, for the one search box there. `Planner::go_ahead` takes them one at a time, each by role
+  `find "words"` after a place, for the one search box there. While a page just opened has none, that waits up to three times,
+  and no more once a page that shows enough stayed the same for a whole wait. `Planner::go_ahead` takes them one at a time, each by role
   and name on a new look at the screen and through the gate like any other. A step that changed nothing, a missing thing, an
   answer from the user or a failure drops the rest. A `done` said ahead is always checked, and a "no" to it
   doesn't count as the first.

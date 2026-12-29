@@ -85,6 +85,8 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - Cay's own pointer glides to what it is about to click or is pointing out. It never takes a click.
 - Cay asks its planner about a page only once it has loaded, and moves on as soon as the answer says enough, so a goal takes
   fewer and shorter steps.
+- Cay waits for the page a search leads to, for a search box that loads late and for a browser that is slow to start, so it
+  no longer clicks on what the page before showed.
 - Cay sees the links in a page's headings, such as the titles in a list of videos. When it is led back to a place it was at
   before, it tries another way, and stops when there is none.
 - A click goes to the thing that was picked, even when the page moved meanwhile: a list that gained a row, a menu still

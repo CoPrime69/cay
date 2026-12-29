@@ -44,15 +44,60 @@ pub(super) enum Line {
 /// The answer's command lines. Words around them are skipped, as small models add some, but a "type" or a
 /// "click" that can't be read ends them: an "enter" after it would send what the box held before.
 pub(super) fn lines(reply: &str) -> Vec<Line> {
-    let mut out = Vec::new();
-    for text in reply.lines() {
-        match line(text) {
-            Some(l) => out.push(l),
-            None if acts_on_a_thing(text) => break,
-            None => {}
+    read(reply).0
+}
+
+/// What an answer ends with.
+#[derive(PartialEq, Eq)]
+enum End {
+    Command,
+    /// A text in quotes that goes on.
+    Open,
+    Words,
+}
+
+/// The commands of an answer, and what comes last in it. A text may be written over several lines.
+fn read(reply: &str) -> (Vec<Line>, End) {
+    let (mut out, mut end) = (Vec::new(), End::Words);
+    // A blank last line counts, which `lines` leaves out.
+    let mut rest = reply.split('\n').map(|l| l.trim_end_matches('\r'));
+    while let Some(first) = rest.next() {
+        let mut whole = first.to_owned();
+        let mut found = line(first);
+        while found.is_none() && goes_on(&whole) {
+            // A command inside what was never closed is one, not part of the text.
+            let Some(next) = rest.next().filter(|l| line(l).is_none()) else {
+                return (out, End::Open);
+            };
+            whole = format!("{whole}\n{next}");
+            found = line(&whole);
         }
+        end = match found {
+            Some(l) => {
+                out.push(l);
+                End::Command
+            }
+            None if acts_on_a_thing(first) => return (out, End::Words),
+            None => End::Words,
+        };
     }
-    out
+    (out, end)
+}
+
+/// Whether a command that ends in a text has opened its quotes and not closed them.
+fn goes_on(s: &str) -> bool {
+    let s = s.trim_start().trim_start_matches('`');
+    let Some((before, text)) = s.split_once('"') else {
+        return false;
+    };
+    let mut before = before.split_whitespace();
+    let (word, n) = (before.next().map(str::to_lowercase), before.next());
+    let opens = match word.as_deref() {
+        Some("type") => n.is_some_and(|n| number(n).is_some_and(|(_, after)| after.is_empty())),
+        Some("done" | "ask") => n.is_none(),
+        _ => false,
+    };
+    opens && before.next().is_none() && !text.contains('"')
 }
 
 fn acts_on_a_thing(s: &str) -> bool {
@@ -90,14 +135,11 @@ pub(super) fn all_steps(reply: &str) -> bool {
             Line::Click(_) | Line::Type { .. } | Line::Enter | Line::FullScreen { .. } | Line::Keep
         )
     };
-    let read = lines(written);
-    let Some(last) = read.last() else {
+    let (read, end) = read(written);
+    let Some(last) = read.last().filter(|_| end != End::Open) else {
         return false;
     };
-    let explains = written
-        .rsplit('\n')
-        .next()
-        .is_some_and(|l| line(l).is_none());
+    let explains = end == End::Words;
     let begun = begun.trim_start().trim_matches('`').to_lowercase();
     let word = begun.split_once(char::is_whitespace).map(|(w, _)| w);
     !more(last) || explains || word.is_some_and(|w| !NEXT.contains(&w))
@@ -276,6 +318,9 @@ mod tests {
             ("type 3 \"hi\"\n", false),
             ("type 3 \"hi\"\nenter\n", false),
             ("done \"It is \nstill", false),
+            ("click 1\ntype 3 \"eggs\nmilk\n", false),
+            ("type 3 \"eggs\nmilk\"\nenter\n", false),
+            ("type 3 \"eggs\nmilk\"\nThis is", true),
         ] {
             assert_eq!(all_steps(reply), want, "{reply}");
         }
@@ -295,6 +340,9 @@ mod tests {
         for reply in [
             "type 3 hello\nenter",
             "click 3 or 4\nenter",
+            // A text that is never closed.
+            "type 3 \"eggs\nmilk",
+            "type 3 \"eggs\nclick 4 button \"Send\"",
             // An answer cut off at its limit.
             "click 1…",
             "type 3 \"say \"hi\" to…",
@@ -302,6 +350,23 @@ mod tests {
         ] {
             assert_eq!(lines(reply), [], "{reply}");
         }
+        let list = |text: &str, over| Line::Type {
+            at: 3,
+            text: text.into(),
+            kept: false,
+            over,
+        };
+        assert_eq!(
+            lines("type 3 \"eggs\nmilk\"\nenter"),
+            [list("eggs\nmilk", false), Line::Enter]
+        );
+        assert_eq!(
+            lines("type 3 \"eggs\n\nmilk\" over\ndone \"Both\nare in.\""),
+            [
+                list("eggs\n\nmilk", true),
+                Line::Done("Both\nare in.".into())
+            ]
+        );
         assert_eq!(
             lines("Type the name first.\nclick 4"),
             [Line::Click(4)],

@@ -21,7 +21,7 @@ use cay_skill_api::skill::{
 use cay_skill_api::text::UserText;
 
 use super::act::{Check, click, entry_for, input_error, point_at, press, put_text, select_all};
-use super::{Screens, said, same_name};
+use super::{SEARCH_WAIT, Screens, said, same_name};
 use crate::classifier::{classify, classify_in_goal, is_navigation_role, press_name};
 use crate::perception::{
     ChatRead, ListElem, ListSource, ScreenRead, filled_boxes, read_chat, same_text, shown_name,
@@ -483,13 +483,22 @@ impl Skill for ScreenStep {
     /// with no box left to see, or no read at all, it says to check, since it may well have gone. Any
     /// other step only reports whether the screen changed: the loop's stuck rule reads that.
     fn verify(&self, _: &Outcome, ctx: &Ctx) -> Result<Verified, SkillError> {
-        // The title of the page it was on, for a step that leads to another.
+        let found_by = Instant::now() + SEARCH_WAIT;
+        // The page it was on, for a step that leads to another, and how long a search's may take.
         let left = self.screens.with(ctx.task, |s| {
+            let words = s.target.as_ref().is_some_and(|t| {
+                matches!(t.act, Act::Type { .. })
+                    && t.element.as_ref().is_some_and(|e| e.hints.search)
+            });
+            let after_words = std::mem::replace(&mut s.searching, words);
             let t = s.target.as_ref().filter(|_| s.wide)?;
-            let link = t.act == Act::Click && t.element.as_ref().is_some_and(|e| e.role == "link");
-            let leaves = t.class == ActionClass::Navigate && (link || t.act == Act::Enter);
+            let click = t.act == Act::Click;
+            let link = click && t.element.as_ref().is_some_and(|e| e.role == "link");
+            // Whatever is pressed right after the words is most likely what looks for them.
+            let search = t.act == Act::Enter || (click && after_words);
+            let leaves = t.class == ActionClass::Navigate && (link || search);
             let was = s.current.as_ref().filter(|_| leaves)?;
-            Some(was.title.as_str().to_owned())
+            Some((was.clone(), search.then_some(found_by)))
         });
         let (before, sent, named) = self.screens.with(ctx.task, |s| {
             let before = s.current.as_ref().map(|r| r.version);
@@ -521,10 +530,14 @@ impl Skill for ScreenStep {
             let in_box = chat.is_some_and(|c| !c.compose_text.trim().is_empty());
             let settled = if sent { !in_box } else { changed };
             if settled || last {
+                // A slow search shows nothing at first, so it is waited for even then.
                 let read = match &left {
-                    Some(was) if changed => self.screens.arrived(ctx, was, read)?,
+                    Some((was, search)) if changed || search.is_some() => {
+                        self.screens.arrived(ctx, was, *search, read)?
+                    }
                     _ => read,
                 };
+                let changed = changed || Some(read.version) != before;
                 self.screens.with(ctx.task, |s| {
                     s.current = Some(read);
                     s.fresh = true;
