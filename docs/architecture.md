@@ -1286,7 +1286,7 @@ decides nothing here.
   each press, which waits for `input` if it was given or taken back and checks that the target
   window is still in front (`Denied` if not), and uses both as `type_text`'s `between`. A planned goal brings its
   window back once per press (`InputTurns::bring_back`) when another came over it, waiting for `input` as for a press, so never while the user
-  types or clicks, and then looks at it again. A `Busy` before
+  types or clicks nor over something full screen, and then looks at it again. A `Busy` before
   anything went out gives `input` back, waits for the modifier to go up, looks at the target again and
   presses; a `Busy` partway through a text fails the step, since part of it went out.
 - **Preview only.** While `Executor::preview` is on, a step looks and is gated as usual, then says what it would
@@ -1447,7 +1447,7 @@ in Settings counts from the next command; a goal under way keeps its planner.
   `commands_ended` keep a way, `way_failed` takes its steps away after a failure, an undo or a correction.
 - **What was asked before.** `Coord::lasts` keeps the last three commands for ten minutes. `Planner::since` tells the planner of
   those among them that it had itself, since only it can tell that "something math related" goes on from a video: their words, whether they were
-  reached, and the steps and end of the latest. So "continue" takes up a goal that failed or was stopped, with the commands that were
+  reached, and the steps and end of the latest. So "continue" takes up a goal that failed or was stopped, and after one that failed also the commands that were
   to come after it. A command Cay did itself is told only if it was the last and `follows` says the goal points back at it ("no, the other one"), and
   only its words; of one about memory nothing. If `corrects` says a goal puts the last one right, it is kept with that goal's words as what the user added.
   What the user said for an earlier goal counts as their words when something is opened. A goal whose steps rest on such words is not learned as a way.

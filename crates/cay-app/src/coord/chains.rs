@@ -114,7 +114,7 @@ struct Asking {
 
 pub(super) struct Chains {
     all: Vec<Chain>,
-    next: u32,
+    pub(super) next: u32,
     asking: Option<Asking>,
     pub(super) apps: Arc<Catalogue>,
     /// Where launchers keep their titles, and when that was read.
@@ -713,7 +713,7 @@ impl Coord {
                 let lines: Vec<String> = left.into_iter().map(|s| s.line).collect();
                 // A goal that came down to commands is kept in its own words.
                 if !whole {
-                    self.left_undone(&lines);
+                    self.left_undone(id, &lines);
                 }
                 self.say_dropped(&lines);
             }

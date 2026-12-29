@@ -143,8 +143,8 @@ impl Coord {
             &self.aliases,
             &Context::default(),
         );
-        // "Close Cay" names no app.
-        if matches!(found, L0Result::Reply(Heard::EndSession)) {
+        // "Close Cay" names no app. Another program can't send Cay away.
+        if matches!(found, L0Result::Reply(Heard::EndSession)) && !matches!(by, By::Agent(_)) {
             self.go_away(now);
             self.ended(by, Stand::Done(String::new()), now);
             return true;

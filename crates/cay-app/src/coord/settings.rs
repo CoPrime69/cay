@@ -181,6 +181,8 @@ impl Coord {
             choice.as_ref().map(|c| c.to_string().into()),
         );
         self.planner = choice.map(|c| Picked::new(c, &self.platform));
+        // What one planner was told is not the next one's to know.
+        self.lasts.clear();
         self.show_settings(trouble);
     }
 

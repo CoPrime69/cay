@@ -679,6 +679,46 @@ fn sending_cay_away_is_no_goal() {
     h.line("close yourself");
     h.until("hidden", |e| e.iter().any(|e| matches!(e, UiEvent::Hide)));
     assert_eq!(mind.asked.load(Ordering::SeqCst), 0);
+    let now = h.now;
+    assert!(!h.c.route_quietly("close yourself", By::Agent(1), now));
+}
+
+#[test]
+fn what_a_word_to_carry_on_came_down_to_is_no_way_of_its_own() {
+    let read = Probe::new(READ, ActionClass::Navigate);
+    let runs = read.runs.clone();
+    let says = ["here", "ask \"I can't\"", "do \"read now\""];
+    let (mut h, _) = planning_with(vec![read], &says);
+    h.line("sort out my rover notes");
+    h.until("error", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    h.line("continue");
+    h.until("the run", |_| runs.load(Ordering::SeqCst) == 1);
+    h.until("the end", |e| done_line(e).is_some());
+    assert!(ways(&h).is_empty());
+}
+
+#[test]
+fn what_a_goal_took_down_with_it_goes_with_the_next_one() {
+    let says = ["here", "ask \"I can't\"", "here", "ask \"no\""];
+    let (mut h, mind) = planning(&says);
+    h.line("show me my best rover notes, then turn wifi off in 10 minutes");
+    h.until("error", |e| {
+        e.iter().any(|e| matches!(e, UiEvent::Error { .. }))
+    });
+    // Of another command, or not for a planner to know.
+    let id = h.c.chains.next - 1;
+    h.c.left_undone(id + 1, &["find my socks".into()]);
+    h.c.left_undone(id, &["my locker code is 4471".into()]);
+    h.line("continue");
+    h.until("the end", |_| mind.asked.load(Ordering::SeqCst) == 4);
+    let asked = mind.users.lock().unwrap()[2].clone();
+    let before = "Just before, the user asked: show me my best rover notes, then turn wifi off\n";
+    assert!(asked.contains(before), "{asked}");
+    h.until("idle", |_| true);
+    h.c.set_planner(None);
+    assert!(h.c.lasts.is_empty(), "another planner starts afresh");
 }
 
 #[test]

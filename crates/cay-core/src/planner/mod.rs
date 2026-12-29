@@ -32,7 +32,7 @@ pub mod way;
 
 use circles::Circles;
 use line::{Line, a_verdict, all_steps, lines, words};
-use way::{find, has_state, is_plain_name, is_quiet, same_goal, thing};
+use way::{find, has_state, is_plain_name, is_quiet, leans, same_goal, thing};
 
 /// A language model that answers one question. It may be a service on the internet, so everything in an
 /// [`Ask`] may leave this PC.
@@ -555,16 +555,17 @@ impl<'a> Planner<'a> {
 
     /// Whether these steps came from what was asked before: said alone, the goal would not lead to them.
     fn leans(&self, went: &[Went]) -> bool {
-        let own = self.user_words();
-        let before = self.earlier.iter().flat_map(|e| words(&e.said));
-        let before: Vec<String> = before.filter(|w| !own.contains(w)).collect();
-        let said = went.iter().filter_map(|w| match w {
-            Went::Open { what, .. } => Some(what),
-            Went::Search(text) | Went::Type { text, .. } => Some(text),
-            Went::Click { name, .. } => Some(name),
-            Went::Keep | Went::FullScreen(_) => None,
-        });
-        said.flat_map(|s| words(s)).any(|w| before.contains(&w))
+        let before: Vec<&str> = self.earlier.iter().map(|e| e.said.as_str()).collect();
+        let did: Vec<&str> = went
+            .iter()
+            .filter_map(|w| match w {
+                Went::Open { what, .. } => Some(what.as_str()),
+                Went::Search(text) | Went::Type { text, .. } => Some(text),
+                // What a page calls its things is no word of the goal's.
+                Went::Click { .. } | Went::Keep | Went::FullScreen(_) => None,
+            })
+            .collect();
+        leans(&self.user_words().join(" "), &before.join(" "), &did)
     }
 
     fn span(&self, from: usize, to: usize) -> Option<WordSpan> {
@@ -572,14 +573,19 @@ impl<'a> Planner<'a> {
             .span(u16::try_from(from).ok()?, u16::try_from(to).ok()?)
     }
 
-    /// Whether the user's own words name it, now or in what they asked before. An address has to be there
-    /// whole: a page could have the model put any ending on a word of the goal.
+    /// Whether the user's own words name it, now or in what they asked before.
     fn user_named(&self, what: &str) -> bool {
-        let mut said = self.said().to_lowercase();
-        for e in &self.earlier {
-            said.push(' ');
-            said.push_str(&e.said.to_lowercase());
-        }
+        let before = self.earlier.iter().map(|e| format!(" {}", e.said));
+        self.named_in(
+            what,
+            format!("{}{}", self.said(), before.collect::<String>()),
+        )
+    }
+
+    /// Whether these words of the user name it. An address has to be there whole: a page could have the
+    /// model put any ending on a word of the goal.
+    fn named_in(&self, what: &str, said: String) -> bool {
+        let mut said = said.to_lowercase();
         for (_, means) in &self.names {
             said.push(' ');
             said.push_str(&means.to_lowercase());
@@ -648,7 +654,7 @@ impl<'a> Planner<'a> {
         let prov = at
             .and_then(|i| self.span(i + 1, i + n))
             .or_else(|| {
-                (search && self.user_named(&text))
+                (search && self.named_in(&text, self.said()))
                     .then(|| self.span(1, said.len()))
                     .flatten()
             })

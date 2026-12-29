@@ -305,9 +305,42 @@ pub fn follows(text: &str, before: &str, failed: bool) -> bool {
         || failed && shared.count() > 1
 }
 
+/// Whether what a goal came down to rests on what was asked before it: words of that are in it, or none of
+/// the goal's `own`. Such a goal, as "continue", would mean something else the next time.
+pub fn leans(own: &str, before: &str, did: &[&str]) -> bool {
+    let (own, before) = (words(own), words(before));
+    let did: Vec<String> = did.iter().flat_map(|d| words(d)).collect();
+    let only_before = |w: &String| before.contains(w) && !own.contains(w);
+    !before.is_empty() && (!did.iter().any(|w| own.contains(w)) || did.iter().any(only_before))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goal_that_names_nothing_it_came_down_to_leans_on_what_was_before() {
+        let email = "check my email";
+        assert!(leans("continue", email, &["gmail.com"]));
+        assert!(leans(
+            "carry on",
+            "quiet sound and wifi off",
+            &["mute", "turn wifi off"]
+        ));
+        let jazz = ["youtube.com", "jazz"];
+        assert!(leans("play jazz", "play lofi on youtube", &jazz));
+        assert!(!leans(
+            "play jazz on youtube",
+            "play lofi on youtube",
+            &jazz
+        ));
+        assert!(!leans("play jazz", "", &jazz));
+        assert!(!leans(
+            "find a kettle",
+            email,
+            &["kettleshop.example", "kettle"]
+        ));
+    }
 
     fn open(what: &str) -> Went {
         Went::Open {

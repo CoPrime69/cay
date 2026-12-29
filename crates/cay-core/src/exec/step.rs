@@ -910,6 +910,11 @@ impl InputTurns for Turns<'_, '_> {
         let w = w.ok_or(PlatformError::Denied)?;
         self.hold()?;
         let Platform { windows, input, .. } = self.exec.platform;
+        // Nobody wants a film, a show of slides or a game covered.
+        let front = windows.foreground().filter(|front| *front != w);
+        if front.is_some_and(|front| windows.fullscreen(front) == Ok(true)) {
+            return Err(PlatformError::Denied);
+        }
         if let Err(e) = windows.bring_forward(w) {
             // Windows lets only the program with the last input choose what is in front, and that was the
             // user's own click elsewhere. So the wheel turns by nothing where the pointer is.

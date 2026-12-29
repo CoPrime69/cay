@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use cay_core::know::secret::{looks_secret, may_hold_code};
 use cay_core::planner::Earlier;
-use cay_core::planner::way::{corrects, fit, follows, same_goal};
+use cay_core::planner::way::{corrects, fit, follows, leans, same_goal};
 use cay_skill_api::memory::{Learn, MemoryId, Way};
+use cay_skill_api::plan::Plan;
 
 use super::worker::{Job, Known};
 use super::{By, Coord, Running};
@@ -14,7 +15,7 @@ use crate::strings::{self, s};
 
 /// How long after a command the next one may be about it.
 const RECENT: Duration = Duration::from_secs(10 * 60);
-/// How many of them are kept for that.
+/// How many of those a planner had are kept for that.
 const MAX_LAST: usize = 3;
 
 /// One of the user's last commands. It holds their words, so it has no `Debug`.
@@ -28,6 +29,8 @@ pub(super) struct Last {
     failed: bool,
     /// A planner had it, so another question to one may hold it.
     planned: bool,
+    /// The joined command it was a part of.
+    chain: Option<u32>,
     at: Instant,
 }
 
@@ -229,16 +232,21 @@ impl Coord {
                     end: end.to_owned(),
                     failed,
                     planned: true,
+                    chain: match t.by {
+                        By::Chain { id, .. } => Some(id),
+                        _ => None,
+                    },
                     at: now,
                 })
             }
-            (Some(Job::Plan(plan)), By::User(_))
+            (Some(Job::Plan(plan)), By::User(Some(_)))
                 if plan.lines.iter().any(|l| l.skill.0.starts_with("memory.")) =>
             {
                 None
             }
-            (_, By::User(line)) => line
-                .clone()
+            // An "undo" or an "again" is about what came before it.
+            (_, By::User(None)) => return,
+            (_, By::User(Some(line))) => Some(line.clone())
                 .filter(|l| !looks_secret(l) && !may_hold_code(l))
                 .map(|said| Last {
                     about: said.clone(),
@@ -247,6 +255,7 @@ impl Coord {
                     end: String::new(),
                     failed,
                     planned: false,
+                    chain: None,
                     at: now,
                 }),
             _ => return,
@@ -259,26 +268,50 @@ impl Coord {
         let Some(last) = last else {
             return self.lasts.clear();
         };
-        // Said once more, or handed back as commands.
-        self.lasts.retain(|l| l.said != last.said);
-        self.lasts.push_back(last);
-        while self.lasts.len() > MAX_LAST {
+        // It may be said once more, or handed back as commands. One no planner had counts only while it is the last.
+        self.lasts.retain(|l| l.planned && l.said != last.said);
+        if self.lasts.len() == MAX_LAST && last.planned {
             self.lasts.pop_front();
         }
+        self.lasts.push_back(last);
     }
 
-    /// The rest of a joined command, which its last goal took down with it.
-    pub(super) fn left_undone(&mut self, lines: &[String]) {
-        if let Some(last) = self.lasts.back_mut().filter(|l| l.planned && l.failed) {
-            for line in lines {
-                last.said.push_str(", then ");
-                last.said.push_str(line);
+    /// The rest of a joined command, which a goal in it took down with it. As with a whole command, what is
+    /// about memory or may hold a code is told to no one.
+    pub(super) fn left_undone(&mut self, chain: u32, lines: &[String]) {
+        let ours = |l: &Last| l.chain == Some(chain) && l.failed;
+        if !self.lasts.back().is_some_and(ours) {
+            return;
+        }
+        let mut rest = String::new();
+        for line in lines {
+            let memory = |p: Plan| p.lines.iter().any(|l| l.skill.0.starts_with("memory."));
+            if !looks_secret(line)
+                && !may_hold_code(line)
+                && !self.rule_plan(line).is_some_and(memory)
+            {
+                rest.push_str(", then ");
+                rest.push_str(line);
             }
+        }
+        if let Some(last) = self.lasts.back_mut() {
+            last.said.push_str(&rest);
         }
     }
 
     /// The commands of a goal have all run, or one of them failed.
     pub(super) fn commands_ended(&mut self, way: Way, failed: bool, now: Instant) {
+        let own = [&way.goal].into_iter().chain(&way.also);
+        let own: Vec<&str> = own.map(String::as_str).collect();
+        let commands: Vec<&str> = way.commands.iter().map(String::as_str).collect();
+        // A command that was a goal itself is among them too, and is no goal from before.
+        let before = self.lasts.iter().filter(|l| l.planned);
+        let before: Vec<&str> = before.map(|l| l.said.as_str()).collect();
+        let before: Vec<&str> = before
+            .into_iter()
+            .filter(|s| !commands.contains(s))
+            .collect();
+        let leaned = leans(&own.join(" "), &before.join(" "), &commands);
         self.keep_last(Some(Last {
             said: way.also.first().unwrap_or(&way.goal).clone(),
             about: way.goal.clone(),
@@ -286,11 +319,12 @@ impl Coord {
             end: String::new(),
             failed,
             planned: true,
+            chain: None,
             at: now,
         }));
         if failed {
             self.way_failed(&way.goal);
-        } else {
+        } else if !leaned {
             self.learn_way(way);
         }
         if self.tasks.is_empty() {

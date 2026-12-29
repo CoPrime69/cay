@@ -144,20 +144,25 @@ fn a_done_the_checker_doubts_goes_back_once() {
 fn a_window_something_came_over_is_brought_back() {
     let plan = goal("open the bills");
     let click = click_on("Bills");
-    let planner = Scripted::new(&["here", &click, "done \"The bills are open.\""]);
-    let checker = Scripted::new(&["yes"]);
-    // Nothing but a real click works on it.
-    let mut app = links(&["Bills"]);
-    app.invokable.clear();
-    let mut setup = Setup::new(app);
-    setup.foreground = OTHER_WINDOW;
-    let (r, s, f) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
-        let mut p = Planner::new(&planner, &checker, &plan.transcript, r.cancel.clone());
-        e.run_goal(r, s, &mut p);
-    });
-    assert_eq!(r.told, ["The bills are open."], "{r:?}");
-    assert_eq!(f.windows.state().foreground, Some(WINDOW));
-    s.with(|a| assert!(a.clicks.len() == 1 && !a.unheld_press));
+    // A film on the whole screen is not covered.
+    for film in [false, true] {
+        let planner = Scripted::new(&["here", &click, "done \"The bills are open.\""]);
+        let checker = Scripted::new(&["yes"]);
+        // Nothing but a real click works on it.
+        let mut app = links(&["Bills"]);
+        app.invokable.clear();
+        let mut setup = Setup::new(app);
+        setup.foreground = OTHER_WINDOW;
+        setup.full = film;
+        let (r, s, f) = drive(&plan, setup, TaskKind::Loop, |e, r, _, s| {
+            let mut p = Planner::new(&planner, &checker, &plan.transcript, r.cancel.clone());
+            e.run_goal(r, s, &mut p);
+        });
+        let front = if film { OTHER_WINDOW } else { WINDOW };
+        assert_eq!(f.windows.state().foreground, Some(front), "{r:?}");
+        s.with(|a| assert!(a.clicks.len() == usize::from(!film) && !a.unheld_press));
+        assert!(film || r.told == ["The bills are open."], "{r:?}");
+    }
 }
 
 #[test]
