@@ -91,9 +91,9 @@ def build_stack(torch):
 
 
 class Romaniser:
-    """Romanises Devanagari words. `folder` is the unpacked release."""
+    """Romanises Devanagari words, or with `to_devanagari` and the en-indic release the other way. `folder` is the unpacked release."""
 
-    def __init__(self, folder, device="cpu", language="hi", batch=1024):
+    def __init__(self, folder, device="cpu", language="hi", batch=1024, to_devanagari=False):
         import torch
 
         self.torch, self.device, self.language, self.batch = torch, device, language, batch
@@ -101,8 +101,11 @@ class Romaniser:
             state = torch.load(Path(folder) / "transformer" / "indicxlit.pt", map_location="cpu", weights_only=True)
         tokens = [f"__{name}__" for name in language_list(state["cfg"]["task"])]
         read = lambda name: (Path(folder) / "corpus-bin" / name).read_text(encoding="utf-8").splitlines()
-        source = read_dictionary(read(f"dict.{language}.txt")) + tokens
-        self.target = read_dictionary(read("dict.en.txt")) + tokens
+        sides = ("dict.en.txt", f"dict.{language}.txt") if to_devanagari else (f"dict.{language}.txt", "dict.en.txt")
+        source = read_dictionary(read(sides[0])) + tokens
+        self.target = read_dictionary(read(sides[1])) + tokens
+        # The release's Latin dictionary ends in made-up words after its letters; the Devanagari one only in the tokens.
+        self.allowed = len(self.target) - len(tokens) if to_devanagari else len(SPECIALS) + LETTERS
         self.symbols = {symbol: index for index, symbol in enumerate(source)}
         weights = state["model"]
         vocab = weights["encoder.embed_tokens.weight"].shape[0], weights["decoder.embed_tokens.weight"].shape[0]
@@ -135,7 +138,7 @@ class Romaniser:
                 x = layer(x, causal, memory, keep)
             scores = self.decoder.output_projection(self.decoder.layer_norm(x[:, -1]))
             scores[:, [BOS, PAD, UNK]] = -math.inf
-            scores[:, len(SPECIALS) + LETTERS :] = -math.inf
+            scores[:, self.allowed :] = -math.inf
             picked = scores.argmax(-1).masked_fill(done, PAD)
             out = torch.cat([out, picked[:, None]], dim=1)
             done |= picked == EOS

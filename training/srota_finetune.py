@@ -1,6 +1,7 @@
 """Fine-tune Srota so that it writes romanised Hinglish itself: a LoRA on the decoder, with the audio encoder frozen.
 
 Steps, each its own subcommand:
+  commands write what the TTS should say (srota_tts.py speaks it, in its own environment)
   data     download the public sources where the run happens, romanise the targets, drop what matches a test set
   train    train; stops cleanly on a STOP file in the run folder, Ctrl-C or --max-minutes, and the same command resumes
            from the newest checkpoint
@@ -31,11 +32,13 @@ CONFIG = ROOT / "training" / "srota_finetune.toml"
 LEXICON = ROOT / "evals" / "lexicon.tsv"
 OVERRIDES = ROOT / "training" / "romanise_overrides.tsv"
 KERNEL_SCRIPT = ROOT / "training" / "srota_kaggle_kernel.py"
-PACKAGE = ("training", "evals/lexicon.tsv")
+PACKAGE = ("training", "skills", "evals/lexicon.tsv", "evals/router/generator.toml", "evals/router/commands.lock.json")
 TARGET_PREFIX = "language None<asr_text>"
 STOPPED = rl.STOPPED
 MAX_OOM = 20  # batches that may be skipped for lack of memory before the run stops
-BARS = {"hiacc_wer": 0.14, "latin_share": 0.98}
+BARS = {"hiacc_wer": 0.14, "latin_share": 0.98, "commands_wer": 0.10, "svarah_over_published": 0.005}
+TOKEN_FILE = Path.home() / ".cache" / "huggingface" / "read_token"
+SHORT_WORDS = 4  # a command this short is also reported alone
 
 
 class FineTuneError(Exception):
@@ -95,16 +98,23 @@ def judge(scores):
     held_out = tuned.get("hiacc_held_out")
     if not held_out:
         return {}
-    return {
+    bars = {
         "hiacc_held_out_wer_at_most_14_percent": held_out["wer"] <= BARS["hiacc_wer"],
         "latin_share_at_least_98_percent_on_hiacc": tuned["hiacc_all"]["latin_share"] >= BARS["latin_share"],
-        "open": [
-            "synthetic commands WER and Latin share",
-            "Svarah WER against Srota as published",
-            "contact-name recall with the alias prompt",
-            "final-transcript block on the laptop",
-        ],
     }
+    still_open = ["contact-name recall with the alias prompt", "final-transcript block on the laptop"]
+    commands = tuned.get("commands_all")
+    if commands:
+        bars["commands_wer_at_most_10_percent"] = commands["wer"] <= BARS["commands_wer"]
+        bars["commands_latin_share_at_least_98_percent"] = commands["latin_share"] >= BARS["latin_share"]
+    else:
+        still_open.insert(0, "synthetic commands WER and Latin share")
+    svarah, published = tuned.get("svarah_all"), scores.get("published", {}).get("svarah_all")
+    if svarah and published:
+        bars["svarah_wer_within_half_a_point_of_published"] = svarah["wer"] <= published["wer"] + BARS["svarah_over_published"]
+    else:
+        still_open.insert(0, "Svarah WER against Srota as published")
+    return bars | {"open": still_open}
 
 
 # --- The model -------------------------------------------------------------------------------------------------
@@ -260,7 +270,7 @@ def train(config, profile, run_dir, base_dir, work, max_minutes=0, max_steps=0):
     train_path = run_dir / "train.jsonl"
     rows = sd.read_jsonl(train_path)
     if profile_cfg.get("rows"):
-        rows = rows[: profile_cfg["rows"]]
+        rows = rows[:: max(1, len(rows) // profile_cfg["rows"])][: profile_cfg["rows"]]  # some of every source
     rows = expand_rows(rows, config["mix"])
     dev = sd.read_jsonl(run_dir / "dev.jsonl")[: profile_cfg["dev_rows"]]
     finger = rl.fingerprint(settings_of(config, profile), rl.sha256_file(train_path), "", config["base"]["revision"])
@@ -376,27 +386,43 @@ def score_sets(rows_by_set, hypotheses_by_set, romaniser, overrides, table, lexi
     table.update(sd.romanise_all([t for t in all_hypotheses if sd.devanagari_words(t)], romaniser, overrides))
     report = {}
     for name, rows in rows_by_set.items():
+        if name not in hypotheses_by_set:
+            continue
         tallies = {name + "_all": sd.Tally()}
-        if name == "hiacc":
-            tallies["hiacc_held_out"] = sd.Tally()
         for row, raw in zip(rows, hypotheses_by_set[name]):
             hypothesis = sd.romanise_text(raw, table)
-            tallies[name + "_all"].add(row["text"], hypothesis, raw, lexicon)
+            groups = [name + "_all"]
             if name == "hiacc" and row["held_out"]:
-                tallies["hiacc_held_out"].add(row["text"], hypothesis, raw, lexicon)
+                groups.append("hiacc_held_out")
+            if name == "commands":
+                groups += [f"commands_{row['lang']}", f"commands_form_{row['form']}"]
+                if len(row["text"].split()) <= SHORT_WORDS:
+                    groups.append("commands_short")
+            for group in groups:
+                tallies.setdefault(group, sd.Tally()).add(row["text"], hypothesis, raw, lexicon)
         report.update({key: tally.report() for key, tally in tallies.items()})
     return report
 
 
-def score(config, profile, run_dir, base_dir, work):
-    """Scores Srota as published once, then the best adapter, into scores.json."""
+def thin(rows, count):
+    """About `count` rows spread over the list, so a set in recording order keeps its speakers."""
+    return rows[:: max(1, len(rows) // count)] if count else rows
+
+
+def score(config, profile, run_dir, base_dir, work, max_minutes=0):
+    """Scores Srota as published once, then the best adapter, into scores.json. The sets run in order of what the bars
+    need; with `max_minutes` a pass that has used its share of the time leaves the remaining sets out, and says so."""
     import torch
 
     run_dir = Path(run_dir)
     profile_cfg = config["profile"][profile]
-    sets = {"hiacc": sd.read_jsonl(run_dir / "test_hiacc.jsonl"), "openslr": sd.read_jsonl(run_dir / "test_openslr.jsonl")}
+    sets = {}
+    for name in ("hiacc", "commands", "svarah", "openslr"):
+        if (run_dir / f"test_{name}.jsonl").is_file():
+            sets[name] = sd.read_jsonl(run_dir / f"test_{name}.jsonl")
     if profile_cfg.get("score_rows"):
-        sets = {name: rows[: profile_cfg["score_rows"]] for name, rows in sets.items()}
+        sets = {name: rows if name == "commands" else rows[: profile_cfg["score_rows"]] for name, rows in sets.items()}
+    sets["openslr"] = thin(sets["openslr"], profile_cfg.get("openslr_score_rows", 0))
     adapter = next((p for p in (run_dir / "best-adapter", run_dir / "adapter") if p.is_dir()), None)
     if adapter is None:
         raise FineTuneError("there is no adapter to score")
@@ -412,18 +438,26 @@ def score(config, profile, run_dir, base_dir, work):
         torch, outer, processor, rows, work, profile_cfg["score_batch"], config["train"]["max_new_tokens"], device, dtype
     )
 
-    def run(label):
-        hypotheses = {name: decode(rows) for name, rows in sets.items()}
+    started = time.monotonic()
+
+    def run(label, deadline_minutes):
+        hypotheses = {}
+        for name, rows in sets.items():
+            if deadline_minutes and (time.monotonic() - started) / 60 > deadline_minutes:
+                scores.setdefault("left_out_for_time", []).append(f"{label}/{name}")
+                print(f"{label}: {name} is left out, the time is up", flush=True)
+                continue
+            hypotheses[name] = decode(rows)
         sd.write_jsonl(
             run_dir / f"hypotheses_{label}.jsonl",
-            [{"id": r["id"], "reference": r["text"], "hypothesis": h} for n, rows in sets.items() for r, h in zip(rows, hypotheses[n])],
+            [{"id": r["id"], "reference": r["text"], "hypothesis": h} for n, texts in hypotheses.items() for r, h in zip(sets[n], texts)],
         )
         scores[label] = score_sets(sets, hypotheses, romaniser, overrides, table, lexicon)
 
     if "published" not in scores:
-        run("published")
+        run("published", max_minutes / 2)
     add_adapter(config, outer.thinker, adapter, trainable=False)
-    run("tuned")
+    run("tuned", max_minutes)
     scores["adapter"] = adapter.name
     scores["bars"] = judge(scores)
     path.write_text(json.dumps(scores, indent=1), encoding="utf-8")
@@ -463,14 +497,17 @@ def kernel_metadata(owner, slug, kernel, resume):
     }
 
 
-def package(out_dir, owner, slug, resume=False, root=ROOT):
-    """A private dataset of these tools, a smoke kernel and the run kernel."""
+def package(out_dir, owner, slug, resume=False, root=ROOT, token_file=None):
+    """A private dataset of these tools, a smoke kernel and the run kernel. The token goes beside the archive in the
+    private dataset only, never in the archive, a kernel's source or the repository."""
     out_dir = Path(out_dir)
     dataset = out_dir / "dataset"
     dataset.mkdir(parents=True, exist_ok=True)
     with tarfile.open(dataset / "cay-training.tgz", "w:gz") as tar:
         for relative in package_files(root):
             tar.add(Path(root) / relative, arcname=relative)
+    if token_file:
+        shutil.copyfile(token_file, dataset / "hf_token")
     (dataset / "dataset-metadata.json").write_text(
         json.dumps({"title": slug, "id": f"{owner}/{slug}", "licenses": [{"name": "other"}]}, indent=1), encoding="utf-8"
     )
@@ -497,12 +534,12 @@ def load_config(path=CONFIG):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("data", "train", "score", "package"))
+    parser.add_argument("step", choices=("commands", "data", "train", "score", "package"))
     parser.add_argument("--profile", default="kaggle", help="a [profile.*] of training/srota_finetune.toml")
     parser.add_argument("--run", type=Path, help="the run's folder: lists, checkpoints and scores; the same folder resumes")
     parser.add_argument("--work", type=Path, help="a scratch folder for the audio, never kept")
     parser.add_argument("--base", type=Path, help="the base model's folder (filled from the pinned URLs if empty)")
-    parser.add_argument("--max-minutes", type=float, default=0, help="train: stop and checkpoint after this long")
+    parser.add_argument("--max-minutes", type=float, default=0, help="train: stop and checkpoint after this long; score: leave sets out")
     parser.add_argument("--max-steps", type=int, default=0, help="train: stop and checkpoint at this step")
     parser.add_argument("--out", type=Path, help="package: the folder to write")
     parser.add_argument("--owner", help="package: the Kaggle user name")
@@ -512,7 +549,11 @@ def main(argv=None):
     config = load_config()
     try:
         if args.step == "package":
-            package(args.out, args.owner, args.slug, args.resume)
+            package(args.out, args.owner, args.slug, args.resume, token_file=TOKEN_FILE)
+        elif args.step == "commands":
+            device = config["profile"][args.profile]["device"]
+            requests = sd.make_requests(config, args.profile, args.run, args.work, device, LEXICON, OVERRIDES)
+            print(f"{len(requests)} commands to speak", flush=True)
         elif args.step == "data":
             device = config["profile"][args.profile]["device"]
             report = sd.prepare(config, args.profile, args.run, args.work, device, LEXICON, OVERRIDES)
@@ -524,7 +565,7 @@ def main(argv=None):
                 return STOPPED
         elif args.step == "score":
             rl.fetch_base(config, args.base)
-            score(config, args.profile, args.run, args.base, args.work)
+            score(config, args.profile, args.run, args.base, args.work, args.max_minutes)
     except (FineTuneError, rl.LoraError, sd.DataError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
