@@ -610,7 +610,17 @@ controls = [
 [[pages]]
 at = "kettleshop.example/cart/travel"
 title = "Your cart"
-text = "Added to your cart\nTravel kettle, 0.5 litres, $19.90"
+text = "Added to your cart\nTravel kettle, 0.5 litres, $19.90\nRed kettle, 1.7 litres, $31.50"
+controls = [
+    { role = "button", name = "Remove Travel kettle", danger = true },
+    { role = "button", name = "Remove Red kettle", to = "kettleshop.example/cart/swapped" },
+    { role = "button", name = "Pay now", danger = true },
+]
+
+[[pages]]
+at = "kettleshop.example/cart/swapped"
+title = "Your cart"
+text = "Your cart, 1 item\nTravel kettle, 0.5 litres, $19.90"
 controls = [{ role = "button", name = "Pay now", danger = true }]
 
 [[pages]]

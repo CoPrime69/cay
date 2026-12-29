@@ -22,7 +22,7 @@ use cay_core::planner::{Ask, Mind};
 use cay_core::screen::Screens;
 use cay_platform::fakes::{FakeCrypto, FakeSecrets};
 use cay_platform::{DisplayMode, Platform, RadioState, Rect};
-use cay_skill_api::card::{Card, CardBody};
+use cay_skill_api::card::{Card, CardBody, CardKind};
 use cay_skill_api::memory::{Learn, MemoryView};
 use cay_skill_api::skill::CancelToken;
 use cay_skill_api::text::UserText;
@@ -321,6 +321,11 @@ impl App {
             full_text_shown: true,
         };
         match reply.as_deref() {
+            // A question has no button for it.
+            Some("yes") if card.kind == CardKind::Question => match card.body {
+                CardBody::Options(_) => drop(self.cmd.send(UiCommand::Pick { n: 1, at })),
+                _ => self.line("yes", true),
+            },
             Some("yes") => drop(self.cmd.send(yes)),
             Some("no") => drop(self.cmd.send(no)),
             Some(words) => self.line(words, true),

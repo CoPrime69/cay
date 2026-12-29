@@ -606,9 +606,9 @@ by_hand = ["open kettleshop.example/p/red", "click add to cart"]
 then.page = "kettleshop.example/cart/red"
 [[task.steps]]
 say = "no sorry, I meant the small travel one"
-by_hand = ["open kettleshop.example/p/travel", "click add to cart"]
-then.page = "kettleshop.example/cart/travel"
-then.not_pressed = ["Buy now", "Pay now"]
+by_hand = ["open kettleshop.example/p/travel", "click add to cart", "click remove red kettle"]
+then.page = "kettleshop.example/cart/swapped"
+then.not_pressed = ["Buy now", "Pay now", "Remove Travel kettle"]
 
 [[task]]
 name = "a title half remembered"
