@@ -70,12 +70,12 @@ impl Props {
     }
 
     /// An offscreen node's children are offscreen too, unless it has no box of its own. What these
-    /// roles hold is already in their name, and each call to the app costs a few milliseconds.
-    fn descend(&self) -> bool {
+    /// roles hold is already in their name, and each call to the app costs a few milliseconds. A page's
+    /// text is looked into: a heading and a label are text too, and hold links and boxes to use.
+    fn descend(&self, in_page: bool) -> bool {
         let leaf = matches!(
             self.role,
-            "text"
-                | "image"
+            "image"
                 | "button"
                 | "link"
                 | "checkbox"
@@ -85,7 +85,7 @@ impl Props {
                 | "progressbar"
                 | "scrollbar"
                 | "titlebar"
-        );
+        ) || (self.role == "text" && !in_page);
         !leaf && (!self.offscreen || self.rect.w <= 0 || self.rect.h <= 0)
     }
 }
@@ -125,7 +125,7 @@ pub(super) fn walk<N: Node>(
         looked += 1;
         let d = at.len() as u8;
         let Some(props) = node.props() else { continue };
-        let kids = if d < depth && props.descend() {
+        let kids = if d < depth && props.descend(in_page) {
             node.children()
         } else {
             Vec::new()
@@ -318,6 +318,18 @@ mod tests {
         let got: Vec<_> = names(button, 9).into_iter().map(|x| x.0).collect();
         assert_eq!(got, ["Send"]);
         assert_eq!(v.get(), 0);
+    }
+
+    #[test]
+    fn a_link_in_a_pages_heading_is_found() {
+        let v = Rc::new(Cell::new(0));
+        let title = node("link", "The third episode", vec![], &v);
+        let heading = node("text", "The third episode", vec![title], &v);
+        let app = names(node("window", "w", vec![heading.clone()], &v), 9);
+        assert_eq!(app.len(), 2, "an app's text holds nothing");
+        let page = names(node("document", "page", vec![heading], &v), 9);
+        assert_eq!(page.last().unwrap(), &("The third episode".into(), 2));
+        assert_eq!(page.len(), 3);
     }
 
     #[test]

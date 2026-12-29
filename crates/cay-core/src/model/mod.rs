@@ -187,6 +187,8 @@ pub enum Event {
     },
     /// A child failed to start or load.
     LoadFailed(Child),
+    /// A child was given up on while it loaded.
+    LoadStuck(Child),
     /// A GPU child spilled into shared GPU memory.
     Spill(Child),
     /// A child's process ended.
@@ -219,6 +221,8 @@ pub enum Line {
     GpuBusy,
     /// "GPU busy: slower mode": CPU mode on a PC with a usable GPU.
     SlowerMode,
+    /// "graphics card trouble": a model could not start on it.
+    CardFailed,
     /// "memory limit: slower mode": the RAM cap stepped down.
     MemoryLimit,
     /// The component is not installed, so what needs it does not run.
@@ -239,6 +243,7 @@ pub enum Reason {
     VisionOut,
     CapCheck,
     LoadFailed,
+    LoadStuck,
     PartialOffload,
     Spill,
     NotInstalled,

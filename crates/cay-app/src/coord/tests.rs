@@ -1995,6 +1995,22 @@ fn a_line_the_rules_miss_is_a_goal_that_ends_with_the_planners_summary() {
 }
 
 #[test]
+fn a_command_that_names_nothing_here_is_a_goal_when_someone_plans() {
+    for line in [
+        "open sesame street",
+        "hey, could you start up sesame street",
+    ] {
+        let (mut h, mind) = planning(&["here", "done \"It is open\"", "yes"]);
+        h.line(line);
+        h.until("done", |e| done_line(e).is_some());
+        assert_eq!(done_line(&h.events), Some("It is open"), "{line}");
+        // Whoever plans gets every word as it was said.
+        let users = mind.users.lock().unwrap();
+        assert!(users[0].contains(line), "{}", users[0]);
+    }
+}
+
+#[test]
 fn a_planner_hands_back_what_cay_does_itself_and_only_once() {
     let hand = "do \"read now\"\ndo \"find my bill\"";
     // The second command is no rule's, so it is planned, and may not be handed back again.

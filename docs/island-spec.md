@@ -675,6 +675,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `status_undo` | Done · you can undo |
 | `say_something` | Say something… |
 | `step_of` | step {n} of {m} |
+| `status_card_failed` | graphics card trouble |
 | `status_gpu_busy` | GPU busy: slower mode |
 | `status_gpu_tier2` | GPU busy |
 | `status_memory_limit` | memory limit: slower mode |
@@ -712,6 +713,7 @@ asking" gets a one-line refusal that points to the Confirmations setting.
 | `why_planner_missing` | I can't find the program or the model you picked to plan. Pick another one in Settings. |
 | `why_planner_unreachable` | I got no answer from who plans for me. Check your internet connection. Simple commands still work. |
 | `why_gpu_busy` | Other apps are using the graphics card's memory, so I'm slower for now. Closing one of them helps. |
+| `why_card_failed` | I couldn't start on your graphics card, so I'm slower for now. Restarting the PC often helps. If it comes back, try another version of the card's driver. |
 | `why_memory_limit` | I reached the most memory I let myself use, so I'm slower for now. |
 | `status_download_paused` | download paused |
 | `mic_disconnected` | Microphone disconnected |

@@ -55,6 +55,9 @@ const HEAR_ON_CPU: Duration = Duration::from_secs(60);
 const XLIT_LIMIT: Duration = Duration::from_secs(10);
 /// How long a child may take to answer its first health check (est.).
 const LOAD_LIMIT: Duration = Duration::from_secs(120);
+/// The same on the GPU, which takes seconds: a driver that hangs must not hold a command for minutes. A slow
+/// disk reads the largest model in less (est.).
+const LOAD_ON_GPU: Duration = Duration::from_secs(45);
 const HEALTH_EVERY: Duration = Duration::from_millis(100);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// Health checks before a child that lost a connection or missed a deadline counts as hung.
@@ -675,7 +678,7 @@ impl Host<'_> {
             }
             Inner::LoadTimedOut { child, pid } => {
                 if self.is_current(child, pid) {
-                    self.feed(now, Event::LoadFailed(child));
+                    self.feed(now, Event::LoadStuck(child));
                 }
             }
             Inner::Exited(pid) => {
@@ -883,9 +886,13 @@ impl Host<'_> {
             }
             if let Some(client) = self.driver.client(child).cloned() {
                 let tx = self.inner.clone();
+                let limit = match self.placement(child) {
+                    Placement::Gpu => LOAD_ON_GPU,
+                    Placement::Cpu => LOAD_LIMIT,
+                };
                 let _ = thread::Builder::new()
                     .name("child-load".into())
-                    .spawn(move || watch_load(&client, child, pid, &stop, &tx));
+                    .spawn(move || watch_load(&client, (child, pid), limit, &stop, &tx));
             }
         }
     }
@@ -1523,14 +1530,20 @@ impl Host<'_> {
 }
 
 /// Asks `/health` until the child answers or the limit passes. A loading child answers 503.
-fn watch_load(client: &ChildClient, child: Child, pid: u32, stop: &AtomicBool, tx: &Sender<Inner>) {
+fn watch_load(
+    client: &ChildClient,
+    (child, pid): (Child, u32),
+    limit: Duration,
+    stop: &AtomicBool,
+    tx: &Sender<Inner>,
+) {
     let start = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if client.health(HEALTH_TIMEOUT).is_ok() {
             let _ = tx.send(Inner::Loaded { child, pid });
             return;
         }
-        if start.elapsed() >= LOAD_LIMIT {
+        if start.elapsed() >= limit {
             let _ = tx.send(Inner::LoadTimedOut { child, pid });
             return;
         }

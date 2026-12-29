@@ -21,6 +21,8 @@ use crate::names;
 
 /// How often `verify` looks at the process list.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// How long a launcher's game is looked for. Most take longer to start than anyone should wait to hear so.
+const GAME_SHOWS: Duration = Duration::from_secs(2);
 
 /// One thing that can be opened: an entry of the system's app list, or a title a launcher installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,7 +475,11 @@ impl Skill for Launch {
         let name = out.verify_hint.clone().unwrap_or_default();
         let found = self.apps.find(&name, ctx.platform)?.into_iter().next();
         if let Some(found) = &found {
-            while Instant::now() < ctx.deadline {
+            let end = match found {
+                Found::Title(_) => ctx.deadline.min(Instant::now() + GAME_SHOWS),
+                Found::App(_) => ctx.deadline,
+            };
+            while Instant::now() < end {
                 if ctx.cancel.is_cancelled() {
                     return Err(SkillError::Cancelled);
                 }

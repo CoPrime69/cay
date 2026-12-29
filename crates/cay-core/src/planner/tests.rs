@@ -751,6 +751,102 @@ fn a_thing_that_went_away_is_told_to_the_planner_which_picks_again() {
     assert!(planner.asked()[2].contains("This did not work: Clicking Bills"));
 }
 
+/// A list of results, whose first link leads to a channel with a way home and nothing else.
+fn results_and_a_channel() -> App {
+    const CHANNEL: u64 = K_EXTRA;
+    const HOME: u64 = K_EXTRA + 5;
+    let show = |a: &mut App, channel: bool| {
+        a.extra = if channel {
+            vec![link(HOME, "Home")]
+        } else {
+            vec![link(CHANNEL, "The channel"), link(K_EXTRA + 1, "The video")]
+        };
+        a.page_text = Some(
+            if channel {
+                "All about us"
+            } else {
+                "Two results"
+            }
+            .into(),
+        );
+    };
+    let mut app = App {
+        invokable: (K_EXTRA..K_EXTRA + 9).collect(),
+        on_invoke: Some(Box::new(move |a, key| show(a, key == CHANNEL))),
+        ..App::default()
+    };
+    show(&mut app, false);
+    app
+}
+
+#[test]
+fn a_goal_that_is_led_back_is_told_so_and_tries_something_else() {
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("play the video", results_and_a_channel(), &look, &look);
+    let channel = format!("click {}", number(&look.asked()[1], "The channel"));
+    let video = format!("click {}", number(&look.asked()[1], "The video"));
+    let look = Scripted::new(&["here", &channel, "ask \"what?\""]);
+    run("play the video", results_and_a_channel(), &look, &look);
+    let home = format!("click {}", number(&look.asked()[2], "Home"));
+
+    let says = ["here", &channel, &home, &channel, &video, "ask \"done?\""];
+    let planner = Scripted::new(&says);
+    let (_, s, _) = run(
+        "play the video",
+        results_and_a_channel(),
+        &planner,
+        &planner,
+    );
+    let asked = planner.asked();
+    let before = "this led back to it: clicked link \"The channel\"";
+    assert!(!asked[1].contains("led back"), "{}", asked[1]);
+    assert!(asked[3].contains(before), "{}", asked[3]);
+    let again = "You clicked link \"The channel\" from this same window before";
+    assert!(asked[4].contains(again), "{}", asked[4]);
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA, K_EXTRA + 5, K_EXTRA + 1]));
+
+    // One that will not hear it is let go round again, but not for ever.
+    let round = [&*channel, &*channel, &*home, &*home];
+    let says: Vec<&str> = ["here"].into_iter().chain(round.repeat(6)).collect();
+    let (r, s, _) = run(
+        "play the video",
+        results_and_a_channel(),
+        &Scripted::new(&says),
+        &look,
+    );
+    assert_eq!(r.asked, [CIRCLES]);
+    s.with(|a| assert!(a.invoked.len() < 8, "{:?}", a.invoked));
+}
+
+#[test]
+fn a_press_the_gate_refuses_leaves_the_goal_going() {
+    let long = "Harry and the points: tell us in a comment who won";
+    let app = || {
+        let mut app = links(&["Bills"]);
+        app.extra
+            .push(element(20, "button", long, (20, 500, 100, 20)));
+        // With no chat on screen there is nothing a card could show.
+        app.compose_gone = true;
+        app
+    };
+    let look = Scripted::new(&["here", "ask \"what?\""]);
+    run("open the bills", app(), &look, &look);
+    let list = &look.asked()[1];
+    let line = list.lines().find(|l| l.contains("Harry")).unwrap();
+    let press = format!("click {}", line.split(' ').next().unwrap());
+    let bills = format!("click {}", number(list, "Bills"));
+    let planner = Scripted::new(&["here", &press, &bills, "done \"Opened.\""]);
+    let checker = Scripted::new(&["yes"]);
+    let (r, s, _) = run("open the bills", app(), &planner, &checker);
+    assert_eq!(r.told, ["Opened."], "{r:?}");
+    assert!(
+        planner.asked()[2].contains("This did not work"),
+        "{}",
+        planner.asked()[2]
+    );
+    s.with(|a| assert_eq!(a.invoked, [K_EXTRA]));
+}
+
 #[test]
 fn long_numbers_are_masked_and_short_ones_kept() {
     for (said, want) in [

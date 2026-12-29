@@ -388,6 +388,10 @@ fn warming_steps_down_on_a_failed_load_a_partial_offload_or_a_spill() {
         (Event::Spill(Router), Reason::Spill),
         (Event::ChildExited(Router), Reason::LoadFailed),
     ];
+    let line = |why| match why {
+        Reason::LoadFailed => Line::CardFailed,
+        _ => Line::GpuBusy,
+    };
     for (e, why) in events {
         let mut t = T::new(&ALL);
         t.warm(Some(ROOMY));
@@ -398,11 +402,21 @@ fn warming_steps_down_on_a_failed_load_a_partial_offload_or_a_spill() {
             changed_to(&out),
             [(Lifecycle::Warming { tier: Tier::Gpu2 }, why)]
         );
-        assert_eq!(lines(&out), [Line::GpuBusy]);
+        assert_eq!(lines(&out), [line(why)]);
         t.load(OK_MIB);
         assert_eq!(t.m.state(), active(Tier::Gpu2));
         assert_eq!(t.running(), TIER2);
     }
+}
+
+#[test]
+fn a_card_that_hangs_is_given_up_on_at_once() {
+    let mut t = T::new(&ALL);
+    t.warm(Some(ROOMY));
+    let out = t.ev(Event::LoadStuck(Router));
+    assert_eq!(t.m.state(), Lifecycle::Warming { tier: Tier::Cpu });
+    assert_eq!(spawned(&out), CPU_PAIR);
+    assert_eq!(lines(&out), [Line::CardFailed]);
 }
 
 #[test]
@@ -517,7 +531,7 @@ fn active_steps_down_one_tier_at_a_time_and_never_up() {
     assert_eq!(t.m.state(), active(Tier::Cpu));
     assert_eq!(killed(&out), [SmallRouter, Srota, Stt]);
     assert_eq!(spawned(&out), CPU_PAIR);
-    assert_eq!(lines(&out), [Line::SlowerMode]);
+    assert_eq!(lines(&out), [Line::CardFailed]);
     t.load(OK_MIB);
     assert_eq!(t.running(), CPU_PAIR);
 
@@ -546,7 +560,7 @@ fn tier_1_without_the_small_router_steps_straight_to_cpu_mode() {
     assert_eq!(spawned(&out), [(Stt, C, true)]);
     assert_eq!(
         lines(&out),
-        [Line::SlowerMode, Line::NotInstalled(Component::SmallRouter)]
+        [Line::CardFailed, Line::NotInstalled(Component::SmallRouter)]
     );
 }
 
@@ -1287,7 +1301,7 @@ mod driver {
         let out = d.handle(now, Event::Wake(WakeReason::HotkeyDown));
         assert_eq!(d.machine().state(), active(Tier::Cpu));
         assert_eq!(d.machine().children().count(), 0);
-        assert!(lines(&out).contains(&Line::SlowerMode));
+        assert!(lines(&out).contains(&Line::CardFailed));
     }
 
     #[test]

@@ -24,11 +24,13 @@ use crate::router::l0::reply::lookup;
 use crate::sched::LOOP_STEP_LIMIT;
 use crate::screen::quick::BROWSERS;
 
+mod circles;
 mod line;
 #[cfg(test)]
 mod tests;
 pub mod way;
 
+use circles::Circles;
 use line::{Line, a_verdict, all_steps, lines, words};
 use way::{find, has_state, is_plain_name, is_quiet, same_goal, thing};
 
@@ -75,6 +77,7 @@ const MAX_AHEAD: usize = 4;
 const WAITS: u32 = 2;
 /// Why a second "send" is refused.
 const SENT: &str = "The message box is empty: what you typed there has been sent. If that was the goal, write done.";
+const CIRCLES: &str = "I keep ending up at the same place, so I stopped.";
 pub(crate) const LAUNCH: &str = "app.launch";
 pub(crate) const BROWSE: &str = "browser.open";
 
@@ -340,6 +343,9 @@ pub struct Planner<'a> {
     typed: Option<(ElemId, String)>,
     /// The text it last sent, until it goes somewhere else. Sending it twice is never the goal.
     sent: Option<String>,
+    /// What `sent` was before the last step, in case that step does not happen.
+    sent_before: Option<String>,
+    circles: Circles,
     /// The window it looks at, then the ones it left last: each one's title and text.
     windows: VecDeque<(String, String)>,
     /// The text kept from the windows it said to keep.
@@ -396,6 +402,8 @@ impl<'a> Planner<'a> {
             account: None,
             typed: None,
             sent: None,
+            sent_before: None,
+            circles: Circles::default(),
             windows: VecDeque::new(),
             kept: String::new(),
             feedback: None,
@@ -679,6 +687,9 @@ impl<'a> Planner<'a> {
                  names is not in this window, scroll or look where else it may be, then say with ask \
                  that it is not there and what is.\n",
             );
+        }
+        if let Some(note) = self.circles.note() {
+            out.push_str(&format!("Note: {note}\n"));
         }
         if let Some(note) = &self.feedback {
             out.push_str(&format!("Note: {note}\n"));
@@ -1378,6 +1389,7 @@ impl StepChooser for Planner<'_> {
         self.typed = None;
         // The goal is another now, so what made it done before says nothing.
         self.doubted = false;
+        self.circles.forget();
         self.drop_ahead();
     }
 
@@ -1391,6 +1403,8 @@ impl StepChooser for Planner<'_> {
     fn missed(&mut self) {
         self.next = None;
         self.typed = None;
+        self.sent = self.sent_before.take();
+        self.circles.missed();
         self.kept_way.new.clear();
         self.reopen |= self.first_by_way;
         self.drop_ahead();
@@ -1442,12 +1456,14 @@ impl StepChooser for Planner<'_> {
     }
 
     fn choose(&mut self, seen: &Seen) -> Choice {
+        self.sent_before.clone_from(&self.sent);
         if let Some(next) = self.next.take() {
             self.sends();
             return Choice::Act(next);
         }
         self.settle(seen);
         self.look(seen);
+        self.circles.look(&seen.list, &seen.text);
         self.begun = true;
         if !self.doubted && !self.trusted {
             self.checker.ready(CHECK);
@@ -1473,7 +1489,12 @@ impl StepChooser for Planner<'_> {
                 Err(why) => return Choice::Ask(why),
             };
             let answer = lines(&reply);
-            match self.take(seen, &answer) {
+            let first = answer.iter().find(|l| **l != Line::Keep);
+            let new = first.map_or(Ok(()), |l| self.circles.step(&seen.list, l));
+            if self.circles.stuck() {
+                return Choice::Ask(UserText(CIRCLES.into()));
+            }
+            match new.and_then(|()| self.take(seen, &answer)) {
                 Ok(choice) => {
                     self.chose(&choice);
                     if !matches!(choice, Choice::Act(Action::Wait) | Choice::Finished(_)) {
@@ -1489,6 +1510,7 @@ impl StepChooser for Planner<'_> {
                     return choice;
                 }
                 Err(why) => {
+                    self.circles.missed();
                     trail::note("planner.refused", || why.clone());
                     self.feedback = Some(why);
                 }

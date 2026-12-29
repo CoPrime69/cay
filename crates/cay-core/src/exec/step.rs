@@ -29,8 +29,8 @@ use crate::classifier::{classify, classify_in_goal};
 use crate::sched::SchedCmd;
 use crate::skills::SkillRegistry;
 
-/// How long `verify` has after `run`.
-const VERIFY_LIMIT: Duration = Duration::from_secs(2);
+/// How long `verify` has after `run`: a browser took 4 s to show on a laptop on battery.
+const VERIFY_LIMIT: Duration = Duration::from_secs(6);
 /// What a question's step may take beside the wait for its answer, which doesn't count.
 const ASK_STEP: Duration = Duration::from_secs(8);
 /// A look older than this when `input` comes is done again before anything acts on it.
@@ -195,6 +195,9 @@ pub(super) enum Stop {
     Changed,
 }
 
+/// The code of a step the gate refused, so nothing of it happened.
+pub(super) const REFUSED: &str = "refused";
+
 fn failed(why: UserText, code: &str) -> Stop {
     Stop::Failed(why, code.into())
 }
@@ -304,7 +307,7 @@ impl Executor<'_> {
         let (precheck, preview) = self.look(run, i, skill, args, &ctx)?;
         let print = self.fingerprint(&precheck, &preview);
         let asks = match judge(run, prov, i, m, args, &precheck, &preview, print)? {
-            Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, "refused")),
+            Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, REFUSED)),
             Gate::Run { .. } => false,
             Gate::Card(_) => true,
         };
@@ -483,7 +486,7 @@ impl Executor<'_> {
                 fingerprint.clone(),
             )?;
             match gate {
-                Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, "refused")),
+                Gate::Refuse(why) | Gate::HandBack(why) => return Err(failed(why, REFUSED)),
                 Gate::Run { offer_undo } => {
                     let needs_ask =
                         !precheck.locks.is_empty() || m.side_effect != Some(SideEffect::Read);

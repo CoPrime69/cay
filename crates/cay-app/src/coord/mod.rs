@@ -80,7 +80,7 @@ use self::so_far::SoFar;
 use self::voice::Mood;
 use self::worker::{Job, Known, Undo};
 use crate::agents::{Asked, Server, Stand};
-use crate::chains::parse as chain_said;
+use crate::chains::{parse as chain_said, plainly};
 use crate::cloud::Refused;
 use crate::donate::{ClipId, Donations};
 use crate::fetch::Hosts;
@@ -94,6 +94,8 @@ use crate::settings::{Download, chord_name};
 use crate::strings::{self, s};
 use crate::timings::{self, Row, ms};
 
+/// How a planner hands back a game to open on one of its launcher's accounts.
+const ON_ACCOUNT: &str = "launch Hades from my other account";
 /// Input this soon after the island's own or the hotkey's is the same gesture, such as Enter coming
 /// up, not the user typing elsewhere (est.).
 const ISLAND_GESTURE: Duration = Duration::from_millis(300);
@@ -975,6 +977,7 @@ impl Coord {
                 let key = match line {
                     ModelLine::GpuBusy => strings::STATUS_GPU_TIER2,
                     ModelLine::SlowerMode => strings::STATUS_GPU_BUSY,
+                    ModelLine::CardFailed => strings::STATUS_CARD_FAILED,
                     ModelLine::MemoryLimit => strings::STATUS_MEMORY_LIMIT,
                     ModelLine::NotInstalled(_) => return,
                 };
@@ -1678,7 +1681,15 @@ impl Coord {
     }
 
     /// One command's words, typed or said: the rules, then the model router.
-    fn route_line(&mut self, text: &str, started: Instant, to_cards: bool, now: Instant) {
+    fn route_line(&mut self, whole: &str, started: Instant, to_cards: bool, now: Instant) {
+        // An answer to a card is heard as it was said, and a model gets every word.
+        let plain = if to_cards {
+            whole.to_owned()
+        } else {
+            plainly(whole)
+        };
+        let text = &*plain;
+        let by = By::User(Some(whole.to_owned()));
         if self.cards.is_empty()
             && let Some(said) = routine_said(text)
         {
@@ -1695,7 +1706,7 @@ impl Coord {
         }
         if !to_cards
             && self.cards.is_empty()
-            && let Some(line) = small_talk::answer(text)
+            && let Some(line) = small_talk::answer(whole).or_else(|| small_talk::answer(text))
         {
             let task = self.new_task();
             return self.tell(UiEvent::Done {
@@ -1707,8 +1718,9 @@ impl Coord {
         if !to_cards && let Some(steps) = chain_said(text) {
             return self.start_chain(steps, now);
         }
-        if !to_cards && let Some(plan) = own_plan(text) {
-            let by = By::User(Some(text.to_owned()));
+        // A planner may know what a line means that names nothing on this PC as the rules read it.
+        let known = |c: &Coord, p: &Plan| c.planner.is_none() || c.all_there(p);
+        if !to_cards && let Some(plan) = own_plan(text).filter(|p| known(self, p)) {
             return self.submit_for(plan, self.target, by, now);
         }
         let found = self.by_rules(text, to_cards, now);
@@ -1717,18 +1729,20 @@ impl Coord {
             other => format!("{other:?}"),
         });
         if !to_cards && let Some(plan) = self.bare_app(text, &found) {
-            let by = By::User(Some(text.to_owned()));
             return self.submit_for(plan, self.target, by, now);
         }
         if !to_cards && self.opens_nothing(&found) && self.plain_commands(text, now) {
             return;
         }
         match found {
+            L0Result::Plan(plan) if !to_cards && !known(self, &plan) => {
+                self.route_model(whole, self.target, by, now);
+            }
             L0Result::Plan(plan) if quick::is_undo(&plan) => self.undo_by_words(plan, now),
             L0Result::Plan(plan) => {
                 // Whatever comes between a step and "again" makes it mean something else.
                 self.last_step = quick::is_step(&plan).then(|| (plan.clone(), now));
-                self.submit_for(plan, self.target, By::User(Some(text.to_owned())), now);
+                self.submit_for(plan, self.target, by, now);
             }
             L0Result::Repeat(how) => self.repeat(how, now),
             L0Result::Reply(reply) => self.on_reply_line(text, reply, started, to_cards, now),
@@ -1740,7 +1754,7 @@ impl Coord {
                 if !to_cards && !self.cards.is_empty() {
                     self.tell(UiEvent::Hide);
                 }
-                self.route_model(text, self.target, By::User(Some(text.to_owned())), now);
+                self.route_model(whole, self.target, by, now);
             }
         }
     }
@@ -1998,6 +2012,8 @@ impl Coord {
         all.filter(|m| !NOT.iter().any(|n| m.id.0.starts_with(n)))
             .filter(|m| self.registry.get(&m.id).is_some())
             .filter_map(|m| m.examples.first().cloned())
+            // Only a command can say which account of its launcher a game opens on.
+            .chain([ON_ACCOUNT.to_owned()])
             .collect()
     }
 
