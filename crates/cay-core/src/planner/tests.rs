@@ -683,6 +683,113 @@ fn a_new_search_replaces_the_old_one_and_a_draft_stays() {
 }
 
 #[test]
+fn what_a_box_holds_gives_way_only_when_told_to_and_a_long_text_never() {
+    let long = "red ".repeat(200);
+    let over = "type N \"blue shoes\" over";
+    for (name, held, steps, want) in [
+        (
+            "Town",
+            "red ",
+            &["type N \"blue shoes\""][..],
+            "red blue shoes",
+        ),
+        // It may be a message the user began, so the first time it is only told that.
+        ("Town", "red ", &[over], "red "),
+        ("Town", "red ", &[over, over], "blue shoes"),
+        ("Town", "", &[over], "blue shoes"),
+        ("Town", &long, &[over, over], &long),
+        // What Cay typed itself gives way at once.
+        ("Town", "", &["type N \"red shoes\"", over], "blue shoes"),
+    ] {
+        let app = || App {
+            compose_name: name.into(),
+            compose: held.into(),
+            ..App::default()
+        };
+        let look = Scripted::new(&["here", "ask \"what?\""]);
+        run("write red shoes, no, blue shoes", app(), &look, &look);
+        let n = number(&look.asked()[1], name);
+        let steps = steps.iter().map(|s| s.replace('N', &n));
+        let says: Vec<String> = ["here".to_owned()]
+            .into_iter()
+            .chain(steps)
+            .chain(["ask \"what?\"".to_owned()])
+            .collect();
+        let says: Vec<&str> = says.iter().map(String::as_str).collect();
+        let planner = Scripted::new(&says);
+        let (r, s, _) = run("write red shoes, no, blue shoes", app(), &planner, &planner);
+        s.with(|a| assert_eq!(a.compose, want, "{name}, {says:?}: {r:?}"));
+    }
+}
+
+#[test]
+fn a_long_page_is_shown_a_part_more_with_each_scroll() {
+    let t = transcript("which cabin takes dogs");
+    let page = |title: &str, parts: usize| Seen {
+        goal: "which cabin takes dogs",
+        recent: &[],
+        did: &[],
+        unchanged: 1,
+        title: title.into(),
+        list: "3 link \"Next\"".into(),
+        ids: vec![ElemId(ShortId(3))],
+        text: (1..=parts).map(|n| format!("{n:-<5999}\n")).collect(),
+    };
+    let mind = Scripted::default();
+    let mut p = Planner::new(&mind, &mind, &t, CancelToken::new());
+    let stays = "changed nothing on the screen";
+    let mut look = |title: &str, parts: usize, wants: &str, more: bool| {
+        let seen = page(title, parts);
+        p.look(&seen);
+        let said = p.prompt(&seen);
+        let now = said.split("Earlier, ").next().unwrap();
+        let has = |n: usize| now.contains(&format!("\n{n}-----"));
+        let shown: String = (1..=parts)
+            .filter(|n| has(*n))
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(shown, wants, "{title}");
+        assert_eq!(now.contains("(more below)"), more, "{title}");
+        assert!(p.take(&seen, &lines("scroll down")).is_ok());
+        said
+    };
+    assert!(look("Cabins", 3, "1", true).contains(stays));
+    // The screen may stand still while there is more to read.
+    assert!(!look("Cabins", 3, "12", true).contains(stays));
+    look("Cabins", 3, "123", false);
+    assert!(look("Cabins", 3, "123", false).contains(stays));
+    // Another window starts at its top, and what was read of the last one stays.
+    let said = look("Notes", 2, "1", true);
+    assert!(said.contains("window Cabins said") && said.contains("\n3-----"));
+}
+
+#[test]
+fn a_cart_asked_for_before_counts_when_the_goal_puts_that_right() {
+    for (goal, ok) in [
+        ("no, the small one", true),
+        ("show me the small one", false),
+    ] {
+        let t = transcript(goal);
+        let mind = Scripted::default();
+        let mut p = Planner::new(&mind, &mind, &t, CancelToken::new()).since(vec![Earlier {
+            said: "put the red kettle in my cart".into(),
+            ..Earlier::default()
+        }]);
+        let seen = Seen {
+            goal,
+            recent: &[],
+            did: &[],
+            unchanged: 0,
+            title: "Kettles".into(),
+            list: "3 button \"Add to cart\"".into(),
+            ids: vec![ElemId(ShortId(3))],
+            text: String::new(),
+        };
+        assert_eq!(p.take(&seen, &lines("click 3")).is_ok(), ok, "{goal}");
+    }
+}
+
+#[test]
 fn a_search_box_that_loses_its_name_when_filled_still_searches() {
     let app = || App {
         compose_name: "Search or start a new chat".into(),

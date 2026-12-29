@@ -73,6 +73,9 @@ The first release of Cay, for Windows 10 (1809 or later) and 11, 64-bit.
 - The planner keeps your last three requests in mind for ten minutes. After a video, "something math related" is a video too,
   "no, the blue one" puts the last one right, and "continue" takes up what failed or was stopped.
 - A goal counts as done only when a second look agrees. When it can't be reached, Cay says how far it came.
+- "Actually make that 7" changes what a box holds instead of adding to it. A long text in a box always stays.
+- The planner reads a long page to its end, a part at a time, and sees longer names, so that titles which differ only at
+  their end can be told apart.
 - When another window comes over the one a goal is working in, Cay brings that one back and goes on, once you aren't typing or
   clicking.
 - The model picks the right action for 90.6% of English and 84.8% of Hinglish commands in our own test set, with the larger of its two sizes.

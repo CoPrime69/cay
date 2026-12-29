@@ -4,11 +4,12 @@
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Line {
     Click(u8),
-    /// `kept`: with the text kept earlier after it.
+    /// `kept`: with the text kept earlier after it. `over`: in place of what the box holds.
     Type {
         at: u8,
         text: String,
         kept: bool,
+        over: bool,
     },
     /// Remember the window's text.
     Keep,
@@ -206,8 +207,14 @@ fn line(s: &str) -> Option<Line> {
             let (text, after) = quoted_whole(after)?;
             let after = after.trim().trim_end_matches('.');
             let kept = after.eq_ignore_ascii_case("kept");
+            let over = after.eq_ignore_ascii_case("over");
             // Anything else says the text went on, and a part of it must not pass for all of it.
-            (kept || after.is_empty()).then_some(Line::Type { at: n, text, kept })
+            (kept || over || after.is_empty()).then_some(Line::Type {
+                at: n,
+                text,
+                kept,
+                over,
+            })
         }
         "find" => text().map(Line::Find),
         "enter" => alone(Line::Enter),
@@ -334,6 +341,7 @@ mod tests {
                     at: 3,
                     text: "a \"b\" c".into(),
                     kept: false,
+                    over: false,
                 },
             ),
             (
@@ -342,6 +350,16 @@ mod tests {
                     at: 3,
                     text: String::new(),
                     kept: false,
+                    over: false,
+                },
+            ),
+            (
+                "type 3 \"7 pm\" over",
+                Line::Type {
+                    at: 3,
+                    text: "7 pm".into(),
+                    kept: false,
+                    over: true,
                 },
             ),
             ("fullscreen on", Line::FullScreen { on: true }),
@@ -378,6 +396,7 @@ mod tests {
                     at: 3,
                     text: "say \"hi\" to".into(),
                     kept: true,
+                    over: false,
                 },
             ),
         ] {
@@ -412,7 +431,8 @@ mod tests {
                 Line::Type {
                     at: 2,
                     text: "otters".into(),
-                    kept: false
+                    kept: false,
+                    over: false,
                 },
                 Line::Enter
             ]

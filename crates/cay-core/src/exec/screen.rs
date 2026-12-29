@@ -41,8 +41,9 @@ const READ_LIMIT: Duration = Duration::from_secs(8);
 const BACK_LOOKS: u32 = 10;
 const BACK_POLL: Duration = Duration::from_millis(100);
 const WAIT: Duration = Duration::from_secs(1);
-/// How much of a window's text a planner gets, in characters (est.).
-const MAX_TEXT: usize = 6000;
+/// How much of a window's text a planner can get, a part at a time, in characters (est.).
+const MAX_TEXT: usize = 24_000;
+const TOO_LONG: &str = "\n(the rest is too long to show)";
 /// How much of an address with its profile, or of why a step failed, the planner is told: cut short, it
 /// can't tell which profile a page is in.
 const NOTE_CHARS: usize = 200;
@@ -83,6 +84,8 @@ pub enum Action {
     Click(ElemId),
     /// `text` carries where it came from: the user's words or, for a draft, a page.
     Type(ElemId, Arg),
+    /// The same, in place of what the box holds.
+    Retype(ElemId, Arg),
     Enter,
     ScrollUp,
     ScrollDown,
@@ -572,7 +575,10 @@ fn text_of(ctx: &Ctx, read: &ScreenRead) -> String {
     });
     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let text = lines.collect::<Vec<_>>().join("\n");
-    text.chars().take(MAX_TEXT).collect()
+    match text.char_indices().nth(MAX_TEXT) {
+        Some((end, _)) => format!("{}{TOO_LONG}", &text[..end]),
+        None => text,
+    }
 }
 
 /// Whether a loop has used its steps or its own time, which leaves out waits on cards and locks.
@@ -589,7 +595,7 @@ fn end_of(stop: Stop) -> End {
 
 fn chosen(action: &Action, read: &ScreenRead) -> Option<crate::perception::ListElem> {
     match action {
-        Action::Click(id) | Action::Type(id, _) => read.find(*id).cloned(),
+        Action::Click(id) | Action::Type(id, _) | Action::Retype(id, _) => read.find(*id).cloned(),
         Action::Enter
         | Action::ScrollUp
         | Action::ScrollDown
@@ -609,6 +615,7 @@ fn doing(action: &Action, read: &ScreenRead) -> String {
     match action {
         Action::Click(id) => format!("Clicking {}", name(id)),
         Action::Type(id, _) => format!("Typing into {}", name(id)),
+        Action::Retype(id, _) => format!("Changing what is in {}", name(id)),
         Action::Enter => "Pressing Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolling".into(),
         Action::FullScreen(true) => "Going full screen".into(),
@@ -627,6 +634,7 @@ fn summary(action: &Action, read: &ScreenRead) -> String {
     match action {
         Action::Click(id) => format!("Clicked {}", name(id)),
         Action::Type(id, _) => format!("Typed into {}", name(id)),
+        Action::Retype(id, _) => format!("Typed in place of what was in {}", name(id)),
         Action::Enter => "Pressed Enter".into(),
         Action::ScrollUp | Action::ScrollDown => "Scrolled".into(),
         Action::FullScreen(true) => {
@@ -666,8 +674,9 @@ fn line_for(run: &TaskRun, action: &Action, read: &ScreenRead) -> Option<PlanLin
             args.insert("act1".into(), act("click")?);
             args.insert("elem1".into(), elem(*id)?);
         }
-        Action::Type(id, text) => {
-            args.insert("act1".into(), act("type")?);
+        Action::Type(id, text) | Action::Retype(id, text) => {
+            let over = matches!(action, Action::Retype(..));
+            args.insert("act1".into(), act(if over { "retype" } else { "type" })?);
             args.insert("elem1".into(), elem(*id)?);
             args.insert("text1".into(), text.clone());
         }

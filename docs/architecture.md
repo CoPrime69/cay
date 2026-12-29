@@ -1423,14 +1423,15 @@ in Settings counts from the next command; a goal under way keeps its planner.
   words in the goal. An address must be in the goal whole, but for a leading `www.`. An app name no app here has is tried as a site if
   the goal holds it, and the next question says so; a name the goal doesn't hold opens nothing. The planner is told of up to two
   opens that fail. If the opening named one browser profile, later addresses open in it too.
-- **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 5,000 tokens, in the window's order, with
-  numbers for ids and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, up to 6,000 characters (est.) of text, every step done
-  and the goal. The text is the page's own from its start, on show or not, or an app's text elements. If the
+- **The look.** `Screens::moved` turns on a wide read: up to 200 elements and 6,500 tokens, in the window's order, with
+  numbers for ids, the first 90 characters of each name and what each box holds. The window's own minimize, maximize and close buttons are left out. With it go the title, the first 6,000 characters (est.) of text, every step done
+  and the goal. Text that goes on says so, and each `scroll down` adds the next 6,000, up to 24,000. The text is the page's own from its start, on show or not, or an app's text elements. If the
   read finds a password box, nothing is sent and the loop asks. Runs of 12 or more digits become `[number]`.
 - **Between windows.** `keep` holds on to the window's text, up to 12,000 characters (est.) and only for this goal.
   `type 12 "text" kept` types it after the planner's words, as `Page` text. Each question then holds its first 400 characters. It
-  also holds the first 3,000 characters (est.) of each of the last six windows left, so facts read on two sites can both be used in a third. The same text
-  is not typed twice in a row into a box, new words in a search box replace the old ones, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
+  also holds what it was shown of the window it left last, and the first 3,000 characters (est.) of the five before that, so facts read on two sites can both be used in a third. The same text
+  is not typed twice in a row into a box. New words in a search box replace the old ones, and so does `type 12 "text" over` in any other box, except where that
+  holds over 600 characters (est.). Where it may be a message the user began, the planner is told that once and has to say it again. Also, nothing is sent from an empty message box, and the same message goes to the same chat once in a task.
 - **The answer** is a short command line (`click 12`, `type 12 "text"`, `open "name"`, `done "summary"`), and words
   around it are skipped. A `type` or a `click` that can't be read ends the answer there, so no `enter` after it runs, and one
   cut off at its limit is marked, so half a command never passes for a whole one. `Ask.enough` says when an answer still

@@ -25,6 +25,7 @@ use super::{Screens, said, same_name};
 use crate::classifier::{classify, classify_in_goal, is_navigation_role, press_name};
 use crate::perception::{
     ChatRead, ListElem, ListSource, ScreenRead, filled_boxes, read_chat, same_text, shown_name,
+    text_in,
 };
 
 /// The list an element argument names, as its provenance says.
@@ -34,6 +35,8 @@ const READ_BACK: Duration = Duration::from_millis(1000);
 const READ_BACK_POLL: Duration = Duration::from_millis(100);
 /// The wait before the one extra read for an element that went missing.
 const REREAD_WAIT: Duration = Duration::from_millis(100);
+/// The longest text a box may hold for new words to take its place, in characters (est.).
+const MAX_OVER: usize = 600;
 /// Controls whose label a page sets apart from the text on them, so both count.
 const SHOWS_ITS_TEXT: &[&str] = &["button", "splitbutton", "link", "tab", "menuitem"];
 
@@ -44,7 +47,11 @@ const CLICKED_INTO: &[&str] = &["textbox", "searchbox", "edit"];
 #[derive(Clone, PartialEq, Eq)]
 enum Act {
     Click,
-    Type(String),
+    /// `over`: in place of what the box holds.
+    Type {
+        text: String,
+        over: bool,
+    },
     Enter,
     Scroll(Key),
 }
@@ -93,11 +100,13 @@ fn parse_act(args: &Args) -> Result<Act, SkillError> {
     };
     Ok(match name {
         "click" => Act::Click,
-        "type" => Act::Type(
-            args.text("text1")
+        "type" | "retype" => Act::Type {
+            text: args
+                .text("text1")
                 .ok_or_else(|| said("What should I type?"))?
                 .to_owned(),
-        ),
+            over: name == "retype",
+        },
         "enter" => Act::Enter,
         "scroll_up" => Act::Scroll(Key::PageUp),
         "scroll_down" => Act::Scroll(Key::PageDown),
@@ -163,7 +172,7 @@ fn looked_at(
     let (role, name) = match (act, el) {
         (Act::Scroll(_), _) | (_, None) => ("scrollbar".to_owned(), "scroll".to_owned()),
         (Act::Click | Act::Enter, Some(e)) => as_classified(ctx, e, read),
-        (Act::Type(_), Some(e)) => (e.role.clone(), e.name.as_str().to_owned()),
+        (Act::Type { .. }, Some(e)) => (e.role.clone(), e.name.as_str().to_owned()),
     };
     let name = match act {
         Act::Click if planned => press_name(&role, &name).into_owned(),
@@ -176,7 +185,7 @@ fn looked_at(
         role: role.clone(),
         name,
     };
-    let beside_a_draft = !matches!(act, Act::Type(_))
+    let beside_a_draft = !matches!(act, Act::Type { .. })
         && matches!(role.as_str(), "button" | "splitbutton")
         && classify(&element, None) == ActionClass::Unknown
         && read_chat(&read.raw, None).is_some_and(|c| !c.compose_text.trim().is_empty());
@@ -185,7 +194,7 @@ fn looked_at(
         (Act::Enter, Some(e)) if e.hints.compose => Some(EnterBox::Compose),
         _ if beside_a_draft => Some(EnterBox::Compose),
         (Act::Click, _) if CLICKED_INTO.contains(&role.as_str()) => Some(EnterBox::Entered),
-        (Act::Type(_), _) => Some(EnterBox::Drafted),
+        (Act::Type { .. }, _) => Some(EnterBox::Drafted),
         _ => None,
     };
     let secret_field = read.secret_on_screen() && !is_navigation_role(&role);
@@ -315,8 +324,15 @@ impl Skill for ScreenStep {
             if e.disabled {
                 return Ok(refuse("That's greyed out, so I can't use it."));
             }
-            if e.hints.password && matches!(act, Act::Type(_)) {
+            if e.hints.password && matches!(act, Act::Type { .. }) {
                 return Ok(refuse("I never type into a password field."));
+            }
+            // A long text is somebody's work, and its app may not bring it back.
+            if matches!(act, Act::Type { over: true, .. })
+                && let Some(raw) = read.raw_of(e)
+                && text_in(&read.raw, raw).chars().nth(MAX_OVER).is_some()
+            {
+                return Ok(refuse("That box holds a long text, so I left it as it is."));
             }
         }
         let planned = self.screens.with(ctx.task, |s| s.wide);
@@ -327,7 +343,7 @@ impl Skill for ScreenStep {
         let own_words = args.0.iter().any(|(name, a)| {
             name.starts_with("text") && matches!(a.prov(), ArgProvenance::Transcript(_))
         });
-        if let Act::Type(text) = &act
+        if let Act::Type { text, .. } = &act
             && own_words
             && !text.contains(char::is_control)
             && let Some(form) = &mut seen.form
@@ -350,7 +366,7 @@ impl Skill for ScreenStep {
         let channel = self.screens.channel(read.title.as_str());
         // A chat whose box is empty again looks as if nothing was ever written there.
         let again = match &act {
-            Act::Type(text) => Some(text.as_str()),
+            Act::Type { text, .. } => Some(text.as_str()),
             _ if class == ActionClass::ExternalSend => {
                 chat.as_ref().map(|c| c.compose_text.as_str())
             }
@@ -398,12 +414,19 @@ impl Skill for ScreenStep {
         let name = t.element.as_ref().map_or("", |e| e.name.as_str());
         let line = match &t.act {
             Act::Click => PreviewLine::Kv("Click".into(), name.to_owned()),
-            Act::Type(text) => PreviewLine::Kv(format!("Type into {name}"), text.clone()),
+            Act::Type { text, over } => {
+                let how = if *over {
+                    "Replace what is in"
+                } else {
+                    "Type into"
+                };
+                PreviewLine::Kv(format!("{how} {name}"), text.clone())
+            }
             Act::Enter => PreviewLine::Kv("Press Enter in".into(), name.to_owned()),
             Act::Scroll(_) => PreviewLine::Kv("Scroll".into(), String::new()),
         };
         let full_text = match (&t.act, &t.chat) {
-            (Act::Type(text), _) => Some(UserText(text.clone())),
+            (Act::Type { text, .. }, _) => Some(UserText(text.clone())),
             (_, Some(_)) if t.class == ActionClass::ExternalSend => {
                 Some(UserText(t.filled.clone()))
             }
@@ -433,7 +456,7 @@ impl Skill for ScreenStep {
             .with(ctx.task, |s| (s.target.clone(), s.current.clone()));
         let (t, read) = t.zip(read).ok_or_else(|| said("I lost sight of that."))?;
         if t.class == ActionClass::ExternalSend
-            && !matches!(t.act, Act::Type(_))
+            && !matches!(t.act, Act::Type { .. })
             && let Some(chat) = &t.chat
         {
             // Noted before it goes: one that failed halfway may still have gone.
@@ -471,7 +494,7 @@ impl Skill for ScreenStep {
         let (before, sent, named) = self.screens.with(ctx.task, |s| {
             let before = s.current.as_ref().map(|r| r.version);
             let sent = s.target.as_ref().is_some_and(|t| {
-                t.class == ActionClass::ExternalSend && !matches!(t.act, Act::Type(_))
+                t.class == ActionClass::ExternalSend && !matches!(t.act, Act::Type { .. })
             });
             (
                 before,
@@ -555,7 +578,7 @@ fn still_there(ctx: &Ctx, t: &Target, raw: &RawElement) -> Result<(), SkillError
         if header.name != chat.header.name {
             return Err(changed());
         }
-        if !matches!(t.act, Act::Type(_)) {
+        if !matches!(t.act, Act::Type { .. }) {
             let compose = a11y.refresh(&chat.compose).map_err(|_| changed())?;
             if compose
                 .value
@@ -613,14 +636,14 @@ impl ScreenStep {
                 self.invoke_or_click(ctx, raw, &mut || still_there(ctx, t, raw))?;
                 Ok(done("Clicked"))
             }
-            Act::Type(text) => {
+            Act::Type { text, over } => {
                 let raw = raw.ok_or_else(|| said("I lost sight of that."))?;
                 let note = self.screens.note(read.title.as_str());
                 let entry = entry_for(text, note.and_then(|n| n.entry));
                 let mut check = || still_there(ctx, t, raw);
                 // New words for a search replace the old ones.
                 let search = t.element.as_ref().is_some_and(|e| e.hints.search);
-                if search && raw.value.as_ref().is_some_and(|v| !v.is_empty()) {
+                if (search || *over) && !text_in(&read.raw, raw).trim().is_empty() {
                     select_all(ctx, raw, &mut check)?;
                 }
                 put_text(ctx, raw, text, entry, &mut check)?;
@@ -685,8 +708,13 @@ impl ScreenStep {
                 ext.page_act(tab, read.version, &[action]).map_err(stale)?;
                 Ok(format!("Clicked {name}"))
             }
-            (Act::Type(text), Some(id)) => {
-                ext.page_type(tab, read.version, id, text, TypeMode::Insert)
+            (Act::Type { text, over }, Some(id)) => {
+                let how = if *over {
+                    TypeMode::Value
+                } else {
+                    TypeMode::Insert
+                };
+                ext.page_type(tab, read.version, id, text, how)
                     .map_err(stale)?;
                 Ok(format!("Typed into {name}"))
             }
